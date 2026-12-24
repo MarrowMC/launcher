@@ -255,9 +255,20 @@ pub fn State.dropped(mut s: State, id: str, stock: Vec<store.Stock>, freed: u64,
     let name = s.name_of(id)
     s.take_stock(stock)
     if !error.is_empty() { s.note(error.clone()); return }
-    s.serial += 1
+    let said = if freed == 0 { "Removed ${name}." } else { "Removed ${name}, which frees ${size_small(freed)}." }
     // What the registry has can be had again. A file of the player's own waits a little instead.
-    s.notice = .Some(Notice { serial: s.serial, text: if freed == 0 { "Removed ${name}." } else { "Removed ${name}, which frees ${size_small(freed)}." }, back: if is_packed(id) { id.clone() } else { "" } })
+    let back = if is_packed(id) { id.clone() } else { "" }
+    if back.is_empty() && s.notice is .Some(o) && o.sticky { s.note(said); return }
+    let sticky = false
+    let leads = false
+    let text = said.clone()
+    if s.notice is .Some(o) && o.sticky {
+        sticky = true
+        leads = o.leads
+        text = if o.text.contains(said) { o.text.clone() } else { "${o.text} ${said}" }
+    }
+    s.serial += 1
+    s.notice = .Some(Notice { serial: s.serial, text, sticky, leads, back })
 }
 
 /// Whether a mod of a pack still has to be downloaded, once it is known what is here. One the

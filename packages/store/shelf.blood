@@ -140,16 +140,29 @@ pub fn let_go(home: str, id: str) -> u64 needs { std.sys.Fs, std.tasks.Tasks } f
         for m in lock.mods { if m.id == id { for l in m.layers { gone.push(l.clone()) } } }
         put_lock(path, Lock { mods: [m.clone() for m in lock.mods if m.id != id], ..lock })?
     }
+    if gone.is_empty() { return 0 }
     let keep = used(home) ?? return 0
+    let v1 = store_folder(home)
+    let layers = "${v1}/layers"
+    if !is_real_dir("${home}/store") || !is_real_dir(v1) || !is_real_dir(layers) { return 0 }
     let freed: u64 = 0
+    let done: Set<str> = Set.new()
     for l in gone {
-        if keep.contains(l.blake3) || !is_sum(l.blake3) { continue }
+        if !is_sum(l.blake3) || keep.contains(l.blake3) || !done.insert(l.blake3.clone()) { continue }
+        if !is_real_dir("${layers}/${l.blake3[0..2]}") { continue }
+        let path = l.path(home)
         // One that a game has open stays, for whoever tidies later.
-        let about = std.sys.Fs.stat(l.path(home)) ?? continue
-        std.sys.Fs.remove(l.path(home)) ?? continue
+        let about = std.sys.Fs.lstat(path) ?? continue
+        if !(about.kind is .File) { continue }
+        std.sys.Fs.remove(path) ?? continue
         freed += about.len
     }
     freed
+}
+
+priv fn is_real_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) ?? return false
+    st.kind is .Dir
 }
 
 priv fn stock_of(home: str, m: Mod) -> Option<Stock> needs { std.sys.Fs } {

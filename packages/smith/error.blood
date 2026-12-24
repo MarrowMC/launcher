@@ -18,9 +18,20 @@ pub const CLANG_PAGE: str = "https://releases.llvm.org"
     pub whole: str = ""
 }
 
+priv fn clean_line(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c == 0x09u32 || c == 0x0au32 || c == 0x0du32 { std.text.push_scalar(mut out, 0x20u32) }
+        else if !is_dropped(c) { std.text.push_scalar(mut out, c) }
+    }
+    out.trim()
+}
+
 /// Where it is and what is wrong there. The place goes first, since the end of a long line is cut.
 pub fn Mistake.placed(m: Mistake) -> str {
-    if m.file.is_empty() { m.message.clone() } else if m.line == 0 { "${m.file}: ${m.message}" } else { "${m.file}, line ${m.line}: ${m.message}" }
+    let file = clean_line(m.file)
+    let message = clean_line(m.message)
+    if file.is_empty() { message } else if m.line == 0 { "${file}: ${message}" } else { "${file}, line ${m.line}: ${message}" }
 }
 
 /// What stopped a build before or while it ran.

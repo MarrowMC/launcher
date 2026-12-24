@@ -486,7 +486,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .HideIn(dir) => {
             // The one hidden before is in there too, so one Undo brings back all of them.
-            if s.notice is .Some(n) && s.made.any({ m => m.id == n.hid && lies_in(m.dir, dir) }) { s.settings.hidden.retain { h => h != n.hid } }
+            if s.notice is .Some(n) && !n.hid.is_empty() && s.made.any({ m => m.id == n.hid && lies_in(m.dir, dir) }) { s.settings.hidden.retain { h => h != n.hid } }
             if !s.hide(dir) { say(mut s, mut cmds, TOO_MANY_HID.clone()); return }
             say_hid(mut s, mut cmds, "Everything in ${folder_words(dir, s.user)} is hidden.", dir)
         }
@@ -530,7 +530,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.errands.push(.Link(on))
             s.errands.push(.Settle(s.settings.clone()))
         }
-        .Note(change) => { let _ = s.note.apply_change(change) }
+        .Note(change) => {
+            let was = s.note.value.clone()
+            let _ = s.note.apply_change(change)
+            s.typed(.Note, was)
+        }
         .OpenFiles => if s.at is .Some(ix) { s.errands.push(.Reveal("${s.folder}/instances/${s.packs[ix].id}")) }
         .OpenFolder => s.errands.push(.Reveal(s.folder.clone()))
         .Steady => { s.hasty = false; s.slid = false }

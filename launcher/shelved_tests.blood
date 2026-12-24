@@ -98,6 +98,12 @@ test "what a removal freed is said, and only a file of one's own can be put back
     s.errands.clear()
     tell(mut s, .Undo)
     assert s.errands.any({ e => e is .Regain(id) && id == "shader/+BSL_v10" })
+    // A sticky capability warning is never wiped by a removal completing.
+    s.note("Ember can now also change your worlds.", true)
+    s.dropped("rift", [], 1_024, "")
+    assert s.notice is .Some(w) && w.sticky && w.text.contains("Ember can now also") && w.text.contains("Removed Rift")
+    s.dropped("shader/+BSL_v10", [], 0, "")
+    assert s.notice is .Some(z) && z.sticky && z.undoes() && z.back == "shader/+BSL_v10" && z.text.contains("Ember can now also") && z.text.contains("Removed BSL v10.")
 }
 
 test "a thing in packs says which, and a mistake says first where it is" {
@@ -111,11 +117,17 @@ test "what the running game was started with stays, also once it is out of the p
     let s = one_pack()
     s.hear(.Stocked([in_stock("rift")]))
     s.enter(.Library)
-    s.tried = [Item { id: "rift", name: "Rift", version: "1.0.0" }]
+    s.tried = [
+        Item { id: "rift", name: "Rift", version: "1.0.0" }
+        Item { id: "shader/amber", name: "Amber", version: "1.0.0" }
+        Item { id: "shader/+BSL_v10", name: "BSL v10", version: "" }
+    ]
     s.playing = .Some(Playing { id: "p1", at: .Running })
     s.errands.clear()
-    tell(mut s, .LetGo("rift"))
-    assert s.errands.is_empty() && s.notice is .Some(n) && n.text.contains("being played")
+    for id in ["rift", "shader/amber", "shader/+BSL_v10"] {
+        tell(mut s, .LetGo(id.clone()))
+        assert s.errands.is_empty() && s.notice is .Some(n) && n.text.contains("being played")
+    }
     s.playing = .None
     tell(mut s, .LetGo("rift"))
     assert s.errands.any({ e => e is .LetGo(id) && id == "rift" })
@@ -135,6 +147,15 @@ test "news that comes while somebody types leaves Ctrl+Z with the field" {
     // Something the player does after it is what the key takes back again.
     tell(mut s, .DeletePack)
     assert s.takes_back()
+    // Typing in a pack version note also claims Ctrl+Z.
+    let t = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    t.show_pack(0)
+    tell(mut t, .DeletePack)
+    t.show_pack(0)
+    t.focus = note_id()
+    assert t.takes_back()
+    tell(mut t, .Note(typed("v1")))
+    assert t.note.value == "v1" && !t.takes_back()
 }
 
 test "a search for a pack does not stay when its field goes" {
