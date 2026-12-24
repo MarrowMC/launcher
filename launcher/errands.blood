@@ -86,12 +86,14 @@ priv fn user_dir() -> str needs { std.sys.Env } {
     plain_dir(raw)
 }
 
-/// Where people keep what they write. `Documents` is left out without opt-in: macOS prompts for it,
-/// and cloud-synced folders such as OneDrive can hydrate files and stall startup scans.
+/// Where people keep what they write. Most have it in Documents, which on macOS nobody may look into
+/// without the system asking the player first. What is only in the cloud stays there.
 priv fn code_folders() -> Vec<str> needs { std.sys.Env } {
     let user = user_dir()
     if user.is_empty() || user.ends_with("/") { return [] }
     let names: Vec<str> = ["dev", "code", "projects", "src", "repos", "source/repos", "git", "workspace", "Developer"]
+    if !std.os.macos() { names.push("Documents") }
+    if std.os.windows() { names.push("OneDrive/Documents") }
     ["${user}/${n}" for n in names]
 }
 
@@ -261,7 +263,7 @@ priv fn detail(home: str, id: str, pack: bool, host: u64, done: std.sync.Sink<Ne
 
 /// Carries out errands one at a time. Several of these share one queue, so a slow server holds up
 /// nothing else.
-pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Chooser, Clip } {
+pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, game.Machine, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Chooser, Clip } {
     loop {
         let Sent { host, errand } = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
         let news: News = match errand {

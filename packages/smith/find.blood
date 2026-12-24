@@ -23,9 +23,11 @@ priv fn is_left_out(e: std.sys.DirEntry) -> bool {
 /// What one folder holds: a mod, or more folders to look in.
 priv struct Turn { priv made: Option<Made> = .None, priv further: Vec<str> = [] }
 
-priv fn turn(dir: str, last: bool) -> Turn needs { std.sys.Fs } {
-    if std.tasks.scope_cancelled() { return Turn {} }
+priv fn turn(dir: str, last: bool) -> Turn needs { std.sys.Fs, game.Machine } {
+    if std.tasks.scope_cancelled() || game.Machine.is_away(dir) { return Turn {} }
     let all = list(dir)
+    // Nobody asked for what is only in the cloud, and reading it would download it.
+    if has(all, MANIFEST, .File) && game.Machine.is_away(join(dir, MANIFEST)) { return Turn {} }
     if manifest_in(dir, all) is .Some(m) {
         // The folders of a mod are its own, whether it is one to show or not.
         let kind = kind_of(m)
@@ -81,7 +83,7 @@ priv fn once_each(all: Vec<Made>, chosen: Vec<str>) -> Vec<Made> {
 /// it stops after 60,000 folders or 20 seconds with what it has. Returns `.None` when cancelled, so
 /// a half list is never taken for the whole while `.Some([])` means no mods remain. Reads only, and
 /// belongs on a worker.
-pub fn find(roots: Vec<str>, chosen: Vec<str> = []) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+pub fn find(roots: Vec<str>, chosen: Vec<str> = []) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, game.Machine } {
     let began = std.sys.Clock.now()
     let seen: Set<str> = Set.new()
     let level: Vec<str> = []

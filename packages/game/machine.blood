@@ -11,6 +11,9 @@ pub shareable service Machine default Machine.Live {
     fn memory() -> u64
     /// The files directly in a folder. A folder that is not there holds none.
     fn files(dir: str) -> Vec<Seen>
+    /// Whether a file or folder only stands here for one in the cloud, so that opening it would
+    /// download it. Asking downloads nothing. Only Windows can say.
+    fn is_away(path: str) -> bool
     /// Lets a file be run as a program. Windows needs nothing.
     fn allow_run(path: str)
 }
@@ -20,6 +23,7 @@ pub shareable extern service Kernel {
     priv fn find_first(@ptr path: [u16], level: i32, @ptr mut data: [u8], op: i32, filter: Option<std.ffi.Ptr<u8>>, flags: u32) -> u64 = "FindFirstFileExW"
     priv fn find_next(handle: u64, @ptr mut data: [u8]) -> i32 = "FindNextFileW"
     priv fn find_close(handle: u64) -> i32 = "FindClose"
+    priv fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
     priv fn memory_status(@ptr mut status: [u8]) -> i32 = "GlobalMemoryStatusEx"
     priv fn sysctl(name: std.ffi.CStr, @ptr mut out: [u8], @ptr mut len: [u64], new: Option<std.ffi.Ptr<u8>>, new_len: std.ffi.CSize) -> i32 = "sysctlbyname"
     priv fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
@@ -33,6 +37,9 @@ const FIND_SIZE_LOW: u64 = 32
 const FIND_NAME: u64 = 44
 const FIND_NAME_UNITS: u64 = 260
 const IS_FOLDER: u32 = 16u32
+const NO_ATTRIBUTES: u32 = 0xffff_ffffu32
+/// Offline, recalled when opened, or recalled when read.
+const IS_AWAY: u32 = 0x0044_1000u32
 const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
 const BASIC_INFO: i32 = 1
 const LARGE_FETCH: u32 = 2u32
@@ -52,11 +59,17 @@ priv fn read_found(data: [u8]) -> Option<Seen> {
     .Some(Seen { name, size, at: std.bytes.load_u64_le(data, FIND_TIME).to_i64() })
 }
 
-priv fn list_windows(dir: str) -> Vec<Seen> needs { Kernel } {
-    let plain = "${dir.replace("/", "\\")}\\*"
+/// A path as the system's own functions take it.
+priv fn wide_path(name: str) -> Vec<u16> {
+    let plain = name.replace("/", "\\")
     let path = if plain.len() >= LONG_PATH && plain.len() > 2 && plain.byte(1) == ':' { "\\\\?\\${plain}" } else { move plain }
     let wide = std.utf16.utf8_to_utf16(path)
     wide.push(0u16)
+    move wide
+}
+
+priv fn list_windows(dir: str) -> Vec<Seen> needs { Kernel } {
+    let wide = wide_path("${dir}/*")
     let data = [0u8 for _ in 0..FIND_BYTES]
     let out: Vec<Seen> = []
     let handle = Kernel.find_first(wide.view_of(), BASIC_INFO, mut data, 0, .None, LARGE_FETCH)
@@ -110,6 +123,11 @@ pub layer Machine.Live: Machine needs { std.sys.Fs, Kernel } {
         if std.os.target() is .Windows { return list_windows(dir) }
         list_plain(dir)
     }
+    fn is_away(path: str) -> bool {
+        if !(std.os.target() is .Windows) { return false }
+        let a = Kernel.attributes(wide_path(path).view_of())
+        a != NO_ATTRIBUTES && a & IS_AWAY != 0u32
+    }
     fn allow_run(path: str) {
         if std.os.target() is .Windows { return }
         provide { std.mem.Arena } {
@@ -123,5 +141,6 @@ pub layer Machine.Live: Machine needs { std.sys.Fs, Kernel } {
 pub layer Machine.Plain: Machine needs { std.sys.Fs } {
     fn memory() -> u64 { 17_179_869_184 }
     fn files(dir: str) -> Vec<Seen> { list_plain(dir) }
+    fn is_away(_path: str) -> bool { false }
     fn allow_run(_path: str) {}
 }

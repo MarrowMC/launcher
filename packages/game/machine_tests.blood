@@ -1,0 +1,20 @@
+namespace game
+
+/// Marks a file as Windows marks one that is only in the cloud.
+priv fn send_away(path: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let tool = windows_program("attrib.exe") ?? return false
+    let out = std.sys.Process.run_status(std.sys.argv_command([tool, "+O", path.replace("/", "\\")])) ?? return false
+    out.status is .Code { code: 0 }
+}
+
+test "a file that is only in the cloud is told apart without opening it" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.Clock.Live, Machine.Live, Kernel } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-machine")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/marrow.blood"
+        std.sys.Fs.write(path, std.bytes.of_str("Mod {}"))?
+        assert !Machine.is_away(path) && !Machine.is_away(dir.path()) && !Machine.is_away("${path}.none")
+        if !std.os.windows() { return }
+        assert send_away(path) && Machine.is_away(path) && !Machine.is_away(dir.path())
+    }
+}
