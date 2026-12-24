@@ -32,3 +32,24 @@ test "a mod that asks for the computer says so, also when the registry's mark fo
     let listed = read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"permissions\":[\"Read & write PC files\"]},{\"id\":\"dim\",\"name\":\"Dim\",\"permissions\":[\"Read mod config files\",\"Multiplayer sync\"]}]}")?.entries()
     assert listed[0].reaches_out && !listed[1].reaches_out
 }
+
+test "the other pictures on a page come from Marrow's site or from GitHub, and nowhere else" {
+    let own = "https://raw.githubusercontent.com/somebody/glow/v1.0.0/media/night.webp"
+    let l = Listed { id: "glow", name: "Glow", before: own.clone(), shots: [Shot { art: "glow-day", title: "By day" }, Shot { art: own.clone(), title: "By night", same_spot: true }] }
+    let .Some(e) = l.entry(GAME_LATEST, false) else { assert false; return }
+    assert [s.art.clone() for s in e.shots] == ["glow-day", far_art(own)]
+    assert e.shots[1].title == "By night" && e.shots[1].same_spot
+    assert e.before == .Some(far_art(own))
+    for no in ["https://evil.example/a.png", "http://raw.githubusercontent.com/a/b/c/d.png", "https://raw.githubusercontent.com@evil.example/a.png", "https://raw.githubusercontent.com/a/../b.png", "https://github.com/a/b/releases/download/v1/c.png", far_art(own), "../a", ""] {
+        let bad = Listed { id: "glow", name: "Glow", cover: .Some(own.clone()), before: no.clone(), shots: [Shot { art: no.clone(), title: "Not this" }] }
+        let .Some(b) = bad.entry(GAME_LATEST, false) else { assert false; return }
+        // Only the cover is left to show.
+        assert b.before is .None && b.shots.len() == 1 && b.shots[0].art == far_art(own) && b.shots[0].title.is_empty()
+    }
+}
+
+test "a page fetches twelve pictures at most, however many it names" {
+    let l = Listed { id: "glow", name: "Glow", shots: [Shot { art: "https://raw.githubusercontent.com/somebody/glow/v1.0.0/${i}.webp" } for i in 0..40] }
+    let .Some(e) = l.entry(GAME_LATEST, false) else { assert false; return }
+    assert e.shots.len() == 12 && e.shots[11].art == far_art("https://raw.githubusercontent.com/somebody/glow/v1.0.0/11.webp")
+}

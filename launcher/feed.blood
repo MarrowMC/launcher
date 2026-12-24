@@ -117,6 +117,10 @@ priv fn art_of(url: str) -> str {
     }
 }
 
+/// The launcher's name for a picture on an entry's page: a capture of Marrow's by its name, or a
+/// maker's by its address on GitHub. Nothing for any other.
+priv fn page_art(art: str) -> str { if is_id(art) { art.clone() } else { far_art(art) } }
+
 priv fn kind_of(category: str) -> Kind {
     match category {
         "tech" => .Tech
@@ -159,7 +163,13 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
         }
         releases.push(Release { version: line(v.version, 32), notes: line(v.notes, PART_MAX), at: line(v.released, 10), game: v.mc.clone() })
     }
-    let shots = [s.clone() for s in l.shots if is_id(s.art)]
+    let shots: Vec<Shot> = []
+    for s in l.shots {
+        if shots.len() == PAGE_SHOTS_MAX { break }
+        let from = page_art(s.art)
+        if !from.is_empty() { shots.push(Shot { art: from, ..s.clone() }) }
+    }
+    let before = page_art(l.before)
     if shots.is_empty() && !art.is_empty() { shots.push(Shot { art: art.clone(), title: "" }) }
     // An entry's own page names no latest one. It is the newest that was not taken back.
     let named = l.latest ?? ""
@@ -174,7 +184,7 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
     .Some(Entry {
         id: l.id.clone(), name: l.name.clone(), kind: kind_of(l.category), author: line(if l.author.is_empty() { "Unknown" } else { l.author }, NAME_MAX), official: l.official
         summary: line(l.summary, SUMMARY_MAX), about: [line(p, PART_MAX) for p in l.about if p.trim() != l.summary.trim()], releases, art, shots
-        before: if is_id(l.before) { .Some(l.before.clone()) } else { .None }
+        before: if before.is_empty() { .None } else { .Some(before) }
         does: [line(d, POINT_MAX) for d in l.does], presses: [Press { key: line(p.key, 8), does: line(p.does, POINT_MAX) } for p in l.presses]
         asks, reaches_out
         ready: l.ready(), schemas: l.schemas(), pack, mods, count, games: [game], latest
