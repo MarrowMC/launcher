@@ -85,17 +85,7 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = fals
         let e = s.catalogue.entries[entry].clone()
         for i in 0..s.packs.len() { if s.packs[i].from == e.id { s.trail.clear(); s.play_pack(i); return } }
         if !asked { s.pressed(entry); s.seek(entry); return }
-        // One whose maker has no picture on Marrow's site gets a world, as a new pack does.
-        let art = if e.art.is_empty() { WORLDS[s.packs.len() % WORLDS.len()].clone() } else { e.art.clone() }
-        let pack = Pack { id: "", name: e.name.clone(), game: e.games[0].clone(), art }
-        for m in e.mods {
-            match s.catalogue.find(m.id) {
-                .Some(at) => { let _ = pack.add(s.catalogue, at) }
-                .None => pack.items.push(Item { id: m.id.clone(), name: m.id.clone(), version: m.version.clone() })
-            }
-            // The pack's maker tried it with exactly these.
-            if pack.index(m.id) is .Some(i) && !m.version.is_empty() { pack.items[i].version = m.version.clone() }
-        }
+        let pack = s.published(entry)
         let shared = pack.shared()
         if s.twin(shared) is .None { take_published(mut s, entry, move pack, mut cmds); return }
         s.go(.Open)
@@ -215,8 +205,7 @@ priv fn remove(mut s: State, item: u64, mut cmds: ui.Cmds<Msg>) {
 /// the key they pressed says how far it is.
 priv fn take_published(mut s: State, entry: u64, move p: Pack, mut cmds: ui.Cmds<Msg>) {
     p.id = pack_id(s)
-    p.from = s.catalogue.entries[entry].id.clone()
-    p.mark_got(s.now)
+    p.mark_got(s.now, "${p.name} ${p.from_at}")
     let ix = s.keep_new(move p)
     s.at = .Some(ix)
     s.loose = false
@@ -234,6 +223,7 @@ priv fn take(mut s: State, shared: Shared, mut cmds: ui.Cmds<Msg>) {
         if s.catalogue.find(i.id) is .None { missing += 1 }
         p.items.push(i.clone())
     }
+    p.given = [i.id.clone() for i in p.items]
     p.mark_got(s.now)
     let name = p.name.clone()
     let ix = s.keep_new(move p)
@@ -499,6 +489,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.fetch(.Some(ix), s.packs[ix].name.clone(), [i.clone() for i in s.packs[ix].items if before.items.any({ b => b.id == i.id && b.version != i.version })])
             say(mut s, mut cmds, "Updated ${together(names)}.", .Some(move before))
         }
+        .Grow => grow(mut s, mut cmds)
         .Tidy => s.errands.push(.Tidy)
         .Renew => s.renew_now()
         .Channel(to) => s.follow_channel(to)
@@ -645,7 +636,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CopyVersion(n) => if s.at is .Some(ix) {
             let .Some(i) = s.packs[ix].version(n) else { return }
             let from = s.packs[ix].clone()
-            let p = Pack { id: pack_id(s), name: fresh_name(s.packs, from.name), game: from.game.clone(), art: from.art.clone(), items: from.versions[i].items.clone() }
+            let p = Pack { id: pack_id(s), name: fresh_name(s.packs, from.name), game: from.game.clone(), art: from.art.clone(), items: from.versions[i].items.clone(), from: from.from.clone(), from_at: from.versions[i].from_at.clone(), given: from.versions[i].given.clone() }
             let _ = p.save_version(s.now)
             let name = p.name.clone()
             let made = s.keep_new(move p)

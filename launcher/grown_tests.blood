@@ -1,0 +1,116 @@
+namespace launcher
+
+priv fn it(id: str, version: str) -> Item { Item { id: id.clone(), name: id.clone(), version: version.clone() } }
+
+priv fn spell(items: Vec<Item>) -> str {
+    let out = ""
+    for i in items { out.push("${i.id}@${i.version}${if i.on { "" } else { " off" }}${if i.dir.is_empty() { "" } else { " own" }}, ") }
+    move out
+}
+
+test "a newer version of a published pack keeps what the player did to theirs" {
+    let c = sample()
+    let p = Pack { id: "p", name: "P", game: GAME_LATEST, given: ["a", "b", "c", "d", "e", "f"], items: [it("a", "1.0.0"), it("b", "2.0.0"), Item { on: false, ..it("c", "1.0.0") }, it("d", "1.0.0"), Item { on: false, ..it("e", "1.0.0") }, it("mine", "1.0.0"), Item { dir: "C:/x", ..it("own", "0.1.0") }] }
+    // It has newer ones, one older than the player's, one they took out and one that is new. `d` and
+    // `e` are gone from it.
+    let came: Vec<Item> = [it("a", "1.1.0"), it("b", "1.5.0"), it("c", "1.1.0"), it("f", "1.0.0"), it("g", "1.0.0"), it("own", "3.0.0")]
+    assert spell(p.grown(came, c)) == "a@1.1.0, b@2.0.0, c@1.1.0 off, g@1.0.0, own@0.1.0 own, e@1.0.0 off, mine@1.0.0, "
+}
+
+test "a mod the maker took out stays while something of the player's needs it" {
+    let c = sample()
+    let needy: u64 = 99
+    for i in 0..c.entries.len() { if !c.entries[i].pack && !is_shader(c.entries[i].id) && !c.entries[i].needs.is_empty() { needy = i } }
+    let need = c.entries[needy].needs[0].clone()
+    let p = Pack { id: "p", name: "P", game: GAME_LATEST, given: [need.clone(), "gone"], items: [it(need, "1.0.0"), it("gone", "1.0.0"), it(c.entries[needy].id, "1.0.0")] }
+    let ids = [i.id.clone() for i in p.grown([], c)]
+    assert ids.len() == 2 && ids.contains(need) && !ids.contains("gone")
+}
+
+test "what a player added stays however often a shared pack is brought up to date" {
+    let c = sample()
+    let p = Pack { id: "p", name: "P", game: GAME_LATEST, items: [it("a", "1.0.0")], given: ["a"] }
+    p.mark_got(1)
+    p.items.push(it("mine", "1.0.0"))
+    for n in 2..5 {
+        let theirs = Pack { id: "q", name: "P", game: GAME_LATEST, items: [it("a", "1.0.${n}")] }
+        p.take(theirs.shared(), c, n)
+        assert spell(p.items) == "a@1.0.${n}, mine@1.0.0, "
+    }
+}
+
+test "a newer version of a published pack is offered once the pack can play it, and can be taken back" {
+    let s = State.open(sample(), [], 1_000_000)
+    let at = s.catalogue.find("starter", true) ?? 99
+    let was = s.catalogue.entries[at].clone()
+    was.latest = "1.0.0"
+    was.mods = [PartOf { id: "ember", version: "1.0.0" }]
+    was.releases = [Release { version: "1.0.0", notes: "", at: "", game: GAME_LATEST }]
+    s.catalogue.tell(was)
+    tell_it(mut s, .AddEntry(at))
+    s.found_out("starter", true, false)
+    assert s.packs.len() == 1 && s.packs[0].from_at == "1.0.0" && s.packs[0].given == ["ember"] && s.packs[0].versions[0].note == "Starter 1.0.0"
+    s.coming.clear()
+    s.packs[0].marrow = "0.3.6"
+    s.packs[0].items.push(it("mine", "1.0.0"))
+    s.show_pack(0)
+    s.gets.clear()
+    s.errands.clear()
+    s.look_grown(0)
+    assert s.gets.is_empty() && s.errands.is_empty() && s.grown_of(s.packs[0]) is .None
+    // The index has a newer one, and what is in that is asked for first.
+    let short = was.clone()
+    short.mods = []
+    short.releases = []
+    short.latest = "1.1.0"
+    s.catalogue.tell(short)
+    s.asked.clear()
+    s.look_grown(0)
+    s.look_grown(0)
+    assert s.errands.len() == 1 && s.errands[0] is .Detail { pack: true, .. } && s.gets.is_empty()
+    let now = was.clone()
+    now.latest = "1.1.0"
+    now.mods = [PartOf { id: "ember", version: "1.1.0" }, PartOf { id: "rift", version: "1.0.0" }]
+    now.releases = [Release { version: "1.1.0", notes: "", at: "", game: GAME_LATEST }]
+    s.catalogue.tell(now)
+    s.look_grown(0)
+    s.look_grown(0)
+    assert s.gets.len() == 1 && s.gets[0].look && s.gets[0].marrow == "0.3.6" && s.gets[0].mods.any({ m => m.id == "ember" && m.version == "1.1.0" }) && !s.gets[0].mods.any({ m => m.id == "mine" })
+    let key = match s.gets[0].whole { .Some(w) => w.0.clone(), .None => "" }
+    // Nothing is offered before the answer, nor when this Marrow cannot play it.
+    assert s.grown_of(s.packs[0]) is .None
+    s.hear(.Newer([(key.clone(), "")]))
+    tell_it(mut s, .Grow)
+    assert s.packs[0].from_at == "1.0.0"
+    s.hear(.Newer([(key.clone(), "1.1.0")]))
+    assert s.grown_of(s.packs[0]) == .Some("1.1.0")
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let list = page_id().child("mods").child("list")
+    let tabs = page_id().child("head").child("tabs")
+    let before = (w.rect_of(tabs.child("mods")), w.rect_of(tabs.child("within")), w.rect_of(list))
+    assert w.rect_of(tabs.child("grown").child("key")) is .Some(_) && before.0 is .Some(_) && before.2 is .Some(_)
+    // In the smallest window every word on that line still has one line to itself.
+    let small = ui.Scene.open<Msg>(1024, 800.0, 540.0)
+    s.win.w = 800.0
+    let _ = small.step_with(s, mut sh, ui.OutlineText {}, paint)
+    for key in ["mods", "worlds", "versions", "setup"] {
+        let (a, b) = (w.rect_of(tabs.child(key)), small.rect_of(tabs.child(key)))
+        assert a is .Some(x) && b is .Some(y) && x.w > 0.0 && x.w == y.w && x.h == y.h
+    }
+    assert small.rect_of(tabs.child("within")) is .Some(r) && r.w > 120.0
+    s.win.w = WINDOW_W
+    s.gets.clear()
+    w.input_with(mut s, .Activate { id: tabs.child("grown").child("key") }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert (w.rect_of(tabs.child("mods")), w.rect_of(tabs.child("within")), w.rect_of(list)) == before
+    let p = s.packs[0].clone()
+    assert p.from_at == "1.1.0" && p.has("mine") && p.has("rift") && p.items[0].version == "1.1.0" && s.grown_of(p) is .None
+    // What was there was not saved yet, so that is a version now too.
+    assert p.versions.len() == 3 && p.versions[2].note == "Starter 1.1.0" && p.versions[1].items.len() == 2 && p.draft().is_empty()
+    assert s.gets.any({ g => !g.look && g.mods.any({ m => m.id == "ember" && m.version == "1.1.0" }) && !g.mods.any({ m => m.id == "mine" }) })
+    // Going back offers it again, and so does taking it back.
+    tell_it(mut s, .GoBack(1))
+    assert s.packs[0].from_at == "1.0.0" && s.packs[0].given == ["ember"] && s.grown_of(s.packs[0]) == .Some("1.1.0")
+}

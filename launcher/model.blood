@@ -165,6 +165,8 @@ pub enum Msg {
     PlayAnyway
     /// Takes the newer versions of the open pack's mods.
     Update
+    /// Takes the newer version of the published pack that the open one was made from.
+    Grow
     Tidy
     /// Does what is next for the launcher itself, and picks which of its versions to get.
     Renew
@@ -637,14 +639,19 @@ pub fn State.want_icon(mut s: State, id: str) {
     s.want("${art}@icon")
 }
 
-/// Asks for an entry's pictures, and once for the rest of its page.
-pub fn State.want_mod(mut s: State, entry: u64) {
+/// Asks once for the rest of an entry's page.
+pub fn State.ask_about(mut s: State, entry: u64) {
     let e = s.catalogue.entries[entry].clone()
     let name = id_of(e.id, e.pack)
-    if !s.asked.contains(name) {
-        s.asked.push(name)
-        s.errands.push(.Detail { id: e.id.clone(), pack: e.pack })
-    }
+    if s.asked.contains(name) { return }
+    s.asked.push(name)
+    s.errands.push(.Detail { id: e.id.clone(), pack: e.pack })
+}
+
+/// Asks for an entry's pictures, and for the rest of its page.
+pub fn State.want_mod(mut s: State, entry: u64) {
+    let e = s.catalogue.entries[entry].clone()
+    s.ask_about(entry)
     if !e.art.is_empty() { s.want("${e.art}@icon") }
     if s.shot < e.shots.len() { s.want("${e.shots[s.shot].art}@stage") }
     if e.before is .Some(art) { s.want("${art}@stage") }
