@@ -28,21 +28,80 @@ priv fn signs() -> Vec<Sign> {
     ]
 }
 
-/// The mod whose own library was running when Java died, from a line such as
-/// `# C  [ember.bmod.dll+0x1a2b]`.
-priv fn blamed_mod(text: str) -> Option<str> {
+/// One of the pack's mods, as the game was given it.
+pub struct Loaded { pub id: str, pub path: str }
+
+/// The library of a mod that was running when Java died, from a line such as
+/// `# C  [bmod_s1_g2.dll+0x1a2b]`. Marrow numbers them, and the number says nothing outside of it.
+priv fn blamed_library(text: str) -> Option<str> {
     let at = text.find("# Problematic frame:") ?? return .None
     let end = std.num.min(text.floor_char_boundary(at + 400), text.len())
     let near = text[at..end]
     let from = (near.find("[") ?? return .None) + 1
-    let to = near.find_from(".bmod.", from) ?? return .None
+    if !near[from..].starts_with("bmod_s") && !near[from..].starts_with("libbmod_s") { return .None }
+    let to = near.find_from("+", from) ?? return .None
     let name = near[from..to].clone()
-    if name.contains("\n") || name.is_empty() { .None } else { .Some(name) }
+    if name.contains("\n") || name.contains("/") || name.contains("\\") || name.contains("..") { .None } else { .Some(name) }
+}
+
+const LIBRARY_MAX: u64 = 268_435_456
+/// So much of a library is enough to tell it from every other.
+const PIECE: u64 = 4_096
+
+priv fn holds(whole: [u8], piece: [u8]) -> bool { std.bytes.rfind(whole, piece) is .Some(_) }
+
+/// Which mod the library `name` came out of. Marrow unpacks each of them as it is, into a folder for
+/// every start of the game.
+priv fn owner(dir: str, name: str, mods: Vec<Loaded>) -> Option<str> needs { std.sys.Fs } {
+    let at = "${dir}/.marrow/dev"
+    let runs: Vec<std.sys.DirEntry> = std.sys.Fs.list(at) ?? []
+    let best = ""
+    let best_at: i64 = 0
+    for r in runs {
+        let when = try { std.sys.Fs.stat("${at}/${r.name}/${name}")?.modified.ns } catch { std.sys.IoError { .. } => continue }
+        if best.is_empty() || when > best_at { best = "${at}/${r.name}/${name}"; best_at = when }
+    }
+    if best.is_empty() { return .None }
+    let lib = std.sys.Fs.read_regular_bounded(best, LIBRARY_MAX) ?? return .None
+    if lib.len() < PIECE { return .None }
+    let mid = (lib.len() - PIECE) / 2
+    let piece = lib.view_of()[mid..mid + PIECE]
+    for m in mods {
+        let whole = std.sys.Fs.read_regular_bounded(m.path, LIBRARY_MAX) ?? continue
+        if holds(whole.view_of(), piece) { return .Some(m.id.clone()) }
+    }
+    .None
+}
+
+/// Mods among `ids` whose own data the game refused, when that kept worlds from opening and none did
+/// afterwards. The game says so on its screen, in words that name no mod, and goes on.
+pub fn kept_out(dir: str, ids: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(output_path(dir), 2 * LOG_MAX) ?? return []
+    read_kept_out(std.text.from_utf8_lossy(bytes.view_of()), ids)
+}
+
+const ELEMENT: str = "Errors in element "
+
+fn read_kept_out(text: str, ids: Vec<str>) -> Vec<str> {
+    let last = text.rfind("can't proceed with server load") ?? return []
+    if text[last..].contains("joined the game") { return [] }
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let from = (text.find_from(ELEMENT, at) ?? break) + ELEMENT.len()
+        if from > last { break }
+        at = from
+        // The first part of a name is its mod's.
+        let to = text.find_from(":", from) ?? break
+        if to - from > 64 { continue }
+        let id = text[from..to].clone()
+        if ids.contains(id) && !out.contains(id) { out.push(id) }
+    }
+    move out
 }
 
 /// The reason in `text`, if it is one we know.
 pub fn read_trouble(text: str) -> Option<Reason> {
-    if blamed_mod(text) is .Some(name) { return .Some(Reason { advice: Advice { said: "The mod ${name} crashed the game.", todo: "Turn ${name} off, or go back to a version of the pack without it." }, cure: .Without { id: name.clone() } }) }
     for s in signs() { for word in s.any { if text.contains(word) { return .Some(Reason { advice: Advice { said: s.said.clone(), todo: s.todo.clone() }, cure: s.cure.clone() }) } } }
     .None
 }
@@ -71,13 +130,27 @@ priv fn newest(dir: str, start: str, end: str, since: i64) -> str needs { std.sy
 
 /// Looks at what a game that began at `since`, in unix seconds, left in the pack's folder. A crash
 /// report says more than the log, and Java's own says most.
-pub fn explain(dir: str, since: u64) -> Trouble needs { std.sys.Fs } {
+pub fn explain(dir: str, since: u64, mods: Vec<Loaded> = []) -> Trouble needs { std.sys.Fs } {
     let from = since.to_i64() * 1_000_000_000
     let game_log = "${dir}/logs/latest.log"
     let files = [newest(dir, "hs_err_pid", ".log", from), newest("${dir}/crash-reports", "", ".txt", from), output_path(dir), game_log.clone()]
+    if !files[0].is_empty() {
+        // This one says it at its beginning.
+        let text = try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(files[0], LOG_MAX)?.view_of()) } catch { std.sys.IoError { .. } => "" }
+        if blamed_library(text) is .Some(name) {
+            if owner(dir, name, mods) is .Some(id) {
+                return Trouble { advice: Advice { said: "The mod ${id} crashed the game.", todo: "Play without ${id}, or go back to a version of the pack that worked." }, cure: .Without { id: id.clone() }, known: true, log: files[0].clone() }
+            }
+            return Trouble { advice: Advice { said: "One of the mods crashed the game.", todo: "Turn off the mod you added last, then press Play again." }, known: true, log: files[0].clone() }
+        }
+    }
     for path in files {
         if path.is_empty() { continue }
         if read_trouble(tail(path)) is .Some(r) { return Trouble { advice: Advice { said: r.advice.said.clone(), todo: r.advice.todo.clone() }, cure: r.cure.clone(), known: true, log: path.clone() } }
+    }
+    // Nobody but Marrow has a part in this whose names begin so, and it only acts for mods.
+    if !files[1].is_empty() && tail(files[1]).contains("at com.marrow.") {
+        return Trouble { advice: Advice { said: "Marrow, or a mod it was loading, crashed the game.", todo: "Turn off the mod you added last, then press Play again." }, known: true, log: files[1].clone() }
     }
     let log = output_path(dir)
     for path in files { if !path.is_empty() && (std.sys.Fs.exists(path) ?? false) { log = path.clone(); break } }

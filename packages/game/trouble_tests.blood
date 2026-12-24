@@ -11,13 +11,11 @@ test "the usual reasons are recognised" {
         ("GLFW error 65542: WGL: The driver does not appear to support OpenGL", "The graphics driver stopped the game.")
         ("# Problematic frame:\n# C  [nvoglv64.dll+0x9f1a2]", "The graphics driver stopped the game.")
         ("Error: Could not find or load main class net.minecraft.client.main.Main", "A file of the game is missing or damaged.")
-        ("# Problematic frame:\n# C  [ember.bmod.dll+0x1a2b]\n#", "The mod ember crashed the game.")
     ] { assert said(text) == want }
 }
 
 test "what the launcher can set right itself is told apart" {
     assert read_trouble("java.lang.OutOfMemoryError: Java heap space") is .Some(r) && r.cure is .MoreMemory
-    assert read_trouble("# Problematic frame:\n# C  [ember.bmod.dll+0x1a2b]\n#") is .Some(m) && m.cure == .Without { id: "ember" }
     assert read_trouble("No space left on device") is .Some(d) && d.cure is .Unknown
 }
 
@@ -27,7 +25,52 @@ test "Marrow's own failure to start is told apart from the game's" {
 }
 
 test "an ordinary log blames nobody" {
-    assert said("[Render thread/INFO]: Loaded ember.bmod.dll\n[Render thread/WARN]: Missing sound") == ""
+    assert said("[Render thread/INFO]: Loaded bmod_s1_g1.dll\n[Render thread/WARN]: Missing sound") == ""
+}
+
+/// Bytes that are their own.
+priv fn library(seed: u64) -> Vec<u8> { [((i * seed + i / 251) % 256).to_u8() for i in 0..20_000] }
+
+test "a mod that takes Java down is found by its library" {
+    provide { std.sys.MemFs } {
+        let run = "p/.marrow/dev/bmod_r10_ab"
+        std.sys.Fs.make_dir_all(run)?
+        std.sys.Fs.write("${run}/bmod_s0_g1.dll", library(7))?
+        std.sys.Fs.write("${run}/bmod_s1_g1.dll", library(11))?
+        for (path, seed) in [("one.clot", 7u64), ("two.clot", 11u64)] {
+            let whole = std.bytes.Bytes.new()
+            whole.push_str("CLOTIMG1 and more")
+            for b in library(seed) { whole.push_byte(b) }
+            std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move whole))?
+        }
+        std.sys.Fs.write("p/hs_err_pid10.log", std.bytes.of_str("#\n# Problematic frame:\n# C  [bmod_s1_g1.dll+0x1a2b]\n#\n${std.text.repeat("x", 300_000)}"))?
+        let mods: Vec<Loaded> = [Loaded { id: "ember", path: "one.clot" }, Loaded { id: "rift", path: "two.clot" }]
+        let t = explain("p", 0, mods)
+        assert t.known && t.cure == .Without { id: "rift" } && t.advice.said == "The mod rift crashed the game." && t.log == "p/hs_err_pid10.log"
+        // One that belongs to none of them is still a mod's.
+        let u = explain("p", 0, [])
+        assert u.known && u.cure is .Unknown && u.advice.said == "One of the mods crashed the game."
+    }
+    assert blamed_library("# Problematic frame:\n# C  [../../bmod_s1.dll+0x1]") is .None && blamed_library("# Problematic frame:\n# C  [ntdll.dll+0x1]") is .None
+}
+
+test "mods whose data keeps worlds from opening are named, until one opens" {
+    let bad = ">> Errors in element enderio:recipes/tools/yeta_wrench:\njava.lang.IllegalStateException: Failed to parse\n>> Errors in element refinedstorage:recipes/misc/wrench:\n>> Errors in element enderio:place_capacitor_bank:\n>> Errors in element minecraft:x:\n"
+    let end = "Failed to load level data or datapacks, can't proceed with server load\n"
+    let ids: Vec<str> = ["enderio", "refinedstorage", "jei"]
+    assert read_kept_out("${bad}${end}", ids) == ["enderio", "refinedstorage"]
+    assert read_kept_out(bad, ids).is_empty() && read_kept_out(end, ids).is_empty()
+    assert read_kept_out("${bad}${end}Tester joined the game", ids).is_empty()
+    assert read_kept_out("Tester joined the game\n${bad}${end}", ids).len() == 2
+}
+
+test "a crash inside Marrow is not called unknown" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("p/crash-reports")?
+        std.sys.Fs.write("p/crash-reports/crash-1-client.txt", std.bytes.of_str("java.lang.IllegalStateException: Adding duplicate value to registry\n\tat com.marrow.mc264.Mc264Adapter.onRegisterEntityRenderers(Mc264Adapter.java:1021)"))?
+        let t = explain("p", 0)
+        assert t.known && t.cure is .Unknown && t.advice.said == "Marrow, or a mod it was loading, crashed the game."
+    }
 }
 
 test "a crash is explained from the newest report, and only one from this game" {

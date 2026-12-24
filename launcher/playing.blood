@@ -208,16 +208,23 @@ fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods: stor
     let _ = tell.send(.Starting)
     ring(s.host)
     let (world, server) = match s.into { .Menu => ("", ""), .World(w) => (w.clone(), ""), .Server(a) => ("", a.clone()) }
-    let clots: Vec<str> = []
-    for f in mods.mods { for l in f.mod.layers { clots.push(l.path(home)) } }
-    for one in built.tried { clots.push(one.clot.path.clone()) }
+    let loaded: Vec<game.Loaded> = []
+    for f in mods.mods { for l in f.mod.layers { loaded.push(game.Loaded { id: f.mod.id.clone(), path: l.path(home) }) } }
+    for one in built.tried { loaded.push(game.Loaded { id: one.made.id.clone(), path: one.clot.path.clone() }) }
+    let clots = [l.path.clone() for l in loaded]
     let setup = game.Setup { dir: pack_dir(home, s.id), memory_mb: s.memory_mb, world, server, clots, live: !own.is_empty(), marrow_home: if s.shaders.is_empty() { "" } else { shader_home(home, s.id) } }
     let c = game.command(ready, setup, who, .Some(marrow), game.Machine.memory())?
     let began = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
     match stay_with(home, whole, c, built, orders, tell)? {
-        .Closed | .Left => .Closed
+        .Left => .Closed
+        .Closed => {
+            let bad = game.kept_out(c.dir, [l.id.clone() for l in loaded])
+            if bad.is_empty() { return .Closed }
+            let names = [i.name.clone() for i in whole.mods if bad.contains(i.id)]
+            .Stuck { said: "No world could open with ${together(names)}.", todo: "Play without ${if bad.len() == 1 { "it" } else { "them" }}, or go back to a version of the pack that worked.", log: game.output_path(c.dir), fix: .Without(bad) }
+        }
         .Crashed { .. } => {
-            let t = game.explain(c.dir, began)
+            let t = game.explain(c.dir, began, loaded)
             // Whatever broke may be a file that only looked whole.
             if !t.known { game.doubt(games_dir(home), s.game)? }
             let fix: Fix = match t.cure {
