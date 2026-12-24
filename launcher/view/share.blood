@@ -86,11 +86,13 @@ priv fn found_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
 priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
     let mine = s.twin(shared)
     let what = match mine { .Some(ix) => changes(s.packs[ix].items, s.packs[ix].after(shared, s.catalogue)), .None => "" }
+    // It is the same pack once more when the player's came from somebody too, or holds the same.
+    let again = what.is_empty() || (mine is .Some(ix) && s.packs[ix].is_shared())
     let lost: u64 = 0
     for m in shared.mods { if s.catalogue.find(m.i) is .None { lost += 1 } }
     v.col("head", ui.Box { gap: 8.0, max_w: CARD_W }) { mut v =>
         v.text("title", shared.name, k.head)
-        let line = if mine is .None { "Somebody shared this pack with you." } else if what.is_empty() { "You have this pack, just as it is here." } else { "You have this pack, and this one is different. ${what}" }
+        let line = if mine is .None { "Somebody shared this pack with you." } else if what.is_empty() { "You have this pack, just as it is here." } else if again { "You have this pack, and this one is different. ${what}" } else { "You have another pack of this name. Bringing yours up to this one means: ${what}" }
         v.text("how", line, k.soft)
         if lost > 0 { v.text("lost", "${count_of(lost, "of its mods is", "of its mods are")} not in the catalogue, and will not play yet.", k.soft) }
     }
@@ -98,8 +100,11 @@ priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
         match mine {
             .None => press(mut v, "take", "Add pack", .Hug, PLAY_H, k.bone, .TakeCode, .Some(.Plus))
             .Some(ix) => {
-                if what.is_empty() { press(mut v, "show", "Show mine", .Hug, PLAY_H, k.bone, .OpenPack(ix)) } else { press(mut v, "renew", "Update mine", .Hug, PLAY_H, k.bone, .RenewCode) }
-                press(mut v, "take", "Add as a new pack", .Hug, PLAY_H, k.quiet, .TakeCode)
+                // Two packs that only share a name are two packs, so the one key that changes nothing
+                // the player made comes first.
+                if !again { press(mut v, "take", "Add as a new pack", .Hug, PLAY_H, k.bone, .TakeCode) }
+                if what.is_empty() { press(mut v, "show", "Show mine", .Hug, PLAY_H, k.bone, .OpenPack(ix)) } else { press(mut v, "renew", "Update mine", .Hug, PLAY_H, if again { k.bone } else { k.quiet }, .RenewCode) }
+                if again { press(mut v, "take", "Add as a new pack", .Hug, PLAY_H, k.quiet, .TakeCode) }
             }
         }
     }

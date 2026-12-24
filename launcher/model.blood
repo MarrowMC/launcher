@@ -110,6 +110,8 @@ pub enum Msg {
     Remove(u64)
     Toggle(u64)
     Undo
+    /// Opens the pack that could not be played.
+    Trouble
     Show(Tab)
     /// Picks the capture behind the open pack's name.
     Picture(str)
@@ -184,20 +186,38 @@ pub struct Notice {
     pub text: str
     pub before: Option<Pack> = .None
     pub sticky: bool = false
+    /// It is about the pack that could not be played, so its key leads there.
+    pub leads: bool = false
 }
 
-/// Says something that no press asked for. A pack that can still be put back stays so.
+/// Says something that no press asked for. A pack that can still be put back stays so, beside the
+/// words that Undo belongs to.
 pub fn State.note(mut s: State, move text: str, sticky: bool = false) {
     if text.is_empty() { return }
     let before: Option<Pack> = match s.notice { .Some(o) => o.before.clone(), .None => .None }
     let keep_sticky = sticky
     let shown = move text
-    if s.notice is .Some(o) && o.sticky {
-        keep_sticky = true
+    let leads = false
+    if s.notice is .Some(o) && (o.sticky || o.before is .Some(_)) {
+        keep_sticky = sticky || o.sticky
+        leads = o.leads
         shown = if o.text.contains(shown) { o.text.clone() } else { "${o.text} ${shown}" }
     }
     s.serial += 1
-    s.notice = .Some(Notice { serial: s.serial, text: move shown, before, sticky: keep_sticky })
+    s.notice = .Some(Notice { serial: s.serial, text: move shown, before, sticky: keep_sticky, leads })
+}
+
+/// Writes down why a pack could not be played. Its own page says so, and from any other page this
+/// is what brings the player there: `short` follows the pack's name.
+pub fn State.fail(mut s: State, move t: Trouble, short: str) {
+    let ix = s.packs.find_index({ p => p.id == t.id })
+    let seen = s.page is .Home && s.at == ix
+    s.trouble = .Some(move t)
+    s.unseen = !seen && ix is .Some(_)
+    if s.unseen && ix is .Some(i) {
+        s.serial += 1
+        s.notice = .Some(Notice { serial: s.serial, text: "${s.packs[i].name} ${short}", sticky: true, leads: true })
+    }
 }
 
 pub struct State {
@@ -264,6 +284,8 @@ pub struct State {
     /// What is on this computer, where each is in that list, and the window onto what its search fits.
     pub stock: Vec<store.Stock> = []
     pub stock_at: Map<str, u64> = Map.new()
+    /// It has been looked up what is downloaded.
+    pub stocked: bool = false
     pub kept: ui.TextField = ui.TextField {}
     pub pile: Vec<Shelved> = []
     pub piles: ui.VList
@@ -307,12 +329,16 @@ pub struct State {
     /// Whether the keyboard is choosing. The cursor only shows, and Enter only adds, when it is.
     pub moved: bool = false
     pub notice: Option<Notice> = .None
+    /// The player has not been to the page that says why a pack could not be played.
+    pub unseen: bool = false
     pub serial: u64 = 0
     /// Ids of packs that differ from what is on disk, and of those deleted.
     pub unsaved: Vec<str> = []
     /// The pack that the note and the search in it are about, by its id.
     pub about: str = ""
     pub deleted: Vec<str> = []
+    /// Packs deleted since the launcher was opened, in case the folder of one will not go.
+    pub buried: Vec<Pack> = []
     pub tab: Tab = .Mods
     /// What has changed in the open pack since its version, in words.
     pub draft: str = ""
@@ -454,6 +480,10 @@ pub fn State.play_pack(mut s: State, ix: u64) {
     s.show_pack(ix)
     s.within.set("")
     s.page = .Home
+    if s.trouble is .Some(t) && t.id == s.packs[ix].id {
+        s.unseen = false
+        if s.notice is .Some(n) && n.leads { s.notice = .None }
+    }
     s.worlds.clear()
     s.errands.push(.Worlds(s.packs[ix].id.clone()))
     for p in s.packs { s.want("${p.art}@icon") }

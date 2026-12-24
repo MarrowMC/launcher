@@ -135,6 +135,42 @@ pub fn Pack.add(mut p: Pack, c: Catalogue, entry: u64) -> Vec<str> {
     move added
 }
 
+/// Turns on whatever `id` cannot do without, and returns the names of what was off.
+pub fn Pack.wake(mut p: Pack, c: Catalogue, id: str) -> Vec<str> {
+    let woken: Vec<str> = []
+    let open: Vec<str> = [id.clone()]
+    let seen: Set<str> = Set.new()
+    loop {
+        let next = open.pop() ?? ""
+        if next.is_empty() { break }
+        if !seen.insert(next.clone()) { continue }
+        let .Some(at) = c.find(next) else { continue }
+        for need in c.entries[at].needs {
+            open.push(need.clone())
+            let .Some(i) = p.index(need) else { continue }
+            if p.items[i].on { continue }
+            p.items[i].on = true
+            woken.push(p.items[i].name.clone())
+        }
+    }
+    move woken
+}
+
+/// This pack as it was `before`, with what has happened to it since that no press on Undo is about:
+/// its name, when it was played and with what, and what the player answered. Its memory goes back
+/// only when nothing else changed, because then the words were about that.
+pub fn Pack.undone(p: Pack, before: Pack) -> Pack {
+    let trusted = p.trusted.clone()
+    for t in before.trusted { if !p.has(mod_of(t)) && !trusted.contains(t) { trusted.push(t.clone()) } }
+    let at = p.trusted_at.clone()
+    for t in before.trusted_at { if !at.any({ a => trusted_at_id(a) == trusted_at_id(t) }) { at.push(t.clone()) } }
+    let memory_mb = if p.items == before.items && p.marrow == before.marrow { before.memory_mb } else { p.memory_mb }
+    Pack { name: p.name.clone(), played: p.played, worked: p.worked.clone(), waived: p.waived.clone(), memory_mb, trusted, trusted_at: at, ..before.clone() }
+}
+
+/// Whether it came from somebody who shared it.
+pub fn Pack.is_shared(p: Pack) -> bool { p.from.is_empty() && !p.given.is_empty() }
+
 /// Prefix for a trusted local mod folder in `Pack.trusted`. Registry mod ids cannot contain `:`.
 priv const TRUST_DIR: str = "dir:"
 

@@ -1,0 +1,172 @@
+namespace launcher
+
+priv fn two_packs() -> State {
+    let a = Pack { id: "p1", name: "Mine", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.2.0" }, Item { id: "rift", name: "Rift", version: "0.2.0" }] }
+    let b = Pack { id: "p2", name: "Other", game: GAME_LATEST }
+    State.open(sample(), [move a, move b], 1_000_000)
+}
+
+test "a pack is not deleted while it is played" {
+    let s = two_packs()
+    s.show_pack(0)
+    s.playing = .Some(Playing { id: "p1", since: s.now })
+    tell_it(mut s, .DeletePack)
+    assert s.packs.len() == 2 && s.deleted.is_empty()
+    assert s.notice is .Some(n) && n.text.contains("Close it first")
+    s.playing = .None
+    tell_it(mut s, .DeletePack)
+    assert s.packs.len() == 1 && s.deleted.len() == 1
+    // Its folder would not go, so it is back, and that is said.
+    s.undelete("p1")
+    assert s.packs.len() == 2 && s.deleted.is_empty()
+    assert s.notice is .Some(m) && m.text == "Something else is using the folder of Mine, so it is still here."
+}
+
+test "the pack whose folder would not go is the one that comes back" {
+    let s = two_packs()
+    s.show_pack(0)
+    tell_it(mut s, .DeletePack)
+    tell_it(mut s, .DeletePack)
+    assert s.packs.is_empty() && s.notice is .Some(n) && n.text.contains("Other")
+    s.undelete("p1")
+    assert s.packs.len() == 1 && s.packs[0].id == "p1" && s.at == .Some(0)
+    assert s.notice is .Some(m) && m.before is .Some(b) && b.id == "p2" && m.text.contains("folder of Mine")
+    // The other one can still be had back.
+    tell_it(mut s, .Undo)
+    assert s.packs.len() == 2
+}
+
+test "trouble is brought to the player wherever they are, and is gone once seen" {
+    let s = two_packs()
+    s.play_pack(0)
+    s.fail(Trouble { id: "p1", said: "It broke.", todo: "Try again.", log: "" }, "stopped by itself.")
+    assert !s.unseen && s.notice is .None
+    tell_it(mut s, .Browse)
+    s.fail(Trouble { id: "p1", said: "It broke.", todo: "Try again.", log: "" }, "stopped by itself.")
+    assert s.unseen && s.notice is .Some(n) && n.leads && n.sticky && n.text == "Mine stopped by itself."
+    tell_it(mut s, .Trouble)
+    assert s.page is .Home && s.at == .Some(0) && !s.unseen && s.notice is .None && s.trouble is .Some(_)
+    // On the Play page with another pack open it is not seen either.
+    s.play_pack(1)
+    s.fail(Trouble { id: "p1", said: "It broke.", todo: "Try again.", log: "" }, "stopped by itself.")
+    assert s.unseen
+}
+
+test "Play still leads somewhere when the pack in trouble is deleted" {
+    let s = two_packs()
+    tell_it(mut s, .Browse)
+    s.fail(Trouble { id: "p1", said: "It broke.", todo: "Try again.", log: "" }, "stopped by itself.")
+    s.show_pack(0)
+    tell_it(mut s, .DeletePack)
+    assert s.packs.len() == 1 && !s.unseen
+    tell_it(mut s, .Browse)
+    tell_it(mut s, .Trouble)
+    assert s.page is .Home
+}
+
+test "a pack whose game never started is not said to have stopped" {
+    let s = two_packs()
+    tell_it(mut s, .Browse)
+    s.playing = .Some(Playing { id: "p1", at: .Getting, since: s.now })
+    s.hear(.Stuck { said: "Could not reach Mojang.", todo: "Try again.", log: "", fix: .Nothing })
+    assert s.notice is .Some(n) && n.text == "Mine could not be started."
+    s.playing = .Some(Playing { id: "p1", at: .Running, since: s.now })
+    s.hear(.Stuck { said: "It broke.", todo: "Try again.", log: "x", fix: .Nothing })
+    assert s.notice is .Some(m) && m.text == "Mine stopped by itself."
+}
+
+test "undo gives back the memory when that is what it stands beside" {
+    let s = two_packs()
+    s.ram_mb = 32_768
+    s.packs[0].memory_mb = 4_096
+    s.play_pack(0)
+    s.trouble = .Some(Trouble { id: "p1", said: "Out of memory.", todo: "", log: "x", fix: .MoreMemory })
+    tell_it(mut s, .Mend)
+    assert s.packs[0].memory_mb > 4_096 && s.notice is .Some(n) && n.before is .Some(_)
+    s.packs[0].played = 77
+    tell_it(mut s, .Undo)
+    assert s.packs[0].memory_mb == 4_096 && s.packs[0].played == 77
+}
+
+test "what a mod can newly do stays said when another is switched" {
+    let s = two_packs()
+    s.show_pack(0)
+    tell_it(mut s, .Remove(1))
+    s.note("Ember can now also change your worlds.", true)
+    tell_it(mut s, .Toggle(0))
+    assert s.notice is .Some(n) && n.sticky && n.before is .None && n.text.contains("Ember can now also")
+}
+
+test "sending again for a mod that is in the pack turns nothing on" {
+    let s = two_packs()
+    s.show_pack(0)
+    s.packs[0].items[0].on = false
+    let at = s.catalogue.find("rift") ?? 0
+    add(mut s, at, mut ui.Cmds.new<Msg>())
+    assert !s.packs[0].items[0].on
+}
+
+test "undo takes back only what it stands beside" {
+    let s = two_packs()
+    s.show_pack(0)
+    tell_it(mut s, .Remove(1))
+    assert s.packs[0].items.len() == 1
+    s.note("Downloaded JEI.")
+    assert s.notice is .Some(n) && n.before is .Some(_) && n.text.contains("Removed Rift") && n.text.contains("Downloaded JEI")
+    // What happened to the pack meanwhile stays.
+    s.packs[0].played = 77
+    s.packs[0].name = "Renamed"
+    tell_it(mut s, .Undo)
+    assert s.packs[0].items.len() == 2 && s.packs[0].played == 77 && s.packs[0].name == "Renamed"
+    // A switch pressed after it would be taken back too, so there is no Undo any more.
+    tell_it(mut s, .Remove(1))
+    tell_it(mut s, .Toggle(0))
+    assert s.notice is .None && !s.packs[0].items[0].on
+}
+
+test "switching a mod says what else that concerns" {
+    let s = two_packs()
+    s.show_pack(0)
+    tell_it(mut s, .Toggle(0))
+    assert !s.packs[0].items[0].on
+    assert s.notice is .Some(n) && n.text == "Turned Ember off. 1 mod still needs it."
+    tell_it(mut s, .Undo)
+    assert s.packs[0].items[0].on
+    tell_it(mut s, .Toggle(1))
+    assert s.notice is .None
+    tell_it(mut s, .Toggle(0))
+    // Rift does nothing without Ember, so both are on again.
+    tell_it(mut s, .Toggle(1))
+    assert s.packs[0].items[0].on && s.packs[0].items[1].on
+    assert s.notice is .Some(m) && m.text == "Turned Rift on, and Ember with it."
+}
+
+test "adding a mod turns on what it needs" {
+    let s = two_packs()
+    s.show_pack(0)
+    s.packs[0].remove("rift")
+    s.packs[0].items[0].on = false
+    let at = s.catalogue.find("rift") ?? 0
+    add(mut s, at, mut ui.Cmds.new<Msg>())
+    assert s.packs[0].has("rift") && s.packs[0].items[0].on
+    assert s.notice is .Some(n) && n.text.contains("turned Ember on")
+}
+
+test "a mod that is not here says so, once it is known what is" {
+    let s = two_packs()
+    let it = s.packs[0].items[0].clone()
+    assert !s.to_come(it)
+    s.take_stock([])
+    assert s.to_come(it)
+    it.on = false
+    assert !s.to_come(it)
+}
+
+test "a pack that only shares a name is not the same pack" {
+    let s = two_packs()
+    assert !s.packs[0].is_shared()
+    s.packs[0].given = ["ember"]
+    assert s.packs[0].is_shared()
+    s.packs[0].from = "starter"
+    assert !s.packs[0].is_shared()
+}

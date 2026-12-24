@@ -244,10 +244,15 @@ pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, s
 /// Replaces the cached library stock and rebuilds the library rows.
 pub fn State.take_stock(mut s: State, all: Vec<store.Stock>) {
     s.stock = all.clone()
+    s.stocked = true
     s.stock_at = Map.new()
     for i in 0..s.stock.len() { s.stock_at.insert(s.stock[i].id.clone(), i) }
     s.repile(true)
 }
+
+/// Whether a mod of a pack still has to be downloaded, once it is known what is here. One the
+/// player builds and a file they brought come from nowhere.
+pub fn State.to_come(s: State, i: Item) -> bool { s.stocked && i.on && i.dir.is_empty() && !is_packed(i.id) && !s.here(i.id) && s.waits_for(i.id).is_empty() }
 
 /// Mods of a pack that are on and cannot be played yet.
 pub fn State.unready(s: State, p: Pack) -> Vec<str> { [i.name.clone() for i in p.items if i.on && i.dir.is_empty() && !s.waits_for(i.id).is_empty()] }
