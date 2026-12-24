@@ -320,14 +320,19 @@ const ASIDE_H: f32 = 20.0
 /// The quiet word that the pack has a mod. Under the pointer it offers to take it out again, but
 /// not to a pointer that has only just put it in: that one has to leave first.
 fn held(mut v: ui.View<Msg>, s: State, entry: u64, words: str, good: bool, w: ui.Sizing, h: f32, k: Kit) {
-    let just = s.just == s.catalogue.entries[entry].id
+    held_key(mut v, s.just == s.catalogue.entries[entry].id, .LeaveOut(entry), words, good, w, h, k)
+}
+
+/// The same for anything that can be taken out again. `just` while the pointer that put it there
+/// has not left yet.
+fn held_key(mut v: ui.View<Msg>, just: bool, move out: Msg, words: str, good: bool, w: ui.Sizing, h: f32, k: Kit) {
     let ground = focal(mut v, v.scope_id().child("held"), ui.Style { radius: R_KEY, fade_enter: true, hover_bg: if just { .None } else { .Some(k.look.key) } })
     let there = v.style(ui.Style { hover_opacity: if just { .None } else { .Some(0.0) }, inherit_hover: true })
     let gone = v.style(ui.Style { opacity: 0.0, hover_opacity: if just { .None } else { .Some(1.0) }, inherit_hover: true })
     let across = if w is .Hug { ui.Sizing.Hug } else { ui.Sizing.Fill }
     let line = ui.Box { w: across, h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(if w is .Hug { 15.0 } else { 0.0 }, 0.0) }
     v.stack("held", ui.Box { w, h: .Fixed(h), style: ground }) { mut v =>
-        v.on_click(if just { .Nothing } else { .LeaveOut(entry) })
+        v.on_click(if just { .Nothing } else { move out })
         v.row("there", ui.Box { style: there, ..line }) { mut v =>
             if good { mark(mut v, "mark", .Check, k.look.soft) }
             v.text("words", words, k.soft)

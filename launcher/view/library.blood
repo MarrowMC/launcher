@@ -38,6 +38,9 @@ priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     heed(mut v, k.focus, v.id_at("stock", i))
 }
 
+/// Room for `For Minecraft 26.1.2`.
+const FOR_W: f32 = 148.0
+
 /// A folder as the player would say it, from their own on.
 fn folder_words(dir: str, home: str) -> str {
     if !home.is_empty() && dir.len() > home.len() && dir.starts_with(home) { "~${dir[home.len()..]}" } else { dir.clone() }
@@ -59,11 +62,18 @@ priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
                     v.text("name", m.name, k.strong)
                     if !m.version.is_empty() { v.text("version", m.version, k.small) }
                 }
-                v.text_box("dir", folder_words(m.dir, s.user), .Fill, .Fixed(20.0), k.soft)
+                match s.broken.lookup(m.dir) {
+                    .Some(why) => v.text_box("why", why, .Fill, .Fixed(20.0), k.body)
+                    .None => v.text_box("dir", folder_words(m.dir, s.user), .Fill, .Fixed(20.0), k.soft)
+                }
             }
         }
         if wide(s.win) && m.edited > 0 { v.text("edited", "Edited ${ago(s.now, (m.edited / 1_000_000_000).to_u64())}", k.small) }
-        if !runs { v.text("game", if m.games.is_empty() { "Says no Minecraft" } else { "For Minecraft ${m.games[m.games.len() - 1]}" }, k.small) }
+        v.row("way", ui.Box { w: .Fixed(FOR_W), align: .Center, justify: .End }) { mut v =>
+            if !runs { v.text("game", if m.games.is_empty() { "Says no Minecraft" } else { "For Minecraft ${m.games[m.games.len() - 1]}" }, k.small) }
+            else if s.plays_made(i) { held_key(mut v, s.just == m.dir, .DropMade(i), "Added", true, .Fixed(WAY_W), KEY_H, k) }
+            else { press(mut v, "add", "Add", .Fixed(WAY_W), KEY_H, k.quiet, .AddMade(i), .Some(.Plus)) }
+        }
     }
     heed(mut v, k.focus, v.id_at("made", i))
 }

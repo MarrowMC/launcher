@@ -128,6 +128,27 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     say(mut s, mut cmds, "Added ${name}${with} to ${s.packs[ix].name}.", .Some(move before))
 }
 
+/// Adds one of the player's own mods to the open pack, making one first when there is none.
+priv fn add_made(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if i >= s.made.len() || s.plays_made(i) || !s.made[i].runs_on(s.game()) { return }
+    let ix = match s.at {
+        .Some(at) => at
+        .None => {
+            let made = make_pack(mut s)
+            s.at = .Some(made)
+            made
+        }
+    }
+    let m = s.made[i].clone()
+    let before = s.packs[ix].clone()
+    s.packs[ix].put_made(m)
+    s.just = if s.focus.is_none() { m.dir.clone() } else { "" }
+    s.touch(ix)
+    s.remod(true)
+    let how = if before.has(m.id) { "${before.name} plays your own ${m.name} now." } else { "Added ${m.name} to ${s.packs[ix].name}." }
+    say(mut s, mut cmds, "${how} Play builds it from its folder.", .Some(move before))
+}
+
 /// Says what came with a shader. One does nothing without Bloodstream, so that is turned on again
 /// if the player had it off.
 priv fn say_shader(mut s: State, mut cmds: ui.Cmds<Msg>, ix: u64, entry: u64, added: Vec<str>, move before: Pack) {
@@ -353,6 +374,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.repile(true)
         }
         .OpenMade(i) => if i < s.made.len() { s.errands.push(.Reveal(s.made[i].dir.clone())) }
+        .AddMade(i) => add_made(mut s, i, mut cmds)
+        .DropMade(i) => if i < s.made.len() && s.plays_made(i) && s.at is .Some(ix) && s.packs[ix].index(s.made[i].id) is .Some(item) { remove(mut s, item, mut cmds) }
+        .OpenItem(i) => if s.at is .Some(ix) && i < s.packs[ix].items.len() && !s.packs[ix].items[i].dir.is_empty() { s.errands.push(.Reveal(s.packs[ix].items[i].dir.clone())) }
         .Kept(change) => {
             let was = s.kept.value.clone()
             let _ = s.kept.apply_change(change)

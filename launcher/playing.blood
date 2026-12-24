@@ -161,10 +161,12 @@ priv fn let_in(home: str, uuid: str) -> Pass
     Pass { name: book.accounts[who].name.clone(), key: account.fresh(client(), home, uuid)? }
 }
 
-priv fn play_one(home: str, s: Start, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Word
+priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Word
     needs { store.Direct, account.Secrets, account.Turns, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell }
     fails { game.Error } {
     // Cheapest first, so nobody waits for a download that could never have been played.
+    let own = match look_up_own(whole) { .All(all) => all.clone(), .Not(w) => return w.clone() }
+    let s = from_registry(whole)
     let pick = pick_marrow(home, s)?
     let told = last_answer(home, "runtime.json") ?? ""
     let schema = game.read_schema(told, if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() })
@@ -184,6 +186,7 @@ priv fn play_one(home: str, s: Start, orders: std.sync.Channel<game.Order>, tell
         store.Error.Stopped => return .Closed
         e => return stuck(e.advice())
     }
+    let built = match build_own(home, whole, had, own, orders, tell) { .Clots(all) => all.clone(), .Not(w) => return w.clone() }
     let _ = tell.send(.With { id: s.id.clone(), marrow: had })
     let _ = tell.send(.Starting)
     ring(s.host)
@@ -191,7 +194,8 @@ priv fn play_one(home: str, s: Start, orders: std.sync.Channel<game.Order>, tell
     let (world, server) = match s.into { .Menu => ("", ""), .World(w) => (w.clone(), ""), .Server(a) => ("", a.clone()) }
     let clots: Vec<str> = []
     for f in mods.mods { for l in f.mod.layers { clots.push(l.path(home)) } }
-    let setup = game.Setup { dir: pack_dir(home, s.id), memory_mb: s.memory_mb, world, server, clots, marrow_home: if s.shaders.is_empty() { "" } else { shader_home(home, s.id) } }
+    for path in built { clots.push(path.clone()) }
+    let setup = game.Setup { dir: pack_dir(home, s.id), memory_mb: s.memory_mb, world, server, clots, live: !own.is_empty(), marrow_home: if s.shaders.is_empty() { "" } else { shader_home(home, s.id) } }
     let c = game.command(ready, setup, game.Player { name, uuid: s.uuid.clone(), token: "${token}" }, .Some(marrow), game.Machine.memory())?
     let began = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
     match stay_with(home, s.game, c, s.host, orders, tell)? {
@@ -208,7 +212,7 @@ priv fn play_one(home: str, s: Start, orders: std.sync.Channel<game.Order>, tell
             }
             let (said, todo) = (t.advice.said.clone(), t.advice.todo.clone())
             // The game knows the mod by its id, and the player by its name.
-            if t.cure is .Without { id } { for i in s.mods { if i.id == id { said = said.replace(id, i.name); todo = todo.replace(id, i.name) } } }
+            if t.cure is .Without { id } { for i in whole.mods { if i.id == id { said = said.replace(id, i.name); todo = todo.replace(id, i.name) } } }
             .Stuck { said, todo, log: t.log.clone(), fix }
         }
     }

@@ -11,6 +11,12 @@ pub enum Word {
     Getting(game.Progress)
     /// The pack's mods are arriving.
     Bringing(store.Progress)
+    /// What builds the player's own mods is arriving.
+    Tools(game.Progress)
+    /// One of the player's own mods is being built.
+    Building(str)
+    /// How building one went, by its folder: nothing for a good build, or what is wrong with it.
+    Built { dir: str, said: str, todo: str }
     /// The versions a pack was put together from, by mod.
     Pinned { id: str, mods: Vec<(str, str)> }
     /// The Marrow a pack turned out to be played with.
@@ -38,7 +44,7 @@ pub enum Word {
 }
 
 /// A pack on its way to being played, or being played.
-@derive(Copy, Eq, Show) pub enum Stage { Checking, Getting, Bringing, Starting, Running }
+@derive(Copy, Eq, Show) pub enum Stage { Checking, Getting, Bringing, Tools, Building, Starting, Running }
 
 pub struct Playing {
     id: str
@@ -130,6 +136,12 @@ pub fn State.memory_of(s: State, p: Pack) -> u64 {
     if p.memory_mb > 0 { p.memory_mb } else if s.settings.memory_mb > 0 { s.settings.memory_mb } else { game.usual_memory(s.ram_mb * 1_048_576) }
 }
 
+/// What a mod in a pack is called, by the pack first and the catalogue after that.
+pub fn State.called(s: State, pack: str, id: str) -> str {
+    for p in s.packs { if p.id == pack && p.index(id) is .Some(i) { return p.items[i].name.clone() } }
+    s.name_of(id)
+}
+
 /// Whether this pack is the one being played.
 pub fn State.runs(s: State, ix: u64) -> bool { match s.playing { .Some(p) => p.id == s.packs[ix].id, .None => false } }
 
@@ -173,6 +185,12 @@ pub fn State.hear(mut s: State, move w: Word) {
         }
         .Getting(p) => s.advance(.Getting, p)
         .Bringing(p) => s.advance(.Bringing, game.Progress { step: if p.step is .Waiting { .Waiting } else { .Downloading }, done: p.done, total: p.total })
+        .Tools(p) => s.advance(.Tools, p)
+        .Building(name) => {
+            s.advance(.Building, game.Progress { step: .Ready })
+            s.smithing = name.clone()
+        }
+        .Built { dir, said, todo } => if said.is_empty() { let _ = s.broken.remove(dir) } else { s.broken.insert(dir.clone(), "${said} ${todo}") }
         .Pinned { id, mods } => {
             let had: Map<str, str> = Map.new()
             for (mod, version) in mods { had.insert(mod.clone(), version.clone()) }
@@ -189,7 +207,7 @@ pub fn State.hear(mut s: State, move w: Word) {
         }
         .Wary(ids) => {
             if s.playing is .Some(p) {
-                let names = [match s.catalogue.find(id) { .Some(at) => s.catalogue.entries[at].name.clone(), .None => id.clone() } for id in ids]
+                let names = [s.called(p.id, id) for id in ids]
                 s.trouble = .Some(Trouble { id: p.id.clone(), said: "${together(names)} can reach outside Minecraft.", todo: "Allow that only for mods you trust. Marrow asks once for each.", log: "", fix: .Allow(ids.clone()) })
             }
             s.playing = .None

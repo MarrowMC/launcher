@@ -74,6 +74,8 @@ pub fn State.standing(s: State, entry: u64) -> Standing {
     }
     if !s.fits(entry) { return .Wrong }
     let mine = s.holds(e.id)
+    // The pack has the player's own of it, which comes from nowhere.
+    if mine && s.target() is .Some(at) && s.packs[at].index(e.id) is .Some(i) && !s.packs[at].items[i].dir.is_empty() { return .Held }
     if s.waits(entry) { return if mine { .Waits } else { .Add } }
     if s.here(e.id) { return if mine { .Held } else { .Add } }
     .Get
@@ -81,7 +83,7 @@ pub fn State.standing(s: State, entry: u64) -> Standing {
 
 /// Sends for these. `also` is the published pack they make up.
 pub fn State.fetch(mut s: State, ix: Option<u64>, name: str, items: Vec<Item>, also: str = "") {
-    let new = [i.clone() for i in items if i.on && s.coming_with(i.id) is .None]
+    let new = [i.clone() for i in items if i.on && i.dir.is_empty() && s.coming_with(i.id) is .None]
     if new.is_empty() { return }
     let ids = [i.id.clone() for i in new]
     if !also.is_empty() { ids.push(also.clone()) }
@@ -106,7 +108,7 @@ pub fn State.look_over(mut s: State, ix: u64) {
         s.later = Map.new()
         s.looked = Set.new()
     }
-    let new = [i.clone() for i in s.packs[ix].items if !is_shader(i.id) && !s.looked.contains(i.id)]
+    let new = [i.clone() for i in s.packs[ix].items if i.dir.is_empty() && !is_shader(i.id) && !s.looked.contains(i.id)]
     if new.is_empty() { return }
     for i in new { let _ = s.looked.insert(i.id.clone()) }
     s.tickets += 1
@@ -147,7 +149,34 @@ pub fn State.take_stock(mut s: State, all: Vec<store.Stock>) {
 }
 
 /// Mods of a pack that are on and cannot be played yet.
-pub fn State.unready(s: State, p: Pack) -> Vec<str> { [i.name.clone() for i in p.items if i.on && !s.waits_for(i.id).is_empty()] }
+pub fn State.unready(s: State, p: Pack) -> Vec<str> { [i.name.clone() for i in p.items if i.on && i.dir.is_empty() && !s.waits_for(i.id).is_empty()] }
+
+/// Takes in what was found in the player's folders. Packs that have one of them follow its name
+/// and version.
+pub fn State.take_made(mut s: State, all: Vec<smith.Made>) {
+    s.made = all.clone()
+    for ix in 0..s.packs.len() {
+        let changed = false
+        for i in 0..s.packs[ix].items.len() {
+            let it = s.packs[ix].items[i].clone()
+            if it.dir.is_empty() { continue }
+            for m in all {
+                if m.dir != it.dir || m.id != it.id || (m.name == it.name && m.version == it.version) { continue }
+                s.packs[ix].items[i].name = m.name.clone()
+                s.packs[ix].items[i].version = m.version.clone()
+                changed = true
+            }
+        }
+        if changed { s.touch(ix) }
+    }
+    s.repile(true)
+}
+
+/// Whether the pack that is open plays the mod in this very folder.
+pub fn State.plays_made(s: State, i: u64) -> bool {
+    let .Some(ix) = s.at else { return false }
+    s.packs[ix].items.any({ it => it.dir == s.made[i].dir && it.id == s.made[i].id })
+}
 
 // The library's page.
 
