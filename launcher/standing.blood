@@ -293,6 +293,14 @@ pub fn State.chose(mut s: State, raw: str, names: Vec<str>) {
         s.settings.folders = move kept
         s.errands.push(.Settle(s.settings.clone()))
     }
+    // Whoever adds a folder wants to see what is in it, whatever they hid before.
+    let mine = [m.id.clone() for m in s.made if lies_in(m.dir, dir)]
+    let hidden = [h.clone() for h in s.settings.hidden if !(if is_hidden_folder(h) { lies_in(h, dir) || lies_in(dir, h) } else { mine.contains(h) })]
+    if hidden.len() < s.settings.hidden.len() {
+        s.settings.hidden = move hidden
+        s.errands.push(.Settle(s.settings.clone()))
+        s.repile(true)
+    }
     s.reseek_made()
     s.note(if names.len() == 1 { "Added ${names[0]} to your library." } else { "Added ${names.len()} of your mods to your library." })
 }

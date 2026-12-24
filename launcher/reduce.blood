@@ -13,6 +13,8 @@ priv fn say(mut s: State, mut cmds: ui.Cmds<Msg>, move text: str, move before: O
     cmds.after(std.time.millis(NOTICE_MS), .Expire(s.serial))
 }
 
+priv const TOO_MANY_HID: str = "You can hide at most ${HIDDEN_KEPT}. Bring some back first."
+
 /// Says that `hid` is out of the library, and that `around` has more like it.
 priv fn say_hid(mut s: State, mut cmds: ui.Cmds<Msg>, move text: str, hid: str, around: str = "", around_n: u64 = 0) {
     s.serial += 1
@@ -451,12 +453,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .HideMade(i) => if i < s.made.len() {
             let m = s.made[i].clone()
-            if !s.hide(m.id) { say(mut s, mut cmds, "You can hide at most ${HIDDEN_KEPT}. Bring some back first."); return }
+            if !s.hide(m.id) { say(mut s, mut cmds, TOO_MANY_HID.clone()); return }
             let (around, n) = s.around(m.dir) ?? ("", 0)
             say_hid(mut s, mut cmds, "${m.name} is hidden.", m.id, around, n)
         }
         .HideIn(dir) => {
-            if !s.hide(dir) { return }
+            if !s.hide(dir) { say(mut s, mut cmds, TOO_MANY_HID.clone()); return }
             say_hid(mut s, mut cmds, "Everything in ${folder_words(dir, s.user)} is hidden.", dir)
         }
         .Unhide(i) => if i < s.settings.hidden.len() { s.unhide(s.settings.hidden[i].clone()) }

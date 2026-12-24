@@ -686,3 +686,37 @@ test "what the player hides leaves the library, not the packs, and comes back" {
     tell(mut s, .HideMade(s.made.find_index({ m => m.name == "Vein" }) ?? 0))
     assert s.notice is .Some(o) && o.around.is_empty() && o.undoes()
 }
+
+test "a folder the player adds by hand shows, also when it was hidden before" {
+    let root = if std.os.windows() { "C:" } else { "" }
+    let s = State.open(sample(), [], 1_000_000)
+    s.user = "${root}/me"
+    let all: Vec<smith.Made> = [in_making("Vein"), in_making("Probe")]
+    all[0].dir = "${root}/me/dev/vein"
+    all[1].dir = "${root}/me/dev/work/probe"
+    s.take_made(all)
+    assert s.hide("vein") && s.hide("${root}/me/dev/work") && s.hide("elsewhere") && s.hide("${root}/me/other")
+    s.chose("${root}/me/dev/vein", ["Vein"])
+    assert !s.is_hidden(s.made[s.made.find_index({ m => m.name == "Vein" }) ?? 0])
+    s.chose("${root}/me/dev/work/probe", ["Probe"])
+    assert !s.is_hidden(s.made[s.made.find_index({ m => m.name == "Probe" }) ?? 0])
+    // What has nothing to do with it stays hidden.
+    assert s.settings.hidden == ["elsewhere", "${root}/me/other"]
+}
+
+test "hiding a great many folders does not cost the player their settings" {
+    provide { std.sys.MemFs } {
+        let root = if std.os.windows() { "C:" } else { "" }
+        let long = std.text.repeat("a", 900)
+        let s = Settings { memory_mb: 4_096, hidden: ["${root}/me/${long}/${i}" for i in 0..HIDDEN_KEPT] }
+        assert write_settings("/kept", s)
+        assert read_settings("/kept").memory_mb == 4_096 && read_settings("/kept").hidden.len() == HIDDEN_KEPT
+    }
+}
+
+test "a folder that cannot be hidden any more is said to be so" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.settings.hidden = ["m${i}" for i in 0..HIDDEN_KEPT]
+    tell(mut s, .HideIn("/me/dev/work"))
+    assert s.notice is .Some(n) && n.text.contains("at most 256")
+}
