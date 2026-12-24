@@ -1,0 +1,62 @@
+/// What Play does about a pack's mods before anything of them is downloaded.
+namespace launcher
+
+/// No server answers, so all there is comes from what the registry said before.
+priv layer Unplugged: store.Direct {
+    fn ask(_req: net.Request) -> net.Reply fails { net.Fault } { fail .Offline }
+    fn take(_id: u64, _max: u64) -> Vec<u8> fails { net.Fault } { fail .Offline }
+    fn hang_up(_id: u64) {}
+}
+
+priv const MARROW_HASH: str = "0x00000000000000CC"
+
+priv fn built_layer() -> store.Layer { store.Layer { kind: "clot-${store.this_system()}", blake3: std.text.repeat("ab", 32), size: 100, sdk_schema_hash: MARROW_HASH, urls: ["https://github.com/MarrowMC/registry/releases/download/x/b"] } }
+
+priv fn release_of(version: str, caps: str) -> str {
+    "{\"version\":\"${version}\",\"caps\":[${caps}],\"needs_pc_access\":true,\"layers\":[{\"kind\":\"clot-${store.this_system()}\",\"blake3\":\"${std.text.repeat("ab", 32)}\",\"size\":100,\"sdk_schema_hash\":\"${MARROW_HASH}\",\"urls\":[\"https://github.com/MarrowMC/registry/releases/download/x/b\"]}]}"
+}
+
+/// What Play comes to: a word the player hears first, or nothing when it goes on.
+priv fn looked_up(s: State) -> Option<Word> needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } {
+    let words = std.sync.Channel.new<Word>(64)
+    let orders = std.sync.Channel.new<game.Order>(1)
+    let tell = words.sink()
+    defer {
+        tell.release()
+        words.release()
+        orders.release()
+    }
+    match look_up_mods("/m", s.starts[s.starts.len() - 1], store.Schema { hash: MARROW_HASH }, "0.3.3", orders, tell) { .All(_) => .None, .Not(w) => .Some(w.clone()) }
+}
+
+test "a mod that was off while the pack was played is still asked about when an update lets it do more" {
+    provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/m/registry/v1/mods")?
+        std.sys.Fs.write("/m/registry/v1/mods/ember.json", std.bytes.of_str("{\"schema\":1,\"id\":\"ember\",\"versions\":[${release_of("1.0.0", "\"Fs\"")},${release_of("2.0.0", "\"Fs\",\"Process\"")}]}"))?
+        // It was played at 1.0.0 with the player's yes, and then without it.
+        let p = Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }], trusted: ["ember"] }
+        let s = State.open(sample(), [p], 1_000_000)
+        s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "A" }] }
+        s.play_pack(0)
+        s.hear(.Pinned { id: "p1", mods: [("ember", "1.0.0")] })
+        s.hear(.Pinned { id: "p1", mods: [] })
+        store.write_lock(pack_dir("/m", "p1"), store.plan_of("/m", store.Lock { mods: [] }), store.Core { marrow: "0.3.3" })?
+        // Turned on again as it was, it needs no new yes.
+        s.start()
+        assert looked_up(s) is .None
+        // The update is in the library before the pack is played again.
+        let new = store.plan_of("/m", store.Lock { mods: [store.Mod { id: "ember", version: "2.0.0", needs_pc_access: true, layers: [built_layer()] }] })
+        store.keep("/m", new)?
+        s.packs[0].items[0].version = "2.0.0"
+        s.start()
+        let .Some(w) = looked_up(s) else { assert false; return }
+        assert w is .AskCaps { gains, wary } && wary.is_empty() && gains == [store.Gain { id: "ember", version: "2.0.0", caps: ["Process"] }]
+        // A yes lets it through, and is for that version.
+        s.hear(w)
+        tell(mut s, .Mend)
+        assert looked_up(s) is .None
+        s.hear(.Pinned { id: "p1", mods: [("ember", "2.0.0")] })
+        s.start()
+        assert looked_up(s) is .None
+    }
+}

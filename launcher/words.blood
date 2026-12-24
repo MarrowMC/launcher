@@ -225,6 +225,11 @@ pub fn State.hear(mut s: State, move w: Word) {
             for i in 0..s.packs.len() {
                 if s.packs[i].id != id { continue }
                 s.packs[i].pin(had)
+                for (mod, version) in mods {
+                    if !s.packs[i].trusted.contains(mod) { continue }
+                    s.packs[i].trusted_at.retain { t => !t.starts_with("${mod}@") }
+                    s.packs[i].trusted_at.push("${mod}@${version}")
+                }
                 s.touch(i)
             }
         }
@@ -460,7 +465,7 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     let id = s.packs[ix].id.clone()
     let approved = s.approved.lookup(id) ?? []
     s.playing = .Some(Playing { id: id.clone(), since: s.now })
-    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted: s.packs[ix].trusted.clone(), approved, into })
+    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted: s.packs[ix].trusted.clone(), trusted_at: s.packs[ix].trusted_at.clone(), approved, into })
 }
 
 /// Asks for every account's face, and for the one that plays at the size its page shows it.
