@@ -421,7 +421,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Kept(change) => {
             let was = s.kept.value.clone()
             let _ = s.kept.apply_change(change)
-            if s.kept.value != was { s.repile(false) }
+            s.typed(.Kept, was)
         }
         .MarrowTo(version) => if s.at is .Some(ix) {
             let before = s.packs[ix].clone()
@@ -541,21 +541,15 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(name_id())
         }
         .Rename(change) => {
-            let .Some(ix) = s.at else { return }
+            if s.at is .None { return }
+            let was = s.name.value.clone()
             let _ = s.name.apply_change(change)
-            let name = s.name.value.trim()
-            if !name.is_empty() && name != s.packs[ix].name {
-                s.packs[ix].name = name.clone()
-                s.touch(ix)
-            }
+            s.typed(.Name, was)
         }
         .Search(change) => {
             let was = s.search.value.clone()
             let _ = s.search.apply_change(change)
-            if s.search.value == was { return }
-            // Whoever begins to look for something wants it whatever kind it is.
-            if was.trim().is_empty() && !s.search.value.trim().is_empty() { s.kind = .None }
-            s.refind()
+            s.typed(.Search, was)
         }
         .Filter(kind) => {
             s.kind = kind
@@ -589,7 +583,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Within(change) => {
             let was = s.within.value.clone()
             let _ = s.within.apply_change(change)
-            if s.within.value != was { s.remod(false) }
+            s.typed(.Within, was)
         }
         .Glide(dy) => {
             // Turning the wheel the other way stops what is left of this way.
@@ -599,7 +593,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Sought(change) => {
             let was = s.sought.value.clone()
             let _ = s.sought.apply_change(change)
-            if s.sought.value != was { s.reshelve(false) }
+            s.typed(.Sought, was)
         }
         .Settled(n) => s.settled = n == s.sizes
         .Show(tab) => {
@@ -674,9 +668,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(code_id())
         }
         .Code(change) => {
+            let was = s.pasted.value.clone()
             let _ = s.pasted.apply_change(change)
-            let text = s.pasted.value.clone()
-            s.offer(text)
+            s.typed(.Code, was)
         }
         .PasteCode => s.to_paste = true
         .TakeCode => {

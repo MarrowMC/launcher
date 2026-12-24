@@ -166,6 +166,15 @@ priv fn focus_of(mut r: ui.app.Runner<Win, Msg>) -> ui.Id {
     on
 }
 
+/// The part that has the keyboard, whether or not that shows.
+priv fn held_by(mut r: ui.app.Runner<Win, Msg>) -> ui.Id {
+    let .Some(ix) = r.find_slot(.Main) else { return ui.Id.none() }
+    let .Some(slot) = r.take_slot(ix) else { return ui.Id.none() }
+    let on = slot.session.scene.focused()
+    r.restore_slot(ix, move slot)
+    on
+}
+
 /// Gives the pointer the shape of what it is over.
 priv fn point(mut r: ui.app.Runner<Win, Msg>, turn: u64) needs { ui.WindowHost } {
     let .Some(ix) = r.find_slot(.Main) else { return }
@@ -371,8 +380,9 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             s.to_paste = false
             let text = ""
             let _ = r.with_window(.Main) { mut w => text = w.clipboard_read() ?? "" }
-            s.offer(text)
-            if s.offered is .Some(_) { s.go(.Open); r.invalidate(.Main) } else if !(s.page is .Mod(_)) { s.errands.push(.Held) }
+            let on = held_by(mut r)
+            s.pasted_text(text, on)
+            r.invalidate(.Main)
         }
         s.now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
         // One that a press brought has a timer of its own. This is for all the others.
