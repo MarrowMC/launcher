@@ -125,7 +125,8 @@ test "a save reaches the running game, a mistake does not, and closing the game 
 }
 
 /// Needs `MARROW_BENCH_LIVE` too, and the network: everything comes from the registry as players get it.
-/// `MARROW_PACK` names another pack than the starter, and `MARROW_WITHOUT` a mod to leave out of it.
+/// `MARROW_PACK` names another pack than the starter, `MARROW_WITHOUT` a mod to leave out of it,
+/// and `MARROW_VERSION` a Marrow release to play with instead of the one the launcher picks.
 test "a published pack is downloaded and plays" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host } {
         let home = std.sys.Env.var_non_empty("MARROW_BENCH_LIVE") ?? return
@@ -144,9 +145,11 @@ test "a published pack is downloaded and plays" {
         // A home that has played before knows an older answer.
         let _ = ask_registry(home, "runtime.json")
         let marrow = std.sys.Env.var_non_empty("MARROW_VERSION") ?? marrow_for(home, asks, GAME_LATEST)
+        assert !marrow.is_empty()
         std.sys.Stdio.eprintln("  with Marrow ${marrow}")
-        let pick = if game.has_marrow(runtime_dir(home), marrow, GAME_LATEST, game.Platform.here()) { Pick { have: marrow.clone(), want: "" } } else { Pick { have: "", want: marrow.clone() } }
-        let p = store.plan(home, asks, GAME_LATEST, to_store_schema(schema_of(home, marrow)))?
+        let raw_schema = schema_of(home, marrow)
+        let pick = if game.has_marrow(runtime_dir(home), marrow, GAME_LATEST, game.Platform.here()) { Pick { have: marrow.clone(), want: "", schema: raw_schema.clone() } } else { Pick { have: "", want: marrow.clone(), schema: raw_schema.clone() } }
+        let p = store.plan(home, asks, GAME_LATEST, to_store_schema(raw_schema))?
         for l in p.lost { std.sys.Stdio.eprintln("  ${l.id} is missing: ${l.why.advice(l.id).said}") }
         assert p.lost.is_empty() && p.mods.len() == ids.len()
         let words = std.sync.Channel.new<Word>(1_000)

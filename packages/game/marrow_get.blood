@@ -53,11 +53,17 @@ priv fn is_plain(version: str) -> bool {
     true
 }
 
-/// Every stable release for a version of Minecraft, newest first, whether it works or not.
+/// Every distinct stable release for a version of Minecraft, newest first, whether it works or not.
 priv fn all_for(text: str, game: str) -> Vec<str> {
     let told = std.json.decode<Told>(text) ?? return []
-    let all = [r.version.clone() for r in told.releases if r.channel == "stable" && r.mc == game && is_plain(r.version)]
-    all.sort_by { (a: str, b: str) -> Ordering => if a == b { .Equal } else if is_before(a, b) { .Greater } else { .Less } }
+    let seen: Set<str> = Set.new()
+    let all: Vec<str> = []
+    for r in told.releases {
+        if r.channel == "stable" && r.mc == game && is_plain(r.version) && seen.insert(r.version.clone()) {
+            all.push(r.version.clone())
+        }
+    }
+    all.sort_by { (a: str, b: str) -> Ordering => if is_before(a, b) { .Greater } else if is_before(b, a) { .Less } else { b.cmp(a) } }
     move all
 }
 
@@ -67,7 +73,7 @@ pub fn read_offer(text: str, game: str) -> Offer {
     if all.is_empty() { .Nothing } else if is_before(BROKEN, all[0]) { .Newest(all[0].clone()) } else { .Broken(all[0].clone()) }
 }
 
-/// All releases that work, newest first.
+/// All distinct stable releases for `game` that work, newest first.
 pub fn read_releases(text: str, game: str) -> Vec<str> { [v.clone() for v in all_for(text, game) if is_before(BROKEN, v)] }
 
 /// What mods have to be built for to load in this release, or an empty `Schema` if the registry
