@@ -27,6 +27,9 @@ pub enum Word {
     With { id: str, marrow: str }
     /// These mods may reach outside Minecraft, and the player has not said they may.
     Wary(Vec<str>)
+    /// These worlds were last played with mods that this game would not have, and would lose what
+    /// those put in them. `keys` are what the player waives by playing anyway.
+    Missed { worlds: Vec<str>, ids: Vec<str>, keys: Vec<str>, into: Into }
     /// Updated mods ask for new capabilities that the player has not approved before playing.
     AskCaps { gains: Vec<store.Gain>, wary: Vec<str> }
     Starting
@@ -73,6 +76,8 @@ pub enum Fix {
     Allow(Vec<str>)
     /// Allow newly requested capabilities (and any newly required outside access) for this pack.
     AllowCaps { trust: Vec<str>, caps: Vec<str> }
+    /// Bring these mods back, or go on without them.
+    Back { ids: Vec<str>, keys: Vec<str>, into: Into }
     /// Take the newest of these, whichever that is.
     Newest(Vec<str>)
     /// Turn these off.
@@ -89,6 +94,11 @@ pub fn State.cure(s: State, p: Pack, f: Fix) -> str {
         .Nothing | .Elsewhere => ""
         .Allow(_) | .AllowCaps { .. } => "Allow and play"
         .Newest(ids) => if ids.len() == 1 { "Play with the newest" } else { "Play with the newest ones" }
+        .Back { ids, .. } => {
+            // One that nobody publishes any more cannot come back.
+            if ids.any({ id => !p.has(id) && s.catalogue.find(id) is .None }) { "" }
+            else if ids.len() == 1 { "Play with ${s.called(p.id, ids[0])}" } else { "Play with them" }
+        }
         .Without(ids) => {
             if ids.len() != 1 { return "Play without them" }
             match p.index(ids[0]) { .Some(i) => "Play without ${p.items[i].name}", .None => "" }
@@ -115,6 +125,17 @@ pub fn State.mend(mut s: State, ix: u64, f: Fix) -> str {
             s.approved.insert(pack, move had)
         }
         .Newest(ids) => for id in ids { if s.packs[ix].index(id) is .Some(i) { s.packs[ix].items[i].version = "" } }
+        .Back { ids, .. } => {
+            let names = [s.called(s.packs[ix].id, id) for id in ids]
+            for id in ids {
+                match s.packs[ix].index(id) {
+                    .Some(i) => s.packs[ix].items[i].on = true
+                    .None => if s.catalogue.find(id) is .Some(at) { let _ = s.packs[ix].add(s.catalogue, at) }
+                }
+            }
+            s.touch(ix)
+            return "${together(names)} ${if names.len() == 1 { "is" } else { "are" }} back in ${s.packs[ix].name}."
+        }
         .Without(ids) => {
             let names: Vec<str> = []
             for id in ids {
@@ -222,6 +243,10 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Gained(more) => s.note(s.gains_words(more), true)
         .Pinned { id, mods } => {
             let _ = s.approved.remove(id)
+            // What it is played with now may be missed again some day.
+            let back: Set<str> = Set.new()
+            for (mod, version) in mods { let _ = back.insert(mod.clone()) }
+            for i in 0..s.packs.len() { if s.packs[i].id == id { s.packs[i].waived.retain { w => !back.contains(trusted_at_id(w)) } } }
             let had: Map<str, str> = Map.new()
             for (mod, version) in mods { had.insert(mod.clone(), version.clone()) }
             for i in 0..s.packs.len() {
@@ -246,6 +271,17 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Wary(ids) => {
             if s.playing is .Some(p) {
                 s.trouble = .Some(Trouble { id: p.id.clone(), said: s.wary_words(p.id, ids), todo: "Allow that only for mods you trust. Marrow asks once for each.", log: "", fix: .Allow(ids.clone()) })
+            }
+            s.playing = .None
+            s.want_print()
+        }
+        .Missed { worlds, ids, keys, into } => {
+            if s.playing is .Some(p) {
+                let names = together([s.called(p.id, id) for id in ids])
+                let one = worlds.len() == 1
+                let said = if one { "Your world ${worlds[0]} was last played with ${names}." } else { "Your worlds ${together(worlds)} were last played with ${names}." }
+                let where = if one { "that world" } else { "those worlds" }
+                s.trouble = .Some(Trouble { id: p.id.clone(), said, todo: "Without ${if ids.len() == 1 { "it" } else { "them" }}, everything from ${names} disappears from ${where} for good.", log: "", fix: .Back { ids: ids.clone(), keys: keys.clone(), into: into.clone() } })
             }
             s.playing = .None
             s.want_print()
@@ -479,7 +515,7 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     let id = s.packs[ix].id.clone()
     let approved = s.approved.lookup(id) ?? []
     s.playing = .Some(Playing { id: id.clone(), since: s.now })
-    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted: s.packs[ix].trusted.clone(), trusted_at: s.packs[ix].trusted_at.clone(), approved, into })
+    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted: s.packs[ix].trusted.clone(), trusted_at: s.packs[ix].trusted_at.clone(), approved, waived: s.packs[ix].waived.clone(), into })
 }
 
 /// Asks for every account's face, and for the one that plays at the size its page shows it.

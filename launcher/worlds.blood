@@ -57,6 +57,18 @@ priv fn level_name(raw: [u8]) -> Option<str> {
     .None
 }
 
+/// What the world in `folder` is called, or its folder when it does not say.
+priv fn world_name(home: str, pack: str, folder: str) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("${home}/instances/${pack}/saves/${folder}/level.dat", LEVEL_MAX) ?? return folder.clone()
+    level_name(raw.view_of()) ?? folder.clone()
+}
+
+/// Every world in the pack, by its folder.
+priv fn world_folders(home: str, pack: str) -> Vec<str> needs { std.sys.Fs } {
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list("${home}/instances/${pack}/saves") ?? []
+    [d.name.clone() for d in all if d.kind is .Dir]
+}
+
 /// Where the pack was played last: its worlds, newest first, then its servers. When there are too
 /// many of both, the first server takes the last place.
 pub fn find_places(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } {
@@ -79,9 +91,6 @@ priv fn find_worlds(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } {
     }
     found.sort_by { (a: World, b: World) -> std.Ordering => b.at.cmp(a.at) }
     found.truncate(WORLDS_SHOWN)
-    for i in 0..found.len() {
-        let raw = std.sys.Fs.read_regular_bounded("${saves}/${found[i].folder}/level.dat", LEVEL_MAX) ?? continue
-        if level_name(raw.view_of()) is .Some(name) { found[i].name = name.clone() }
-    }
+    for i in 0..found.len() { found[i].name = world_name(home, pack, found[i].folder) }
     move found
 }

@@ -468,8 +468,20 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let fix = t.fix.clone()
             let before = s.packs[ix].clone()
             let said = s.mend(ix, fix)
-            play(mut s, mut cmds)
+            if fix is .Back { into, .. } && s.playing is .None { begin(mut s, into.clone(), mut cmds) } else { play(mut s, mut cmds) }
             if !said.is_empty() { say(mut s, mut cmds, said, .Some(move before)) }
+        }
+        .PlayAnyway => {
+            let .Some(ix) = s.at else { return }
+            let .Some(t) = s.trouble else { return }
+            if s.packs[ix].id != t.id || s.playing is .Some(_) { return }
+            if !(t.fix is .Back { .. }) { return }
+            let fix = t.fix.clone()
+            if fix is .Back { keys, into, .. } {
+                for key in keys { if !s.packs[ix].waived.contains(key) { s.packs[ix].waived.push(key.clone()) } }
+                s.touch(ix)
+                begin(mut s, into.clone(), mut cmds)
+            }
         }
         .Update => if s.at is .Some(ix) {
             let before = s.packs[ix].clone()
