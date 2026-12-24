@@ -70,6 +70,9 @@ pub struct Playing {
     pub stopping: bool = false
 }
 
+/// What follows a pack's name when it cannot be played before the player has said something.
+priv const ASKS: str = "has a question before it can be played."
+
 /// Why the last try to play a pack came to nothing.
 pub struct Trouble { pub id: str, pub said: str, pub todo: str, pub log: str, pub fix: Fix = .Nothing }
 
@@ -303,7 +306,7 @@ pub fn State.hear(mut s: State, move w: Word) {
         }
         .Wary(ids) => {
             if s.playing is .Some(p) {
-                s.trouble = .Some(Trouble { id: p.id.clone(), said: s.wary_words(p.id, ids), todo: "Allow that only for mods you trust. Marrow asks once for each.", log: "", fix: .Allow(ids.clone()) })
+                s.fail(Trouble { id: p.id.clone(), said: s.wary_words(p.id, ids), todo: "Allow that only for mods you trust. Marrow asks once for each.", log: "", fix: .Allow(ids.clone()) }, ASKS)
             }
             s.playing = .None
             s.want_print()
@@ -314,7 +317,7 @@ pub fn State.hear(mut s: State, move w: Word) {
                 let one = worlds.len() == 1
                 let said = if one { "Your world ${worlds[0]} was last played with ${names}." } else { "Your worlds ${together(worlds)} were last played with ${names}." }
                 let where = if one { "that world" } else { "those worlds" }
-                s.trouble = .Some(Trouble { id: p.id.clone(), said, todo: "Without ${if mods.len() == 1 { "it" } else { "them" }}, everything from ${names} disappears from ${where} for good.", log: "", fix: .Back { mods: mods.clone(), keys: keys.clone(), into: into.clone() } })
+                s.fail(Trouble { id: p.id.clone(), said, todo: "Without ${if mods.len() == 1 { "it" } else { "them" }}, everything from ${names} disappears from ${where} for good.", log: "", fix: .Back { mods: mods.clone(), keys: keys.clone(), into: into.clone() } }, ASKS)
             }
             s.playing = .None
             s.want_print()
@@ -327,7 +330,7 @@ pub fn State.hear(mut s: State, move w: Word) {
                 if !rest.is_empty() { said.push(" ${s.wary_words(p.id, rest)}") }
                 let caps: Vec<str> = []
                 for g in gains { for c in g.caps { caps.push(gain_key(g.id, g.version, c)) } }
-                s.trouble = .Some(Trouble { id: p.id.clone(), said, todo: "Allow this only if you trust the new access.", log: "", fix: .AllowCaps { trust: wary.clone(), caps } })
+                s.fail(Trouble { id: p.id.clone(), said, todo: "Allow this only if you trust the new access.", log: "", fix: .AllowCaps { trust: wary.clone(), caps } }, ASKS)
             }
             s.playing = .None
             s.want_print()
@@ -373,7 +376,7 @@ pub fn State.hear(mut s: State, move w: Word) {
                 let since = match s.packs.find_index({ q => q.id == p.id }) { .Some(ix) if unknown && !s.packs[ix].worked.is_empty() => changes(s.packs[ix].worked, s.tried), _ => "" }
                 let newly = unknown && s.packs.any({ q => q.id == p.id && !q.marrow_was.is_empty() && game.is_newer(q.marrow, q.marrow_was) })
                 let todo_now = if since.is_empty() { todo.clone() } else { "What changed since it last worked: ${since}" }
-                s.trouble = .Some(Trouble { id: p.id.clone(), said, todo: todo_now, log, fix: if !since.is_empty() { .AsBefore } else if newly { .OldMarrow } else { fix.clone() } })
+                s.fail(Trouble { id: p.id.clone(), said, todo: todo_now, log, fix: if !since.is_empty() { .AsBefore } else if newly { .OldMarrow } else { fix.clone() } }, "stopped by itself.")
             }
             s.playing = .None
             s.want_print()
@@ -548,6 +551,8 @@ pub fn State.start(mut s: State, move into: Into = .Menu) {
 pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     if ix >= s.packs.len() { return }
     s.trouble = .None
+    s.unseen = false
+    if s.notice is .Some(n) && n.leads { s.notice = .None }
     let .Some(who) = s.me() else {
         s.bound = .Some(ix)
         s.bound_for = move into

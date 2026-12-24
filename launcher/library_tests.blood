@@ -65,7 +65,7 @@ test "a download that breaks says why, keeps Undo, and can be asked for again" {
     let ember = s.catalogue.find("ember") ?? 99
     tell(mut s, .AddEntry(ember))
     s.hear(.Fetched { n: s.coming[0].n, ids: ["ember"], missed: [], said: "The download was cut off. Check your connection and try again." })
-    assert s.notice is .Some(n) && n.text.starts_with("The download was cut off.") && n.before is .Some(_)
+    assert s.notice is .Some(n) && n.text.starts_with("Added Ember to ") && n.text.contains(". The download was cut off.") && n.before is .Some(_)
     assert s.standing(ember) == .Get
     tell(mut s, .AddEntry(ember))
     assert s.gets.len() == 2 && s.gets[1].mods.len() == 1 && s.packs[0].items.len() == 1
@@ -114,7 +114,7 @@ test "an update that asks for more says so in words, and can still be undone" {
     let ember = s.catalogue.find("ember") ?? 99
     tell(mut s, .AddEntry(ember))
     s.hear(.Gained([store.Gain { id: "ember", caps: ["WorldWrite", "Net", "Fancy"] }]))
-    assert s.notice is .Some(n) && n.sticky && n.text == "Ember can now also change your worlds, talk to the server you play on and use Fancy." && n.before is .Some(_)
+    assert s.notice is .Some(n) && n.sticky && n.text.ends_with(" Ember can now also change your worlds, talk to the server you play on and use Fancy.") && n.before is .Some(_)
     // A later download failure note does not wipe out the sticky capability warning.
     s.hear(.Fetched { n: 99, ids: ["ember"], missed: [], said: "Cut off." })
     assert s.notice is .Some(n) && n.sticky && n.text.contains("Ember can now also") && n.text.contains("Cut off.")

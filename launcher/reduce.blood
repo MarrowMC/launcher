@@ -109,17 +109,18 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = fals
     }
     let before = s.packs[ix].clone()
     let added = s.packs[ix].add(s.catalogue, entry)
+    let woken = s.packs[ix].wake(s.catalogue, s.catalogue.entries[entry].id)
     s.pressed(entry)
     let needs = s.with_needs(entry)
     s.fetch(.Some(ix), s.catalogue.entries[entry].name.clone(), [i.clone() for i in s.packs[ix].items if needs.any({ n => n.id == i.id }) && (added.contains(i.id) || !s.here(i.id))])
     if added.is_empty() { return }
-    if is_shader(s.catalogue.entries[entry].id) { say_shader(mut s, mut cmds, ix, entry, added, move before); return }
+    if is_shader(s.catalogue.entries[entry].id) { say_shader(mut s, mut cmds, ix, entry, added, woken, move before); return }
     s.touch(ix)
     s.remod(true)
     let name = s.catalogue.entries[entry].name
     let extra = added.len() - 1
     let with = if extra == 0 { "" } else { " and ${count_of(extra, "mod it needs", "mods it needs")}" }
-    say(mut s, mut cmds, "Added ${name}${with} to ${s.packs[ix].name}.", .Some(move before))
+    say(mut s, mut cmds, "Added ${name}${with} to ${s.packs[ix].name}${and_woke(woken)}.", .Some(move before))
 }
 
 /// Goes on with a pack that was waiting for this answer. There is `more` to come when it was only
@@ -164,20 +165,16 @@ priv fn add_made(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
     say(mut s, mut cmds, "${how} Play builds it from its folder.", .Some(move before))
 }
 
-/// Says what came with a shader. One does nothing without Bloodstream, so that is turned on again
-/// if the player had it off.
-priv fn say_shader(mut s: State, mut cmds: ui.Cmds<Msg>, ix: u64, entry: u64, added: Vec<str>, move before: Pack) {
+/// What was off and had to go on again.
+priv fn and_woke(woken: Vec<str>) -> str { if woken.is_empty() { "" } else { ", and turned ${together(woken)} on" } }
+
+/// Says what came with a shader.
+priv fn say_shader(mut s: State, mut cmds: ui.Cmds<Msg>, ix: u64, entry: u64, added: Vec<str>, woken: Vec<str>, move before: Pack) {
     let names: Vec<str> = [s.catalogue.entries[entry].name.clone()]
-    let woken: Vec<str> = []
-    for i in 0..s.packs[ix].items.len() {
-        let it = s.packs[ix].items[i].clone()
-        if it.id != s.catalogue.entries[entry].id && added.contains(it.id) { names.push(it.name.clone()) }
-        if !it.on && s.catalogue.entries[entry].needs.contains(it.id) { s.packs[ix].items[i].on = true; woken.push(it.name.clone()) }
-    }
+    for it in s.packs[ix].items { if it.id != s.catalogue.entries[entry].id && added.contains(it.id) { names.push(it.name.clone()) } }
     s.touch(ix)
     s.remod(true)
-    let also = if woken.is_empty() { "" } else { ", and turned ${together(woken)} on" }
-    say(mut s, mut cmds, "Added ${together(names)} to ${s.packs[ix].name}${also}.", .Some(move before))
+    say(mut s, mut cmds, "Added ${together(names)} to ${s.packs[ix].name}${and_woke(woken)}.", .Some(move before))
 }
 
 /// What is left in a pack that needs a thing just taken out of it, if anything.
@@ -253,6 +250,7 @@ priv fn renew(mut s: State, ix: u64, shared: Shared, mut cmds: ui.Cmds<Msg>) {
 /// Undo writes the pack again, which brings its folder back.
 priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let .Some(ix) = s.at else { return }
+    if s.runs(ix) { say(mut s, mut cmds, "${s.packs[ix].name} is being played. Close it first."); return }
     let gone = s.packs.remove(ix) ?? return
     s.unsaved = [id.clone() for id in s.unsaved if id != gone.id]
     s.deleted.push(gone.id.clone())
@@ -310,6 +308,12 @@ priv fn go_back(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.page is .Open { cmds.focus(code_id()) }
 }
 
+/// Puts back a pack whose folder would not go, and says why.
+pub fn State.undelete(mut s: State, move why: str) {
+    if s.notice is .Some(n) && n.before is .Some(b) && !s.packs.any({ p => p.id == b.id }) { undo(mut s) }
+    s.note(why)
+}
+
 priv fn undo(mut s: State) {
     let .Some(n) = std.mem.take(mut s.notice) else { return }
     let .Some(before) = n.before else { return }
@@ -321,7 +325,7 @@ priv fn undo(mut s: State) {
     }
     for i in 0..s.packs.len() {
         if s.packs[i].id != before.id { continue }
-        s.packs[i] = before.clone()
+        s.packs[i] = s.packs[i].undone(before)
         s.touch(i)
     }
     s.remod(true)
@@ -743,9 +747,22 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Toggle(item) => {
             let .Some(ix) = s.at else { return }
             if item >= s.packs[ix].items.len() { return }
-            s.packs[ix].items[item].on = !s.packs[ix].items[item].on
+            let before = s.packs[ix].clone()
+            let it = before.items[item].clone()
+            s.packs[ix].items[item].on = !it.on
+            let woken: Vec<str> = if it.on { [] } else { s.packs[ix].wake(s.catalogue, it.id) }
             s.touch(ix)
-            if s.packs[ix].items[item].on { s.fetch_missing(ix) }
+            if !it.on { s.fetch_missing(ix) }
+            let why = if it.on { still_needed(s.packs[ix], s.catalogue, it.id) } else { "" }
+            // Only what the player cannot see for themselves is said. An Undo from before this would
+            // take this back too, so it goes.
+            if !why.is_empty() { say(mut s, mut cmds, "Turned ${it.name} off.${why}", .Some(move before))
+            } else if !woken.is_empty() { say(mut s, mut cmds, "Turned ${it.name} on, and ${together(woken)} with it.", .Some(move before))
+            } else if s.notice is .Some(n) && n.before is .Some(b) && b.id == before.id { s.notice = .None }
+        }
+        .Trouble => if s.trouble is .Some(t) {
+            s.notice = .None
+            if s.packs.find_index({ p => p.id == t.id }) is .Some(ix) { s.trail.clear(); s.play_pack(ix) }
         }
         .Undo => undo(mut s)
         .Expire(serial) => {

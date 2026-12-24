@@ -295,6 +295,9 @@ pub fn write_pack(root: str, p: Pack) needs { std.sys.Fs } fails { std.sys.IoErr
     std.sys.Fs.write_atomic("${dir}/pack.json", std.json.encode(p))?
 }
 
+/// Before the words about a pack that could not be deleted.
+pub const LOST: str = "\u{1}"
+
 /// Writes packs as they arrive. A burst of edits to one pack, such as typing its name, is one
 /// write of the last. Ends once the channel is closed and empty, so nothing queued is lost.
 pub fn keep_packs(root: str, jobs: std.sync.Channel<Keep>, failed: std.sync.Sink<str>) needs { std.sys.Fs, std.tasks.Tasks, Bell } {
@@ -322,7 +325,7 @@ pub fn keep_packs(root: str, jobs: std.sync.Channel<Keep>, failed: std.sync.Sink
                 .None => {
                     let gone = try { put_away(root, k.id)?; true } catch { std.sys.IoError { .. } => false }
                     if !gone {
-                        let _ = failed.try_send("Could not delete that pack. Something else is using its folder.")
+                        let _ = failed.try_send("${LOST}Something else is using that pack's folder, so it is still here.")
                         ring(k.host)
                     }
                 }
