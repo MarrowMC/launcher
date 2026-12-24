@@ -1,0 +1,39 @@
+/// What of a build the game reads only while it starts. Swapping code leaves all of that as it was.
+namespace smith
+
+const CLOT_MAGIC: str = "CLOTIMG1"
+const SECTIONS: u64 = 16
+const HEAD_LEN: u64 = 320
+
+/// What is different between two builds of a mod, apart from its code.
+@derive(Copy, Eq, Show) priv enum Apart { Nothing, Looks, Content }
+
+/// Pictures, models and texts. The rest that is not code tells of blocks, items and the like.
+const LOOKS: [u64; 4] = [4, 9, 12, 13]
+/// The code, and what only says how the file is laid out.
+const NOT_CONTENT: [u64; 5] = [0, 1, 2, 3, 5]
+
+/// The part `i` of a clot, or nothing if it has none or makes no sense.
+priv fn section(clot: [u8], i: u64) -> [u8] from { clot } {
+    if clot.len() < HEAD_LEN || clot[0..CLOT_MAGIC.len()] != std.bytes.of_str(CLOT_MAGIC).view_of() { return clot[0..0] }
+    let at = 64 + i * 16
+    let from = std.bytes.load_u32_le(clot, at).to_u64() * 64
+    let size = std.bytes.load_u64_le(clot, at + 8)
+    if from > clot.len() || size > clot.len() - from { return clot[0..0] }
+    clot[from..from + size]
+}
+
+priv fn is_one(i: u64, of: [u64]) -> bool {
+    for n in of { if n == i { return true } }
+    false
+}
+
+priv fn compare(a: [u8], b: [u8]) -> Apart {
+    let out = Apart.Nothing
+    for i in 0..SECTIONS {
+        if is_one(i, NOT_CONTENT) || section(a, i) == section(b, i) { continue }
+        if !is_one(i, LOOKS) { return .Content }
+        out = .Looks
+    }
+    out
+}

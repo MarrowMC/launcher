@@ -1,0 +1,337 @@
+/// Keeps a running game up to date with a mod whose maker is saving files. `marrow dev` builds and
+/// swaps the code. It is silent about what it cannot swap, so that is found out here.
+namespace smith
+
+@derive(Copy, Eq, Show) pub enum Order {
+    /// Leave the game as it is.
+    Stop
+}
+
+/// What to tell the maker.
+@derive(Eq, Show) pub enum Said {
+    /// The game is up, and the next save reaches it.
+    Watching
+    /// A file was saved, and is being built.
+    Building
+    /// The game runs what was saved, this long after it was.
+    Swapped { ms: u64 }
+    /// The game runs on with the code from before.
+    Failed(Mistake)
+    /// The mod crashed in the game, which goes on. After three times in a minute Marrow leaves the
+    /// mod out, and it is `paused` until the next save.
+    Trapped { what: Mistake, paused: bool }
+    /// Something changed that the game only reads when it starts. It stays true whatever is swapped
+    /// after it.
+    NeedsRestart { why: str }
+}
+
+@derive(Copy, Eq, Show) pub enum Ended { Stopped, GameGone }
+
+const READ_NS: u64 = 100_000_000
+const SCAN_MS: i64 = 300
+/// How long nobody may have saved before it is worth looking for more than code.
+const QUIET_MS: i64 = 2_000
+/// A file that says it was saved longer ago than this was copied here, and its time tells nothing.
+const FRESH_MS: i64 = 3_000
+
+const LOOKS_WHY: str = "Pictures, models, sounds and texts are read when the game starts."
+const CONTENT_WHY: str = "Blocks, items or other content changed. The game reads those when it starts."
+const ASKS_WHY: str = "The mod asks for something the game did not give it when it started."
+const OTHER_WHY: str = "The game was started with something else than this mod as it is now."
+const UNSURE_WHY: str = "Blocks or items may have changed. The game reads those when it starts."
+
+/// One line of `marrow dev`.
+@derive(std.Json) priv struct Line {
+    priv event: str = ""
+    priv ok: bool = false
+    priv reloaded: bool = false
+    priv ms: f64 = 0.0
+    priv error: str = ""
+    priv msg: str = ""
+    priv trap_msg: str = ""
+}
+
+@derive(Eq, Show) priv enum Heard {
+    Nothing
+    Watching
+    /// Built, and no game was there to take it.
+    Unused
+    Swapped { build_ms: i64 }
+    Failed(Mistake)
+    Trapped { what: Mistake, paused: bool }
+    Restart(str)
+}
+
+priv fn hear(text: str, m: Made) -> Heard needs { std.sys.Fs } {
+    let l = std.json.decode<Line>(text.trim()) ?? return .Nothing
+    if l.event == "watching" { return .Watching }
+    if l.event == "trap" {
+        // It takes every line with the word in it for one, and there are mods about trapdoors.
+        if l.trap_msg.is_empty() && !l.msg.contains("quarantined") { return .Nothing }
+        return .Trapped { what: read_crash("${l.msg}\n${l.trap_msg}".trim().clone(), m), paused: l.msg.contains("quarantined") }
+    }
+    if l.event == "build" { return if l.ok { .Unused } else { .Failed(read_mistake(l.error, m)) } }
+    if l.event != "reload" { return .Nothing }
+    if l.ok && l.reloaded { return .Swapped { build_ms: l.ms.to_i64() } }
+    if l.error.contains("the mod is stopped") { return .Trapped { what: read_crash(l.error, m), paused: true } }
+    if l.error.contains("not granted") { return .Restart(ASKS_WHY) }
+    if l.error.contains("built from other mods") || l.error.contains("is not loaded in this game") { return .Restart(OTHER_WHY) }
+    .Failed(read_mistake(l.error, m))
+}
+
+/// What was saved between two looks at a mod's files.
+@derive(Copy, Eq, Show) priv struct Change { priv code: bool = false, priv looks: bool = false, priv at: i64 = 0 }
+
+/// Whether the game gets this file as it is, and not as code.
+priv fn is_look(path: str) -> bool {
+    for part in path.split("/") { if part == "assets" || part == "data" { return true } }
+    path.ends_with(".bcfg")
+}
+
+/// Both lists are sorted by name.
+priv fn changed(old: Vec<Source>, new: Vec<Source>) -> Change {
+    let out = Change {}
+    let (i, j): (u64, u64) = (0, 0)
+    while i < old.len() || j < new.len() {
+        let order: Ordering = if i == old.len() { .Greater } else if j == new.len() { .Less } else { old[i].path.cmp(new[j].path) }
+        let same = order == .Equal && old[i] == new[j]
+        let path = if order == .Greater { new[j].path.clone() } else { old[i].path.clone() }
+        if !same {
+            if order != .Less { out.at = std.num.max(out.at, new[j].at) }
+            if path.ends_with(".blood") { out.code = true } else if is_look(path) { out.looks = true }
+        }
+        if order != .Greater { i += 1 }
+        if order != .Less { j += 1 }
+    }
+    out
+}
+
+/// A save on its way into the game. `sure` when the file itself said when it was.
+@derive(Copy) priv struct Save { priv at: i64, priv sure: bool }
+
+/// What is known while somebody works. All times are milliseconds since 1970.
+priv struct Desk {
+    priv up: bool = false
+    /// `marrow dev` answered for the first time and looks at the files.
+    priv ready: bool = false
+    priv told: bool = false
+    /// The game was started with other code than there is now.
+    priv behind: bool = false
+    priv saves: Vec<Save> = []
+    /// Since when it is worth comparing a whole build with the one the game was started with.
+    priv compare_at: Option<i64> = .None
+    priv content_told: bool = false
+}
+
+/// A look at the files found something new.
+priv fn saw(mut d: Desk, c: Change, now: i64, mut out: Vec<Said>) {
+    if c.looks { out.push(.NeedsRestart { why: LOOKS_WHY }) }
+    if !c.code { return }
+    d.compare_at = .None
+    if !d.up { d.behind = true; return }
+    let at = c.at / 1_000_000
+    let sure = at <= now && now - at < FRESH_MS
+    d.saves.push(Save { at: if sure { at } else { now }, sure })
+    out.push(.Building)
+}
+
+/// `marrow dev` said something. The files were looked at right before.
+priv fn heard(mut d: Desk, h: Heard, now: i64, mut out: Vec<Said>) {
+    if h is .Watching { d.ready = true }
+    if d.up && d.ready && !d.told {
+        d.told = true
+        out.push(.Watching)
+    }
+    match h {
+        .Nothing => {}
+        .Unused => {}
+        .Watching => {}
+        .Trapped { what, paused } => {
+            d.saves.clear()
+            out.push(.Trapped { what: what.clone(), paused })
+        }
+        .Failed(x) => {
+            d.saves.clear()
+            out.push(.Failed(x.clone()))
+        }
+        .Restart(why) => {
+            d.saves.clear()
+            out.push(.NeedsRestart { why: why.clone() })
+        }
+        .Swapped { build_ms } => {
+            // Nobody saved anything: it swaps once when it starts, for the same code.
+            if d.saves.is_empty() { return }
+            out.push(.Swapped { ms: std.num.max(now - d.saves[0].at, 0).to_u64() })
+            // It looked at the files before it began to build, so a later save is still to come.
+            let began = now - build_ms
+            let left = [s for s in d.saves if s.sure && s.at > began]
+            d.saves = move left
+            if d.saves.is_empty() { d.compare_at = .Some(now + QUIET_MS) } else { out.push(.Building) }
+        }
+    }
+}
+
+@derive(Copy, std.Json) priv struct Control { priv pid: u64 = 0 }
+
+/// Whether the game answers. A game that was killed leaves its file behind.
+priv fn is_up(game_dir: str, pid: u32) -> bool needs { std.sys.Fs } {
+    let c = std.json.decode<Control>(read_small("${game_dir}/.marrow/control.json", MANIFEST_MAX)) ?? return false
+    c.pid == pid.to_u64()
+}
+
+priv fn is_alive(pid: u32) -> bool needs { std.sys.Process } { try { std.sys.Process.kill(pid.to_u64(), 0)?; true } catch { std.os.Errno { .. } => false } }
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// Whether a mod brings blocks, items or the like, so that a change of code may be one of those.
+priv fn has_content(top: str, all: Vec<Source>) -> bool needs { std.sys.Fs } {
+    for s in all {
+        if !s.path.ends_with(".blood") { continue }
+        let text = read_small(join(top, s.path), CODE_MAX)
+        if text.contains("ContentPackBuilder") || text.contains("_clot(") { return true }
+    }
+    false
+}
+const CODE_MAX: u64 = 4_194_304
+
+/// Builds the whole mod as it would be for the next start, and says what the game lacks of it.
+priv fn look_closer(home: str, t: Tools, m: Made, game: str, trusted: bool, playing: Clot, halt: std.sync.Atomic<bool>) -> Option<Said>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let r: Result<Clot, Error> = try build_at(home, t, m, game, trusted, false, halt)
+    match r {
+        .Ok(c) => {
+            let was = std.sys.Fs.read(playing.path) ?? return .Some(.NeedsRestart { why: UNSURE_WHY })
+            let is_now = std.sys.Fs.read(c.path) ?? return .Some(.NeedsRestart { why: UNSURE_WHY })
+            match compare(was.view_of(), is_now.view_of()) {
+                .Nothing => .None
+                .Looks => .Some(.NeedsRestart { why: LOOKS_WHY })
+                .Content => .Some(.NeedsRestart { why: CONTENT_WHY })
+            }
+        }
+        .Err(.Stopped) => .None
+        .Err(.Mistake(x)) => .Some(.Failed(x.clone()))
+        .Err(_) => .Some(.NeedsRestart { why: UNSURE_WHY })
+    }
+}
+
+priv fn start_dev(t: Tools, m: Made, game_dir: str, dir: str) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
+    let scratch = "${dir}/dev-tmp"
+    std.sys.Fs.remove_tree(scratch) ?? ()
+    std.sys.Fs.make_dir_all(scratch) ?? fail .Disk { path: scratch }
+    start(t.marrow, ["dev", source_of(m), "--game-dir", game_dir.clone(), "--sdk", t.sdk.clone(), "--db", "${dir}/dev-db", "--json"], dir, tool_env(t, scratch), .MergeStdout)?
+}
+
+/// The whole lines in `rest`, which keeps what comes after them.
+priv fn take_lines(mut rest: std.bytes.Bytes) -> Vec<str> {
+    let all = std.bytes.Bytes.into_vec(rest.clone())
+    let end = all.len()
+    while end > 0 && all[end - 1] != '\n' { end -= 1 }
+    if end == 0 { return [] }
+    rest.clear()
+    rest.push_bytes(all[end..])
+    [l.clone() for l in (std.bytes.to_str(all[0..end]) ?? "").lines()]
+}
+
+/// Stays with a running game and brings it every save of a mod, until told to stop or the game is
+/// gone. `playing` is the build it was started with, and `pid` the game's own process. Begin when the
+/// game starts, not when it is up: what is built first is then ready for the first save.
+///
+/// News is dropped when there is no room for it, so give `tell` some. Belongs on a worker, and
+/// cancelling its task stops it too. Nothing it started is left when it returns.
+pub fn watch(home: str, t: Tools, m: Made, game: str, playing: Clot, game_dir: str, pid: u32, orders: std.sync.Channel<Order>, tell: std.sync.Sink<Said>, trusted: bool = false) -> Ended
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    if !m.outside().is_empty() && !trusted { fail .Outside { name: m.name.clone(), caps: m.outside() } }
+    let dir = made_dir(home, m)
+    let lock = match try_hold(dir, "watched")? { .Some(fd) => move fd, .None => fail .Busy { name: m.name.clone() } }
+    defer std.sys.Fs.close_quiet(move lock)
+    defer { std.sys.Fs.remove_tree("${dir}/dev-tmp") ?? () }
+    let asks = std.sync.Channel.new<bool>(1)
+    defer asks.release()
+    let found = std.sync.Channel.new<Option<Said>>(4)
+    defer found.release()
+    let halt = std.sync.Atomic.new(false)
+    let r: Result<Ended, Error> = scope {
+        let closer = fork {
+            loop {
+                let _ = asks.recv() ?? break
+                let _ = found.try_send(look_closer(home, t, m, game, trusted, playing, halt))
+            }
+        }
+        let end: Result<Ended, Error> = try follow(t, m, game, playing, plain(game_dir), pid, dir, orders, tell, asks, found, halt)
+        halt.store(true, .Relaxed)
+        asks.close()
+        let _ = closer.join()
+        move end
+    }
+    match r { .Ok(e) => e, .Err(e) => fail e.clone() }
+}
+
+priv fn follow(t: Tools, m: Made, game: str, playing: Clot, game_dir: str, pid: u32, dir: str, orders: std.sync.Channel<Order>, tell: std.sync.Sink<Said>, asks: std.sync.Channel<bool>, found: std.sync.Channel<Option<Said>>, halt: std.sync.Atomic<bool>) -> Ended
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
+    let top = source_of(m)
+    let files = sources(top)
+    let d = Desk { behind: name_of(playing.path) != "${fingerprint(t, m, game)}.clot" }
+    // Files that changed before anybody looked can be of any kind.
+    if d.behind { d.compare_at = .Some(now_ms()) }
+    let child = start_dev(t, m, game_dir, dir)?
+    let rest = std.bytes.Bytes.new()
+    let closer = false
+    let scan_at: i64 = 0
+    let end: Result<Ended, Error> = .Ok(.Stopped)
+    loop {
+        if std.tasks.scope_cancelled() || orders.try_recv() is .Ok(.Stop) { break }
+        if !is_alive(pid) { end = .Ok(.GameGone); break }
+        let size = rest.len()
+        let over = try { child.read_stdout_within(mut rest, READ_NS)? == 0 } catch { std.sys.IoError { kind, .. } => !(kind is .TimedOut) && !std.tasks.scope_cancelled() }
+        if over { end = .Err(.Silent { whole: cut(rest.to_str() ?? "", WHOLE_MAX) }); break }
+        let news: Vec<Said> = []
+        if rest.len() > size || now_ms() >= scan_at {
+            let began = now_ms()
+            let fresh = sources(top)
+            let c = changed(files, fresh)
+            // What it would find is out of date.
+            if c.code { halt.store(true, .Relaxed) }
+            saw(mut d, c, now_ms(), mut news)
+            files = move fresh
+            // A big mod on a slow disk is not looked at all the time.
+            scan_at = now_ms() + std.num.max(SCAN_MS, (now_ms() - began) * 5)
+        }
+        for l in take_lines(mut rest) {
+            let h = hear(l, m)
+            // Before the game is up there is nothing to swap, whatever an old game left behind.
+            if !d.up && !(h is .Watching) && !(h is .Failed(x) && !x.file.is_empty()) { continue }
+            heard(mut d, h, now_ms(), mut news)
+        }
+        if !d.up && is_up(game_dir, pid) {
+            d.up = true
+            if d.behind {
+                // It builds and swaps when it starts, which is the way to have it do so now.
+                child.abort()
+                rest.clear()
+                child = start_dev(t, m, game_dir, dir)?
+                d.saves.push(Save { at: now_ms(), sure: false })
+                d.ready = false
+                news.push(.Building)
+            } else { heard(mut d, .Nothing, now_ms(), mut news) }
+        }
+        if found.try_recv() is .Ok(said) {
+            closer = false
+            if said is .Some(s) && !(d.content_told && s is .NeedsRestart { .. }) {
+                if s is .NeedsRestart { .. } { d.content_told = true }
+                news.push(s.clone())
+            }
+        }
+        if d.up && !closer && d.compare_at is .Some(at) && now_ms() >= at {
+            d.compare_at = .None
+            if d.behind || has_content(top, files) {
+                halt.store(false, .Relaxed)
+                closer = true
+                let _ = asks.try_send(true)
+            }
+            d.behind = false
+        }
+        for n in news { let _ = tell.try_send(n.clone()) }
+    }
+    child.abort()
+    match end { .Ok(e) => e, .Err(e) => fail e.clone() }
+}

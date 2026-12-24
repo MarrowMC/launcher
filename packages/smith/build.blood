@@ -36,18 +36,24 @@ pub fn last_good(home: str, m: Made, marrow: str, game: str) -> Option<Clot> nee
     .Some(Clot { path, at: l.at })
 }
 
-/// Holds a mod's folder while it is built, so that two builds of it follow each other.
-priv fn hold(dir: str) -> std.os.Fd needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
-    let path = "${dir}/lock"
+/// Holds the file `name` of a mod's folder, unless somebody else does.
+priv fn try_hold(dir: str, name: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { Error } {
+    let path = "${dir}/${name}"
     std.sys.Fs.make_dir_all(dir) ?? fail .Disk { path }
     let fd = std.sys.Fs.open(path, .ReadWriteCreate) ?? fail .Disk { path }
     errdefer std.sys.Fs.close_quiet(move fd)
+    let got = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { false } else { fail .Disk { path } } }
+    if got { return .Some(move fd) }
+    std.sys.Fs.close_quiet(move fd)
+    .None
+}
+
+/// Holds a mod's folder while it is built, so that two builds of it follow each other.
+priv fn hold(dir: str) -> std.os.Fd needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
     loop {
-        let got = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { false } else { fail .Disk { path } } }
-        if got { break }
+        match try_hold(dir, "lock")? { .Some(fd) => return move fd, .None => {} }
         std.tasks.sleep(std.time.millis(LOCK_WAIT_MS)) ?? fail .Stopped
     }
-    fd
 }
 
 priv fn fuse_args(t: Tools, m: Made, game: str, trusted: bool, dir: str) -> Vec<str> {
@@ -57,13 +63,13 @@ priv fn fuse_args(t: Tools, m: Made, game: str, trusted: bool, dir: str) -> Vec<
 }
 
 /// Runs the build once. Its answer is the file, or the reason in the compiler's own words.
-priv fn fuse(t: Tools, m: Made, game: str, trusted: bool, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
+priv fn fuse(t: Tools, m: Made, game: str, trusted: bool, dir: str, halt: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
     let scratch = "${dir}/tmp"
     std.sys.Fs.remove_tree(scratch) ?? fail .Disk { path: scratch }
     std.sys.Fs.make_dir_all(scratch) ?? fail .Disk { path: scratch }
     // A stopped build leaves copies of the whole SDK there.
     defer { std.sys.Fs.remove_tree(scratch) ?? () }
-    let (said, wept) = run(t.marrow, fuse_args(t, m, game, trusted, dir), dir, tool_env(t, scratch))?
+    let (said, wept) = run(t.marrow, fuse_args(t, m, game, trusted, dir), dir, tool_env(t, scratch), halt)?
     let a = std.json.decode<Answer>(answer_in(said)) ?? fail .Silent { whole: cut("${said}\n${wept}".trim(), WHOLE_MAX) }
     if !a.ok { fail .Mistake(read_mistake(a.error, m)) }
     if !is_there("${dir}/new.clot") { fail .Disk { path: dir.clone() } }
@@ -75,7 +81,7 @@ priv fn sweep(dir: str, kept: str) needs { std.sys.Fs } {
     for e in list(dir) { if e.name.ends_with(".clot") && e.name != "${kept}.clot" { std.sys.Fs.remove("${dir}/${e.name}") ?? continue } }
 }
 
-priv fn build_held(t: Tools, m: Made, game: str, trusted: bool, dir: str, tidy_up: bool) -> Clot needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
+priv fn build_held(t: Tools, m: Made, game: str, trusted: bool, dir: str, tidy_up: bool, halt: std.sync.Atomic<bool>) -> Clot needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
     let source = source_of(m)
     if !is_there(source) { fail .Gone { dir: m.dir.clone() } }
     let name = fingerprint(t, m, game)
@@ -84,11 +90,11 @@ priv fn build_held(t: Tools, m: Made, game: str, trusted: bool, dir: str, tidy_u
     if !is_there(path) {
         let began = std.sys.Clock.now()
         let had = is_there("${dir}/db")
-        let r: Result<(), Error> = try fuse(t, m, game, trusted, dir)
+        let r: Result<(), Error> = try fuse(t, m, game, trusted, dir, halt)
         // What the compiler remembers can be what is broken. A mistake in the mod has a place in it.
         if had && r is .Err(.Mistake(x)) && x.file.is_empty() && x.whole.starts_with("blood build") {
             std.sys.Fs.remove_tree("${dir}/db") ?? fail .Disk { path: "${dir}/db" }
-            r = try fuse(t, m, game, trusted, dir)
+            r = try fuse(t, m, game, trusted, dir, halt)
         }
         match r { .Ok(_) => {}, .Err(e) => fail e.clone() }
         std.sys.Fs.rename("${dir}/new.clot", path) ?? fail .Disk { path }
@@ -104,13 +110,13 @@ priv fn build_held(t: Tools, m: Made, game: str, trusted: bool, dir: str, tidy_u
     Clot { path, at, ms: took }
 }
 
-priv fn build_at(home: str, t: Tools, m: Made, game: str, trusted: bool, tidy_up: bool) -> Clot
+priv fn build_at(home: str, t: Tools, m: Made, game: str, trusted: bool, tidy_up: bool, halt: std.sync.Atomic<bool>) -> Clot
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Error } {
     if !m.outside().is_empty() && !trusted { fail .Outside { name: m.name.clone(), caps: m.outside() } }
     let dir = made_dir(home, m)
     let lock = hold(dir)?
     defer std.sys.Fs.close_quiet(move lock)
-    build_held(t, m, game, trusted, dir, tidy_up)?
+    build_held(t, m, game, trusted, dir, tidy_up, halt)?
 }
 
 /// Builds a mod for a version of Minecraft, unless nothing changed since the last time. Marrow has
@@ -118,6 +124,7 @@ priv fn build_at(home: str, t: Tools, m: Made, game: str, trusted: bool, tidy_up
 /// Belongs on a worker. Cancelling its task stops the build and all it started.
 pub fn build(home: str, t: Tools, m: Made, game: str, trusted: bool = false) -> Clot
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
-    let r: Result<Clot, Error> = try build_at(home, t, m, game, trusted, true)
+    let halt = std.sync.Atomic.new(false)
+    let r: Result<Clot, Error> = try build_at(home, t, m, game, trusted, true, halt)
     match r { .Ok(c) => c.clone(), .Err(e) => fail Failed { why: e.clone(), last: last_good(home, m, t.version, game) } }
 }

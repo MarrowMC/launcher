@@ -93,7 +93,8 @@ priv fn temp(name: str) -> str needs { std.sys.Env } { "${plain(std.sys.Env.var(
 priv fn run_long() -> bool needs { std.sys.Env, std.sys.Process } {
     let (program, args): (str, Vec<str>) = if std.os.windows() { ("C:\\Windows\\System32\\PING.EXE", ["-n", "60", "127.0.0.1"]) } else { ("/bin/sleep", ["60"]) }
     let env = [ "${n}=${v}" for (n, v) in std.sys.Env.vars() ]
-    (try run(program, args, "", env)) is .Err(.Stopped)
+    let halt = std.sync.Atomic.new(false)
+    (try run(program, args, "", env, halt)) is .Err(.Stopped)
 }
 
 test "a stopped build ends its program at once" {

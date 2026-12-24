@@ -46,3 +46,117 @@ test "a real mod is built, kept, broken and mended" {
         assert again.path != first.path && !is_there(first.path) && !is_there("${made_dir(home, m)}/tmp")
     }
 }
+
+priv fn pause(ms: i64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.millis(ms)) ?? () }
+
+/// Waits for the maker's news that `want` accepts, and prints all of it on the way.
+priv fn await(news: std.sync.Channel<Said>, what: str, want: |Said| -> bool) needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { std.NotFound } {
+    let until = std.sys.Clock.now() + 90_000_000_000
+    while std.sys.Clock.now() < until {
+        if news.try_recv() is .Ok(s) {
+            std.sys.Stdio.eprintln("${what}: ${s}")
+            if want(s) { return }
+        } else { pause(20) }
+    }
+    std.sys.Stdio.eprintln("${what}: never came")
+    fail std.NotFound {}
+}
+
+priv fn swap_text(path: str, from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.write_text(path, std.sys.Fs.read_text(path)?.replace(from, to))? }
+
+/// What a maker does in a morning.
+priv fn work_on(work: str, dir: str, news: std.sync.Channel<Said>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { std.NotFound, std.sys.IoError, std.Malformed } {
+    let lib = "${dir}/lib.blood"
+    await(news, "start") { s => s == .Watching }?
+    for n in 2..5 {
+        swap_text(lib, "build ${n - 1}", "build ${n}")?
+        await(news, "code") { s => s is .Swapped { .. } }?
+    }
+    swap_text(lib, "% 5u64", "% \"x\"")?
+    await(news, "mistake") { s => s is .Failed(x) && x.file == "lib.blood" && x.line > 0 }?
+    swap_text(lib, "% \"x\"", "% 5u64")?
+    await(news, "mended") { s => s is .Swapped { .. } }?
+    swap_text(lib, "build 4", "build 5")?
+    pause(1_500)
+    swap_text(lib, "build 5", "build 6")?
+    await(news, "twice") { s => s is .Swapped { .. } }?
+    await(news, "twice") { s => s is .Swapped { .. } }?
+    std.sys.Fs.write("${dir}/assets/glint/lang/de_de.json", std.bytes.of_str("another picture"))?
+    await(news, "picture") { s => s is .NeedsRestart { .. } }?
+    swap_text("${dir}/defs.blood", "    content.ContentPackBuilder.add_block(mut pack, \"glint\", \"stone\"", "    content.ContentPackBuilder.add_block(mut pack, \"glint\", \"second\", stone_def())\n    content.ContentPackBuilder.add_block(mut pack, \"glint\", \"stone\"")?
+    await(news, "block") { s => s is .Swapped { .. } }?
+    await(news, "block") { s => s == .NeedsRestart { why: CONTENT_WHY } }?
+    swap_text(lib, "    true\n", "    let xs: Vec<u64> = []\n    xs[marrow.Core.tick()] == 1u64\n")?
+    await(news, "crash") { s => s is .Trapped { .. } }?
+    swap_text(lib, "    let xs: Vec<u64> = []\n    xs[marrow.Core.tick()] == 1u64\n", "    true\n")?
+    await(news, "after a crash") { s => s is .Swapped { .. } }?
+    std.sys.write_text("${work}/done.txt", "")?
+}
+
+/// A mod with one block, and code that runs all the time.
+priv fn write_glint(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files = [
+        ("marrow.blood", "Mod {\n    id: \"glint\"\n    name: \"Glint\"\n    version: \"0.1.0\"\n    sdk: \"^0.3.3\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: [.Assets]\n    hooks: [.ClientTick]\n    deps: []\n}\n"),
+        ("package.blood", "Package {\n    name: \"glint\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: [Dep { name: \"marrow\", caps: [] }, Dep { name: \"content\", caps: [] }]\n}\n"),
+        ("lib.blood", "namespace glint\n\n/// Runs once per client tick.\npub fn on_client_tick() -> bool needs { marrow.Core } {\n    if marrow.Core.tick() % 5u64 != 1u64 { return false }\n    marrow.Core.log(marrow.LogLevel.Info, \"glint: build 1\")\n    true\n}\n"),
+        ("defs.blood", "namespace glint\n\n/// The block.\npub fn stone_def() -> content.BlockDef {\n    content.BlockDef { id_hash: 0u64, name_off: 0u32, name_len: 0u32, hardness: 3.5f32, blast_res: 8.0f32, light_level: 12u8, min_tool_tier: 1u8, tool_kind_mask: content.TOOL_PICKAXE, render_layer: content.RENDER_SOLID, flags: content.BLK_OPAQUE | content.BLK_TICKLESS, state_bits: content.STATE_LIT, model_id: 1u32, loot_table_id: 1u32, map_color: 0xFFDC1F3Au32 }\n}\n\n/// Registers it.\npub fn register_content(mut pack: content.ContentPackBuilder) {\n    content.ContentPackBuilder.add_block(mut pack, \"glint\", \"stone\", stone_def())\n}\n"),
+        ("assets/glint/models/block/stone.json", "{\"parent\":\"minecraft:block/cube_all\",\"textures\":{\"all\":\"minecraft:block/stone\"}}"),
+        ("assets/glint/blockstates/stone.json", "{\"variants\":{\"\":{\"model\":\"glint:block/stone\"}}}"),
+        ("assets/glint/lang/en_us.json", "{\"block.glint.stone\":\"Glint\"}"),
+    ]
+    std.sys.Fs.remove_tree(dir)?
+    for (name, text) in files {
+        let path = "${dir}/${name}"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? dir)?
+        std.sys.write_text(path, text)?
+    }
+}
+
+/// Needs `SMITH_GAME`, an empty folder, and somebody who starts the game: with the build named in
+/// its `clot.txt`, in its folder `inst`, with `-Dmarrow.agent=true` and in a world. The game's process
+/// then goes into `pid.txt`. Once there is a `done.txt` the game has to be closed.
+test "a running game follows its maker" {
+    provide { net.Native, net.Net.System, net.Net.Redirects, game.Machine.Plain, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let work = plain(std.sys.Env.var("SMITH_GAME") ?? return)
+        let home = "${work}/home"
+        let dir = "${work}/mod"
+        write_glint(dir)?
+        let steps = std.sync.Channel.new<game.Progress>(4)
+        defer steps.release()
+        let progress = steps.sink()
+        defer progress.release()
+        let t = get_tools(home, "0.3.3", game.Platform.here(), progress)?
+        let m = look(dir)[0].clone()
+        let clot = build(home, t, m, "26.4.1")?
+        std.sys.Stdio.eprintln("build ${clot.ms} ms")
+        std.sys.write_text("${work}/clot.txt", clot.path)?
+        while !is_there("${work}/pid.txt") { pause(100) }
+        pause(200)
+        let pid = std.num.parse_u64(std.sys.Fs.read_text("${work}/pid.txt")?.trim())?.to_u32()
+        let orders = std.sync.Channel.new<Order>(1)
+        let news = std.sync.Channel.new<Said>(64)
+        scope {
+            let job = fork {
+                let tell = news.sink()
+                let r = try watch(home, t, m, "26.4.1", clot, "${work}/inst", pid, orders, tell)
+                tell.release()
+                std.sys.Stdio.eprintln("ended: ${r is .Ok(.GameGone)} ${r is .Err(_)}")
+                if r is .Err(e) { std.sys.Stdio.eprintln("${e}") }
+            }
+            let went = try { work_on(work, dir, news)?; true } catch {
+                std.NotFound { .. } => false
+                std.sys.IoError { .. } => false
+                std.Malformed { .. } => false
+            }
+            if !went { let _ = orders.try_send(.Stop) }
+            // Whoever started the game ends it now, and this ends with it.
+            let _ = job.join()
+        }
+        news.release()
+        orders.release()
+        // Time to see from outside that nothing is left.
+        std.sys.write_text("${work}/ended.txt", "")?
+        pause(4_000)
+        assert is_there("${work}/done.txt") && !is_there("${made_dir(home, m)}/dev-tmp")
+    }
+}
