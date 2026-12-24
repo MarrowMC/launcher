@@ -253,3 +253,55 @@ test "a published pack is downloaded and plays" {
         assert !(std.sys.Fs.read_text("${pack_dir(home, pack)}/logs/launcher.log")?).contains("not-a-real-token")
     }
 }
+
+/// Needs `MARROW_BENCH_LIVE` too, and in `MARROW_SHADER_ZIP` a shader pack as it was downloaded.
+/// Either the game runs it, or the player is told that it does not.
+test "a shader pack from the player's files runs in the real game, or they are told" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host } {
+        let home = std.sys.Env.var_non_empty("MARROW_BENCH_LIVE") ?? return
+        let zip = std.sys.Env.var_non_empty("MARROW_SHADER_ZIP") ?? return
+        let pack = "bench-live-pack-${std.os.current_pid()}"
+        stage_live_pack(home, pack)?
+        defer { std.sys.Fs.remove_tree(pack_dir(home, pack)) ?? () }
+        let kept = keep_packed(home, zip)
+        let .Ok(id) = kept else { assert false; return }
+        let marrow = live_marrow()
+        let raw_schema = schema_of(home, marrow)
+        let p = store.plan(home, [store.Wanted { id: BLOODSTREAM }], GAME_LATEST, to_store_schema(raw_schema))?
+        assert p.lost.is_empty() && p.mods.len() == 1
+        let words = std.sync.Channel.new<Word>(1_000)
+        defer words.release()
+        let tell = words.sink()
+        defer tell.release()
+        let orders = std.sync.Channel.new<game.Order>(4)
+        defer orders.release()
+        let ask = orders.sink()
+        defer ask.release()
+        let s = Start { host: 0, id: pack.clone(), game: GAME_LATEST.clone(), marrow: marrow.clone(), uuid: "00000000000000000000000000000001", memory_mb: 3_072, mods: [Item { id: BLOODSTREAM, name: "Bloodstream", version: p.mods[0].mod.version.clone() }], shaders: [Item { id: id.clone(), name: packed_name(id), version: "" }], into: .World("flat"), headless: true }
+        // Another look was chosen before, and Bloodstream turned off.
+        std.sys.Fs.make_dir_all("${pack_dir(home, pack)}/config")?
+        std.sys.write_text(choice_path(pack_dir(home, pack)), "enabled = false\nsource_kind = builtin\npack = 3\nlook = \nzip_pack = \n")?
+        assert put_packed(home, s, marrow) is .None
+        let last: Result<Word, game.Error> = scope {
+            let player = fork {
+                let pass = Pass { name: "Tester", key: std.crypto.Secret.new(std.bytes.of_str("not-a-real-token")) }
+                play_as(home, s, [], Pick { have: marrow.clone(), want: "", schema: raw_schema.clone() }, p, move pass, orders, tell)?
+            }
+            let _ = wait_for(words, "speaking") { w => w is .Speaking }
+            let said = ""
+            for _ in 0..240 {
+                if said.contains("Tester joined the game") { break }
+                std.tasks.sleep(std.time.millis(250)) ?? break
+                said = std.sys.Fs.read_text("${pack_dir(home, pack)}/logs/launcher.log") ?? ""
+            }
+            std.tasks.sleep(std.time.millis(15_000)) ?? {}
+            let _ = ask.try_send(.Stop)
+            player.join()
+        }
+        let dark = ""
+        while words.try_recv() is .Ok(w) { if w is .Dark(name) { dark = name.clone() } }
+        let lit = (std.sys.Fs.read_text("${pack_dir(home, pack)}/logs/launcher.log")?).contains("[bloodstream-zip] Loaded ")
+        std.sys.Stdio.eprintln("  ${packed_name(id)}: ${if lit { "runs" } else { "does not run" }}, the player is told of '${dark}'")
+        assert last is .Ok(.Closed) && lit == dark.is_empty() && (lit || dark == packed_name(id))
+    }
+}

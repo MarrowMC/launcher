@@ -1,0 +1,110 @@
+/// Shader packs from the player's own files: into the library, into a pack, and into the game.
+namespace launcher
+
+/// A `.zip` with one file in it, `shaders/final.fsh`.
+priv const TINY: str = "UEsDBBQAAAAAAAAAIVwxqnThDQAAAA0AAAARAAAAc2hhZGVycy9maW5hbC5mc2h2b2lkIG1haW4oKXt9UEsBAhQAFAAAAAAAAAAhXDGqdOENAAAADQAAABEAAAAAAAAAAAAAAIABAAAAAHNoYWRlcnMvZmluYWwuZnNoUEsFBgAAAAABAAEAPwAAADwAAAAAAA=="
+priv const BSL: str = "shader/+BSL_v10"
+
+priv fn tiny() -> Vec<u8> { std.enc.base64_decode_vec(std.bytes.of_str(TINY).view_of(), .Standard) ?? Vec.new<u8>() }
+
+priv fn lies(dir: str, name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("${dir}/shaderpacks/${name}.zip") ?? false }
+
+test "a file's name is kept only as far as it is plain" {
+    assert stem_for("D:\\Downloads\\BSL_v10.1.10.zip") == .Some("BSL_v10.1.10")
+    assert stem_for("/home/user/Bliss_v2.1.2_(Chocapic13).ZIP") == .Some("Bliss_v2.1.2_(Chocapic13)")
+    assert stem_for("/x/a=b#c:d.zip") == .Some("a_b_c_d")
+    assert stem_for("/x/..zip") is .None && stem_for("/x/.zip") is .None && stem_for("/x/pack.rar") is .None && stem_for("/x/shaders") is .None
+    for bad in ["../x", "a/b", "", ".hidden", "a ", "a\nb"] { assert !is_stem(bad) }
+    assert packed_name("shader/+BSL_v10.1.10") == "BSL v10.1.10" && is_shader(BSL) && !is_id(bare_id(BSL))
+}
+
+test "only a file with shaders in it is kept, and it can be let go again" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let t = std.r#test.TempDir.with_prefix("marrow-packed")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path().replace("\\", "/")
+        std.sys.Fs.write("${root}/BSL_v10.zip", tiny())?
+        std.sys.write_text("${root}/Notes.zip", "hello")?
+        assert keep_packed(root, "${root}/BSL_v10.zip") == .Ok(BSL)
+        assert keep_packed(root, "${root}/Notes.zip") is .Err(why) && why.contains("no shaders")
+        assert keep_packed(root, "${root}/gone.zip") is .Err(_)
+        let kept = kept_packed(root)
+        assert kept.len() == 1 && kept[0].id == BSL && kept[0].bytes > 0
+        drop_packed(root, "shader/+../../x")?
+        drop_packed(root, BSL)?
+        drop_packed(root, BSL)?
+        assert kept_packed(root).is_empty()
+    }
+}
+
+test "a pack's game gets the shader packs that are on, starts with a new one, and keeps the choice made in it" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let t = std.r#test.TempDir.with_prefix("marrow-packed")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path().replace("\\", "/")
+        let dir = "${root}/pack"
+        std.sys.Fs.make_dir_all(packed_dir(root))?
+        for name in ["One", "Two"] { std.sys.write_text("${packed_dir(root)}/${name}.zip", name)? }
+        // Nothing of the kind, so nothing is made.
+        assert place_packed(root, dir, [])?.is_empty() && !std.sys.Fs.exists(dir)?
+        std.sys.Fs.make_dir_all("${dir}/config")?
+        std.sys.Fs.make_dir_all("${dir}/shaderpacks")?
+        std.sys.write_text(choice_path(dir), "# mine\nbloom = 2\n")?
+        std.sys.write_text("${dir}/shaderpacks/Theirs.zip", "x")?
+        assert place_packed(root, dir, ["One"])?.is_empty() && lies(dir, "One")
+        assert read_choice_text(dir) == "# mine\nbloom = 2\nsource_kind = zip\nzip_pack = One\n"
+        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && lies(dir, "Two") && game.chosen_pack(read_choice_text(dir)) == "Two"
+        // Somebody picked a look in the game, and then the other pack. Both times it stays so.
+        std.sys.write_text(choice_path(dir), "source_kind = look\nlook = amber\nzip_pack = \n")?
+        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && read_choice_text(dir).starts_with("source_kind = look")
+        std.sys.write_text(choice_path(dir), game.choose_pack("", "one"))?
+        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && game.chosen_pack(read_choice_text(dir)) == "one"
+        // Turned off. The game starts with what is left.
+        assert place_packed(root, dir, ["Two"])?.is_empty() && !lies(dir, "One") && game.chosen_pack(read_choice_text(dir)) == "Two"
+        // Gone from the library, but the pack still has its own.
+        std.sys.Fs.remove("${packed_dir(root)}/Two.zip")?
+        assert place_packed(root, dir, ["Two"])?.is_empty()
+        std.sys.Fs.remove("${dir}/shaderpacks/Two.zip")?
+        assert place_packed(root, dir, ["Two"])? == "Two"
+        assert place_packed(root, dir, [])?.is_empty() && game.chosen_pack(read_choice_text(dir)).is_empty() && lies(dir, "Theirs")
+    }
+}
+
+test "an older Marrow does not play one without a word" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let t = std.r#test.TempDir.with_prefix("marrow-packed")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path().replace("\\", "/")
+        let s = Start { host: 0, id: "p1", game: GAME_LATEST.clone(), marrow: "0.3.5", uuid: "", memory_mb: 0, mods: [], shaders: [Item { id: BSL, name: "BSL v10", version: "" }] }
+        assert put_packed(root, s, "0.3.5") is .Some(w) && w is .Stuck { said, fix, .. } && said.contains("needs Marrow 0.3.6") && fix is .Without(ids) && ids == [BSL]
+        assert put_packed(root, s, "0.3.6") is .Some(w) && w is .Stuck { said, .. } && said == "The file of BSL v10 is gone."
+        let off = Start { shaders: [Item { id: BSL, name: "BSL v10", version: "", on: false }], ..s }
+        assert put_packed(root, off, "0.3.5") is .None
+    }
+}
+
+test "one that is brought goes into the pack with Bloodstream, is no download, and is never shared" {
+    let s = shop(one())
+    s.at = .Some(0)
+    tell_it(mut s, .BringPack)
+    tell_it(mut s, .BringPack)
+    assert [1u64 for e in s.errands if e is .ChoosePack].len() == 1
+    s.brought(BSL, [store.Stock { id: BSL, version: "", bytes: 9, schema: "" }], mut ui.Cmds.new<Msg>())
+    assert !s.choosing && note(s) == "Added BSL v10 to A. It is on when you play." && s.plays_packed(BSL)
+    assert s.packs[0].has("bloodstream") && !s.gets.any({ g => g.shaders.any({ i => i.id == BSL }) || g.mods.any({ m => m.id == BSL }) })
+    assert s.name_of(BSL) == "BSL v10" && s.unready(s.packs[0]) == ["Bloodstream"]
+    assert s.packs[0].shared().shaders.is_empty() && !s.packs[0].link().contains("BSL")
+    tell_it(mut s, .Remove(s.packs[0].index("bloodstream") ?? 9))
+    assert note(s) == "Removed Bloodstream. 1 shader still needs it."
+    tell_it(mut s, .Undo)
+    tell_it(mut s, .DropPacked(BSL))
+    assert !s.packs[0].has(BSL)
+    tell_it(mut s, .AddPacked(BSL))
+    assert s.packs[0].has(BSL)
+    // Only to the library, when that is where things go.
+    let t = shop(one())
+    t.at = .Some(0)
+    t.loose = true
+    t.brought(BSL, [store.Stock { id: BSL, version: "", bytes: 9, schema: "" }], mut ui.Cmds.new<Msg>())
+    assert !t.packs[0].has(BSL) && t.here(BSL) && note(t) == "Added BSL v10 to your library."
+}

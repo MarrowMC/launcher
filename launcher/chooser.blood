@@ -10,6 +10,10 @@ priv shareable extern service Chooser {
     priv fn free_words(at: u64) = "CoTaskMemFree"
     priv fn copy(@ptr mut to: [u8], from: u64, len: u64) = "RtlMoveMemory"
     priv fn length(at: u64) -> i32 = "lstrlenW"
+    priv fn room(flags: u32, len: u64) -> u64 = "GlobalAlloc"
+    priv fn free(at: u64) -> u64 = "GlobalFree"
+    priv fn copy_in(to: u64, @ptr from: [u8], len: u64) -> u64 = "memmove"
+    @indirect priv fn set_kinds(f: u64, me: u64, n: u32, kinds: u64) -> i32
     @indirect priv fn release(f: u64, me: u64) -> u32
     @indirect priv fn show(f: u64, me: u64, owner: u64) -> i32
     @indirect priv fn set_how(f: u64, me: u64, how: u32) -> i32
@@ -24,6 +28,7 @@ priv const OPENS: [u8; 16] = [0x88u8, 0x72u8, 0x7cu8, 0xd5u8, 0xadu8, 0xd4u8, 0x
 /// Where each function stands in its table.
 priv const AT_RELEASE: u64 = 2
 priv const AT_SHOW: u64 = 3
+priv const AT_SET_KINDS: u64 = 4
 priv const AT_SET_HOW: u64 = 9
 priv const AT_SET_TITLE: u64 = 17
 priv const AT_SET_KEY: u64 = 18
@@ -32,6 +37,8 @@ priv const AT_NAME: u64 = 5
 /// Existing filesystem folders only, without changing the process directory or following `.lnk` links
 /// (`FOS_NOCHANGEDIR | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NODEREFERENCELINKS`).
 priv const FOLDERS_ONLY: u32 = 0x0010_0868u32
+/// The same for one file that is there (`FOS_FILEMUSTEXIST` instead of `FOS_PICKFOLDERS`).
+priv const ONE_FILE: u32 = 0x0010_1848u32
 priv const DISK_PATH: u32 = 0x8005_8000u32
 /// `COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE`.
 priv const APARTMENT: u32 = 6u32
@@ -40,7 +47,13 @@ priv const IN_PROCESS: u32 = 1u32
 priv const CANCELLED: i32 = -2_147_023_673i32
 priv const FOLDER_LEN_MAX: u64 = 4_096
 
-priv const CHOOSE: str = "Choose the folder your mod is in"
+/// What to choose: the folder a mod is in, or a shader pack.
+@derive(Copy, Eq, Show) pub enum Sought { Folder, ShaderPack }
+
+priv fn Sought.title(w: Sought) -> str { match w { .Folder => "Choose the folder your mod is in", .ShaderPack => "Choose a shader pack" } }
+priv fn Sought.key(w: Sought) -> str { match w { .Folder => "Add folder", .ShaderPack => "Add shader pack" } }
+priv const PACK_KIND: str = "Shader packs (*.zip)"
+priv const PACK_FILES: str = "*.zip"
 
 /// The most folders of a player's own that are kept in `launcher.json`.
 pub const FOLDERS_KEPT: u64 = 64
@@ -91,7 +104,30 @@ priv fn release_com(me: u64) needs { Chooser } {
     if f != 0 { let _ = Chooser.release(f, me) }
 }
 
-priv fn choose_here() -> Chosen needs { Chooser } {
+priv fn put_words(mut into: Vec<u8>, text: str) {
+    for unit in wide_words(text) { into.push((unit & 0xffu16).to_u8()); into.push((unit >> 8).to_u8()) }
+}
+
+/// Has the window show only `.zip` files: a list of one, two addresses long, and the words they lead
+/// to right after it. Returns what to free once the window is closed.
+priv fn only_zips(box: u64) -> u64 needs { Chooser } {
+    let f = slot(box, AT_SET_KINDS)
+    if f == 0 { return 0 }
+    let words: Vec<u8> = []
+    put_words(mut words, PACK_KIND)
+    let second = words.len()
+    put_words(mut words, PACK_FILES)
+    let at = Chooser.room(0u32, 16 + words.len())
+    if at == 0 { return 0 }
+    let all: Vec<u8> = []
+    for address in [at + 16, at + 16 + second] { for i in 0..8 { all.push(((address >> (i * 8)) & 0xff).to_u8()) } }
+    for b in words { all.push(b) }
+    let _ = Chooser.copy_in(at, all.view_of(), all.len())
+    let _ = Chooser.set_kinds(f, box, 1u32, at)
+    at
+}
+
+priv fn choose_here(what: Sought) -> Chosen needs { Chooser } {
     if Chooser.begin(0, APARTMENT) < 0i32 { return .NoWindow }
     defer Chooser.end()
     let box_out = [0u64]
@@ -100,9 +136,11 @@ priv fn choose_here() -> Chosen needs { Chooser } {
     defer release_com(box)
     let (f_how, f_title, f_key, f_show, f_result) = (slot(box, AT_SET_HOW), slot(box, AT_SET_TITLE), slot(box, AT_SET_KEY), slot(box, AT_SHOW), slot(box, AT_RESULT))
     if f_how == 0 || f_title == 0 || f_key == 0 || f_show == 0 || f_result == 0 { return .NoWindow }
-    if Chooser.set_how(f_how, box, FOLDERS_ONLY) != 0i32 { return .NoWindow }
-    let title = wide_words(CHOOSE)
-    let ok = wide_words("Add folder")
+    if Chooser.set_how(f_how, box, if what is .Folder { FOLDERS_ONLY } else { ONE_FILE }) != 0i32 { return .NoWindow }
+    let kinds: u64 = if what is .ShaderPack { only_zips(box) } else { 0 }
+    defer { if kinds != 0 { let _ = Chooser.free(kinds) } }
+    let title = wide_words(what.title())
+    let ok = wide_words(what.key())
     let _ = Chooser.set_words(f_title, box, title.view_of())
     let _ = Chooser.set_words(f_key, box, ok.view_of())
     // Shown unowned from this worker thread so it never sends synchronous messages to the UI thread.
@@ -143,13 +181,15 @@ priv fn read_choice(got: std.sys.Output, mac: bool) -> Option<Chosen> {
 }
 
 /// Shows the window and waits until it is closed. Belongs on a worker.
-pub fn choose_folder() -> Chosen needs { Chooser, std.sys.Process } {
-    if std.os.target() is .Windows { return choose_here() }
+pub fn choose(what: Sought) -> Chosen needs { Chooser, std.sys.Process } {
+    if std.os.target() is .Windows { return choose_here(what) }
     let mac = std.os.target() is .MacOs
-    let ways: Vec<Vec<str>> = if mac {
-        [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose folder with prompt (item 1 of argv))", "-e", "end run", "--", CHOOSE]]
-    } else {
-        [["zenity", "--file-selection", "--directory", "--title=${CHOOSE}"], ["kdialog", "--title", CHOOSE, "--getexistingdirectory"]]
+    let title = what.title()
+    let ways: Vec<Vec<str>> = match (what, mac) {
+        (.Folder, true) => [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose folder with prompt (item 1 of argv))", "-e", "end run", "--", title]]
+        (.ShaderPack, true) => [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose file of type {\"zip\"} with prompt (item 1 of argv))", "-e", "end run", "--", title]]
+        (.Folder, false) => [["zenity", "--file-selection", "--directory", "--title=${title}"], ["kdialog", "--title", title, "--getexistingdirectory"]]
+        (.ShaderPack, false) => [["zenity", "--file-selection", "--file-filter=${PACK_KIND} | ${PACK_FILES}", "--title=${title}"], ["kdialog", "--title", title, "--getopenfilename", ".", PACK_FILES]]
     }
     for way in ways {
         let cmd = std.sys.argv_command(way.clone())

@@ -2,6 +2,27 @@
 /// they go into a pack, or away.
 namespace launcher
 
+/// What a shader pack of the player's own says of itself.
+priv const FROM_FILES: str = "Shader pack from your files"
+
+/// The ways to bring something of one's own.
+priv fn own_ways(mut v: ui.View<Msg>, s: State, k: Kit) {
+    v.row("own", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 32.0 }) { mut v =>
+        if s.made.is_empty() { v.row("mod", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+            v.text("words", "Making a mod yourself?", k.small)
+            link(mut v, k, "folder", "Add its folder", k.link_small, .AddFolder)
+        } }
+        pack_way(mut v, k)
+    }
+}
+
+priv fn pack_way(mut v: ui.View<Msg>, k: Kit) {
+    v.row("shaders", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+        v.text("words", "Have a shader pack?", k.small)
+        link(mut v, k, "zip", "Add its .zip", k.link_small, .BringPack)
+    }
+}
+
 /// A thing in the library, what it is and which packs have it.
 priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let o = s.stock[i]
@@ -11,10 +32,10 @@ priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let ground = row_st(mut v, "stock", i, k)
     v.row_at("stock", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
         if known is .Some(at) { v.on_click(.OpenMod(at)) }
-        if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else { block(mut v, "block", s, "", ICON) }
+        if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else if is_packed(o.id) { letter(mut v, "block", s.name_of(o.id), ICON, k) } else { block(mut v, "block", s, "", ICON) }
         v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
             titled(mut v, s, s.name_of(o.id), match known { .Some(at) => "${if is_shader(o.id) { "shader by" } else { "by" }} ${s.catalogue.entries[at].author}", .None => "" }, k)
-            v.text_box("about", match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => "No longer in the catalogue" }, .Fill, .Fixed(20.0), k.soft)
+            v.text_box("about", match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => if is_packed(o.id) { FROM_FILES } else { "No longer in the catalogue" } }, .Fill, .Fixed(20.0), k.soft)
         }
         if wide(s.win) {
             v.text_box("version", o.version, .Fixed(56.0), .Fixed(19.0), k.soft)
@@ -30,7 +51,13 @@ priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
                 heed(mut v, k.focus, v.scope_id().child("remove"))
             }
         }
-        v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center }) { mut v => if known is .Some(at) { way_key(mut v, s, at, false, false, WAY_W, KEY_H, k) } }
+        v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center }) { mut v =>
+            if known is .Some(at) { way_key(mut v, s, at, false, false, WAY_W, KEY_H, k) }
+            else if is_packed(o.id) {
+                if s.plays_packed(o.id) { held_key(mut v, s.just == o.id, .DropPacked(o.id.clone()), "Added", true, .Fixed(WAY_W), KEY_H, k) }
+                else { press(mut v, "add", "Add", .Fixed(WAY_W), KEY_H, k.quiet, .AddPacked(o.id.clone()), .Some(.Plus)) }
+            }
+        }
     }
     heed(mut v, k.focus, v.id_at("stock", i))
 }
@@ -109,10 +136,7 @@ priv fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
             v.col("none", ui.Box { gap: 20.0, pad: ui.Insets.xy(EDGE, 8.0) }) { mut v =>
                 v.text("words", "Mods and shaders you download are kept here, ready for any pack.", k.soft)
                 press(mut v, "browse", "Browse mods", .Hug, PLAY_H, k.bone, .Browse)
-                v.row("own", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
-                    v.text("words", "Making a mod yourself?", k.small)
-                    link(mut v, k, "folder", "Add its folder", k.link_small, .AddFolder)
-                }
+                v.row("ways", ui.Box { h: .Fixed(24.0) }) { mut v => own_ways(mut v, s, k) }
             }
         } else if s.pile.is_empty() {
             v.row("none", ui.Box { pad: ui.Insets.xy(EDGE, 8.0) }) { mut v => v.text("words", "Nothing in your library by that name.", k.soft) }
@@ -131,11 +155,8 @@ priv fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
                             .Downloaded => heading(mut v, "Downloaded", k)
                             .Made(i) => made_row(mut v, s, i, k)
                             .Stock(i) => stock_row(mut v, s, i, k)
-                            // What a maker looks for when theirs is not here, in words that tell all others it is not for them.
-                            .Own => v.row("own", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
-                                v.text("words", "Making a mod yourself?", k.small)
-                                link(mut v, k, "folder", "Add its folder", k.link_small, .AddFolder)
-                            }
+                            // What somebody looks for when theirs is not here, in words that tell all others it is not for them.
+                            .Own => v.row("ways", ui.Box { h: .Fill, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => own_ways(mut v, s, k) }
                             .More => v.row("more", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => link(mut v, k, "key", if s.all_made { "Show fewer" } else { "Show all ${s.made.len()}" }, k.link_small, .AllMade) }
                         }
                     }

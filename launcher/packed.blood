@@ -1,0 +1,187 @@
+/// The player's own shader packs, each a `.zip` as OptiFine and Iris read them. One is kept in the
+/// library under its own name, and a pack holds it like any other shader. It never leaves this
+/// computer: it is somebody else's work, and the ones it is shared with can get it where it is from.
+namespace launcher
+
+/// What the id of one starts with. No shader in the registry has a `+` in its id.
+priv const PACKED: str = "shader/+"
+priv const STEM_MAX: u64 = 80
+priv const BLOODSTREAM: str = "bloodstream"
+
+pub fn is_packed(id: str) -> bool { id.starts_with(PACKED) }
+
+priv fn stem_of(id: str) -> str { if is_packed(id) { id[PACKED.len()..].clone() } else { "" } }
+
+/// What the player reads: `BSL v10.1.10` for `BSL_v10.1.10.zip`.
+priv fn packed_name(id: str) -> str { stem_of(id).replace("_", " ").trim().clone() }
+
+priv fn is_stem(stem: str) -> bool {
+    if stem.is_empty() || stem.len() > STEM_MAX || stem.starts_with(".") || stem.ends_with(".") || stem.trim() != stem { return false }
+    for i in 0..stem.len() {
+        let b = stem.byte(i)
+        if !(is_ascii_letter(b) || (b >= '0' && b <= '9') || " ._-+()[]!,".contains(stem[i..i + 1])) { return false }
+    }
+    true
+}
+
+/// The name a file is kept under, or nothing when it is no `.zip`. A name goes into a path and into
+/// a line of settings, so only what is plain in both stays as it is.
+priv fn stem_for(path: str) -> Option<str> {
+    let file = std.path.file_name(path.replace("\\", "/")) ?? return .None
+    if file.len() < 5 || !file[file.len() - 4..].eq_ignore_ascii_case(".zip") { return .None }
+    let out = ""
+    for c in file[0..file.len() - 4].chars() {
+        if out.len() >= STEM_MAX { break }
+        let one = ""
+        std.text.push_scalar(mut one, c)
+        out.push(if c < 128u32 && is_stem("a${one}a") { one } else { "_" })
+    }
+    while !out.is_empty() && (out.starts_with(".") || out.starts_with(" ")) { out = out[1..].clone() }
+    while !out.is_empty() && (out.ends_with(".") || out.ends_with(" ")) { out = out[0..out.len() - 1].clone() }
+    if is_stem(out) { .Some(out) } else { .None }
+}
+
+priv fn packed_dir(home: str) -> str { "${home}/library/shaderpacks" }
+
+/// Copies a shader pack into the library, and returns its id. What is wrong with it is said in the
+/// player's words.
+priv fn keep_packed(home: str, path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let .Some(stem) = stem_for(path) else { return .Err("A shader pack is a .zip file.") }
+    let st = std.sys.Fs.stat(path) ?? return .Err("Could not open that file.")
+    if !(st.kind is .File) { return .Err("A shader pack is a .zip file.") }
+    if st.len > game.SHADER_PACK_MAX { return .Err("That file is too large to be a shader pack.") }
+    let bytes = std.sys.Fs.read_regular_bounded(path, game.SHADER_PACK_MAX) ?? return .Err("Could not open that file.")
+    if !game.holds_shaders(bytes.view_of()) { return .Err("There are no shaders in that file. Choose the .zip as you downloaded it.") }
+    let kept = "${packed_dir(home)}/${stem}.zip"
+    let wrote = try { std.sys.Fs.make_dir_all(packed_dir(home))?; std.sys.Fs.write_atomic(kept, bytes.view_of())?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote { return .Err("Could not copy that file. Check free disk space.") }
+    .Ok("${PACKED}${stem}")
+}
+
+/// Every shader pack in the library.
+priv fn kept_packed(home: str) -> Vec<store.Stock> needs { std.sys.Fs } {
+    let out: Vec<store.Stock> = []
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(packed_dir(home)) ?? []
+    for f in all {
+        if !(f.kind is .File) || !f.name.ends_with(".zip") || !is_stem(f.name[0..f.name.len() - 4]) { continue }
+        let st = std.sys.Fs.stat("${packed_dir(home)}/${f.name}") ?? continue
+        out.push(store.Stock { id: "${PACKED}${f.name[0..f.name.len() - 4]}", version: "", bytes: st.len, schema: "" })
+    }
+    out.sort_by { (a: store.Stock, b: store.Stock) -> std.Ordering => a.id.cmp(b.id) }
+    move out
+}
+
+priv fn drop_packed(home: str, id: str) needs { std.sys.Fs } fails { store.Error } {
+    if !is_stem(stem_of(id)) { return }
+    let path = "${packed_dir(home)}/${stem_of(id)}.zip"
+    try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail .Disk { path } }
+    }
+}
+
+// Playing with them.
+
+/// What the launcher put in a pack's `shaderpacks`. Whatever else is there is the player's.
+@derive(std.Json) priv struct Placed { priv files: Vec<str> = [] }
+
+priv fn placed_path(dir: str) -> str { "${dir}/shaderpacks/.marrow-launcher.json" }
+priv fn choice_path(dir: str) -> str { "${dir}/config/${BLOODSTREAM}.bcfg" }
+priv const CHOICE_MAX: u64 = 1_048_576
+
+priv fn read_choice_text(dir: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(choice_path(dir), CHOICE_MAX) ?? return ""
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// Copies one over unless the same is there already.
+priv fn bring_over(from: str, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let there: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(to)?) } catch { std.sys.IoError { .. } => .None }
+    let here: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(from)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(new) = here else { return there is .Some(_) }
+    if there is .Some(old) && old.len == new.len && old.modified.ns >= new.modified.ns { return true }
+    std.sys.Fs.write_atomic(to, std.sys.Fs.read_regular_bounded(from, game.SHADER_PACK_MAX)?.view_of())?
+    true
+}
+
+/// Puts the shader packs that are on where the game looks, takes the others away again, and has the
+/// game start with one that is new. After that the choice made in the game stands. Returns the name
+/// of one that is nowhere any more.
+priv fn place_packed(home: str, dir: str, on: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let had = (std.json.decode<Placed>(std.sys.Fs.read_text(placed_path(dir)) ?? "") ?? Placed {}).files
+    if on.is_empty() && had.is_empty() { return "" }
+    std.sys.Fs.make_dir_all("${dir}/shaderpacks")?
+    for stem in on { if !bring_over("${packed_dir(home)}/${stem}.zip", "${dir}/shaderpacks/${stem}.zip")? { return stem.clone() } }
+    for stem in had {
+        if !is_stem(stem) || on.contains(stem) { continue }
+        try { std.sys.Fs.remove("${dir}/shaderpacks/${stem}.zip")? } catch { std.sys.IoError { kind: .NotFound, .. } => (), _ => ? }
+    }
+    let text = read_choice_text(dir)
+    let was = game.chosen_pack(text)
+    let now = was.clone()
+    if had.any({ h => game.same_pack(h, was) }) && !on.any({ o => game.same_pack(o, was) }) { now = if on.is_empty() { "" } else { on[on.len() - 1].clone() } }
+    for stem in on { if !had.contains(stem) { now = stem.clone() } }
+    if now != was {
+        std.sys.Fs.make_dir_all("${dir}/config")?
+        std.sys.Fs.write_atomic(choice_path(dir), game.choose_pack(text, now))?
+    }
+    std.sys.Fs.write_atomic(placed_path(dir), std.json.encode(Placed { files: on.clone() }))?
+    ""
+}
+
+/// The same for a pack that is about to be played with this Marrow, or what is in the way.
+priv fn put_packed(home: str, s: Start, marrow: str) -> Option<Word> needs { std.sys.Fs } {
+    let on = [i.clone() for i in s.shaders if i.on && is_packed(i.id) && is_stem(stem_of(i.id))]
+    if !on.is_empty() && newer(game.SHADER_PACKS_FROM, marrow) {
+        return .Some(.Stuck { said: "${on[0].name} needs Marrow ${game.SHADER_PACKS_FROM} or newer, and this pack plays on ${marrow}.", todo: "Update Marrow in the pack's settings, or play without it.", log: "", fix: .Without([i.id.clone() for i in on]) })
+    }
+    let dir = pack_dir(home, s.id)
+    let gone = try { place_packed(home, dir, [stem_of(i.id) for i in on])? } catch { std.sys.IoError { .. } => return .Some(stuck((store.Error.Disk { path: "${dir}/shaderpacks" }).advice())) }
+    if gone.is_empty() { return .None }
+    let id = "${PACKED}${gone}"
+    .Some(.Stuck { said: "The file of ${packed_name(id)} is gone.", todo: "Add its .zip again, or play without it.", log: "", fix: .Without([id.clone()]) })
+}
+
+/// The shader pack the last game should have shown and did not, by its name.
+priv fn dark_pack(home: str, s: Start) -> str needs { std.sys.Fs } {
+    let dir = pack_dir(home, s.id)
+    let chosen = game.chosen_pack(read_choice_text(dir))
+    if chosen.is_empty() { return "" }
+    for i in s.shaders { if i.on && game.same_pack(stem_of(i.id), chosen) { return if game.stayed_dark(dir) { i.name.clone() } else { "" } } }
+    ""
+}
+
+// In the window.
+
+/// Takes in a shader pack that was brought to the library, and puts it where mods go.
+pub fn State.brought(mut s: State, id: str, stock: Vec<store.Stock>, mut cmds: ui.Cmds<Msg>) {
+    s.choosing = false
+    s.take_stock(stock)
+    let name = packed_name(id)
+    if s.loose && s.target() is .None { say(mut s, mut cmds, "Added ${name} to your library."); return }
+    add_packed(mut s, id, mut cmds)
+}
+
+/// Puts one that is in the library into the pack, with Bloodstream, which runs it.
+priv fn add_packed(mut s: State, id: str, mut cmds: ui.Cmds<Msg>) {
+    let ix = match s.at {
+        .Some(at) => at
+        .None => {
+            let made = make_pack(mut s)
+            s.at = .Some(made)
+            made
+        }
+    }
+    let before = s.packs[ix].clone()
+    let name = packed_name(id)
+    if s.catalogue.find(BLOODSTREAM) is .Some(entry) { let _ = s.packs[ix].add(s.catalogue, entry) }
+    if s.packs[ix].index(BLOODSTREAM) is .Some(i) { s.packs[ix].items[i].on = true }
+    if s.packs[ix].index(id) is .Some(i) { s.packs[ix].items[i].on = true } else { s.packs[ix].items.push(Item { id: id.clone(), name: name.clone(), version: "" }) }
+    s.fetch(.Some(ix), name, [i.clone() for i in s.packs[ix].items if i.id == BLOODSTREAM && !s.here(i.id)])
+    s.just = if s.focus.is_none() { id.clone() } else { "" }
+    s.touch(ix)
+    s.remod(true)
+    say(mut s, mut cmds, "Added ${name} to ${s.packs[ix].name}. It is on when you play.", .Some(move before))
+}
+
+/// Whether the pack that is open has it.
+pub fn State.plays_packed(s: State, id: str) -> bool { match s.at { .Some(ix) => s.packs[ix].has(id), .None => false } }

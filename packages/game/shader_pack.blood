@@ -1,0 +1,86 @@
+/// Shader packs made for OptiFine and Iris: one `.zip` with a `shaders` folder in it. Marrow runs
+/// them through Bloodstream, which looks in the game's `shaderpacks`.
+namespace game
+
+/// The first Marrow that runs them.
+pub const SHADER_PACKS_FROM: str = "0.3.6"
+/// More than any of them weighs.
+pub const SHADER_PACK_MAX: u64 = 134_217_728
+
+priv const SHADERS: str = "shaders/"
+
+/// Whether these bytes are a `.zip` that holds shaders. Nothing in it is unpacked.
+pub fn holds_shaders(bytes: [u8]) -> bool {
+    let most = zip.Options { max_entries: ENTRIES_MAX, max_archive_bytes: SHADER_PACK_MAX, max_entry_bytes: UNPACKED_MAX, max_inflated_bytes: UNPACKED_MAX, max_inflate_bytes: UNPACKED_MAX }
+    let a = zip.Archive.from_bytes_with(bytes, most) ?? return false
+    let all = a.entries()
+    for e in all {
+        if !e.path.starts_with(SHADERS) { continue }
+        for end in [".fsh", ".vsh", ".csh", ".glsl"] { if e.path.ends_with(end) { return true } }
+    }
+    false
+}
+
+/// What Bloodstream writes when one runs, and what Minecraft writes when somebody is in a world.
+priv const LIT: str = "[bloodstream-zip] Loaded "
+priv const IN_A_WORLD: str = " logged in with entity id "
+
+/// Whether the last game was in a world and never got its shader pack to run. Marrow then shows the
+/// game as it is without one, and says so nowhere the player looks.
+pub fn stayed_dark(dir: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(output_path(dir), 2 * LOG_MAX) ?? return false
+    read_stayed_dark(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+priv fn read_stayed_dark(text: str) -> bool { text.contains(IN_A_WORLD) && !text.contains(LIT) }
+
+/// What Bloodstream's settings say of the look the game has: which kind it is, and which one of that
+/// kind. A choice made in the game is written there too.
+priv const KIND: str = "source_kind"
+priv const PACK: str = "zip_pack"
+priv const CHOICE: [str; 5] = [KIND, PACK, "look", "pack", "enabled"]
+
+priv fn key_of(line: str) -> str {
+    let at = line.find("=") ?? return ""
+    line[0..at].trim().clone()
+}
+priv fn is_choice(key: str) -> bool {
+    for c in CHOICE { if c == key { return true } }
+    false
+}
+
+priv fn value_of(settings: str, key: str) -> str {
+    let found = ""
+    for line in settings.lines() { if key_of(line) == key { found = line[(line.find("=") ?? 0) + 1..].trim().clone() } }
+    move found
+}
+
+/// The shader pack that Bloodstream's settings name, or nothing when the game looks another way.
+pub fn chosen_pack(settings: str) -> str {
+    let kind = value_of(settings, KIND)
+    if !kind.is_empty() && !kind.eq_ignore_ascii_case("zip") { return "" }
+    value_of(settings, PACK)
+}
+
+/// Bloodstream's settings with `name` as the shader pack to start with, or with none. Whatever look
+/// was chosen before gives way, and everything else stays.
+pub fn choose_pack(settings: str, name: str) -> str {
+    let out = ""
+    for line in settings.lines() { if !is_choice(key_of(line)) { out.push(line); out.push("\n") } }
+    if name.is_empty() { out } else { "${out}${KIND} = zip\n${PACK} = ${name}\n" }
+}
+
+/// Bloodstream knows a shader pack by its file's name with only small letters, digits and dashes.
+priv fn plain(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') { out.push(name[i..i + 1]) }
+        else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+    }
+    if out.ends_with("-") { out = out[0..out.len() - 1].clone() }
+    std.text.ascii_lower_str(out)
+}
+
+/// Whether two names are of the same shader pack.
+pub fn same_pack(a: str, b: str) -> bool { !a.is_empty() && plain(a) == plain(b) }

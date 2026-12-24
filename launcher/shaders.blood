@@ -222,13 +222,17 @@ priv fn write_looks(dir: str, files: Vec<(str, str)>) needs { std.sys.Fs } fails
     for (id, text) in files { std.sys.Fs.write_atomic("${dir}/${id}.json", text)? }
 }
 
+/// The shaders of a pack that are the registry's, on or off.
+priv fn listed_shaders(s: Start) -> Vec<Item> { [i.clone() for i in s.shaders if !is_packed(i.id)] }
+
 /// Puts a pack's shaders where Bloodstream looks, or says what is in the way. Like a mod, one never
 /// goes missing without a word.
 priv fn put_shaders(home: str, s: Start, tell: std.sync.Sink<Word>) -> Option<Word> needs { net.Net, std.sys.Fs } {
-    if s.shaders.is_empty() { return .None }
+    let mine = listed_shaders(s)
+    if mine.is_empty() { return .None }
     let pins: Vec<(str, str)> = []
-    let files = shared_looks(home, s.shaders)
-    for it in s.shaders {
+    let files = shared_looks(home, mine)
+    for it in mine {
         if !it.on { continue }
         let file: Result<(str, str), store.Why> = try get_look(home, it)
         match file {

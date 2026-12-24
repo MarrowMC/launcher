@@ -27,14 +27,15 @@ priv fn item_of(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
     let dim = v.style(ui.Style { opacity: if it.on { 1.0 } else { 0.4 } })
     let known = s.catalogue.find(it.id)
     let own = !it.dir.is_empty()
+    let packed = is_packed(it.id)
     let ground = row_st(mut v, "mod", i, k)
     v.row_at("mod", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
         if own { v.on_click(.OpenItem(i)) } else if known is .Some(at) { v.on_click(.OpenMod(at)) }
         v.row("what", ui.Box { align: .Center, gap: 16.0, style: dim }) { mut v =>
-            if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else if own { letter(mut v, "block", it.name, ICON, k) } else { block(mut v, "block", s, "", ICON) }
+            if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else if own || packed { letter(mut v, "block", it.name, ICON, k) } else { block(mut v, "block", s, "", ICON) }
             v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
                 titled(mut v, s, it.name, if own { "built here" } else { match known { .Some(at) => "${if is_shader(it.id) { "shader by" } else { "by" }} ${s.catalogue.entries[at].author}", .None => "" } }, k)
-                if own { own_line(mut v, s, it.dir, k) } else { v.text_box("about", match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => "No longer in the catalogue" }, .Fill, .Fixed(20.0), k.soft) }
+                if own { own_line(mut v, s, it.dir, k) } else { v.text_box("about", match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => if packed { FROM_FILES } else { "No longer in the catalogue" } }, .Fill, .Fixed(20.0), k.soft) }
             }
         }
         let why = if it.on && !own { s.waits_for(it.id) } else { "" }
