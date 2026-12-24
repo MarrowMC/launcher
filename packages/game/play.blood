@@ -67,6 +67,17 @@ priv fn start(c: Command) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Env, st
     std.sys.spawn_io(cmd, how) ?? fail .NoStart { path: c.program.clone() }
 }
 
+/// Writes `n` stars at `at`.
+priv fn star(fd: std.os.Fd, at: u64, n: u64) needs { std.sys.Fs } {
+    let stars: Vec<u8> = Vec.filled(n, '*')
+    let done: u64 = 0
+    while done < n {
+        let wrote = std.sys.Fs.write_at(fd, at + done, stars.view_of()[done..n]) ?? 0
+        if wrote == 0 { break }
+        done += wrote
+    }
+}
+
 /// Writes stars over the token wherever it is in `bytes`, which are in the file open as `fd` from
 /// `from` on. The game goes on adding to the end, so nothing else may move or change.
 priv fn cross_out(fd: std.os.Fd, from: u64, bytes: [u8], secret: str) needs { std.sys.Fs } {
@@ -75,13 +86,7 @@ priv fn cross_out(fd: std.os.Fd, from: u64, bytes: [u8], secret: str) needs { st
     let at: u64 = 0
     while at + word.len() <= bytes.len() {
         if bytes[at..at + word.len()] != word.view_of() { at += 1; continue }
-        let stars: Vec<u8> = Vec.filled(word.len(), '*')
-        let done: u64 = 0
-        while done < word.len() {
-            let wrote = std.sys.Fs.write_at(fd, from + at + done, stars.view_of()[done..word.len()]) ?? 0
-            if wrote == 0 { break }
-            done += wrote
-        }
+        star(fd, from + at, word.len())
         at += word.len()
     }
 }
@@ -124,6 +129,25 @@ priv fn drain_log(path: str, secret: str, mut at: u64, stop_on_cancel: bool) nee
     }
 }
 
+/// Java ends a long line after about 2,000 letters, which can be in the middle of the token.
+priv const TOKEN_HEAD: u64 = 24
+
+/// Crosses out what is left of a token that was cut short, by how it begins. When the file goes on
+/// after `bytes`, one that touches their end is left for the next read, which sees all of it.
+priv fn cross_out_start(fd: std.os.Fd, from: u64, bytes: [u8], secret: str, goes_on: bool) needs { std.sys.Fs } {
+    if secret.len() <= TOKEN_HEAD { return }
+    let word = std.bytes.of_str(secret)
+    let at: u64 = 0
+    while at + TOKEN_HEAD <= bytes.len() {
+        if bytes[at..at + TOKEN_HEAD] != word.view_of()[0..TOKEN_HEAD] { at += 1; continue }
+        let n = TOKEN_HEAD
+        while n < word.len() && at + n < bytes.len() && bytes[at + n] == word[n] { n += 1 }
+        if goes_on && at + n == bytes.len() { return }
+        star(fd, from + at, n)
+        at += n
+    }
+}
+
 /// Writes stars over `secret` inside one regular file without following a symbolic link.
 priv fn scrub_file(path: str, secret: str) needs { std.sys.Fs } {
     if secret.is_empty() { return }
@@ -140,6 +164,7 @@ priv fn scrub_file(path: str, secret: str) needs { std.sys.Fs } {
         let got = std.sys.Fs.read_at(fd, from, back + READ_MAX, mut read) ?? break
         if got <= back { break }
         cross_out(fd, from, read.view_of(), secret)
+        cross_out_start(fd, from, read.view_of(), secret, from + got < st.len)
         at += got - back
     }
 }
