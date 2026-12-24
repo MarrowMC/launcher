@@ -54,7 +54,7 @@ pub struct ListedLayer { pub kind: str = "", pub sdk_schema_hash: str = "" }
 
 /// One published version inside a listed mod or pack.
 @derive(std.Json)
-pub struct ListedVersion { pub version: str, pub mc: str = "", pub released: str = "", pub notes: str = "", pub yanked: bool = false, pub sdk_schema_hash: str = "", pub mods: Vec<PartOf> = [], pub layers: Vec<ListedLayer> = [] }
+pub struct ListedVersion { pub version: str, pub mc: str = "", pub released: str = "", pub notes: str = "", pub yanked: bool = false, pub caps: Vec<str> = [], pub sdk_schema_hash: str = "", pub mods: Vec<PartOf> = [], pub layers: Vec<ListedLayer> = [] }
 
 /// Whether the latest version of a mod or pack is built for this computer, as far as the answer says.
 priv fn Listed.ready(l: Listed) -> Option<bool> {
@@ -116,7 +116,16 @@ priv fn art_of(url: str) -> str {
 }
 
 priv fn kind_of(category: str) -> Kind {
-    match category { "tech" => .Tech, "visuals" => .Visuals, "library" => .Library, _ => .Utility }
+    match category {
+        "tech" => .Tech
+        "visuals" => .Visuals
+        "social" => .Social
+        "world" => .World
+        "gameplay" => .Gameplay
+        "decoration" => .Decoration
+        "library" => .Library
+        _ => .Utility
+    }
 }
 
 /// One line of at most `most` bytes, cut at a word.
@@ -137,11 +146,15 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
     let art = art_of((if pack { l.banner.clone() } else { l.cover.clone() }) ?? "")
     let releases: Vec<Release> = []
     let mods: Vec<PartOf> = []
+    let latest_caps: Vec<str> = []
     for i in 0..l.versions.len() {
         // The registry keeps the newest last.
         let v = l.versions[l.versions.len() - 1 - i]
         if v.yanked { continue }
-        if releases.is_empty() { for m in v.mods { if is_id(m.id) { mods.push(m.clone()) } } }
+        if releases.is_empty() {
+            for m in v.mods { if is_id(m.id) { mods.push(m.clone()) } }
+            latest_caps = v.caps.clone()
+        }
         releases.push(Release { version: line(v.version, 32), notes: line(v.notes, PART_MAX), at: line(v.released, 10), game: v.mc.clone() })
     }
     let shots = [s.clone() for s in l.shots if is_id(s.art)]
@@ -158,7 +171,7 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
         summary: line(l.summary, SUMMARY_MAX), about: [line(p, PART_MAX) for p in l.about], releases, art, shots
         before: if is_id(l.before) { .Some(l.before.clone()) } else { .None }
         does: [line(d, POINT_MAX) for d in l.does], presses: [Press { key: line(p.key, 8), does: line(p.does, POINT_MAX) } for p in l.presses]
-        asks: [line(p, 48) for p in l.permissions], reaches_out: l.needs_pc_access
+        asks: if !pack && !latest_caps.is_empty() { asks_from_caps(latest_caps.view_of()) } else { [line(p, 48) for p in l.permissions] }, reaches_out: l.needs_pc_access
         ready: l.ready(), schemas: l.schemas(), pack, mods, count, games: [game], latest
         suggests: match l.recommended_shader { .Some(id) if pack && is_id(id) => "${SHADER}${id}", _ => "" }
         side: match l.side { "client" => .Yours, "server" => .Server, _ => .Everyone }

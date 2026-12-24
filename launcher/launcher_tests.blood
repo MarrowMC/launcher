@@ -60,6 +60,38 @@ test "the registry's own answer becomes entries, and nothing in it is trusted" {
     assert old is .None
 }
 
+test "all eight registry categories and permissions derived from caps" {
+    let items: Vec<str> = [
+        "{\"id\":\"m-tech\",\"name\":\"Tech\",\"category\":\"tech\"}",
+        "{\"id\":\"m-vis\",\"name\":\"Vis\",\"category\":\"visuals\"}",
+        "{\"id\":\"m-util\",\"name\":\"Util\",\"category\":\"utility\"}",
+        "{\"id\":\"m-soc\",\"name\":\"Earshot\",\"category\":\"social\",\"permissions\":[\"On-screen UI\"],\"versions\":[{\"version\":\"0.0.1\",\"caps\":[\"Hud\",\"Mic\",\".Files\",\"Audio\",\"Hud\"]},{\"version\":\"0.0.2\",\"yanked\":true,\"caps\":[\"Fs\"]}]}",
+        "{\"id\":\"m-world\",\"name\":\"World\",\"category\":\"world\",\"versions\":[{\"version\":\"0.0.1\",\"caps\":[\"Gen\",\"Bad\\nCap\"]}]}",
+        "{\"id\":\"m-play\",\"name\":\"Play\",\"category\":\"gameplay\"}",
+        "{\"id\":\"m-deco\",\"name\":\"Deco\",\"category\":\"decoration\"}",
+        "{\"id\":\"m-lib\",\"name\":\"Lib\",\"category\":\"library\"}",
+        "{\"id\":\"m-other\",\"name\":\"Other\",\"category\":\"unknown\"}",
+    ]
+    let text = "{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[${std.text.join(items, ",")}]}"
+    let all = read_feed(text)?.entries()
+    assert all.len() == 9
+    assert all[0].kind is .Tech && all[1].kind is .Visuals && all[2].kind is .Utility
+    assert all[3].kind is .Social && all[4].kind is .World && all[5].kind is .Gameplay
+    assert all[6].kind is .Decoration && all[7].kind is .Library && all[8].kind is .Utility
+    // Latest non-yanked version's caps win over incomplete permissions, with Mic first.
+    assert all[3].asks == ["Use your microphone", "Play sound", "Read mod config files", "On-screen UI"]
+    // Omitted permissions still derive from caps, and unknown caps are sanitized rather than hidden.
+    assert all[4].asks == ["World generation", "Bad Cap"]
+    // Every kind in KINDS counts and filters cleanly, and Library stays last.
+    let s = opened([])
+    s.renew(all)
+    s.refind()
+    assert s.counts == [1, 1, 2, 1, 1, 1, 1, 1]
+    assert s.catalogue.entries[s.found[s.found.len() - 1]].kind is .Library
+    send(mut s, .Filter(.Some(.Social)))
+    assert s.found.len() == 1 && s.catalogue.entries[s.found[0]].id == "m-soc"
+}
+
 test "what the index leaves out is kept from what was known, and an open page stays on its mod" {
     let s = opened([])
     s.go(.Mod(s.catalogue.find("rift") ?? 99))
