@@ -25,6 +25,19 @@ test "copies of a mod are one, the last edited" {
     }
 }
 
+test "the copy in a folder somebody chose is the one, whatever was edited since" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        save("dev/a/marrow.blood", mod_text("vein"), 30)?
+        save("desk/mine/marrow.blood", mod_text("vein"), 10)?
+        save("dev/other/marrow.blood", mod_text("other"), 20)?
+        let all = find(["dev"], ["desk/mine/"]) ?? []
+        assert [m.id.clone() for m in all] == ["other", "vein"] && all[1].dir == "desk/mine"
+        assert (find([], ["desk"]) ?? []).len() == 1
+        std.sys.Fs.symlink("desk", "linked")?
+        assert find([], ["linked", "//host/share", "\\\\host\\share", "/??/C:/x"]) == .Some([])
+    }
+}
+
 test "folders that are not for looking in are left alone" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } {
         for name in LEFT_OUT { save("dev/${name}/m/marrow.blood", mod_text("not-this"), 1)? }

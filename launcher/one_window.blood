@@ -97,6 +97,7 @@ pub shareable extern service Front {
     priv fn is_small(window: u64) -> i32 = "IsIconic"
     priv fn show(window: u64, how: i32) -> i32 = "ShowWindow"
     priv fn raise(window: u64) -> i32 = "SetForegroundWindow"
+    priv fn front() -> u64 = "GetForegroundWindow"
     priv fn load(from: u64, @ptr name: [u16], kind: u32, w: i32, h: i32, how: u32) -> u64 = "LoadImageW"
     priv fn send(window: u64, msg: u32, w: u64, l: u64) -> u64 = "SendMessageW"
 }
@@ -115,6 +116,16 @@ pub fn dress(ico: str) needs { Front } {
         let mark = Front.load(0, path, 1u32, side, side, ICON_BY_FILE)
         if mark != 0 { let _ = Front.send(window, SET_ICON, which, mark) }
     }
+}
+
+/// Whether the player is in this window. Known on Windows only; elsewhere they always are.
+pub fn is_in_front() -> bool needs { Front } {
+    if !(std.os.target() is .Windows) { return true }
+    let fg = Front.front()
+    if fg == 0 { return false }
+    let pid = [0u32]
+    let _ = Front.owner(fg, mut pid)
+    pid[0] == Front.me() && fg == own_window()
 }
 
 /// The class Blood gives its windows.

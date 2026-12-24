@@ -26,7 +26,8 @@ pub enum News {
 const LOOK_NS: u64 = 200_000_000
 /// How long a game may take to save its worlds after being asked to close.
 const POLITE_MS: u64 = 15_000
-const LOG_MAX: u64 = 16_777_216
+/// Largest launcher or crash log kept or scrubbed in one pass.
+priv const LOG_MAX: u64 = 16_777_216
 const READ_MAX: u64 = 1_048_576
 /// At most this many reads when finishing up, so a process that keeps writing cannot hold a worker.
 priv const DRAIN_MAX: u64 = LOG_MAX / READ_MAX + 2
@@ -123,6 +124,41 @@ priv fn drain_log(path: str, secret: str, mut at: u64, stop_on_cancel: bool) nee
     }
 }
 
+/// Writes stars over `secret` inside one regular file without following a symbolic link.
+priv fn scrub_file(path: str, secret: str) needs { std.sys.Fs } {
+    if secret.is_empty() { return }
+    let fd = std.sys.Fs.open(path, .ReadWriteNoFollow) ?? return
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) ?? return
+    if !(st.kind is .File) || st.len == 0 || st.len > 2 * LOG_MAX { return }
+    let overlap = secret.len() - 1
+    let at: u64 = 0
+    while at < st.len {
+        let back = std.num.min(at, overlap)
+        let from = at - back
+        let read = std.bytes.Bytes.new()
+        let got = std.sys.Fs.read_at(fd, from, back + READ_MAX, mut read) ?? break
+        if got <= back { break }
+        cross_out(fd, from, read.view_of(), secret)
+        at += got - back
+    }
+}
+
+/// Scrubs the player's access token from JVM and Minecraft crash reports written since `since_ns`,
+/// because HotSpot writes the full command line into `hs_err_pid*.log`.
+priv fn scrub_reports(dir: str, since_ns: i64, secret: str) needs { std.sys.Fs } {
+    if secret.is_empty() { return }
+    for (folder, start, end) in [(dir.clone(), "hs_err_pid", ".log"), ("${dir}/crash-reports", "", ".txt")] {
+        let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(folder) ?? []
+        for e in all {
+            if !(e.kind is .File) || !e.name.starts_with(start) || !e.name.ends_with(end) { continue }
+            let path = "${folder}/${e.name}"
+            let when = try { std.sys.Fs.lstat(path)?.modified.ns } catch { std.sys.IoError { .. } => continue }
+            if when >= since_ns { scrub_file(path, secret) }
+        }
+    }
+}
+
 /// Asks nicely: a window is told to close on Windows, and Java is told to finish elsewhere. Both
 /// let the game save.
 priv fn ask_to_close(pid: u32) needs { std.sys.Env, std.sys.Process } {
@@ -138,7 +174,8 @@ pub fn play(c: Command, orders: std.sync.Channel<Order>, tell: std.sync.Sink<New
     let child = start(c)?
     let pid = child.pid()
     let _ = tell.try_send(.Started { pid })
-    let played = begin_play(c.dir, wall_seconds())
+    let started = wall_seconds()
+    let played = begin_play(c.dir, started)
     let log = output_path(c.dir)
     let r = Reader {}
     let at: u64 = 0
@@ -178,6 +215,7 @@ pub fn play(c: Command, orders: std.sync.Channel<Order>, tell: std.sync.Sink<New
     child.abort()
     // Whatever it still printed after the last look.
     drain_log(log, c.secret, mut at, true)
+    scrub_reports(c.dir, started.to_i64() * 1_000_000_000, c.secret)
     if asked is .Some(_) { return .Closed }
     match exit {
         .Some(.Code { code: 0 }) => .Closed

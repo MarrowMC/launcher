@@ -40,8 +40,8 @@ priv const FOR_W: f32 = 148.0
 
 /// A folder as the player would say it, from their own on.
 priv fn folder_words(dir: str, home: str) -> str {
-    let base = if home.len() > 1 && home.ends_with("/") { home[0..home.len() - 1].clone() } else { home.clone() }
-    if !base.is_empty() && dir.len() > base.len() && dir.starts_with(base) && dir.byte(base.len()) == '/' { "~${dir[base.len()..]}" } else { dir.clone() }
+    let h = plain_dir(home)
+    if !h.is_empty() && !h.ends_with("/") && dir.len() > h.len() && dir.starts_with(h) && dir.byte(h.len()) == '/' { "~${dir[h.len()..]}" } else { dir.clone() }
 }
 
 /// A mod somebody is making here, by its own folder.
@@ -109,6 +109,10 @@ priv fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
             v.col("none", ui.Box { gap: 20.0, pad: ui.Insets.xy(EDGE, 8.0) }) { mut v =>
                 v.text("words", "Mods and shaders you download are kept here, ready for any pack.", k.soft)
                 press(mut v, "browse", "Browse mods", .Hug, PLAY_H, k.bone, .Browse)
+                v.row("own", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                    v.text("words", "Making a mod yourself?", k.small)
+                    link(mut v, k, "folder", "Add its folder", k.link_small, .AddFolder)
+                }
             }
         } else if s.pile.is_empty() {
             v.row("none", ui.Box { pad: ui.Insets.xy(EDGE, 8.0) }) { mut v => v.text("words", "Nothing in your library by that name.", k.soft) }
@@ -119,10 +123,19 @@ priv fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
                     let r = s.pile[row]
                     v.row_ix(row, ui.Box { h: .Fixed(r.height() + (if row + 1 == s.pile.len() { FOOT } else { 0.0 })), pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: if row + 1 == s.pile.len() { FOOT } else { 0.0 } } }) { mut v =>
                         match r {
-                            .Working => heading(mut v, "Working on", k)
+                            .Working => v.row("heading", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+                                v.text("words", "Working on", k.small)
+                                v.space()
+                                link(mut v, k, "folder", "Add a folder", k.link_small, .AddFolder)
+                            }
                             .Downloaded => heading(mut v, "Downloaded", k)
                             .Made(i) => made_row(mut v, s, i, k)
                             .Stock(i) => stock_row(mut v, s, i, k)
+                            // What a maker looks for when theirs is not here, in words that tell all others it is not for them.
+                            .Own => v.row("own", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+                                v.text("words", "Making a mod yourself?", k.small)
+                                link(mut v, k, "folder", "Add its folder", k.link_small, .AddFolder)
+                            }
                             .More => v.row("more", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => link(mut v, k, "key", if s.all_made { "Show fewer" } else { "Show all ${s.made.len()}" }, k.link_small, .AllMade) }
                         }
                     }

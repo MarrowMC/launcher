@@ -270,7 +270,7 @@ priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
         s.show_pack(std.num.min(ix, s.packs.len() - 1))
         s.enter(.Packs)
     }
-    let text = "Deleted ${gone.name}."
+    let text = if gone.played == 0 { "Deleted ${gone.name}." } else { "Deleted ${gone.name}. Its worlds stay in your files." }
     say(mut s, mut cmds, text, .Some(move gone))
 }
 
@@ -301,7 +301,7 @@ priv fn go_back(mut s: State, mut cmds: ui.Cmds<Msg>) {
         cmds.focus(code_id())
         return
     }
-    s.enter(s.trail.pop() ?? .Home)
+    s.back()
     if s.page is .Browse { cmds.focus(search_id()) }
     if s.page is .Open { cmds.focus(code_id()) }
 }
@@ -394,6 +394,15 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 return
             }
             s.errands.push(.LetGo(id.clone()))
+        }
+        .AddFolder => if !s.choosing && !s.errands.any({ e => e is .Choose }) { s.choosing = true; s.errands.push(.Choose) }
+        .DropFolder(i) => if i < s.settings.folders.len() {
+            let dir = s.settings.folders[i].clone()
+            s.settings.folders.retain { f => f != dir }
+            s.errands.push(.Settle(s.settings.clone()))
+            // Those in folders that are looked at anyway come back with the answer.
+            s.take_made([m.clone() for m in s.made if !lies_in(m.dir, dir)])
+            s.reseek_made()
         }
         .AllMade => {
             s.all_made = !s.all_made
@@ -522,7 +531,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Search(change) => {
             let was = s.search.value.clone()
             let _ = s.search.apply_change(change)
-            if s.search.value != was { s.refind() }
+            if s.search.value == was { return }
+            // Whoever begins to look for something wants it whatever kind it is.
+            if was.trim().is_empty() && !s.search.value.trim().is_empty() { s.kind = .None }
+            s.refind()
         }
         .Filter(kind) => {
             s.kind = kind

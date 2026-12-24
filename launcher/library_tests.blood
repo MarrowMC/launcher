@@ -248,7 +248,7 @@ test "Play leaves out only what the pack was never played with" {
 }
 
 priv fn shelved_names(s: State) -> Vec<str> {
-    [match r { .Working => "Working on", .Downloaded => "Downloaded", .More => "more", .Made(i) => s.made[i].name.clone(), .Stock(i) => s.name_of(s.stock[i].id) } for r in s.pile]
+    [match r { .Working => "Working on", .Downloaded => "Downloaded", .More => "more", .Own => "own", .Made(i) => s.made[i].name.clone(), .Stock(i) => s.name_of(s.stock[i].id) } for r in s.pile]
 }
 
 priv fn in_making(name: str, game: str = "26.4.1") -> smith.Made { smith.Made { dir: "/me/dev/${name}", id: fold(name), name: name.clone(), version: "0.1.0", games: [game.clone()], kind: .Mod, edited: 999_000_000_000_000 } }
@@ -267,6 +267,91 @@ test "mods being made here come first, the last edited few of them, and the rest
     assert folder_words("/me/dev/M1", "/me") == "~/dev/M1" && folder_words("/me2/dev/M1", "/me") == "/me2/dev/M1" && folder_words("/other", "/me") == "/other"
     tell(mut s, .OpenMade(1))
     assert s.errands.any({ e => e is .Reveal(dir) && dir == "/me/dev/M1" })
+}
+
+test "a folder somebody adds is looked through from then on, and one without a mod is not kept" {
+    let root = if std.os.windows() { "C:" } else { "" }
+    let s = one_pack()
+    s.user = "${root}/me"
+    s.hear(.Stocked([in_stock("ember")]))
+    tell(mut s, .Library)
+    assert shelved_names(s) == ["Ember", "own"]
+    tell(mut s, .AddFolder)
+    tell(mut s, .AddFolder)
+    assert [1u64 for e in s.errands if e is .Choose].len() == 1 && s.choosing
+    // Even after the window loop drains `errands`, a second press waits for the open dialog.
+    s.errands.clear()
+    tell(mut s, .AddFolder)
+    assert s.errands.is_empty()
+    s.chose("${root}/me", [])
+    assert !s.choosing
+    s.chose("//server/share/mods", ["Vein"])
+    s.chose("${root}/away/none", [])
+    assert s.settings.folders.is_empty() && !s.errands.any({ e => e is .Settle(_) })
+    s.chose("${root}/away/art/vein/", ["Vein"])
+    assert s.notice is .Some(n) && n.text == "Added Vein to your library."
+    s.chose("${root}/away/art", ["Vein", "Horn"])
+    s.chose("${root}/away/art/horn", ["Horn"])
+    assert s.settings.folders == ["${root}/away/art"]
+    assert s.errands.any({ e => e is .Seek(own) && own == ["${root}/away/art"] })
+    let mine = in_making("Vein")
+    mine.dir = "${root}/away/art/vein"
+    s.take_made([mine.clone(), in_making("Ember")])
+    assert s.made.len() == 2
+    tell(mut s, .DropFolder(0))
+    assert s.settings.folders.is_empty() && [m.name.clone() for m in s.made] == ["Ember"]
+    assert lies_in("/a/b", "/a") && lies_in("/a", "/a") && !lies_in("/ab", "/a") && plain_dir(" /a/b/ ") == "/a/b"
+    assert folder_words("/me2/mod", "/me") == "/me2/mod" && folder_words("/me/mod", "/me/") == "~/mod"
+}
+
+test "unsafe, remote, wide, and symlinked mod folders are refused" {
+    for bad in ["", "   ", "relative/mod", "../mod", "//host/share", "\\\\host\\share", "//?/C:/mods", "\\\\?\\UNC\\host\\share", "\\\\.\\pipe\\x", "\\??\\C:\\mods", "/??/C:/mods", "C:rel", "/away/mod", "C:/a/../b", "C:/a/./b", "C:/a//b", "C:/a:stream", "C:/a\"b", "C:/a\nb", "C:/a\0b"] {
+        assert !is_safe_folder_on(bad, true)
+    }
+    assert is_safe_folder_on("C:\\work\\vein\\", true) && is_safe_folder_on("D:/mods", true)
+    for bad in ["", "relative/mod", "//host/share", "\\\\host\\share", "/a/../b", "/a/./b", "/a//b", "/a\nb", "/a\0b"] {
+        assert !is_safe_folder_on(bad, false)
+    }
+    assert is_safe_folder_on("/work/vein", false) && is_safe_folder_on("/a", false)
+    // Whole disks, system roots, home, and ancestors of home are refused.
+    for wide in ["C:/", "C:\\", "C:", "C:/Users", "C:/Users/user", "c:/users/USER/", "C:/Users/user/dev/..", "C:/Windows", "C:/Windows/System32", "C:/Program Files", "//host/share"] {
+        assert is_too_wide_on(wide, "C:/Users/user", true)
+    }
+    assert !is_too_wide_on("C:/Users/user/mods", "C:/Users/user", true) && !is_too_wide_on("D:/work", "C:/Users/user", true)
+    for wide in ["/", "/home", "/home/user", "/home/user/", "/home/user/dev/..", "/Users", "/etc", "/proc", "/proc/self", "/sys/class", "/dev/shm", "/run/user", "/var"] {
+        assert is_too_wide_on(wide, "/home/user", false)
+    }
+    assert !is_too_wide_on("/home/user/mods", "/home/user", false) && !is_too_wide_on("/srv/mods", "/home/user", false)
+    // Settings loaded from disk drop unsafe, wide, and duplicate folders, and cap the count.
+    let root = if std.os.windows() { "C:" } else { "" }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/kept")?
+        let raw = "{\"folders\":[\"//host/share\",\"${root}/\",\"${root}/work/a/sub\",\"${root}/work/a\",\"${root}/work/../x\",\"rel\"]}"
+        std.sys.Fs.write("/kept/launcher.json", std.bytes.of_str(raw))?
+        assert read_settings("/kept").folders == ["${root}/work/a"]
+        std.sys.Fs.make_dir_all("${root}/real/mod")?
+        std.sys.Fs.symlink("${root}/real/mod", "${root}/link")?
+        assert check_chosen_dir("${root}/real/mod", "${root}/me") == .Some("${root}/real/mod")
+        assert check_chosen_dir("${root}/link", "${root}/me") is .None
+        assert check_chosen_dir("//host/share", "${root}/me") is .None
+        assert check_chosen_dir("${root}/me", "${root}/me") is .None
+    }
+    let many = ["${root}/work/m${i}" for i in 0..FOLDERS_KEPT + 10]
+    assert clean_folders(many, "${root}/me").len() == FOLDERS_KEPT
+}
+
+priv fn fake_out(code: u8, stdout: str, stderr: str) -> std.sys.Output {
+    std.sys.Output { status: .Code { code }, stdout: stdout.clone(), stderr: stderr.clone(), timed_out: false, elapsed_ms: 0 }
+}
+
+test "desktop folder chooser output tells pick, cancel, and missing display apart" {
+    assert read_choice(fake_out(0, "/work/vein/\n", ""), false) == .Some(.Dir("/work/vein"))
+    assert read_choice(fake_out(0, "\n", ""), true) == .Some(.Nothing)
+    assert read_choice(fake_out(1, "", "execution error: User canceled. (-128)\n"), true) == .Some(.Nothing)
+    assert read_choice(fake_out(1, "", "syntax error"), true) is .None
+    assert read_choice(fake_out(1, "", ""), false) == .Some(.Nothing)
+    assert read_choice(fake_out(1, "", "Error: Cannot open display:"), false) is .None
+    assert read_choice(fake_out(127, "", "not found"), false) is .None
 }
 
 test "one's own mod goes into the pack from its folder, asks the registry nothing, and stays out of what is shared" {
@@ -331,9 +416,24 @@ test "what a save came to stands on Play, and a restart is offered until the gam
 }
 
 test "one's own mod takes the place of the registry's" {
-    let p = Pack { id: "p", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0", on: false }] }
-    p.put_made(in_making("Ember"))
+    let p = Pack { id: "p", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0", on: false }], trusted: ["ember", "other"] }
+    let first = in_making("Ember")
+    p.put_made(first)
     assert p.items.len() == 1 && p.items[0].on && p.made().len() == 1
+    // Replacing a registry mod or switching folders drops prior host-capability trust for that id.
+    assert p.trusted == ["other"]
+    p.trusted.push("ember")
+    p.put_made(first)
+    assert p.trusted == ["other", "ember"]
+    let second = in_making("Ember")
+    second.dir = "/elsewhere/Ember"
+    p.put_made(second)
+    assert p.trusted == ["other"]
+    p.trusted.push("ember")
+    p.trusted.push(local_trust_key(second.dir))
+    p.remove("ember")
+    assert p.trusted == ["other"]
+    p.put_made(first)
     assert changes([Item { id: "ember", name: "Ember", version: "0.1.0" }], p.items) == "Updated Ember."
 }
 
@@ -341,13 +441,13 @@ test "the library lists what is here by name, shaders last, and finds it" {
     let s = one_pack()
     s.hear(.Stocked([in_stock("rift"), in_stock("${SHADER}aaa"), in_stock("ember"), in_stock("zebra")]))
     tell(mut s, .Library)
-    assert shelved_names(s) == ["Ember", "Rift", "zebra", "aaa"]
+    assert shelved_names(s) == ["Ember", "Rift", "zebra", "aaa", "own"]
     assert stock_line(s) == "3 mods and 1 shader, 12.7 MB"
     s.kept.set("ri")
     s.repile(false)
     assert s.pile.len() == 1
     tell(mut s, .Escape)
-    assert s.pile.len() == 4
+    assert s.pile.len() == 5
     assert size_small(0) == "0 KB" && size_small(500) == "1 KB" && size_small(63_000) == "61 KB" && size_small(3_350_208) == "3.1 MB"
 }
 

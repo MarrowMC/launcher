@@ -1,0 +1,283 @@
+/// The system's own window for choosing a folder, and the checks on folders the player adds.
+namespace launcher
+
+/// Windows' file dialog. It is a COM object: a word that points at a table of functions, each of
+/// which takes that word first.
+priv shareable extern service Chooser {
+    priv fn begin(reserved: u64, how: u32) -> i32 = "CoInitializeEx"
+    priv fn end() = "CoUninitialize"
+    priv fn make(@ptr class: [u8], outer: u64, where: u32, @ptr id: [u8], @ptr mut out: [u64]) -> i32 = "CoCreateInstance"
+    priv fn free_words(at: u64) = "CoTaskMemFree"
+    priv fn copy(@ptr mut to: [u8], from: u64, len: u64) = "RtlMoveMemory"
+    priv fn length(at: u64) -> i32 = "lstrlenW"
+    @indirect priv fn release(f: u64, me: u64) -> u32
+    @indirect priv fn show(f: u64, me: u64, owner: u64) -> i32
+    @indirect priv fn set_how(f: u64, me: u64, how: u32) -> i32
+    @indirect priv fn set_words(f: u64, me: u64, @ptr words: [u16]) -> i32
+    @indirect priv fn result(f: u64, me: u64, @ptr mut out: [u64]) -> i32
+    @indirect priv fn name(f: u64, me: u64, kind: u32, @ptr mut out: [u64]) -> i32
+}
+
+/// `FileOpenDialog` and `IFileOpenDialog`, as Windows lays them out.
+priv const DIALOG: [u8; 16] = [0x9cu8, 0x5au8, 0x1cu8, 0xdcu8, 0x8au8, 0xe8u8, 0xdeu8, 0x4du8, 0xa5u8, 0xa1u8, 0x60u8, 0xf8u8, 0x2au8, 0x20u8, 0xaeu8, 0xf7u8]
+priv const OPENS: [u8; 16] = [0x88u8, 0x72u8, 0x7cu8, 0xd5u8, 0xadu8, 0xd4u8, 0x68u8, 0x47u8, 0xbeu8, 0x02u8, 0x9du8, 0x96u8, 0x95u8, 0x32u8, 0xd9u8, 0x60u8]
+/// Where each function stands in its table.
+priv const AT_RELEASE: u64 = 2
+priv const AT_SHOW: u64 = 3
+priv const AT_SET_HOW: u64 = 9
+priv const AT_SET_TITLE: u64 = 17
+priv const AT_SET_KEY: u64 = 18
+priv const AT_RESULT: u64 = 20
+priv const AT_NAME: u64 = 5
+/// Existing filesystem folders only, without changing the process directory or following `.lnk` links
+/// (`FOS_NOCHANGEDIR | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NODEREFERENCELINKS`).
+priv const FOLDERS_ONLY: u32 = 0x0010_0868u32
+priv const DISK_PATH: u32 = 0x8005_8000u32
+/// `COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE`.
+priv const APARTMENT: u32 = 6u32
+priv const IN_PROCESS: u32 = 1u32
+/// `HRESULT_FROM_WIN32(ERROR_CANCELLED)`.
+priv const CANCELLED: i32 = -2_147_023_673i32
+priv const FOLDER_LEN_MAX: u64 = 4_096
+
+priv const CHOOSE: str = "Choose the folder your mod is in"
+
+/// The most folders of a player's own that are kept in `launcher.json`.
+pub const FOLDERS_KEPT: u64 = 64
+
+/// What choosing came to.
+@derive(Eq, Show) pub enum Chosen { Dir(str), Nothing, NoWindow }
+
+/// `len` bytes at an address Windows gave.
+priv fn bytes_at(at: u64, len: u64) -> Vec<u8> needs { Chooser } {
+    let out = [0u8 for _ in 0..len]
+    if at != 0 && len > 0 { Chooser.copy(mut out, at, len) }
+    move out
+}
+
+priv fn word_at(at: u64) -> u64 needs { Chooser } {
+    if at == 0 { return 0 }
+    let b = bytes_at(at, 8)
+    std.bytes.load_u64_le(b.view_of(), 0)
+}
+
+/// The function at place `n` in an object's table, or 0 when the pointer or table is null.
+priv fn slot(me: u64, n: u64) -> u64 needs { Chooser } {
+    let table = word_at(me)
+    if table == 0 { return 0 }
+    word_at(table + n * 8)
+}
+
+priv fn wide_words(text: str) -> Vec<u16> {
+    let w = std.utf16.utf8_to_utf16(text)
+    w.push(0u16)
+    move w
+}
+
+/// The text Windows left at `at`.
+priv fn words_at(at: u64) -> str needs { Chooser } {
+    if at == 0 { return "" }
+    let raw = Chooser.length(at)
+    if raw <= 0i32 { return "" }
+    let n = raw.to_u64()
+    if n >= PATH_UNITS { return "" }
+    let b = bytes_at(at, n * 2)
+    let units = [b[i * 2].to_u16() | (b[i * 2 + 1].to_u16() << 8) for i in 0..n]
+    std.utf16.utf16_to_utf8_strict(units.view_of()) ?? ""
+}
+
+priv fn release_com(me: u64) needs { Chooser } {
+    let f = slot(me, AT_RELEASE)
+    if f != 0 { let _ = Chooser.release(f, me) }
+}
+
+priv fn choose_here() -> Chosen needs { Chooser } {
+    if Chooser.begin(0, APARTMENT) < 0i32 { return .NoWindow }
+    defer Chooser.end()
+    let box_out = [0u64]
+    if Chooser.make(DIALOG, 0, IN_PROCESS, OPENS, mut box_out) != 0i32 || box_out[0] == 0 { return .NoWindow }
+    let box = box_out[0]
+    defer release_com(box)
+    let (f_how, f_title, f_key, f_show, f_result) = (slot(box, AT_SET_HOW), slot(box, AT_SET_TITLE), slot(box, AT_SET_KEY), slot(box, AT_SHOW), slot(box, AT_RESULT))
+    if f_how == 0 || f_title == 0 || f_key == 0 || f_show == 0 || f_result == 0 { return .NoWindow }
+    if Chooser.set_how(f_how, box, FOLDERS_ONLY) != 0i32 { return .NoWindow }
+    let title = wide_words(CHOOSE)
+    let ok = wide_words("Add folder")
+    let _ = Chooser.set_words(f_title, box, title.view_of())
+    let _ = Chooser.set_words(f_key, box, ok.view_of())
+    // Shown unowned from this worker thread so it never sends synchronous messages to the UI thread.
+    let shown = Chooser.show(f_show, box, 0)
+    if shown == CANCELLED { return .Nothing }
+    if shown < 0i32 { return .NoWindow }
+    let item_out = [0u64]
+    if Chooser.result(f_result, box, mut item_out) != 0i32 || item_out[0] == 0 { return .Nothing }
+    let item = item_out[0]
+    defer release_com(item)
+    let f_name = slot(item, AT_NAME)
+    if f_name == 0 { return .NoWindow }
+    let name_out = [0u64]
+    if Chooser.name(f_name, item, DISK_PATH, mut name_out) != 0i32 || name_out[0] == 0 { return .Nothing }
+    let path = plain_dir(words_at(name_out[0]))
+    Chooser.free_words(name_out[0])
+    if path.is_empty() { .Nothing } else { .Dir(path) }
+}
+
+/// What a desktop chooser command's exit status and output mean, or `None` when the command could
+/// not show a window and the next one should be tried.
+priv fn read_choice(got: std.sys.Output, mac: bool) -> Option<Chosen> {
+    match got.status {
+        .Code { code: 0 } => {
+            let line = got.stdout.clone()
+            while line.ends_with("\n") || line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
+            let path = plain_dir(line)
+            .Some(if path.is_empty() { .Nothing } else { .Dir(path) })
+        }
+        .Code { code: 1 } => {
+            if mac { return if got.stderr.contains("-128") { .Some(.Nothing) } else { .None } }
+            let err = std.text.ascii_lower_str(got.stderr)
+            if err.contains("cannot open display") || err.contains("failed to open display") || err.contains("could not connect to display") || err.contains("no display") { .None }
+            else { .Some(.Nothing) }
+        }
+        _ => .None
+    }
+}
+
+/// Shows the window and waits until it is closed. Belongs on a worker.
+pub fn choose_folder() -> Chosen needs { Chooser, std.sys.Process } {
+    if std.os.target() is .Windows { return choose_here() }
+    let mac = std.os.target() is .MacOs
+    let ways: Vec<Vec<str>> = if mac {
+        [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose folder with prompt (item 1 of argv))", "-e", "end run", "--", CHOOSE]]
+    } else {
+        [["zenity", "--file-selection", "--directory", "--title=${CHOOSE}"], ["kdialog", "--title", CHOOSE, "--getexistingdirectory"]]
+    }
+    for way in ways {
+        let cmd = std.sys.argv_command(way.clone())
+        cmd.stdout = .Capture
+        let got = std.sys.Process.run_status(cmd) ?? continue
+        if read_choice(got, mac) is .Some(answer) { return answer.clone() }
+    }
+    .NoWindow
+}
+
+priv fn is_ascii_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+priv fn plain_dir_on(path: str, windows: bool) -> str {
+    let trimmed = path.trim()
+    let dir = if windows { trimmed.replace("\\", "/") } else { trimmed }
+    while dir.len() > 1 && dir.ends_with("/") && !(windows && dir.len() == 3 && dir.ends_with(":/")) {
+        dir = dir[0..dir.len() - 1].clone()
+    }
+    move dir
+}
+
+/// The same folder without a trailing `/`, keeping `/` and Windows drive roots like `C:/`.
+pub fn plain_dir(path: str) -> str { plain_dir_on(path, std.os.windows()) }
+
+priv fn is_safe_folder_on(dir: str, windows: bool) -> bool {
+    let raw = dir.trim()
+    if raw.is_empty() || raw.len() > FOLDER_LEN_MAX { return false }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 { return false }
+    }
+    // Reject UNC/SMB shares and NT device namespaces before any filesystem call can probe them.
+    if raw.starts_with("//") || raw.starts_with("\\\\") || raw.starts_with("/\\") || raw.starts_with("\\/") || raw.starts_with("/??/") || raw.starts_with("\\??\\") { return false }
+    let d = plain_dir_on(raw, windows)
+    if d.starts_with("//") || d.starts_with("/??/") { return false }
+    let rest = if windows {
+        if d.contains("\"") { return false }
+        if d.len() < 3 || !is_ascii_letter(d.byte(0)) || d.byte(1) != ':' || d.byte(2) != '/' { return false }
+        if d[2..].contains(":") { return false }
+        d[3..].clone()
+    } else {
+        if !d.starts_with("/") { return false }
+        d[1..].clone()
+    }
+    if rest.is_empty() { return true }
+    for part in rest.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+/// Whether `dir` is a plain absolute local folder path: no UNC share, device prefix, relative
+/// segment, `.` or `..`, alternate data stream, or control byte. Does not touch the filesystem.
+pub fn is_safe_folder(dir: str) -> bool { is_safe_folder_on(dir, std.os.windows()) }
+
+priv fn lies_in_on(dir: str, root: str, windows: bool) -> bool {
+    let (d, r) = (plain_dir_on(dir, windows), plain_dir_on(root, windows))
+    if d.is_empty() || r.is_empty() { return false }
+    let (dl, rl) = if windows { (std.text.ascii_lower_str(d), std.text.ascii_lower_str(r)) } else { (d, r) }
+    if dl == rl { return true }
+    if rl.ends_with("/") { dl.starts_with(rl) } else { dl.starts_with("${rl}/") }
+}
+
+/// Whether `dir` is `root` or lies in it.
+pub fn lies_in(dir: str, root: str) -> bool { lies_in_on(dir, root, std.os.windows()) }
+
+priv const WIN_WIDE: [str; 4] = ["/users", "/program files", "/program files (x86)", "/programdata"]
+priv const POSIX_WIDE: [str; 16] = ["/home", "/Users", "/Volumes", "/mnt", "/media", "/usr", "/var", "/etc", "/opt", "/root", "/System", "/Library", "/Applications", "/private", "/private/var", "/private/etc"]
+priv const POSIX_VIRTUAL: [str; 4] = ["/proc", "/sys", "/dev", "/run"]
+
+priv fn is_too_wide_on(dir: str, user: str, windows: bool) -> bool {
+    if !is_safe_folder_on(dir, windows) { return true }
+    let d = plain_dir_on(dir, windows)
+    if d == "/" { return true }
+    if windows {
+        if d.len() <= 3 { return true }
+        let rest = std.text.ascii_lower_str(d[2..].clone())
+        if rest == "/windows" || rest.starts_with("/windows/") { return true }
+        for bad in WIN_WIDE { if rest == bad { return true } }
+    } else {
+        for bad in POSIX_WIDE { if d == bad { return true } }
+        for bad in POSIX_VIRTUAL { if lies_in_on(d, bad, false) { return true } }
+    }
+    let u = plain_dir_on(user, windows)
+    if !u.is_empty() && (d.eq_ignore_ascii_case(u) || lies_in_on(u, d, windows)) { return true }
+    false
+}
+
+/// Whether a folder is unsafe or too much to look through every time: a whole disk, a system root,
+/// the player's own folder, or a folder above it.
+pub fn is_too_wide(dir: str, user: str) -> bool { is_too_wide_on(dir, user, std.os.windows()) }
+
+/// Keeps only safe, narrow, distinct local folders from `folders`, dropping any that already lie
+/// inside another, up to `FOLDERS_KEPT`.
+pub fn clean_folders(folders: Vec<str>, user: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in folders {
+        if !is_safe_folder(raw) { continue }
+        let dir = plain_dir(raw)
+        if is_too_wide(dir, user) { continue }
+        if out.any({ f => lies_in(dir, f) }) { continue }
+        out.retain { f => !lies_in(f, dir) }
+        if out.len() >= FOLDERS_KEPT { continue }
+        out.push(dir)
+    }
+    move out
+}
+
+/// Checks that `dir` is a safe, narrow, real directory on disk and not a symbolic link or junction
+/// escaping to a wider or remote place. Unsafe paths are rejected before any filesystem call.
+pub fn check_chosen_dir(dir: str, user: str) -> Option<str> needs { std.sys.Fs } {
+    if !is_safe_folder(dir) { return .None }
+    let d = plain_dir(dir)
+    if is_too_wide(d, user) { return .None }
+    if std.os.windows() {
+        // Walk each component with lstat so a symlink or junction parent can never redirect to SMB.
+        let cur = d[0..2].clone()
+        let tail = d[3..].clone()
+        for part in tail.split("/") {
+            cur = "${cur}/${part}"
+            let st = std.sys.Fs.lstat(cur) ?? return .None
+            if !(st.kind is .Dir) { return .None }
+        }
+        return .Some(d)
+    }
+    let st = std.sys.Fs.lstat(d) ?? return .None
+    if !(st.kind is .Dir) { return .None }
+    let real = plain_dir(std.sys.Fs.resolve(d) ?? return .None)
+    if !is_safe_folder(real) || is_too_wide(real, user) { return .None }
+    .Some(d)
+}

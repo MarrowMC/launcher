@@ -41,27 +41,61 @@ priv fn same_name(dir: str) -> str { if std.os.windows() { std.text.ascii_lower_
 /// A normalized key for a mod's folder, so two spellings of the same folder match.
 pub fn folder_key(dir: str) -> str { same_name(plain(std.path.normalize(plain(dir)))) }
 
-/// Each id once, as the copy that was edited last.
-priv fn once_each(all: Vec<Made>) -> Vec<Made> {
-    let sorted = all.clone()
-    sorted.sort_by { (a: Made, b: Made) -> Ordering => if a.edited == b.edited { a.dir.cmp(b.dir) } else { b.edited.cmp(a.edited) } }
+priv fn newest_first(mut all: Vec<Made>) {
+    all.sort_by { (a: Made, b: Made) -> Ordering => if a.edited == b.edited { a.dir.cmp(b.dir) } else { b.edited.cmp(a.edited) } }
+}
+
+priv fn is_under(dir: str, roots: Vec<str>) -> bool {
+    let d = same_name(dir)
+    roots.any({ r => d == r || (if r.ends_with("/") { d.starts_with(r) } else { d.starts_with("${r}/") }) })
+}
+
+/// Refuses UNC shares, device prefixes, control bytes, and symbolic-link roots before listing them.
+priv fn is_real_root(raw: str, dir: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() { return false }
+    for i in 0..dir.len() {
+        let b = dir.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 { return false }
+    }
+    if raw.starts_with("//") || raw.starts_with("\\\\") || raw.starts_with("/\\") || raw.starts_with("\\/") || raw.starts_with("/??/") || raw.starts_with("\\??\\") { return false }
+    if dir.starts_with("//") || dir.starts_with("/??/") { return false }
+    let st = std.sys.Fs.lstat(dir) ?? return false
+    st.kind is .Dir
+}
+
+/// Each id once: as the copy in a folder of the player's choice, or the one that was edited last.
+priv fn once_each(all: Vec<Made>, chosen: Vec<str>) -> Vec<Made> {
+    let in_order = all.clone()
+    newest_first(mut in_order)
+    let sorted = [m.clone() for m in in_order if is_under(m.dir, chosen)]
+    for m in in_order { if !is_under(m.dir, chosen) { sorted.push(m.clone()) } }
     let seen: Set<str> = Set.new()
     let out: Vec<Made> = []
     for m in sorted { if seen.insert(m.id.clone()) { out.push(m.clone()) } }
+    newest_first(mut out)
     move out
 }
 
-/// The mods under `roots`, the last edited first and each id once. Kits and libraries are left out.
-/// What is nearest to a root is looked at first, and it stops after 60,000 folders or 20 seconds
-/// with what it has. Returns `.None` when cancelled, so a half list is never taken for the whole
-/// while `.Some([])` means no mods remain. Reads only, and belongs on a worker.
-pub fn find(roots: Vec<str>) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+/// The mods under `roots` and under `chosen`, folders the player picked, the last edited first and
+/// each id once. Kits and libraries are left out. What is nearest to a root is looked at first, and
+/// it stops after 60,000 folders or 20 seconds with what it has. Returns `.None` when cancelled, so
+/// a half list is never taken for the whole while `.Some([])` means no mods remain. Reads only, and
+/// belongs on a worker.
+pub fn find(roots: Vec<str>, chosen: Vec<str> = []) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let began = std.sys.Clock.now()
     let seen: Set<str> = Set.new()
     let level: Vec<str> = []
+    let own: Vec<str> = []
+    for r in chosen {
+        let dir = plain(r)
+        if !is_real_root(r, dir) { continue }
+        let key = same_name(dir)
+        if !own.contains(key) { own.push(key.clone()) }
+        if seen.insert(key) { level.push(dir) }
+    }
     for r in roots {
         let dir = plain(r)
-        if !dir.is_empty() && seen.insert(same_name(dir)) { level.push(dir) }
+        if is_real_root(r, dir) && seen.insert(same_name(dir)) { level.push(dir) }
     }
     let found: Vec<Made> = []
     let looked: u64 = 0
@@ -71,7 +105,7 @@ pub fn find(roots: Vec<str>) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Cl
         while from < level.len() {
             if std.tasks.scope_cancelled() { return .None }
             let n = std.num.min(std.num.min(BATCH, level.len() - from), FOLDERS_MAX - looked)
-            if n == 0 || std.sys.Clock.now() - began > FIND_NS { return .Some(once_each(found)) }
+            if n == 0 || std.sys.Clock.now() - began > FIND_NS { return .Some(once_each(found, own)) }
             let start = from
             for t in std.tasks.for_n_bounded(n, AT_ONCE, { i => turn(level[start + i], depth == BETWEEN + 1) }) {
                 if t.made is .Some(m) { found.push(m.clone()) }
@@ -83,5 +117,5 @@ pub fn find(roots: Vec<str>) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Cl
         level = move next
     }
     if std.tasks.scope_cancelled() { return .None }
-    .Some(once_each(found))
+    .Some(once_each(found, own))
 }

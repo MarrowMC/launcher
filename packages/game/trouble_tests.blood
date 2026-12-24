@@ -11,13 +11,11 @@ test "the usual reasons are recognised" {
         ("GLFW error 65542: WGL: The driver does not appear to support OpenGL", "The graphics driver stopped the game.")
         ("# Problematic frame:\n# C  [nvoglv64.dll+0x9f1a2]", "The graphics driver stopped the game.")
         ("Error: Could not find or load main class net.minecraft.client.main.Main", "A file of the game is missing or damaged.")
-        ("# Problematic frame:\n# C  [ember.bmod.dll+0x1a2b]\n#", "The mod ember crashed the game.")
     ] { assert said(text) == want }
 }
 
 test "what the launcher can set right itself is told apart" {
     assert read_trouble("java.lang.OutOfMemoryError: Java heap space") is .Some(r) && r.cure is .MoreMemory
-    assert read_trouble("# Problematic frame:\n# C  [ember.bmod.dll+0x1a2b]\n#") is .Some(m) && m.cure == .Without { id: "ember" }
     assert read_trouble("No space left on device") is .Some(d) && d.cure is .Unknown
 }
 
@@ -27,7 +25,111 @@ test "Marrow's own failure to start is told apart from the game's" {
 }
 
 test "an ordinary log blames nobody" {
-    assert said("[Render thread/INFO]: Loaded ember.bmod.dll\n[Render thread/WARN]: Missing sound") == ""
+    assert said("[Render thread/INFO]: Loaded bmod_s1_g1.dll\n[Render thread/WARN]: Missing sound") == ""
+}
+
+/// Bytes that are their own.
+priv fn library(seed: u64) -> Vec<u8> { [((i * seed + i / 251) % 256).to_u8() for i in 0..20_000] }
+
+test "a mod that takes Java down is found by its library" {
+    provide { std.sys.MemFs } {
+        let run = "p/.marrow/dev/bmod_r10_ab"
+        std.sys.Fs.make_dir_all(run)?
+        std.sys.Fs.write("${run}/bmod_s0_g1.dll", library(7))?
+        std.sys.Fs.write("${run}/bmod_s1_g1.dll", library(11))?
+        for (path, seed) in [("one.clot", 7u64), ("two.clot", 11u64)] {
+            let whole = std.bytes.Bytes.new()
+            whole.push_str("CLOTIMG1 and more")
+            for b in library(seed) { whole.push_byte(b) }
+            std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move whole))?
+        }
+        std.sys.Fs.write("p/hs_err_pid10.log", std.bytes.of_str("#\n# Problematic frame:\n# C  [bmod_s1_g1.dll+0x1a2b]\n#\n${std.text.repeat("x", 300_000)}"))?
+        let mods: Vec<Loaded> = [Loaded { id: "ember", path: "one.clot" }, Loaded { id: "rift", path: "two.clot" }]
+        let t = explain("p", 0, mods)
+        assert t.known && t.cure == .Without { id: "rift" } && t.advice.said == "The mod rift crashed the game." && t.log == "p/hs_err_pid10.log"
+        // One that belongs to none of them is still a mod's.
+        let u = explain("p", 0, [])
+        assert u.known && u.cure is .Unknown && u.advice.said == "One of the mods crashed the game."
+    }
+    for bad in [
+        "# Problematic frame:\n# C  [../../bmod_s1.dll+0x1]"
+        "# Problematic frame:\n# C  [ntdll.dll+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1:ads.dll+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1\r.dll+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1\0.dll+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1..dll+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1.exe+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1].dll+0x1]"
+        "# Problematic frame:\n# J 12 c2 foo.Bar.run()V\n# C  [bmod_s1_g1.dll+0x1]"
+    ] { assert blamed_library(bad) is .None }
+    assert blamed_library("# Problematic frame:\r\n# C  [bmod_s2_g3.so+0x10]\r\n") == .Some("bmod_s2_g3.so")
+}
+
+test "crash blame matches whole libraries, rejects ties, and skips symlinks and stale runs" {
+    provide { std.sys.MemFs } {
+        // Two libraries that share an identical zeroed middle slice must not be confused.
+        let a = [0u8 for _ in 0..12_000]
+        let b = [0u8 for _ in 0..12_000]
+        a[0] = 0x4du8
+        a[1] = 1u8
+        b[0] = 0x4du8
+        b[1] = 2u8
+        std.sys.Fs.write("a.clot", a.clone())?
+        std.sys.Fs.write("b.clot", b.clone())?
+        std.sys.Fs.make_dir_all("p/.marrow/dev/bmod_r42_aa")?
+        std.sys.Fs.write("p/.marrow/dev/bmod_r42_aa/bmod_s1_g1.dll", b.clone())?
+        // A different PID's run folder is ignored when PID 42 matches, and a stale one is skipped.
+        std.sys.Fs.make_dir_all("p/.marrow/dev/bmod_r99_bb")?
+        std.sys.Fs.write("p/.marrow/dev/bmod_r99_bb/bmod_s1_g1.dll", a.clone())?
+        std.sys.Fs.write("p/hs_err_pid42.log", std.bytes.of_str("# Problematic frame:\n# C  [bmod_s1_g1.dll+0x1]\n"))?
+        let mods: Vec<Loaded> = [Loaded { id: "alpha", path: "a.clot" }, Loaded { id: "beta", path: "b.clot" }]
+        assert explain("p", 0, mods).cure == .Without { id: "beta" }
+        // Two distinct mods carrying identical bytes stay unblamed.
+        let tied: Vec<Loaded> = [Loaded { id: "alpha", path: "b.clot" }, Loaded { id: "beta", path: "b.clot" }]
+        assert explain("p", 0, tied).cure is .Unknown
+        // Symlinked libraries and run folders are never followed.
+        std.sys.Fs.make_dir_all("q/.marrow/dev/bmod_r7_aa")?
+        std.sys.Fs.symlink("b.clot", "q/.marrow/dev/bmod_r7_aa/bmod_s1_g1.dll")?
+        std.sys.Fs.symlink("p/.marrow/dev/bmod_r42_aa", "q/.marrow/dev/bmod_r7_bb")?
+        assert owner("q", "bmod_s1_g1.dll", "7", 0, mods) is .None
+        // A non-matching PID run folder older than `since` is skipped.
+        assert owner("p", "bmod_s1_g1.dll", "123", 9_000_000_000_000_000_000i64, mods) is .None
+    }
+}
+
+test "crash reports have the player's access token scrubbed without following symlinks" {
+    provide { std.sys.MemFs } {
+        let tok = "secret-access-token-12345"
+        std.sys.Fs.make_dir_all("p/crash-reports")?
+        std.sys.Fs.write("p/hs_err_pid5.log", std.bytes.of_str("Command Line: --accessToken ${tok} --userType msa\n"))?
+        std.sys.Fs.write("p/crash-reports/crash-1.txt", std.bytes.of_str("token=${tok}\n"))?
+        std.sys.Fs.write("outside.txt", std.bytes.of_str("keep ${tok}\n"))?
+        std.sys.Fs.symlink("outside.txt", "p/hs_err_pid9.log")?
+        scrub_reports("p", 0, tok)
+        assert !(std.sys.Fs.read_text("p/hs_err_pid5.log")?).contains(tok)
+        assert !(std.sys.Fs.read_text("p/crash-reports/crash-1.txt")?).contains(tok)
+        assert (std.sys.Fs.read_text("outside.txt")?).contains(tok)
+    }
+}
+
+test "mods whose data keeps worlds from opening are named, until one opens" {
+    let bad = ">> Errors in element enderio:recipes/tools/yeta_wrench:\njava.lang.IllegalStateException: Failed to parse\n>> Errors in element refinedstorage:recipes/misc/wrench:\n>> Errors in element enderio:place_capacitor_bank:\n>> Errors in element minecraft:x:\n"
+    let end = "Failed to load level data or datapacks, can't proceed with server load\n"
+    let ids: Vec<str> = ["enderio", "refinedstorage", "jei"]
+    assert read_kept_out("${bad}${end}", ids) == ["enderio", "refinedstorage"]
+    assert read_kept_out(bad, ids).is_empty() && read_kept_out(end, ids).is_empty()
+    assert read_kept_out("${bad}${end}Tester joined the game", ids).is_empty()
+    assert read_kept_out("Tester joined the game\n${bad}${end}", ids).len() == 2
+    assert read_kept_out(">> Errors in element jei:old:\nTester joined the game\n>> Errors in element enderio:new:\n${end}", ids) == ["enderio"]
+}
+
+test "a crash inside Marrow is not called unknown" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("p/crash-reports")?
+        std.sys.Fs.write("p/crash-reports/crash-1-client.txt", std.bytes.of_str("java.lang.IllegalStateException: Adding duplicate value to registry\n\tat com.marrow.mc264.Mc264Adapter.onRegisterEntityRenderers(Mc264Adapter.java:1021)"))?
+        let t = explain("p", 0)
+        assert t.known && t.cure is .Unknown && t.advice.said == "Marrow, or a mod it was loading, crashed the game."
+    }
 }
 
 test "a crash is explained from the newest report, and only one from this game" {

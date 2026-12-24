@@ -167,12 +167,12 @@ priv fn focus_of(mut r: ui.app.Runner<Win, Msg>) -> ui.Id {
 }
 
 /// Gives the pointer the shape of what it is over.
-priv fn point(mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+priv fn point(mut r: ui.app.Runner<Win, Msg>, turn: u64) needs { ui.WindowHost } {
     let .Some(ix) = r.find_slot(.Main) else { return }
     let .Some(slot) = r.take_slot(ix) else { return }
     let on = slot.session.scene.hovered()
     r.restore_slot(ix, move slot)
-    let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(pointer_for(on)) } }
+    let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(pointer_for(on, turn)) } }
 }
 
 /// Lets the oldest pictures of a kind go until at most `most` are left.
@@ -216,6 +216,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
     let rushed: u64 = 0
     let turned = opened
     let rolled = opened
+    let was_front = true
     let noticed: u64 = 0
     let noticed_at = opened
     while r.next(mut s, shell, draw, update) {
@@ -238,7 +239,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         rolled = roll(mut r, mut s, rolled)
         let on = focus_of(mut r)
         if on != s.focus { s.focus = on; r.invalidate(.Main) }
-        point(mut r)
+        point(mut r, s.turn)
         let host = r.window_handle(.Main)
         if turns == 1 {
             let _ = long.hosts.try_send(host)
@@ -246,6 +247,10 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             if a.shot.is_empty() { dress("${art_dir()}/marrow.ico") }
         }
         if std.mem.replace(mut s.forward, false) { come_forward() }
+        // Somebody who was away from the library may have been making something.
+        let front = if a.shot.is_empty() { is_in_front() } else { true }
+        if front && !was_front && s.page is .Library { s.seek_made() }
+        was_front = front
         if std.mem.replace(mut s.settled, false) && a.shot.is_empty() { fit(mut r, mut s) }
         for key in s.wanted { if asks.send(Ask { key: key.clone(), dot: dots(s.scale()), host }) is .Ok(_) { s.waiting += 1 } }
         s.wanted.clear()
@@ -263,16 +268,21 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         let errands = std.mem.take(mut s.errands)
         for errand in move errands {
             let is_refresh = errand is .Refresh
-            if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek || is_refresh) {
+            let is_choose = errand is .Choose
+            if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek(_) || is_refresh) {
                 if is_refresh { s.refreshing = false }
                 continue
             }
-            if errand is .Seek {
-                if s.seeking { continue }
+            if errand is .Seek(_) {
+                if s.seeking { s.reseek = true; continue }
                 if chores.send(Sent { host, errand }) is .Ok(_) { s.seeking = true; s.away += 1 }
                 continue
             }
-            if chores.send(Sent { host, errand }) is .Ok(_) { s.away += 1 } else if is_refresh { s.refreshing = false }
+            if chores.send(Sent { host, errand }) is .Ok(_) { s.away += 1 }
+            else {
+                if is_refresh { s.refreshing = false }
+                if is_choose { s.choosing = false }
+            }
         }
         if news.try_recv() is .Ok(n) {
             // One that has more to say is still out.
@@ -313,9 +323,12 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     s.take_stock(stock)
                     if error.is_empty() { s.note("Removed ${s.name_of(id)} from your library.") } else { s.note(error.clone()) }
                 }
+                .Chose { dir, names } => s.chose(dir, names)
+                .ChoseNone(text) => { s.choosing = false; s.note(text.clone()) }
                 .Made(found) => {
                     s.seeking = false
-                    if found is .Some(all) { s.take_made(all) }
+                    if std.mem.replace(mut s.reseek, false) { s.seek_made() }
+                    else if found is .Some(all) { s.take_made(all) }
                 }
                 .Weighed(spare) => s.spare = spare
                 .Tidied(spare) => {
@@ -395,7 +408,8 @@ pub fn main() -> u8 {
         s.renewal.can = can_renew()
         s.ram_mb = game.Machine.memory() / 1_048_576
         s.folder = root.clone()
-        s.user = (std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? "").replace("\\", "/")
+        s.user = user_dir()
+        s.settings.folders = clean_folders(s.settings.folders, s.user)
         s.program = std.sys.Process.self_path() ?? ""
         if a.card.is_empty() && !a.proof { s.take_stock(whole_stock(root)) }
         let book: Option<account.Book> = try account.read_book(root)
@@ -481,8 +495,9 @@ pub fn main() -> u8 {
             if !live { long.hosts.close(); long.drawn.close() }
             let one_only = fork { if live { keep_one(root, hosts, words_tx) } }
             let renewer = fork { if live { run_renewal(here, can, follows, drawn, wishes, words_tx) } }
-            let runner = fork { run_errands(root, saves, chores, news_tx) }
-            let second = fork { run_errands(root, saves, chores, news_tx) }
+            // Only the errand workers hold `Chooser` (whose Windows COM vtable calls need `std.Unsafe` to wire).
+            let runner = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, news_tx) } } }
+            let second = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, news_tx) } } }
             let fetcher = fork { paint_pictures(dirs, far, far_tx, true, ready_tx) }
             let keeper = fork { keep_packs(root, jobs, failed_tx) }
             let one = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }

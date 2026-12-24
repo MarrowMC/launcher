@@ -29,7 +29,7 @@ While the game runs, saving a file builds it again and swaps the code in. New bl
 restart, and the launcher says so.
 
 It looks in your home folder, under `dev`, `code`, `projects`, `src`, `repos`, `source/repos`, `git`, `workspace`
-and `Developer`.
+and `Developer`. For a mod anywhere else, press Add a folder in the library. On Linux that needs `zenity` or `kdialog`.
 
 You need [Blood](https://github.com/anomalyco/blood) and clang (LLVM 16 or newer) on your own computer. The launcher
 gets Marrow's own tools, and never installs the other two. Playing mods from the registry needs none of this.

@@ -28,8 +28,10 @@ pub enum Errand {
     Tidy
     /// Take one mod or shader out of the library.
     LetGo(str)
-    /// Look for mods somebody is making on this computer.
-    Seek
+    /// Look for mods somebody is making on this computer, in these folders as well.
+    Seek(Vec<str>)
+    /// Let the player choose such a folder.
+    Choose
     /// Ask the registry what is new, or for one entry in full.
     Refresh
     Detail { id: str, pack: bool }
@@ -50,6 +52,10 @@ pub enum News {
     Dropped { id: str, stock: Vec<store.Stock>, error: str }
     /// Local mods found by a scan, or `.None` when the scan was cancelled.
     Made(Option<Vec<smith.Made>>)
+    /// A folder the player chose, and the names of the mods in it.
+    Chose { dir: str, names: Vec<str> }
+    /// Choosing a folder ended without one to add, with a reason to say or nothing.
+    ChoseNone(str)
     /// Everything in the registry, or one entry of it in full.
     Fresh(Vec<Entry>)
     Told { entry: Entry, more: bool }
@@ -75,10 +81,16 @@ fn downloads() -> str needs { std.sys.Env } {
     "${home}/Downloads"
 }
 
+priv fn user_dir() -> str needs { std.sys.Env } {
+    let raw = std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? return ""
+    plain_dir(raw)
+}
+
 /// Where people keep what they write. `Documents` is left out without opt-in: macOS prompts for it,
 /// and cloud-synced folders such as OneDrive can hydrate files and stall startup scans.
 priv fn code_folders() -> Vec<str> needs { std.sys.Env } {
-    let user = (std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? return []).replace("\\", "/")
+    let user = user_dir()
+    if user.is_empty() || user.ends_with("/") { return [] }
     let names: Vec<str> = ["dev", "code", "projects", "src", "repos", "source/repos", "git", "workspace", "Developer"]
     ["${user}/${n}" for n in names]
 }
@@ -249,7 +261,7 @@ priv fn detail(home: str, id: str, pack: bool, host: u64, done: std.sync.Sink<Ne
 
 /// Carries out errands one at a time. Several of these share one queue, so a slow server holds up
 /// nothing else.
-pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Clip } {
+pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Chooser, Clip } {
     loop {
         let Sent { host, errand } = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
         let news: News = match errand {
@@ -278,7 +290,30 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Link(on) => .Say(if open_links(on) { "" } else { "The system did not let Marrow open its links." })
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
             .Tidy => try { .Tidied(store.tidy(home)?) } catch { e => { let a = e.advice(); .Say("${a.said} ${a.todo}") } }
-            .Seek => .Made(smith.find(code_folders()))
+            .Seek(own) => {
+                let user = user_dir()
+                let safe = [d.clone() for d in clean_folders(own, user) if check_chosen_dir(d, user) is .Some(_)]
+                .Made(smith.find(code_folders(), safe))
+            }
+            .Choose => match choose_folder() {
+                .Dir(raw) => {
+                    let user = user_dir()
+                    if !is_safe_folder(raw) { .ChoseNone("Choose a folder on this computer, not a network share or link.") }
+                    else {
+                        let picked = plain_dir(raw)
+                        if is_too_wide(picked, user) { .Chose { dir: picked, names: [] } }
+                        else if check_chosen_dir(picked, user) is .None { .ChoseNone("Choose a real folder on this computer, not a link or a whole disk.") }
+                        else {
+                            match smith.find([], [picked.clone()]) {
+                                .Some(found) => .Chose { dir: picked.clone(), names: [m.name.clone() for m in found] }
+                                .None => .ChoseNone("")
+                            }
+                        }
+                    }
+                }
+                .Nothing => .ChoseNone("")
+                .NoWindow => .ChoseNone("This desktop has no window to choose a folder in. Put your mod in dev, in your own folder.")
+            }
             .LetGo(id) => {
                 let r: Result<(), store.Error> = try { if is_shader(id) { drop_look(home, id)? } else { store.let_go(home, id)? } }
                 let error = match r { .Ok(_) => "", .Err(e) => { let a = e.advice(); "${a.said} ${a.todo}" } }

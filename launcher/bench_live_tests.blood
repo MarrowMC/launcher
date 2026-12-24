@@ -125,6 +125,7 @@ test "a save reaches the running game, a mistake does not, and closing the game 
 }
 
 /// Needs `MARROW_BENCH_LIVE` too, and the network: everything comes from the registry as players get it.
+/// `MARROW_PACK` names another pack than the starter, and `MARROW_WITHOUT` a mod to leave out of it.
 test "a published pack is downloaded and plays" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host } {
         let home = std.sys.Env.var_non_empty("MARROW_BENCH_LIVE") ?? return
@@ -132,14 +133,17 @@ test "a published pack is downloaded and plays" {
         let pack = "bench-live-pack-${std.os.current_pid()}"
         stage_live_pack(home, pack)?
         defer { std.sys.Fs.remove_tree(pack_dir(home, pack)) ?? () }
-        let asked = ask_registry(home, "packs/marrow-starter.json")
-        let page = read_entry(last_answer(home, "packs/marrow-starter.json") ?? "", true)
+        let file = "packs/${std.sys.Env.var_non_empty("MARROW_PACK") ?? "marrow-starter"}.json"
+        let asked = ask_registry(home, file)
+        let page = read_entry(last_answer(home, file) ?? "", true)
         let .Some(e) = page else { std.sys.Stdio.eprintln("the registry did not answer"); assert false; return }
         assert !(asked is .Silent) && e.known()
         let schema = to_store_schema(schema_of(home, "0.3.3"))
-        let p = store.plan(home, [store.Wanted { id: m.id.clone(), version: m.version.clone() } for m in e.mods], GAME_LATEST, schema)?
+        let without = std.sys.Env.var("MARROW_WITHOUT") ?? ""
+        let ids = [m.id.clone() for m in e.mods if m.id != without]
+        let p = store.plan(home, [store.Wanted { id: m.id.clone(), version: m.version.clone() } for m in e.mods if m.id != without], GAME_LATEST, schema)?
         for l in p.lost { std.sys.Stdio.eprintln("  ${l.id} is missing: ${l.why.advice(l.id).said}") }
-        assert p.lost.is_empty() && p.mods.len() == e.mods.len()
+        assert p.lost.is_empty() && p.mods.len() == ids.len()
         let words = std.sync.Channel.new<Word>(1_000)
         defer words.release()
         let tell = words.sink()
@@ -173,7 +177,7 @@ test "a published pack is downloaded and plays" {
         assert good && last is .Ok(.Closed)
         let kept = store.read_lock(pack_dir(home, pack))?
         assert kept is .Some(l) && l.marrow == "0.3.3" && l.mods.len() == p.mods.len()
-        assert [o.id.clone() for o in store.stock(home)].contains("jei")
+        assert p.mods.is_empty() || [o.id.clone() for o in store.stock(home)].contains(p.mods[0].mod.id)
         assert !(std.sys.Fs.read_text("${pack_dir(home, pack)}/logs/launcher.log")?).contains("not-a-real-token")
     }
 }

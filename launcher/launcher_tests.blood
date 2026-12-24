@@ -134,6 +134,64 @@ test "servers are read from the game's own list, and one opens straight away" {
     assert s.starts[0].into == .Server("play.example.org:25566")
 }
 
+test "a name with a letter wrong is still found, and only when nothing is spelled that way" {
+    let s = opened([])
+    s.show_browse()
+    for typed in ["rfit", "ritf", "rif"] {
+        s.search.set(typed)
+        s.refind()
+        assert s.found.len() > 0 && s.catalogue.entries[s.found[0]].id == "rift"
+    }
+    s.search.set("zzqqxx")
+    s.refind()
+    assert s.found.is_empty()
+    // Huge pasted queries are skipped without running unbounded fuzzy matching.
+    s.search.set(std.text.repeat("a", 200))
+    s.refind()
+    assert s.found.is_empty()
+    // Multi-byte UTF-8 letters count as one letter each, not one per byte.
+    let c = Catalogue.from([Entry { id: "cafe", name: "Café", kind: .Utility, author: "A", summary: "" }])
+    let hits: Vec<u64> = []
+    c.search("cafe", mut hits)
+    assert hits == [0u64]
+    c.search("cxyz", mut hits)
+    assert hits.is_empty()
+}
+
+test "a page that is opened is a new one, and going back finds the old one" {
+    let s = opened([])
+    s.show_browse()
+    let browse = s.turn
+    s.go(.Mod(0))
+    let first = s.turn
+    s.go(.Mod(1))
+    assert s.turn != first && first != browse
+    s.back()
+    assert s.turn == first
+    s.back()
+    assert s.turn == browse && s.page is .Browse
+    s.back()
+    assert s.page is .Home && s.turns.is_empty()
+    // Clearing the trail never lets Back reuse a stale turn number.
+    s.go(.Mod(0))
+    let stale = s.turns[0]
+    s.trail.clear()
+    s.back()
+    assert s.page is .Home && s.turn != stale && s.turns.is_empty()
+    // Renewing the catalogue keeps turns paired with surviving trail pages and keeps the open page's turn.
+    s.show_browse()
+    let b2 = s.turn
+    s.go(.Mod(0))
+    let dropped_id = s.catalogue.entries[0].id.clone()
+    s.go(.Mod(1))
+    let cur = s.turn
+    let kept = [e.clone() for e in s.catalogue.entries if e.id != dropped_id]
+    s.renew(kept)
+    assert s.turn == cur && s.trail.len() == s.turns.len()
+    s.back()
+    assert s.page is .Browse && s.turn == b2
+}
+
 test "packs come newest first, and can be searched" {
     let packs = [Pack { id: "p${1_000 + i}", name: "Pack ${i}", game: GAME_LATEST, art: "art-${i}" } for i in 0..100]
     packs[3].played = 5_000
