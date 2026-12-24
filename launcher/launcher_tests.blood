@@ -855,3 +855,20 @@ test "a mod that hears the microphone is asked about too, apart from what else i
     lp.remove("foo")
     assert lp.trusted == [foo_mic]
 }
+
+test "what is being written about a pack stays while its tabs are looked at, and goes with another pack" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "jei", name: "JEI", version: "1.0.0" }] }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .EditAt(0), mut cmds)
+    s.note.set("Faster ores")
+    s.within.set("je")
+    for tab in [Tab.Versions, Tab.Setup, Tab.Mods] { update(mut s, .Show(tab), mut cmds) }
+    assert s.note.value == "Faster ores" && s.within.value == "je"
+    // Coming back to the pack finds all of its mods, and the note.
+    update(mut s, .Home, mut cmds)
+    update(mut s, .EditPack, mut cmds)
+    assert s.note.value == "Faster ores" && s.within.value.is_empty()
+    update(mut s, .Packs, mut cmds)
+    update(mut s, .EditAt(1), mut cmds)
+    assert s.note.value.is_empty()
+}
