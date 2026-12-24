@@ -544,9 +544,22 @@ test "the tabs of a pack stay on one line beside a key to update, in every width
     let i = s.packs[0].index("ember") ?? 99
     s.packs[0].items[i].version = "0.0.1"
     let newest = s.packs[0].items[i].update(s.catalogue, GAME_LATEST) ?? ""
-    s.newer.insert(newer_key(s.packs[0], s.packs[0].items[i], newest), newest)
+    s.newer.insert(newer_key(s.packs[0], s.packs[0].items[i], newest), newest.clone())
     let width = WINDOW_MIN_W
-    while width <= WINDOW_W {
+    let at = s.catalogue.find("starter", true) ?? 99
+    let e = s.catalogue.entries[at].clone()
+    e.latest = "10.10.10"
+    e.mods = [PartOf { id: "ember", version: newest.clone() }]
+    e.releases = [Release { version: "10.10.10", notes: "", at: "", game: GAME_LATEST }]
+    s.catalogue.tell(e)
+    s.packs[0].from = "starter"
+    s.newer.insert("${GAME_LATEST}//pack/starter@10.10.10", "10.10.10")
+    // First with a key for the mods, and then with the longer one for the whole pack.
+    while width <= WINDOW_W || s.packs[0].from_at.is_empty() {
+        if width > WINDOW_W {
+            width = WINDOW_MIN_W
+            s.packs[0].from_at = "1.0.0"
+        }
         s.win.w = width
         let w = ui.Scene.open<Msg>(1024, width, WINDOW_H)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
@@ -556,7 +569,7 @@ test "the tabs of a pack stay on one line beside a key to update, in every width
         }
         let line = w.rect_of(tabs) ?? assert false
         let find = w.rect_of(tabs.child("within")) ?? assert false
-        assert w.rect_of(tabs.child("fresh").child("key")) is .Some(k) && k.x + k.w <= find.x && find.w > 80.0 && find.x + find.w <= line.x + line.w
+        assert w.rect_of(tabs.child(if s.packs[0].from_at.is_empty() { "fresh" } else { "grown" }).child("key")) is .Some(k) && k.x + k.w <= find.x && find.w > 80.0 && find.x + find.w <= line.x + line.w
         width += 12.0
     }
 }
