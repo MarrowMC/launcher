@@ -573,3 +573,27 @@ test "the tabs of a pack stay on one line beside a key to update, in every width
         width += 12.0
     }
 }
+test "Ctrl+Z in a field takes back what was typed there, and the notice's deed when nothing was" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    s.show_pack(0)
+    update(mut s, .DeletePack, mut ui.Cmds.new<Msg>())
+    s.show_pack(0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Focus { id: name_id() }, paint, react)
+    s.focus = w.focused()
+    assert s.focus == name_id() && s.takes_back()
+    w.input_with(mut s, .Commit { text: "xy" }, paint, react)
+    let typed = s.name.value.clone()
+    assert typed.contains("xy") && !s.takes_back()
+    w.input_with(mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }, paint, react)
+    assert !s.name.value.contains("xy") && s.packs.len() == 1
+    // Away from the field, the key is the notice's again.
+    s.focus = ui.Id.none()
+    assert s.takes_back()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }, paint, react)
+    assert s.packs.len() == 2
+}
