@@ -111,6 +111,16 @@ priv const TRUST_DIR: str = "dir:"
 /// The `Pack.trusted` key for a local mod folder, distinct from any registry mod id.
 priv fn local_trust_key(dir: str) -> str { "${TRUST_DIR}${smith.folder_key(dir)}" }
 
+/// Ends the entry in `Pack.trusted` for a mod that may hear the microphone. What else that mod may
+/// do is an entry of its own.
+priv const HEARS: str = ":mic"
+
+/// The `Pack.trusted` key that lets the mod under `key` hear the microphone.
+priv fn hears(key: str) -> str { "${key}${HEARS}" }
+
+/// The key of the mod that an entry of `Pack.trusted` is about.
+priv fn mod_of(entry: str) -> str { if entry.ends_with(HEARS) { entry[0..entry.len() - HEARS.len()].clone() } else { entry.clone() } }
+
 /// The mod id part of a `Pack.trusted_at` entry (`id@version`).
 priv fn trusted_at_id(entry: str) -> str { entry[0..entry.find("@") ?? entry.len()].clone() }
 
@@ -124,13 +134,13 @@ pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
             let old_dir = p.items[i].dir.clone()
             if old_dir.is_empty() || local_trust_key(old_dir) != key {
                 let old_key = if old_dir.is_empty() { m.id.clone() } else { local_trust_key(old_dir) }
-                p.trusted.retain { t => t != m.id && t != old_key && t != key }
+                p.trusted.retain { t => { let about = mod_of(t); about != m.id && about != old_key && about != key } }
                 p.trusted_at.retain { t => trusted_at_id(t) != m.id }
             }
             p.items[i] = move it
         }
         .None => {
-            p.trusted.retain { t => t != m.id && t != key }
+            p.trusted.retain { t => { let about = mod_of(t); about != m.id && about != key } }
             p.trusted_at.retain { t => trusted_at_id(t) != m.id }
             p.items.push(move it)
         }
@@ -143,7 +153,7 @@ pub fn Pack.made(p: Pack) -> Vec<Item> { [i.clone() for i in p.items if !i.dir.i
 pub fn Pack.remove(mut p: Pack, id: str) {
     let keys = [local_trust_key(i.dir) for i in p.items if i.id == id && !i.dir.is_empty()]
     p.items = [i.clone() for i in p.items if i.id != id]
-    p.trusted.retain { t => t != id && !keys.contains(t) }
+    p.trusted.retain { t => { let about = mod_of(t); about != id && !keys.contains(about) } }
     p.trusted_at.retain { t => trusted_at_id(t) != id }
 }
 

@@ -243,8 +243,7 @@ pub fn State.hear(mut s: State, move w: Word) {
         }
         .Wary(ids) => {
             if s.playing is .Some(p) {
-                let names = [s.called(p.id, id) for id in ids]
-                s.trouble = .Some(Trouble { id: p.id.clone(), said: "${together(names)} can reach outside Minecraft.", todo: "Allow that only for mods you trust. Marrow asks once for each.", log: "", fix: .Allow(ids.clone()) })
+                s.trouble = .Some(Trouble { id: p.id.clone(), said: s.wary_words(p.id, ids), todo: "Allow that only for mods you trust. Marrow asks once for each.", log: "", fix: .Allow(ids.clone()) })
             }
             s.playing = .None
             s.want_print()
@@ -252,10 +251,9 @@ pub fn State.hear(mut s: State, move w: Word) {
         .AskCaps { gains, wary } => {
             if s.playing is .Some(p) {
                 let said = s.gains_words(gains)
-                if !wary.is_empty() {
-                    let names = [s.called(p.id, id) for id in wary]
-                    said.push(" ${together(names)} can reach outside Minecraft.")
-                }
+                // What is new says enough about the mods it is about.
+                let rest = [id.clone() for id in wary if !gains.any({ g => g.id == mod_of(id) })]
+                if !rest.is_empty() { said.push(" ${s.wary_words(p.id, rest)}") }
                 let caps: Vec<str> = []
                 for g in gains { for c in g.caps { caps.push(gain_key(g.id, g.version, c)) } }
                 s.trouble = .Some(Trouble { id: p.id.clone(), said, todo: "Allow this only if you trust the new access.", log: "", fix: .AllowCaps { trust: wary.clone(), caps } })
@@ -301,6 +299,15 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.want_print()
         }
     }
+}
+
+/// What the mods the player is asked about could do.
+priv fn State.wary_words(s: State, pack: str, ids: Vec<str>) -> str {
+    let out = [s.called(pack, id) for id in ids if !id.ends_with(HEARS)]
+    let ears = [s.called(pack, mod_of(id)) for id in ids if id.ends_with(HEARS)]
+    if ears.is_empty() { "${together(out)} can reach outside Minecraft." }
+    else if out.is_empty() { "${together(ears)} can hear your microphone." }
+    else { "${together(out)} can reach outside Minecraft, and ${together(ears)} can hear your microphone." }
 }
 
 /// Shortest pause between registry refreshes asked for by unknown links, in seconds.

@@ -800,3 +800,23 @@ test "a deleted pack leaves its folder whole, and writing it again brings that b
         assert std.sys.Fs.read_text("/m/instances/p7/world.dat")? == "a world"
     }
 }
+
+test "a mod that hears the microphone is asked about too, apart from what else it was allowed" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")], trusted: ["ember"] }])
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary([hears("ember")]))
+    assert s.trouble is .Some(t) && t.said == "ember can hear your microphone."
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary(["vein", hears("ember")]))
+    assert s.trouble is .Some(t) && t.said == "vein can reach outside Minecraft, and ember can hear your microphone."
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Me" }] }
+    send(mut s, .Mend)
+    assert s.packs[0].trusted == ["ember", "vein", "ember:mic"]
+    // Whoever takes the mod out takes all of that back.
+    s.packs[0].remove("ember")
+    assert s.packs[0].trusted == ["vein"]
+    // An update that wants the microphone says so once.
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.AskCaps { gains: [store.Gain { id: "vein", version: "2.0.0", caps: ["Mic"] }], wary: [hears("vein")] })
+    assert s.trouble is .Some(t) && t.said == "${s.name_of("vein")} can now also hear your microphone."
+}
