@@ -5,7 +5,7 @@ It keeps packs, gets Minecraft and Marrow, signs you in and starts the game.
 
 ## Status
 
-In development. The first version, `0.0.1`, is there to try out, with its limits in `changelog/0.0.1.md`.
+In development. The first version, `0.0.1`, is being prepared. `CHANGELOG.md` says what is in it, and what is not.
 
 - **Game:** unmodified Minecraft Java Edition `26.4.1` on JDK 25. The launcher gets both.
 - **Systems:** Windows x86_64 is the one it is built and tested on. On Linux x86_64 it builds, passes its tests and
@@ -50,7 +50,6 @@ gets Marrow's own tools, and never installs the other two. Playing mods from the
 | `packages/art` | Bakes the pictures the launcher ships with |
 | `assets/brand` | The logo sources |
 | `scripts` | Building, packing and capturing the launcher |
-| `changelog` | What each version brings, as its release says it |
 | `docs/design.md` | What has been decided, and why |
 
 The app may use any package. No package uses the app.
@@ -96,9 +95,10 @@ file describes. Other live tests say in their comments what they need.
 
 ## Release
 
-1. Put the version in `launcher/build.blood` and write `changelog/<version>.md` for players.
+1. Put the version in `launcher/build.blood` and write its part of `CHANGELOG.md` for players.
 2. Run the `Release` workflow on `main`. For each system it checks, tests, packs, and starts what it packed. Then it makes
-   a draft with the files, their checksums and the notes.
+   a draft with the files, their checksums and the notes. It takes Marrow's client ID from `MARROW_MSA_CLIENT_ID`, a
+   secret or variable of the repository. Without one nobody can sign in with what it builds, and the draft says so.
 3. Read the draft, and publish it by hand. That makes the tag.
 
 `scripts/notices.ps1` writes the notices of the renderer for Linux again when its version changes. It needs cargo.

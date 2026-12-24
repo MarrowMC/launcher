@@ -4,6 +4,11 @@ name: Release
 # still has to publish by hand. On a pull request that changes how this is done it only builds.
 on:
   workflow_dispatch:
+    inputs:
+      stand_in:
+        description: "Sign in with the ID of Minecraft itself. For tests inside the team, in a private repository only."
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
   pull_request:
@@ -15,6 +20,10 @@ on:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
 
 concurrency:
   group: release-${{ github.ref }}
@@ -31,6 +40,7 @@ jobs:
     outputs:
       version: ${{ steps.read.outputs.version }}
       wanted: ${{ steps.read.outputs.wanted }}
+      sign_in: ${{ steps.read.outputs.sign_in }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,12 +49,15 @@ jobs:
         id: read
         env:
           GH_TOKEN: ${{ github.token }}
+          CLIENT: ${{ secrets.MARROW_MSA_CLIENT_ID || vars.MARROW_MSA_CLIENT_ID }}
+          STAND_IN: ${{ inputs.stand_in }}
+          PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' launcher/build.blood)
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::no version in launcher/build.blood"; exit 1; }
           grep -qx "    toolchain: \"$BLOOD\"" workspace.blood || { echo "::error::workspace.blood asks for another Blood than $BLOOD"; exit 1; }
-          test -s "changelog/$version.md" || { echo "::error::changelog/$version.md is missing"; exit 1; }
+          bash scripts/notes.sh "$version" > /dev/null
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::the tag is $GITHUB_REF_NAME and the launcher is $version"; exit 1
           fi
@@ -53,6 +66,12 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != pull_request ] && gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>/dev/null; then
             echo "::notice::v$version is published already"; wanted=false
           fi
+          if [ -n "$CLIENT" ] || grep -qE "CLIENT: str = \"[0-9a-f-]{36}\"" launcher/door.blood; then sign_in=own
+          elif [ "$STAND_IN" != true ]; then sign_in=none
+          elif [ "$PRIVATE" = true ]; then sign_in=stand_in
+          else echo "::error::a public repository never offers a launcher with the ID of Minecraft itself"; exit 1
+          fi
+          echo "sign_in=$sign_in" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "wanted=$wanted" >> "$GITHUB_OUTPUT"
 
@@ -121,11 +140,10 @@ jobs:
       - name: Check and test
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          BLOOD_CC: C:\Program Files\LLVM\bin\clang.exe
         run: |
           . .\scripts\env.ps1
           blood pkg fetch; if ($LASTEXITCODE) { exit 1 }
+          git diff --exit-code package.lock; if ($LASTEXITCODE) { exit 1 }
           blood check --all-errors; if ($LASTEXITCODE) { exit 1 }
           foreach ($package in $env:PACKAGES.Split(' ')) { "::group::$package"; blood test $package --timeout 240; if ($LASTEXITCODE) { exit 1 }; '::endgroup::' }
 
@@ -135,20 +153,28 @@ jobs:
           set -euo pipefail
           . scripts/env.sh
           blood pkg fetch
+          git diff --exit-code package.lock
           blood check --all-errors
           # Sign-ins are kept by the system's keyring, so there has to be one.
           dbus-run-session -- bash -euo pipefail -c '
             echo | gnome-keyring-daemon --unlock --components=secrets > /dev/null
             for package in $PACKAGES; do echo "::group::$package"; blood test "$package" --timeout 240; echo "::endgroup::"; done'
 
+      # Only now: the tests hold the source to what it is without this.
+      - name: Mark it as a release
+        shell: pwsh
+        env:
+          CLIENT: ${{ secrets.MARROW_MSA_CLIENT_ID || vars.MARROW_MSA_CLIENT_ID }}
+          SIGN_IN: ${{ needs.version.outputs.sign_in }}
+        run: ./scripts/stamp.ps1 -Build $env:GITHUB_RUN_NUMBER -Client $env:CLIENT -StandIn:($env:SIGN_IN -eq 'stand_in')
+
       - name: Pack
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          BLOOD_CC: C:\Program Files\LLVM\bin\clang.exe
         run: |
           .\scripts\pack.ps1 -To "out\$env:NAME"
-          Compress-Archive "out\$env:NAME" "out\$env:NAME.zip"
+          # Marrow.exe is at the top and every name has forward slashes, as an update will want it.
+          [IO.Compression.ZipFile]::CreateFromDirectory("$PWD\out\$env:NAME", "$PWD\out\$env:NAME.zip")
 
       - name: Pack
         if: runner.os == 'Linux'
@@ -164,11 +190,12 @@ jobs:
           $to = Join-Path $env:RUNNER_TEMP 'try'; $env:MARROW_HOME = Join-Path $env:RUNNER_TEMP 'home'
           New-Item $to, $env:MARROW_HOME -ItemType Directory | Out-Null
           if ($IsWindows) { Expand-Archive "out/$env:NAME.zip" $to } else { tar -xzf "out/$env:NAME.tar.gz" -C $to; if ($LASTEXITCODE) { throw 'tar failed' } }
-          $exe = Join-Path $to $env:NAME ($IsWindows ? 'Marrow.exe' : 'marrow'); $picture = Join-Path $to 'browse.png'
+          $exe = Join-Path $to ($IsWindows ? 'Marrow.exe' : "$env:NAME/marrow"); $picture = Join-Path $to 'browse.png'
           $run = Start-Process $exe '--shot', $picture, '--page', 'browse' -PassThru
           if (!$run.WaitForExit(60000)) { $run.Kill(); throw 'it did not finish in a minute' }
           if ($run.ExitCode) { throw "it ended with $($run.ExitCode)" }
-          "a first page of $((Get-Item $picture).Length) bytes"
+          $bytes = (Get-Item $picture).Length; if (!$bytes) { throw 'the picture is empty' }
+          "a first page of $bytes bytes"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -191,6 +218,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.version.outputs.version }}
+      SIGN_IN: ${{ needs.version.outputs.sign_in }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -198,13 +226,21 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: files
+          pattern: marrow-launcher-*
           merge-multiple: true
       - name: Write the checksums and make the draft
         run: |
           set -euo pipefail
-          (cd files && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          (cd files && LC_ALL=C sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS")
+          mv "$RUNNER_TEMP/SHA256SUMS" files/ && cat files/SHA256SUMS
+          case $SIGN_IN in
+            none) echo "> **Do not publish this draft.** Nobody can sign in with it, so it cannot start the game: Marrow has no client ID from Microsoft yet." ;;
+            stand_in) echo "> **For tests inside the team only.** This build signs in with the ID of Minecraft itself. It must not leave this repository." ;;
+          esac > "$RUNNER_TEMP/notes.md"
+          [ ! -s "$RUNNER_TEMP/notes.md" ] || echo >> "$RUNNER_TEMP/notes.md"
+          bash scripts/notes.sh "$VERSION" >> "$RUNNER_TEMP/notes.md"
           if gh release view "v$VERSION" --json isDraft >/dev/null 2>&1; then
             echo "::error::there is a draft or release of v$VERSION already. Delete the draft to make it again."; exit 1
           fi
           gh release create "v$VERSION" files/* --draft --prerelease --target "$GITHUB_SHA" \
-            --title "Marrow Launcher $VERSION" --notes-file "changelog/$VERSION.md"
+            --title "Marrow Launcher $VERSION" --notes-file "$RUNNER_TEMP/notes.md"

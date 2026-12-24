@@ -6,8 +6,10 @@ $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\.."; Push-Location $root
 try {
     . .\scripts\env.ps1
-    .\scripts\one.ps1 blood build launcher.main --release -o out\marrow.exe | select -Last 1
-    if ($LASTEXITCODE) { throw 'the build failed' }
+    New-Item out -ItemType Directory -Force | Out-Null
+    $said = .\scripts\one.ps1 blood build launcher.main --release -o out\marrow.exe
+    if ($LASTEXITCODE) { $said; throw 'the build failed' }
+    $said | select -Last 1
     New-Item $To -ItemType Directory -Force | Out-Null
     foreach ($d in 'art', 'fonts') { if (Test-Path "$To\$d") { Remove-Item "$To\$d" -Recurse -Force }; Copy-Item "launcher\$d" "$To\$d" -Recurse }
     Copy-Item launcher\catalogue.json, LICENSE, THIRD_PARTY_NOTICES.md $To -Force

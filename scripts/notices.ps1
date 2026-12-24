@@ -46,7 +46,7 @@ try {
     foreach ($n in $names) {
         $p = $all[$n]; $at = Split-Path $p.manifest_path
         $files = @(Get-ChildItem $at -File | Where-Object Name -Match '^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)' | Sort-Object Name)
-        if ($p.license -match '\bMIT\b') {
+        if ($p.license -match '\bMIT\b' -and $p.license -notmatch '\bAND\b') {
             $mit = @($files | Where-Object { $_.Name -match 'MIT' -or ((Get-Content $_ -Raw) -match 'Permission is hereby granted, free of charge') })
             if ($mit) { $files = @($mit[0]) + @($files | Where-Object Name -Match '^(NOTICE|COPYRIGHT)|UNICODE') | Select-Object -Unique }
         }
