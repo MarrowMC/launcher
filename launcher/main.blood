@@ -247,8 +247,12 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         }
         let errands = std.mem.take(mut s.errands)
         for errand in move errands {
-            if !a.shot.is_empty() && errand is .Detail { .. } { continue }
-            if chores.send(Sent { host, errand }) is .Ok(_) { s.away += 1 }
+            let is_refresh = errand is .Refresh
+            if !a.shot.is_empty() && (errand is .Detail { .. } || is_refresh) {
+                if is_refresh { s.refreshing = false }
+                continue
+            }
+            if chores.send(Sent { host, errand }) is .Ok(_) { s.away += 1 } else if is_refresh { s.refreshing = false }
         }
         if news.try_recv() is .Ok(n) {
             // One that has more to say is still out.
@@ -258,7 +262,11 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 .Fresh(all) => {
                     s.reached = true
                     s.renew(all)
-                    if s.page is .Packs && s.packs.is_empty() { s.enter(.Packs) }
+                    if s.page is .Packs && s.packs.is_empty() {
+                        let late = std.mem.take(mut s.late)
+                        s.enter(.Packs)
+                        s.late = move late
+                    }
                     s.catch_up(true)
                 }
                 .Told { entry: e, .. } => {
@@ -348,7 +356,7 @@ pub fn main() -> u8 {
         let book: Option<account.Book> = try account.read_book(root)
         if book is .Some(b) { s.book = b }
         // Pictures of the window are taken of what is here, so they come out the same every time.
-        if a.shot.is_empty() { s.errands.push(.Refresh) }
+        if a.shot.is_empty() { s.queue_refresh() }
         s.win.w = a.size.w
         s.win.h = a.size.h
         match a.page {
