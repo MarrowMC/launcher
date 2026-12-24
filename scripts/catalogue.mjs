@@ -1,5 +1,6 @@
 // Writes the catalogue the launcher ships with, from a checkout of MarrowMC/marrow and one of
-// MarrowMC/registry: catalogue.mjs MARROW REGISTRY. It is only what is shown before the live one
+// MarrowMC/registry: bun catalogue.mjs MARROW REGISTRY, after `bun scripts/gen_registry.ts` in
+// MARROW/site with REGISTRY_DIR set to REGISTRY. It is only what is shown before the live one
 // arrives, and it carries the words and pictures the registry has no place for yet.
 import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { execFileSync } from "node:child_process"
@@ -28,7 +29,8 @@ const mods = CATALOG_MODS.map((m) => {
   if (m.cover) art(m.cover)
   if (more.before) art({ src: "standalone-sunset-vanilla.webp" })
   const { schema, owners, versions, ...e } = read(`${registry}/mods/${m.id}.json`)
-  return { ...e, versions, about: m.overview, does: m.highlights, before: more.before ?? "", presses: more.presses ?? [],
+  // Which systems it is built for is all the launcher reads of its files.
+  return { ...e, versions: versions.map((v) => ({ ...v, layers: v.layers.map((l) => ({ kind: l.kind })) })), about: m.overview, does: m.highlights, before: more.before ?? "", presses: more.presses ?? [],
     shots: m.gallery.map((g) => ({ art: art(g), title: g.caption ?? "", same_spot: (more.same ?? []).includes(name(g.src)) })) }
 })
 const packs = CATALOG_PACKS.map((p) => { art(p.banner); const { schema, owners, ...e } = read(`${registry}/packs/${p.id}.json`); return { ...e, about: p.overview } })
@@ -41,6 +43,8 @@ writeFileSync(`${root}catalogue.json`, JSON.stringify({ schema: 1, mc: read(`${r
 for (const [n, at] of media) {
   if (aim[n]) [at.focus, at.zoom] = aim[n]
   copyFileSync(`${marrow}/site/public/media/${at.file}.webp`, `${root}art/${n}.webp`)
+  // One that is there was looked at, and the site's own framing is for its large pictures.
+  if (!aim[n] && existsSync(`${root}art/${n}-icon.png`)) continue
   execFileSync("python", ["-I", new URL("icon.py", import.meta.url).pathname.slice(1), `${root}art/${n}.webp`, `${root}art/${n}-icon.png`, ...at.focus.replaceAll("%", "").split(" "), String(at.zoom)])
 }
 console.log(`${mods.length} mods, ${packs.length} packs, ${shaders.length} shaders, ${media.size} pictures`)
