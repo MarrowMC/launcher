@@ -576,15 +576,23 @@ priv fn moved_page(was: Catalogue, now: Catalogue, p: Page) -> Option<Page> {
 
 /// Queues a local-mod scan unless one is already queued or running.
 pub fn State.seek_made(mut s: State) {
-    if s.seeking || s.errands.any({ e => e is .Seek(_) }) { return }
-    s.errands.push(.Seek(s.settings.folders.clone()))
+    if s.seeking || s.errands.any({ e => e is .Seek { .. } }) { return }
+    s.push_seek()
+}
+
+/// Where the player's own mods were last time, and where packs play one from, goes along: a search
+/// that takes too long has then seen at least those.
+priv fn State.push_seek(mut s: State) {
+    let known = [m.dir.clone() for m in s.made]
+    for p in s.packs { for i in p.items { if !i.dir.is_empty() && !known.contains(i.dir) { known.push(i.dir.clone()) } } }
+    s.errands.push(.Seek { own: s.settings.folders.clone(), known })
 }
 
 /// Queues a fresh local-mod scan after the player's folder list changes, replacing any queued scan
 /// and marking an in-flight one to be rerun once it finishes.
 pub fn State.reseek_made(mut s: State) {
-    s.errands.retain { e => !(e is .Seek(_)) }
-    if s.seeking { s.reseek = true } else { s.errands.push(.Seek(s.settings.folders.clone())) }
+    s.errands.retain { e => !(e is .Seek { .. }) }
+    if s.seeking { s.reseek = true } else { s.push_seek() }
 }
 
 /// Requests the square icon for catalogue entry `id`, if known.

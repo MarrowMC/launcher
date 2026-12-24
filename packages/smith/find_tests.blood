@@ -65,6 +65,28 @@ test "the mods inside a mod are its own" {
     }
 }
 
+priv fn names(all: Option<Vec<Made>>) -> Vec<str> {
+    let out = [m.id.clone() for m in all ?? []]
+    out.sort()
+    move out
+}
+
+test "a search that runs out of time still has the mods that were there before" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
+        for (at, id) in [("dev/a/b/old", "old"), ("dev/new", "new"), ("dev/vessel", "vessel"), ("dev/vessel/mods/one", "one"), ("dev/build/made", "made"), ("desk/far", "far")] { save("${at}/marrow.blood", mod_text(id), 1)? }
+        assert names(find_for(0, ["dev"], [], [])).is_empty()
+        let known: Vec<str> = ["dev/a/b/old", "dev/vessel/mods/one", "dev/vessel", "dev/build/made", "desk/far", "dev/gone", "dev/a/b/old/"]
+        // Not what a search from here would never come to, nor what is inside another mod.
+        assert names(find_for(0, ["dev"], [], known)) == ["old", "vessel"]
+        assert names(find_for(0, ["dev"], ["desk"], known)) == ["far", "old", "vessel"]
+        // With time enough it makes no difference.
+        assert find(["dev"], [], known) == find(["dev"]) && names(find(["dev"])) == ["new", "old", "vessel"]
+        std.sys.Fs.remove("dev/a/b/old/marrow.blood")?
+        save("dev/a/b/old/deeper/marrow.blood", mod_text("deeper"), 1)?
+        assert names(find(["dev"], [], known)) == ["deeper", "new", "vessel"]
+    }
+}
+
 test "a cancelled search returns none, distinct from an empty folder" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
         save("dev/a/marrow.blood", mod_text("a"), 1)?

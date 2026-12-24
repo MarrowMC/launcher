@@ -319,7 +319,7 @@ test "a folder somebody adds is looked through from then on, and one without a m
     s.chose("${root}/away/art", ["Vein", "Horn"])
     s.chose("${root}/away/art/horn", ["Horn"])
     assert s.settings.folders == ["${root}/away/art"]
-    assert s.errands.any({ e => e is .Seek(own) && own == ["${root}/away/art"] })
+    assert s.errands.any({ e => e is .Seek { own, .. } && own == ["${root}/away/art"] })
     let mine = in_making("Vein")
     mine.dir = "${root}/away/art/vein"
     s.take_made([mine.clone(), in_making("Ember")])
@@ -584,4 +584,16 @@ test "a key is as wide whatever it says, on a row and on a mod's page" {
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
         assert w.rect_of(at.child("held")) == was
     }
+}
+
+test "looking for the player's own mods starts where they were, in the library and in packs" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "mine", name: "Mine", version: "1.0.0", dir: "/dev/mine" }, Item { id: "jei", name: "JEI", version: "1.0.0" }] }], 1_000_000)
+    s.errands.clear()
+    s.made = [smith.Made { dir: "/dev/mine", ..in_making("Mine") }, smith.Made { dir: "/dev/other", ..in_making("Other") }]
+    s.seek_made()
+    assert s.errands.any({ e => e is .Seek { known, .. } && known == ["/dev/mine", "/dev/other"] })
+    s.errands.clear()
+    s.made.clear()
+    s.reseek_made()
+    assert s.errands.any({ e => e is .Seek { known, .. } && known == ["/dev/mine"] })
 }

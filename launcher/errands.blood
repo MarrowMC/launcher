@@ -29,7 +29,7 @@ pub enum Errand {
     /// Take one mod or shader out of the library.
     LetGo(str)
     /// Look for mods somebody is making on this computer, in these folders as well.
-    Seek(Vec<str>)
+    Seek { own: Vec<str>, known: Vec<str> }
     /// Let the player choose such a folder.
     Choose
     /// Ask the registry what is new, or for one entry in full.
@@ -352,10 +352,10 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Link(on) => .Say(if open_links(on) { "" } else { "The system did not let Marrow open its links." })
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
             .Tidy => try { .Tidied(store.tidy(home)?) } catch { e => { let a = e.advice(); .Say("${a.said} ${a.todo}") } }
-            .Seek(own) => {
+            .Seek { own, known } => {
                 let user = user_dir()
                 let safe = [d.clone() for d in clean_folders(own, user) if check_chosen_dir(d, user) is .Some(_)]
-                .Made(smith.find(code_folders(), safe))
+                .Made(smith.find(code_folders(), safe, known))
             }
             .Choose => match choose_folder() {
                 .Dir(raw) => {

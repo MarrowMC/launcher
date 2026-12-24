@@ -7,6 +7,8 @@ priv const BETWEEN: u64 = 4
 priv const AT_ONCE: u64 = 8
 priv const FOLDERS_MAX: u64 = 60_000
 priv const FIND_NS: u64 = 20_000_000_000
+/// How many folders that had a mod before are looked at first.
+priv const KNOWN_MAX: u64 = 256
 /// How many folders are read between two looks at the clock.
 priv const BATCH: u64 = 512
 
@@ -79,12 +81,27 @@ priv fn once_each(all: Vec<Made>, chosen: Vec<str>) -> Vec<Made> {
     move out
 }
 
+/// Whether a search from `root` could come to `dir`, by its name alone.
+priv fn reaches(root: str, dir: str) -> bool {
+    if same_name(dir) == same_name(root) { return true }
+    if !is_under(dir, [same_name(root)]) { return false }
+    let rest = dir[(if root.ends_with("/") { root.len() } else { root.len() + 1 })..].clone()
+    let steps = [n.clone() for n in rest.split("/")]
+    if steps.len() > BETWEEN + 1 { return false }
+    for name in steps { if name.starts_with(".") || LEFT_OUT.any({ no => name.eq_ignore_ascii_case(no) }) { return false } }
+    true
+}
+
 /// The mods under `roots` and under `chosen`, folders the player picked, the last edited first and
-/// each id once. Kits and libraries are left out. What is nearest to a root is looked at first, and
-/// it stops after 60,000 folders or 20 seconds with what it has. Returns `.None` when cancelled, so
-/// a half list is never taken for the whole while `.Some([])` means no mods remain. Reads only, and
-/// belongs on a worker.
-pub fn find(roots: Vec<str>, chosen: Vec<str> = []) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, game.Machine } {
+/// each id once. Kits and libraries are left out. `known` is where mods were before. Those that a
+/// search from here could come to are looked at first of all. Then comes what is nearest to a root,
+/// and it stops after 60,000 folders or 20 seconds with what it has. So a slow disk can hide a new
+/// mod for a while, but not take away one that was there. Returns `.None` when cancelled, so a half
+/// list is never taken for the whole while `.Some([])` means no mods remain. Reads only, and belongs
+/// on a worker.
+pub fn find(roots: Vec<str>, chosen: Vec<str> = [], known: Vec<str> = []) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, game.Machine } { find_for(FIND_NS, roots, chosen, known) }
+
+priv fn find_for(ns: u64, roots: Vec<str>, chosen: Vec<str>, known: Vec<str>) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, game.Machine } {
     let began = std.sys.Clock.now()
     let seen: Set<str> = Set.new()
     let level: Vec<str> = []
@@ -101,6 +118,17 @@ pub fn find(roots: Vec<str>, chosen: Vec<str> = []) -> Option<Vec<Made>> needs {
         if is_real_root(r, dir) && seen.insert(same_name(dir)) { level.push(dir) }
     }
     let found: Vec<Made> = []
+    let first: Vec<str> = []
+    for raw in known {
+        let dir = plain(raw)
+        if first.len() < KNOWN_MAX && !first.contains(dir) && level.any({ r => reaches(r, dir) }) && is_real_root(raw, dir) { first.push(dir) }
+    }
+    // One inside another mod belongs to that one, as it does below.
+    let inner = first.clone()
+    first.retain { d => !inner.any({ o => o != d && is_under(d, [same_name(o)]) }) || own.contains(same_name(d)) }
+    for t in std.tasks.for_n_bounded(first.len(), AT_ONCE, { i => turn(first[i], true, is_under(first[i], own)) }) {
+        if t.made is .Some(m) { if !level.contains(m.dir) { let _ = seen.insert(same_name(m.dir)); found.push(m.clone()) } }
+    }
     let looked: u64 = 0
     for depth in 0..BETWEEN + 2 {
         let next: Vec<str> = []
@@ -108,7 +136,7 @@ pub fn find(roots: Vec<str>, chosen: Vec<str> = []) -> Option<Vec<Made>> needs {
         while from < level.len() {
             if std.tasks.scope_cancelled() { return .None }
             let n = std.num.min(std.num.min(BATCH, level.len() - from), FOLDERS_MAX - looked)
-            if n == 0 || std.sys.Clock.now() - began > FIND_NS { return .Some(once_each(found, own)) }
+            if n == 0 || std.sys.Clock.now() - began >= ns { return .Some(once_each(found, own)) }
             let start = from
             for t in std.tasks.for_n_bounded(n, AT_ONCE, { i => turn(level[start + i], depth == BETWEEN + 1, is_under(level[start + i], own)) }) {
                 if t.made is .Some(m) { found.push(m.clone()) }
