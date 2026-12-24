@@ -38,7 +38,8 @@ priv fn read_stayed_dark(text: str) -> bool { text.contains(IN_A_WORLD) && !text
 /// kind. A choice made in the game is written there too.
 priv const KIND: str = "source_kind"
 priv const PACK: str = "zip_pack"
-priv const CHOICE: [str; 5] = [KIND, PACK, "look", "pack", "enabled"]
+priv const LISTED: str = "look"
+priv const CHOICE: [str; 5] = [KIND, PACK, LISTED, "pack", "enabled"]
 
 priv fn key_of(line: str) -> str {
     let at = line.find("=") ?? return ""
@@ -55,19 +56,37 @@ priv fn value_of(settings: str, key: str) -> str {
     move found
 }
 
-/// The shader pack that Bloodstream's settings name, or nothing when the game looks another way.
-pub fn chosen_pack(settings: str) -> str {
-    let kind = value_of(settings, KIND)
-    if !kind.is_empty() && !kind.eq_ignore_ascii_case("zip") { return "" }
-    value_of(settings, PACK)
+/// How the game looks: one of the registry's shaders by its id, or a shader pack by its file's name.
+/// `Other` is what the game chose for itself: nothing, or one of those that Bloodstream brings.
+@derive(Eq, Show) pub enum Look { Other, Listed(str), Packed(str) }
+
+/// The look that Bloodstream's settings name.
+pub fn chosen_look(settings: str) -> Look {
+    let (kind, listed, packed) = (value_of(settings, KIND), value_of(settings, LISTED), value_of(settings, PACK))
+    if !listed.is_empty() && (kind.is_empty() || kind.eq_ignore_ascii_case("look")) { return .Listed(listed) }
+    if !packed.is_empty() && (kind.is_empty() || kind.eq_ignore_ascii_case("zip")) { return .Packed(packed) }
+    .Other
 }
 
-/// Bloodstream's settings with `name` as the shader pack to start with, or with none. Whatever look
-/// was chosen before gives way, and everything else stays.
-pub fn choose_pack(settings: str, name: str) -> str {
+/// Bloodstream's settings with this look to start with. Whatever was chosen before gives way, and
+/// everything else stays.
+pub fn choose_look(settings: str, look: Look) -> str {
     let out = ""
     for line in settings.lines() { if !is_choice(key_of(line)) { out.push(line); out.push("\n") } }
-    if name.is_empty() { out } else { "${out}${KIND} = zip\n${PACK} = ${name}\n" }
+    match look {
+        .Other => out
+        .Listed(id) => "${out}${KIND} = look\n${LISTED} = ${id}\n"
+        .Packed(name) => "${out}${KIND} = zip\n${PACK} = ${name}\n"
+    }
+}
+
+/// Whether two looks are the same one.
+pub fn Look.same(a: Look, b: Look) -> bool {
+    match (a, b) {
+        (.Listed(x), .Listed(y)) => x == y
+        (.Packed(x), .Packed(y)) => same_pack(x, y)
+        _ => false
+    }
 }
 
 /// Bloodstream knows a shader pack by its file's name with only small letters, digits and dashes.
@@ -83,4 +102,4 @@ priv fn plain(name: str) -> str {
 }
 
 /// Whether two names are of the same shader pack.
-pub fn same_pack(a: str, b: str) -> bool { !a.is_empty() && plain(a) == plain(b) }
+priv fn same_pack(a: str, b: str) -> bool { !a.is_empty() && plain(a) == plain(b) }

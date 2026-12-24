@@ -4,6 +4,9 @@ namespace launcher
 /// A `.zip` with one file in it, `shaders/final.fsh`.
 priv const TINY: str = "UEsDBBQAAAAAAAAAIVwxqnThDQAAAA0AAAARAAAAc2hhZGVycy9maW5hbC5mc2h2b2lkIG1haW4oKXt9UEsBAhQAFAAAAAAAAAAhXDGqdOENAAAADQAAABEAAAAAAAAAAAAAAIABAAAAAHNoYWRlcnMvZmluYWwuZnNoUEsFBgAAAAABAAEAPwAAADwAAAAAAA=="
 priv const BSL: str = "shader/+BSL_v10"
+priv const PACK_ONE: str = "shader/+One"
+priv const PACK_TWO: str = "shader/+Two"
+priv const LOOK_AMBER: str = "shader/amber"
 
 priv fn tiny() -> Vec<u8> { std.enc.base64_decode_vec(std.bytes.of_str(TINY).view_of(), .Standard) ?? Vec.new<u8>() }
 
@@ -37,6 +40,13 @@ test "only a file with shaders in it is kept, and it can be let go again" {
     }
 }
 
+/// What the game would start with after Play, with these shaders on.
+priv fn started_with(home: str, dir: str, on: Vec<str>) -> game.Look needs { std.sys.Fs } fails { std.sys.IoError } {
+    assert place_packed(home, dir, [stem_of(id) for id in on if is_packed(id)])?.is_empty()
+    settle_look(dir, on)?
+    game.chosen_look(read_choice_text(dir)?)
+}
+
 test "a pack's game gets the shader packs that are on, starts with a new one, and keeps the choice made in it" {
     provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
         let t = std.r#test.TempDir.with_prefix("marrow-packed")?
@@ -46,27 +56,31 @@ test "a pack's game gets the shader packs that are on, starts with a new one, an
         std.sys.Fs.make_dir_all(packed_dir(root))?
         for name in ["One", "Two"] { std.sys.write_text("${packed_dir(root)}/${name}.zip", name)? }
         // Nothing of the kind, so nothing is made.
-        assert place_packed(root, dir, [])?.is_empty() && !std.sys.Fs.exists(dir)?
+        assert started_with(root, dir, [])? is .Other && !std.sys.Fs.exists(dir)?
         std.sys.Fs.make_dir_all("${dir}/config")?
         std.sys.Fs.make_dir_all("${dir}/shaderpacks")?
         std.sys.write_text(choice_path(dir), "# mine\nbloom = 2\n")?
         std.sys.write_text("${dir}/shaderpacks/Theirs.zip", "x")?
-        assert place_packed(root, dir, ["One"])?.is_empty() && lies(dir, "One")
+        assert started_with(root, dir, [PACK_ONE])? == .Packed("One") && lies(dir, "One")
         assert read_choice_text(dir)? == "# mine\nbloom = 2\nsource_kind = zip\nzip_pack = One\n"
-        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && lies(dir, "Two") && game.chosen_pack(read_choice_text(dir)?) == "Two"
-        // Somebody picked a look in the game, and then the other pack. Both times it stays so.
-        std.sys.write_text(choice_path(dir), "source_kind = look\nlook = amber\nzip_pack = \n")?
-        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && read_choice_text(dir)?.starts_with("source_kind = look")
-        std.sys.write_text(choice_path(dir), game.choose_pack("", "one"))?
-        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && game.chosen_pack(read_choice_text(dir)?) == "one"
+        assert started_with(root, dir, [PACK_ONE, PACK_TWO])? == .Packed("Two") && lies(dir, "Two")
+        // One of the registry's takes over the same way.
+        assert started_with(root, dir, [PACK_ONE, PACK_TWO, LOOK_AMBER])? == .Listed("amber")
+        // Somebody picked another in the game, or none. Both times it stays so.
+        std.sys.write_text(choice_path(dir), "source_kind = zip\nlook = \nzip_pack = one\npack = 1002\n")?
+        assert started_with(root, dir, [PACK_ONE, PACK_TWO, LOOK_AMBER])? == .Packed("one")
         // Turned off. The game starts with what is left.
-        assert place_packed(root, dir, ["Two"])?.is_empty() && !lies(dir, "One") && game.chosen_pack(read_choice_text(dir)?) == "Two"
+        assert started_with(root, dir, [PACK_TWO, LOOK_AMBER])? == .Listed("amber") && !lies(dir, "One")
+        std.sys.write_text(choice_path(dir), "source_kind = builtin\nlook = \nzip_pack = \npack = 0\n")?
+        assert started_with(root, dir, [PACK_TWO, LOOK_AMBER])? is .Other && started_with(root, dir, [PACK_TWO])? is .Other
+        // Turned on again, it is new.
+        assert started_with(root, dir, [PACK_TWO, LOOK_AMBER])? == .Listed("amber")
         // Gone from the library, but the pack still has its own.
         std.sys.Fs.remove("${packed_dir(root)}/Two.zip")?
-        assert place_packed(root, dir, ["Two"])?.is_empty()
+        assert started_with(root, dir, [PACK_TWO])? == .Packed("Two")
         std.sys.Fs.remove("${dir}/shaderpacks/Two.zip")?
         assert place_packed(root, dir, ["Two"])? == "Two"
-        assert place_packed(root, dir, [])?.is_empty() && game.chosen_pack(read_choice_text(dir)?).is_empty() && lies(dir, "Theirs")
+        assert started_with(root, dir, [])? is .Other && lies(dir, "Theirs")
     }
 }
 
@@ -82,19 +96,32 @@ test "a file the player had there first is theirs, and settings that cannot be r
         std.sys.Fs.make_dir_all("${dir}/shaderpacks")?
         std.sys.write_text(there, "by hand")?
         // It is played, also a second time, and it is still there when the shader pack is turned off.
-        assert place_packed(root, dir, ["One"])?.is_empty() && game.chosen_pack(read_choice_text(dir)?) == "One"
+        assert started_with(root, dir, [PACK_ONE])? == .Packed("One")
         std.sys.write_text(choice_path(dir), "source_kind = look\nlook = amber\n")?
-        assert place_packed(root, dir, ["One"])?.is_empty() && read_choice_text(dir)?.starts_with("source_kind = look")
-        assert place_packed(root, dir, [])?.is_empty() && std.sys.Fs.read_text(there)? == "by hand"
+        assert started_with(root, dir, [PACK_ONE])? == .Listed("amber")
+        assert started_with(root, dir, [])? == .Listed("amber") && std.sys.Fs.read_text(there)? == "by hand"
         // Once the player has taken it away, the library's takes its place and goes again.
-        assert place_packed(root, dir, ["One"])?.is_empty()
+        let _ = started_with(root, dir, [PACK_ONE])?
         std.sys.Fs.remove(there)?
-        assert place_packed(root, dir, ["One"])?.is_empty() && std.sys.Fs.read_text(there)? == "from the library"
-        assert place_packed(root, dir, [])?.is_empty() && !lies(dir, "One")
+        let _ = started_with(root, dir, [PACK_ONE])?
+        assert std.sys.Fs.read_text(there)? == "from the library"
+        assert started_with(root, dir, [])? is .Other && !lies(dir, "One")
         let long = std.text.repeat("# mine\n", CHOICE_MAX / 7 + 1)
         std.sys.write_text(choice_path(dir), long)?
-        let got: Result<str, std.sys.IoError> = try place_packed(root, dir, ["One"])
-        assert got is .Err(_) && std.sys.Fs.read_text(choice_path(dir))? == long && !lies(dir, "One")
+        let got: Result<game.Look, std.sys.IoError> = try started_with(root, dir, [PACK_ONE])
+        assert got is .Err(_) && std.sys.Fs.read_text(choice_path(dir))? == long
+    }
+}
+
+test "a shader that is added to a pack whose game looks another way is what the game starts with" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let t = std.r#test.TempDir.with_prefix("marrow-packed")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().replace("\\", "/")
+        std.sys.Fs.make_dir_all("${dir}/config")?
+        std.sys.write_text(choice_path(dir), "source_kind = builtin\npack = 4\n")?
+        assert started_with(dir, dir, [LOOK_AMBER])? == .Listed("amber")
+        assert started_with(dir, dir, ["shader/amber", "shader/crisp"])? == .Listed("crisp")
     }
 }
 
