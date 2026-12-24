@@ -183,6 +183,34 @@ test "one's own mod goes into the pack from its folder, asks the registry nothin
     assert s.packs[0].items.is_empty()
 }
 
+test "what a save came to stands on Play, and a restart is offered until the game is closed" {
+    let s = one_pack()
+    s.made = [in_making("Ember")]
+    tell(mut s, .Library)
+    tell(mut s, .AddMade(0))
+    s.playing = .Some(Playing { id: "p1", at: .Running })
+    let dir = "/me/dev/Ember"
+    s.hear(.Tried { dir: dir.clone(), said: .Failed(smith.Mistake { message: "No name `glow` here.", file: "lib.blood", line: 4 }) })
+    assert s.latest == "Ember: No name `glow` here. Fix lib.blood, line 4, and save." && (s.broken.lookup(dir) ?? "").starts_with("No name")
+    s.hear(.Tried { dir: dir.clone(), said: .Trapped { what: smith.Mistake { message: "index 3", file: "lib.blood", line: 9 }, paused: true } })
+    assert s.latest == "Ember crashed in lib.blood, line 9 and is off until you save a fix."
+    s.hear(.Tried { dir: dir.clone(), said: .NeedsRestart { why: "Blocks changed." } })
+    s.hear(.Tried { dir: dir.clone(), said: .Swapped { ms: 3_240 } })
+    assert s.latest == "Ember is up to date, 3.2 s after you saved." && s.old_code && s.broken.lookup(dir) is .None
+    // The game is closed, and the same pack starts again.
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "A" }] }
+    tell(mut s, .PlayAgain)
+    assert s.stop_game && s.again && doing(s, Playing { id: "p1", at: .Running, stopping: true }).starts_with("Restarting.")
+    s.starts.clear()
+    s.hear(.Closed)
+    assert s.starts.len() == 1 && s.starts[0].mods[0].dir == dir && !s.old_code && s.latest.is_empty()
+    // Closing it means closing it.
+    s.playing = .Some(Playing { id: "p1", at: .Running })
+    s.starts.clear()
+    s.hear(.Closed)
+    assert s.starts.is_empty() && s.playing is .None
+}
+
 test "one's own mod takes the place of the registry's" {
     let p = Pack { id: "p", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0", on: false }] }
     p.put_made(in_making("Ember"))
