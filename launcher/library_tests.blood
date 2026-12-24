@@ -116,6 +116,24 @@ test "an update that asks for more says so in words, and can still be undone" {
     assert either(["a"]) == "a" && either(["a", "b"]) == "a and b" && either([]) == ""
 }
 
+test "the list knows which mods are built for this computer" {
+    let me = store.this_system()
+    let text = "{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"aa\",\"name\":\"Aa\",\"latest\":\"1.0.0\",\"builds\":[\"${me}\"]},{\"id\":\"bb\",\"name\":\"Bb\",\"latest\":\"1.0.0\",\"builds\":[]},{\"id\":\"cc\",\"name\":\"Cc\",\"latest\":\"1.0.0\"},{\"id\":\"dd\",\"name\":\"Dd\",\"versions\":[{\"version\":\"1.0.0\",\"layers\":[{\"kind\":\"code\"},{\"kind\":\"clot-${me}\"}]},{\"version\":\"1.1.0\",\"yanked\":true,\"layers\":[{\"kind\":\"code\"}]}]},{\"id\":\"ee\",\"name\":\"Ee\",\"versions\":[{\"version\":\"1.0.0\",\"layers\":[{\"kind\":\"code\"}]}]}]}"
+    let feed = try read_feed(text)
+    let s = State.open(Catalogue.from(match feed { .Ok(f) => f.entries(), .Err(_) => [] }), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.play_pack(0)
+    let words = [s.waits_for(e.id) for e in s.catalogue.entries]
+    assert words == ["", "Not ready to play yet", "", "", "Not ready to play yet"]
+    assert s.standing(0) == .Get && s.standing(1) == .Add
+    // An older version of it that is built was found.
+    let _ = s.looked.insert("bb")
+    assert s.waits_for("bb").is_empty()
+    // A shorter answer about the same version takes nothing away.
+    let same = s.catalogue.entries[1].clone()
+    same.ready = .None
+    assert same.over(s.catalogue.entries[1]).ready == .Some(false)
+}
+
 test "a pack is looked over once for each Marrow, and nothing is downloaded for that" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], 1_000_000)
     assert s.gets.len() == 1 && s.gets[0].look && s.coming.is_empty()

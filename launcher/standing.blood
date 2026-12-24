@@ -51,7 +51,10 @@ pub fn State.waits_for(s: State, id: str) -> str {
     if s.later.lookup(id) is .Some(words) { return words }
     // Whatever the registry has not got round to saying, it is here.
     if s.here(id) { return "" }
-    match s.catalogue.find(id) { .Some(at) if s.catalogue.entries[at].version().is_empty() => "Not released yet", _ => "" }
+    let at = s.catalogue.find(id) ?? return ""
+    if s.catalogue.entries[at].version().is_empty() { return "Not released yet" }
+    // Whoever looked it up found the version that a pack has, which can be an older one.
+    if s.catalogue.entries[at].ready == .Some(false) && !s.looked.contains(id) { later_words(.NoBuild) } else { "" }
 }
 
 pub fn State.coming_with(s: State, id: str) -> Option<u64> {
