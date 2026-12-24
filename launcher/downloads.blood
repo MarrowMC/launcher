@@ -15,7 +15,12 @@ pub struct Get {
     pub marrow: str = ""
     /// Only find out which of these there are, and download nothing.
     pub look: bool = false
+    /// Mods the pack has, to find the newest version of that it could play.
+    pub older: Vec<Older> = []
 }
+
+/// A mod in a pack that has something newer. `key` is what the answer is kept under.
+pub struct Older { pub key: str, pub id: str, pub version: str }
 
 priv const CAP_WORD_MAX: u64 = 48
 
@@ -165,6 +170,15 @@ priv fn get_shaders(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tel
     match move got { .Ok(v) => v, .Err(e) => fail e }
 }
 
+/// For each of these the newest version that loads in the pack's Marrow, or nothing.
+priv fn find_newer(home: str, g: Get) -> Word needs { store.Direct, net.Net, std.sys.Fs, std.tasks.Tasks } {
+    let has = Get { mods: [store.Wanted { id: o.id.clone(), version: o.version.clone() } for o in g.older], ..g.clone() }
+    let lock = store.Lock { mc: g.game.clone(), mods: [store.Mod { id: o.id.clone(), version: o.version.clone(), layers: [] } for o in g.older] }
+    let found: Map<str, str> = Map.new()
+    for u in store.updates(home, lock, true, schema_for(home, has)) { found.insert(u.id.clone(), u.to.clone()) }
+    .Newer([(o.key.clone(), found.lookup(o.id) ?? "") for o in g.older])
+}
+
 /// One download, from being asked for to what became of it.
 priv fn get_one(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: std.sync.Sink<Word>) -> Word needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } {
     let ids: Vec<str> = []
@@ -206,7 +220,7 @@ pub fn run_downloads(home: str, gets: std.sync.Channel<Get>, stops: std.sync.Cha
     let o = Off { all: std.sync.Mutex.new([]) }
     loop {
         let g = try { gets.recv()? } catch { std.sync.ChannelClosed {} => break }
-        let word = get_one(home, g, stops, o, tell)
+        let word = if g.older.is_empty() { get_one(home, g, stops, o, tell) } else { find_newer(home, g) }
         // What is here comes first, so that a key never says a thing is missing that has just come.
         if !g.look { let _ = tell.send(.Stocked(whole_stock(home))) }
         if tell.send(move word) is .Err(_) { break }

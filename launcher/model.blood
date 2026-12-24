@@ -273,6 +273,8 @@ pub struct State {
     pub later: Map<str, str> = Map.new()
     pub looked: Set<str> = Set.new()
     pub later_for: str = ""
+    /// The newest version a pack can play of a mod that has a newer one, by `newer_key`, or empty.
+    pub newer: Map<str, str> = Map.new()
     /// The newest Marrow there is, by version of Minecraft.
     pub newest: Map<str, str> = Map.new()
     /// Whether the choice of pack is open.
@@ -572,6 +574,7 @@ pub fn State.renew(mut s: State, fresh: Vec<Entry>) {
     let _ = s.list.scroll_to(at)
     s.cursor = std.num.min(cursor, if s.found.is_empty() { 0 } else { s.found.len() - 1 })
     s.moved = chosen
+    if s.page is .Pack && s.at is .Some(ix) { s.look_newer(ix) }
     let page = s.page
     if page is .Mod(_) || page is .Maker(_) {
         // Re-entering after a refresh is not the player leaving, so keep any waiting link and scroll turn.
@@ -875,7 +878,7 @@ pub fn State.reveal(mut s: State) {
 
 pub fn State.touch(mut s: State, ix: u64) {
     if !s.unsaved.contains(s.packs[ix].id) { s.unsaved.push(s.packs[ix].id.clone()) }
-    if s.at == .Some(ix) { s.draft = s.packs[ix].draft() }
+    if s.at == .Some(ix) { s.draft = s.packs[ix].draft(); if s.page is .Pack { s.look_newer(ix) } }
 }
 
 pub fn page_id() -> ui.Id { ui.key("root").child("body").child("page") }
