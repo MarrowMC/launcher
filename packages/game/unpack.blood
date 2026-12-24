@@ -54,14 +54,16 @@ fn unpack_zip(bytes: [u8], into: str, leave: Vec<str>, strip: u64) -> Vec<str> n
     move out
 }
 
-/// Where a link inside an archive would lead, or nothing when that is outside it.
+/// Where a link inside an archive would lead, or nothing when that is outside it. A way up may only
+/// come first: after a name, which could be a link itself, it would lead up from wherever that goes.
 fn link_target(link: str, target: str) -> Option<str> {
     if target.is_empty() || target.starts_with("/") || target.contains("\\") || target.contains(":") { return .None }
     let parts = [p.clone() for p in folder_of(link).split("/") if !p.is_empty()]
+    let named = false
     for p in target.split("/") {
         if p == "." { continue }
-        if p != ".." { parts.push(p.clone()); continue }
-        if parts.is_empty() { return .None }
+        if p != ".." { parts.push(p.clone()); named = true; continue }
+        if named || parts.is_empty() { return .None }
         parts.truncate(parts.len() - 1)
     }
     let path = std.text.join(parts, "/")
@@ -91,20 +93,37 @@ priv fn read_tar(plain: [u8]) -> Vec<TarEntry> fails { tar.Error } {
     move out
 }
 
-/// Unpacks a `.tar.gz`, which is how Java comes for systems with links and run permissions.
+/// Whether one of the folders `name` is in is one of `links`, which are in small letters because a
+/// Mac takes `A` and `a` for one name.
+priv fn is_behind(name: str, links: Set<str>) -> bool {
+    let small = std.text.ascii_lower_str(name)
+    let at = small.find("/") ?? return false
+    loop {
+        if links.contains(small[0..at].clone()) { return true }
+        at = small.find_from("/", at + 1) ?? return false
+    }
+}
+
+/// Unpacks a `.tar.gz`, which is how Java comes for systems with links and run permissions. Nothing
+/// may be put behind a link, and links come last, so no file is ever written through one.
 fn unpack_tar(bytes: [u8], into: str, strip: u64) needs { std.sys.Fs, Machine } fails { Error } {
     let plain = std.compress.gzip.decompress(bytes, UNPACKED_MAX) ?? fail .Bad { what: "An archive" }
     let all = read_tar(plain.view_of()) ?? fail .Bad { what: "An archive" }
+    let links: Set<str> = Set.new()
+    for e in all { if !e.link.is_empty() { links.insert(std.text.ascii_lower_str(stripped(e.name, strip))) } }
     for e in all {
-        if !is_inside(e.name) || (!e.link.is_empty() && link_target(stripped(e.name, strip), e.link) is .None) { fail .Bad { what: "An archive" } }
+        let name = stripped(e.name, strip)
+        if !is_inside(e.name) || is_behind(name, links) || (!e.link.is_empty() && link_target(name, e.link) is .None) { fail .Bad { what: "An archive" } }
     }
     for e in all {
         let name = stripped(e.name, strip)
-        if name.is_empty() { continue }
-        if e.link.is_empty() {
-            put(into, name, e.bytes)?
-            if e.run { Machine.allow_run("${into}/${name}") }
-        } else { put_link(into, name, e.link)? }
+        if name.is_empty() || !e.link.is_empty() { continue }
+        put(into, name, e.bytes)?
+        if e.run { Machine.allow_run("${into}/${name}") }
+    }
+    for e in all {
+        let name = stripped(e.name, strip)
+        if !name.is_empty() && !e.link.is_empty() { put_link(into, name, e.link)? }
     }
 }
 

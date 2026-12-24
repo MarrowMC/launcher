@@ -55,6 +55,30 @@ test "an archived Java loses its outer folder" {
     }
 }
 
+test "a Mac's Java keeps its links, wherever they stand in the archive" {
+    provide { std.sys.MemFs, Machine.Plain } {
+        let all = tarred([
+            (tar.Header.symlink("jdk/Contents/MacOS/libjli.dylib", "../Java/lib/libjli.dylib"), ""), (tar.Header.file("jdk/Contents/Java/lib/libjli.dylib", 4), "code")
+            (tar.Header.symlink("jdk/Contents/Java/legal/a/LICENSE", "../b/LICENSE"), ""), (tar.Header.file("jdk/Contents/Java/legal/b/LICENSE", 3), "MIT")
+        ])?
+        unpack_tar(all, "t", 1)?
+        assert std.sys.Fs.read_link("t/Contents/MacOS/libjli.dylib")? == "../Java/lib/libjli.dylib" && std.sys.Fs.read_link("t/Contents/Java/legal/a/LICENSE")? == "../b/LICENSE"
+        assert std.sys.Fs.read_text("t/Contents/Java/lib/libjli.dylib")? == "code"
+    }
+}
+
+test "nothing is unpacked from an archive that puts something behind a link" {
+    provide { std.sys.MemFs, Machine.Plain } {
+        // The tar package looks for this itself, before the outer folders are gone and these meet.
+        let file = (tar.Header.file("k/Sub/evil", 4), "code")
+        let link = (tar.Header.symlink("k/sub/evil", "ok"), "")
+        for last in [file, link] {
+            let all = tarred([(tar.Header.file("j/ok", 2), "ok"), (tar.Header.symlink("j/sub", "a/b"), ""), last.clone()])?
+            assert (try unpack_tar(all, "t", 1)) is .Err(.Bad { .. }) && !(std.sys.Fs.exists("t")?)
+        }
+    }
+}
+
 test "a Temurin archive lands whole, and is found again" {
     provide { std.sys.MemFs, Machine.Plain } {
         let bytes = zipped([("jdk/bin/javaw.exe", "java"), ("jdk/lib/modules", "many")])?
@@ -69,5 +93,6 @@ test "a Temurin archive lands whole, and is found again" {
 
 test "a link may lead anywhere inside its archive and nowhere else" {
     assert link_target("legal/a/LICENSE", "../b/LICENSE") == .Some("legal/b/LICENSE")
-    for bad in ["../../x", "/etc/passwd", "C:/x", "", "..\\x"] { assert link_target("a/b", bad) is .None }
+    // The last would be inside by its name alone, and is not when `c` is a link to a folder above.
+    for bad in ["../../x", "/etc/passwd", "C:/x", "", "..\\x", "c/../../x"] { assert link_target("a/b", bad) is .None }
 }
