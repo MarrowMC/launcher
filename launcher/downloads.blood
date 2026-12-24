@@ -20,6 +20,8 @@ pub struct Get {
     /// These are a newer version of a published pack, wanted all or none. The answer is kept under
     /// this key, and is this version when they are all there.
     pub whole: Option<(str, str)> = .None
+    /// The player waits for the answer to put this version in a pack.
+    pub picks: bool = false
 }
 
 /// A mod in a pack that has something newer. `key` is what the answer is kept under.
@@ -188,6 +190,14 @@ priv fn find_whole(home: str, g: Get, key: str, version: str) -> Word needs { st
     .Newer([(key.clone(), if all { version.clone() } else { "" })])
 }
 
+/// What is in the way of the version somebody picked.
+priv fn try_pick(home: str, g: Get) -> Word needs { store.Direct, net.Net, std.sys.Fs, std.tasks.Tasks } {
+    try {
+        let lost = store.plan(home, g.mods, g.game, schema_for(home, g))?.lost
+        Word.Chosen { n: g.n, missed: [Missed { id: l.id.clone(), why: l.why.clone() } for l in lost], said: "" }
+    } catch { e => { let a = e.advice(); Word.Chosen { n: g.n, missed: [], said: "${a.said} ${a.todo}" } } }
+}
+
 /// One download, from being asked for to what became of it.
 priv fn get_one(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: std.sync.Sink<Word>) -> Word needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } {
     let ids: Vec<str> = []
@@ -230,7 +240,7 @@ pub fn run_downloads(home: str, gets: std.sync.Channel<Get>, stops: std.sync.Cha
     let o = Off { all: std.sync.Mutex.new([]) }
     loop {
         let g = try { gets.recv()? } catch { std.sync.ChannelClosed {} => break }
-        let word = if g.whole is .Some(w) { find_whole(home, g, w.0, w.1) } else if g.older.is_empty() { get_one(home, g, stops, o, tell) } else { find_newer(home, g) }
+        let word = if g.picks { try_pick(home, g) } else if g.whole is .Some(w) { find_whole(home, g, w.0, w.1) } else if g.older.is_empty() { get_one(home, g, stops, o, tell) } else { find_newer(home, g) }
         // What is here comes first, so that a key never says a thing is missing that has just come.
         if !g.look { let _ = tell.send(.Stocked(whole_stock(home))) }
         if tell.send(move word) is .Err(_) { break }

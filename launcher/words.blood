@@ -50,6 +50,8 @@ pub enum Word {
     Fetched { n: u64, ids: Vec<str>, missed: Vec<Missed>, said: str }
     /// The newest version a pack can play of each mod it was asked about, or nothing.
     Newer(Vec<(str, str)>)
+    /// What is in the way of the version of a mod that was picked with number `n`, if anything.
+    Chosen { n: u64, missed: Vec<Missed>, said: str }
     /// Everything that is on this computer now.
     Stocked(Vec<store.Stock>)
     /// Mods the pack is being played without, because nobody has built them yet.
@@ -258,6 +260,10 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Built { dir, said, todo } => if said.is_empty() { let _ = s.broken.remove(dir) } else { s.broken.insert(dir.clone(), "${said} ${todo}") }
         .Tried { dir, said } => s.tried(dir, said)
         .Gained(more) => s.note(s.gains_words(more), true)
+        .Chosen { n, missed, said } => {
+            s.out_getting = if s.out_getting > 0 { s.out_getting - 1 } else { 0 }
+            chosen(mut s, n, missed, said)
+        }
         .Newer(all) => {
             s.out_getting = if s.out_getting > 0 { s.out_getting - 1 } else { 0 }
             for (key, to) in all { s.newer.insert(key.clone(), to.clone()) }

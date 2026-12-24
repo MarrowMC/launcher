@@ -149,6 +149,28 @@ priv fn releases(mut v: ui.View<Msg>, e: Entry, k: Kit) {
     }
 }
 
+/// The versions of a mod, with a key to give the pack on hand another one. Its place is kept also
+/// when there is no such pack, so that adding the mod moves nothing.
+priv fn release_keys(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
+    v.col("releases", ui.Box { gap: 6.0, max_w: PROSE_W + WAY_W }) { mut v =>
+        v.text("label", "Versions", k.strong)
+        for i in 0..e.releases.len() {
+            v.row_at("release", i, ui.Box { gap: 20.0 }) { mut v =>
+                v.row("which", ui.Box { w: .Fixed(56.0), h: .Fixed(KEY_H), align: .Center }) { mut v => v.text_box("version", e.releases[i].version, .Fill, .Fixed(20.0), k.strong) }
+                v.col("words", ui.Box { pad: ui.Insets.xy(0.0, (KEY_H - 20.0) / 2.0) }) { mut v => v.text("notes", e.releases[i].notes, k.soft) }
+                v.row("way", ui.Box { w: .Fixed(WAY_W), h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v =>
+                    match s.release_way(entry, i) {
+                        .None => {}
+                        .Using => v.text("using", "In use", k.soft)
+                        .Checking => v.text("checking", "Checking", k.soft)
+                        .Use => press(mut v, "use", "Use", .Fixed(WAY_W), KEY_H, k.quiet, .UseRelease { entry, i })
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Some entries as short rows, each opening its page.
 priv fn short_list(mut v: ui.View<Msg>, s: State, key: str, label: str, all: Vec<u64>, k: Kit) {
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
@@ -185,7 +207,7 @@ priv fn story(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
 
         if !e.does.is_empty() { does(mut v, e, k) }
         if !e.presses.is_empty() { presses(mut v, e, k) }
-        if !e.releases.is_empty() { releases(mut v, e, k) }
+        if !e.releases.is_empty() { if e.pack { releases(mut v, e, k) } else { release_keys(mut v, s, entry, e, k) } }
         if !e.pack {
             let packs = s.catalogue.holding(e.id)
             if !packs.is_empty() { short_list(mut v, s, "holding", "Included in", packs, k) }

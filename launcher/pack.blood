@@ -14,6 +14,9 @@ pub struct Item {
     /// The folder its maker has it in, on this computer. Such a mod is built from there each time
     /// the pack is played. Nothing for everything that comes from the registry.
     pub dir: str = ""
+    /// The newest version there was when the player picked an older one. Nothing up to that is
+    /// offered to them again.
+    pub past: str = ""
 }
 
 @derive(std.Json)
@@ -65,13 +68,16 @@ priv fn numbers(version: str) -> Vec<u64> {
     [std.num.parse_u64(part) ?? 0 for part in core.split(".")]
 }
 
+/// Whether `version` is one to offer: newer than what it has, and than what the player went back from.
+pub fn Item.takes(i: Item, version: str) -> bool { newer(version, i.version) && (i.past.is_empty() || newer(version, i.past)) }
+
 /// The newer version of an item that the catalogue has, if any. Whether a pack can play it is
 /// another question, which `State.update_of` answers.
 pub fn Item.update(i: Item, c: Catalogue, game: str) -> Option<str> {
     if !i.dir.is_empty() { return .None }
     let at = c.find(i.id)?
     let version = c.entries[at].version()
-    if i.version.is_empty() || !c.entries[at].runs_on(game) || !newer(version, i.version) { return .None }
+    if i.version.is_empty() || !c.entries[at].runs_on(game) || !i.takes(version) { return .None }
     .Some(move version)
 }
 
