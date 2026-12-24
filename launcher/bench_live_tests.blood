@@ -74,7 +74,7 @@ test "a save reaches the running game, a mistake does not, and closing the game 
         assert own.len() == 1
         let good = false
         let last: Result<Word, game.Error> = scope {
-            let player = fork { play_as(home, s, own, Pick { have: "0.3.3", want: "" }, store.Plan { game: GAME_LATEST.clone(), mods: [], lost: [], left: 0, offline: false }, game.Player { name: "Tester", uuid: s.uuid.clone(), token: "0" }, orders, tell)? }
+            let player = fork { play_as(home, s, own, Pick { have: "0.3.3", want: "" }, store.Plan { game: GAME_LATEST.clone(), mods: [], lost: [], left: 0, offline: false }, game.Player { name: "Tester", uuid: s.uuid.clone(), token: "not-a-real-token" }, orders, tell)? }
             good = wait_for(words, "watching") { w => w is .Tried { said, .. } && said is .Watching }
                 && logged(home, "one")
             if good {
@@ -93,5 +93,53 @@ test "a save reaches the running game, a mistake does not, and closing the game 
             player.join()
         }
         assert good && last is .Ok(.Closed)
+    }
+}
+
+/// Needs `MARROW_LIVE` too, and the network: everything comes from the registry as players get it.
+test "a published pack is downloaded and plays" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host } {
+        let home = std.sys.Env.var("MARROW_LIVE") ?? return
+        move_runtimes(home)
+        let asked = ask_registry(home, "packs/marrow-starter.json")
+        let page = read_entry(last_answer(home, "packs/marrow-starter.json") ?? "", true)
+        let .Some(e) = page else { std.sys.Stdio.eprintln("the registry did not answer"); assert false; return }
+        assert !(asked is .Silent) && e.known()
+        let schema = schema_of(home, "0.3.3")
+        let p = store.plan(home, [store.Wanted { id: m.id.clone(), version: m.version.clone() } for m in e.mods], GAME_LATEST, schema)?
+        for l in p.lost { std.sys.Stdio.eprintln("  ${l.id} is missing: ${l.why.advice(l.id).said}") }
+        assert p.lost.is_empty() && p.mods.len() == e.mods.len()
+        let words = std.sync.Channel.new<Word>(1_000)
+        defer words.release()
+        let tell = words.sink()
+        defer tell.release()
+        let orders = std.sync.Channel.new<game.Order>(4)
+        defer orders.release()
+        let ask = orders.sink()
+        defer ask.release()
+        let s = Start { host: 0, id: "p1", game: GAME_LATEST.clone(), marrow: "0.3.3", uuid: "00000000000000000000000000000001", memory_mb: 3_072, mods: [Item { id: f.mod.id.clone(), name: f.mod.id.clone(), version: f.mod.version.clone() } for f in p.mods], into: .World("flat") }
+        let good = false
+        let last: Result<Word, game.Error> = scope {
+            let player = fork { play_as(home, s, [], Pick { have: "0.3.3", want: "" }, p, game.Player { name: "Tester", uuid: s.uuid.clone(), token: "not-a-real-token" }, orders, tell)? }
+            good = wait_for(words, "speaking") { w => w is .Speaking }
+            let said = ""
+            for _ in 0..240 {
+                if !good || said.contains("Tester joined the game") { break }
+                std.tasks.sleep(std.time.millis(250)) ?? break
+                said = std.sys.Fs.read_text("${pack_dir(home, "p1")}/logs/launcher.log") ?? ""
+            }
+            good = good && said.contains("Tester joined the game")
+            // A mod that breaks does so in its first moments.
+            std.tasks.sleep(std.time.millis(3_000)) ?? {}
+            said = std.sys.Fs.read_text("${pack_dir(home, "p1")}/logs/launcher.log") ?? ""
+            good = good && !said.contains("[Marrow ERROR]") && !said.contains("quarantined")
+            let _ = ask.try_send(.Stop)
+            player.join()
+        }
+        assert good && last is .Ok(.Closed)
+        let kept = store.read_lock(pack_dir(home, "p1"))?
+        assert kept is .Some(l) && l.marrow == "0.3.3" && l.mods.len() == p.mods.len()
+        assert [o.id.clone() for o in store.stock(home)].contains("jei")
+        assert !(std.sys.Fs.read_text("${pack_dir(home, "p1")}/logs/launcher.log")?).contains("not-a-real-token")
     }
 }
