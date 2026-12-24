@@ -46,8 +46,17 @@ test "another version of a mod is taken once the pack can play it, and nothing o
     s.hear(.Chosen { n: s.gets[1].n, missed: [], said: "" })
     assert s.packs[0].items[0].version == "1.1.0" && s.release_way(at, 1) == .Using && s.release_way(at, 0) == .Use
     assert s.gets.any({ g => !g.look && g.pack == "p1" && g.mods.any({ m => m.id == "ember" && m.version == "1.1.0" }) })
+    // The one they went back from is not offered again. The next one is, and picking the newest
+    // themselves makes it as it was.
+    let it = s.packs[0].items[0].clone()
+    assert it.past == "1.2.0" && it.update(s.catalogue, GAME_LATEST) is .None && it.takes("1.2.1") && !it.takes("1.2.0")
+    let theirs: Vec<Item> = [Item { id: "ember", name: "Ember", version: "1.2.0" }]
+    assert s.packs[0].grown(theirs, s.catalogue)[0].version == "1.1.0"
+    s.choose(at, 0)
+    s.hear(.Chosen { n: s.gets[s.gets.len() - 1].n, missed: [], said: "" })
+    assert s.packs[0].items[0].version == "1.2.0" && s.packs[0].items[0].past.is_empty()
     tell_it(mut s, .Undo)
-    assert s.packs[0].items[0].version == "1.2.0"
+    assert s.packs[0].items[0].version == "1.1.0"
 }
 
 test "a version the pack cannot play is not taken, and the player is told why" {
