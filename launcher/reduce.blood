@@ -39,13 +39,13 @@ priv fn State.keep_new(mut s: State, move p: Pack) -> u64 {
     ix
 }
 
-/// Makes a pack the one that mods are added to, without leaving Browse.
+/// Makes a pack the one that mods are added to, without leaving the page it is chosen on.
 priv fn add_to(mut s: State, ix: u64, mut cmds: ui.Cmds<Msg>) {
     if ix >= s.packs.len() { return }
     let page = s.page
     s.loose = false
     s.show_pack(ix)
-    if page is .Library { s.page = page; s.into = false; return }
+    if page is .Library | .Mod(_) { s.page = page; s.into = false; return }
     s.enter(.Browse)
     cmds.focus(search_id())
 }
@@ -390,7 +390,6 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Rested => s.just = ""
         .Nothing => {}
-        .GetOnly(entry) => if entry < s.catalogue.entries.len() { get_only(mut s, entry) }
         .CallOff(n) => s.call_off(n)
         .LetGo(id) => {
             let used = s.packs_with(id)
@@ -576,7 +575,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.loose = true
             s.into = false
             s.refind()
-            cmds.focus(search_id())
+            if s.page is .Browse { cmds.focus(search_id()) }
         }
         .StepChoice(by) => {
             s.stepped = true
