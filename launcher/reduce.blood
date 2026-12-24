@@ -195,7 +195,7 @@ priv fn still_needed(p: Pack, c: Catalogue, id: str) -> str {
     let n = p.users(c, id)
     if n == 0 { return "" }
     let shaders: u64 = 0
-    for i in p.items { if i.on && is_shader(i.id) && c.find(i.id) is .Some(at) && c.entries[at].needs.contains(id) { shaders += 1 } }
+    for i in p.items { if i.on && is_shader(i.id) && i.leans_on(c, id) { shaders += 1 } }
     " ${mods_and_shaders(n - shaders, shaders)} still ${if n == 1 { "needs" } else { "need" }} it."
 }
 
@@ -400,7 +400,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             s.errands.push(.LetGo(id.clone()))
         }
-        .AddFolder => if !s.choosing && !s.errands.any({ e => e is .Choose }) { s.choosing = true; s.errands.push(.Choose) }
+        .AddFolder => if !s.choosing && !s.errands.any({ e => e is .Choose | .ChoosePack }) { s.choosing = true; s.errands.push(.Choose) }
+        .BringPack => if !s.choosing && !s.errands.any({ e => e is .Choose | .ChoosePack }) { s.choosing = true; s.errands.push(.ChoosePack) }
+        .AddPacked(id) => if is_packed(id) && is_stem(stem_of(id)) && s.here(id) && !s.plays_packed(id) { add_packed(mut s, id, mut cmds) }
+        .DropPacked(id) => if is_packed(id) && s.at is .Some(ix) && s.packs[ix].index(id) is .Some(item) { remove(mut s, item, mut cmds) }
         .DropFolder(i) => if i < s.settings.folders.len() {
             let dir = s.settings.folders[i].clone()
             s.settings.folders.retain { f => f != dir }

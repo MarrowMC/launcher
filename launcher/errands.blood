@@ -32,6 +32,8 @@ pub enum Errand {
     Seek { own: Vec<str>, known: Vec<str> }
     /// Let the player choose such a folder.
     Choose
+    /// Let the player choose a shader pack, and keep it in the library.
+    ChoosePack
     /// Ask the registry what is new, or for one entry in full.
     Refresh
     Detail { id: str, pack: bool }
@@ -54,7 +56,9 @@ pub enum News {
     Made(Option<Vec<smith.Made>>)
     /// A folder the player chose, and the names of the mods in it.
     Chose { dir: str, names: Vec<str> }
-    /// Choosing a folder ended without one to add, with a reason to say or nothing.
+    /// A shader pack of the player's own is in the library now.
+    Brought { id: str, stock: Vec<store.Stock>, chosen: bool }
+    /// Choosing a folder or a file ended without one to add, with a reason to say or nothing.
     ChoseNone(str)
     /// Everything in the registry, or one entry of it in full.
     Fresh(Vec<Entry>)
@@ -202,9 +206,20 @@ priv fn copy_card(home: str, code: str, art: str) -> bool needs { std.sys.Clock,
 
 /// The pack in what was copied: a picture out of a chat, or a picture's file. Nothing is said when
 /// no picture was copied at all.
-priv fn copied() -> News needs { std.sys.Clock, std.sys.Fs, Clip } {
-    if copied_file() is .Some(path) && path.ends_with(".png") { return handed(read_file(path)) }
+priv fn copied(home: str) -> News needs { std.sys.Clock, std.sys.Fs, Clip } {
+    if copied_file() is .Some(path) {
+        if path.ends_with(".png") { return handed(read_file(path)) }
+        if game.has_zip_ext(path) { return keep(home, path, false) }
+    }
     match copied_png(CARD_MAX) { .Some(bytes) => handed(read_picture(bytes)), .None => .Say("") }
+}
+
+/// Brings a shader pack into the library.
+priv fn keep(home: str, path: str, chosen: bool) -> News needs { std.sys.Fs } {
+    match keep_packed(home, path) {
+        .Ok(id) => .Brought { id: id.clone(), stock: whole_stock(home), chosen }
+        .Err(why) => if chosen { .ChoseNone(why.clone()) } else { .Say(why.clone()) }
+    }
 }
 
 priv fn handed(found: Option<Shared>) -> News {
@@ -337,7 +352,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Worlds(id) => .Lives { id: id.clone(), worlds: find_places(home, id) }
             .Shots(id) => .Took { id: id.clone(), shots: find_shots(home, id) }
             .Copy { code, art } => .Say(if copy_card(home, code, art) { "Picture copied. Paste it into a chat." } else { "Could not copy the picture. Save it instead." })
-            .Held => copied()
+            .Held => copied(home)
             .Picture(path) => handed(read_file(path))
             .Find => .Found(find_cards(dir))
             .Visit(url) => {
@@ -357,7 +372,12 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 let safe = [d.clone() for d in clean_folders(own, user) if check_chosen_dir(d, user) is .Some(_)]
                 .Made(smith.find(code_folders(), safe, known))
             }
-            .Choose => match choose_folder() {
+            .ChoosePack => match choose(.ShaderPack) {
+                .Dir(path) => keep(home, path, true)
+                .Nothing => .ChoseNone("")
+                .NoWindow => .ChoseNone(if std.os.target() is .Linux { "This desktop has no window to choose a file in. Install zenity or kdialog, and try again." } else { "Could not open a window to choose a file." })
+            }
+            .Choose => match choose(.Folder) {
                 .Dir(raw) => {
                     let user = user_dir()
                     if !is_safe_folder(raw) { .ChoseNone("Choose a folder on this computer, not a network share or link.") }
@@ -377,7 +397,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 .NoWindow => .ChoseNone("This desktop has no window to choose a folder in. Put your mod in dev, in your own folder.")
             }
             .LetGo(id) => {
-                let r: Result<(), store.Error> = try { if is_shader(id) { drop_look(home, id)? } else { store.let_go(home, id)? } }
+                let r: Result<(), store.Error> = try { if is_packed(id) { drop_packed(home, id)? } else if is_shader(id) { drop_look(home, id)? } else { store.let_go(home, id)? } }
                 let error = match r { .Ok(_) => "", .Err(e) => { let a = e.advice(); "${a.said} ${a.todo}" } }
                 .Dropped { id: id.clone(), stock: whole_stock(home), error }
             }

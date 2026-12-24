@@ -209,6 +209,7 @@ priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, 
     }
     if would_miss(home, whole, mods) is .Some(w) { return w.clone() }
     if put_shaders(home, s, tell) is .Some(w) { return w.clone() }
+    if put_packed(home, s, target) is .Some(w) { return w.clone() }
     let pass = try { let_in(home, s.uuid)? } catch { e => return .Turned(e) }
     play_as(home, whole, own, pick, mods, move pass, orders, tell)?
 }
@@ -271,7 +272,7 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
     for f in mods.mods { for l in f.mod.layers { loaded.push(game.Loaded { id: f.mod.id.clone(), path: l.path(home) }) } }
     for one in built.tried { loaded.push(game.Loaded { id: one.made.id.clone(), path: one.clot.path.clone() }) }
     let clots = [l.path.clone() for l in loaded]
-    let setup = game.Setup { dir: pack_dir(home, s.id), memory_mb: s.memory_mb, world, server, clots, live: !own.is_empty() && built.tools.is_some(), headless: s.headless, marrow_home: if s.shaders.is_empty() { "" } else { shader_home(home, s.id) } }
+    let setup = game.Setup { dir: pack_dir(home, s.id), memory_mb: s.memory_mb, world, server, clots, live: !own.is_empty() && built.tools.is_some(), headless: s.headless, marrow_home: if listed_shaders(s).is_empty() { "" } else { shader_home(home, s.id) } }
     // Expose the token only right before building the launch command, not across downloads or builds.
     let token = std.text.from_utf8_slice(key.expose_bytes()) ?? ""
     let c = game.command(ready, setup, game.Player { name, uuid: s.uuid.clone(), token }, .Some(marrow), game.Machine.memory())?
@@ -283,7 +284,11 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
             let bad = game.kept_out(c.dir, [l.id.clone() for l in loaded])
             // What comes of one's own mods is told while they are watched.
             let out = if bad.is_empty() { game.left_out(c.dir, [game.Loaded { id: l.id.clone(), path: l.path.clone() } for l in loaded if !own.any({ m => m.id == l.id })]) } else { [] }
-            if bad.is_empty() && out.is_empty() { return .Closed }
+            if bad.is_empty() && out.is_empty() {
+                let dark = dark_pack(home, s)
+                if !dark.is_empty() { let _ = tell.send(.Dark(dark)) }
+                return .Closed
+            }
             if bad.is_empty() {
                 if spoiled(home, whole, [f.mod.clone() for f in mods.mods if out.contains(f.mod.id)], c.dir) is .Some(w) { return w.clone() }
                 let it = if out.len() == 1 { "it" } else { "them" }

@@ -170,12 +170,18 @@ pub fn Pack.remove(mut p: Pack, id: str) {
     p.trusted_at.retain { t => trusted_at_id(t) != id }
 }
 
+/// Whether it does nothing without `id`.
+pub fn Item.leans_on(i: Item, c: Catalogue, id: str) -> bool {
+    if is_packed(i.id) { return id == BLOODSTREAM }
+    match c.find(i.id) { .Some(at) => c.entries[at].needs.contains(id), .None => false }
+}
+
 /// Which enabled items need `id`, so removing or disabling it can say what would break.
 pub fn Pack.users(p: Pack, c: Catalogue, id: str) -> u64 {
     let n: u64 = 0
     for item in p.items {
         if !item.on || item.id == id { continue }
-        if c.find(item.id) is .Some(at) && c.entries[at].needs.contains(id) { n += 1 }
+        if item.leans_on(c, id) { n += 1 }
     }
     n
 }

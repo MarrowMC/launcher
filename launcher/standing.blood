@@ -109,7 +109,7 @@ pub fn State.seek(mut s: State, entry: u64) {
 
 /// Sends for these. `also` is the published pack they make up.
 pub fn State.fetch(mut s: State, ix: Option<u64>, name: str, items: Vec<Item>, also: str = "") {
-    let new = [i.clone() for i in items if i.on && i.dir.is_empty() && s.coming_with(i.id) is .None]
+    let new = [i.clone() for i in items if i.on && i.dir.is_empty() && !is_packed(i.id) && s.coming_with(i.id) is .None]
     if new.is_empty() { return }
     let ids = [i.id.clone() for i in new]
     if !also.is_empty() { ids.push(also.clone()) }
@@ -283,7 +283,7 @@ pub fn State.plays_made(s: State, i: u64) -> bool {
 // The library's page.
 
 /// What the player knows a thing in the library as.
-pub fn State.name_of(s: State, id: str) -> str { match s.catalogue.find(id) { .Some(at) => s.catalogue.entries[at].name.clone(), .None => bare_id(id) } }
+pub fn State.name_of(s: State, id: str) -> str { match s.catalogue.find(id) { .Some(at) => s.catalogue.entries[at].name.clone(), .None => if is_packed(id) { packed_name(id) } else { bare_id(id) } } }
 
 /// How many packs have this downloaded mod or shader. Local mods of the same id do not count.
 pub fn State.packs_with(s: State, id: str) -> u64 { [p.id.clone() for p in s.packs if p.items.any({ it => it.id == id && it.dir.is_empty() })].len() }
@@ -316,7 +316,7 @@ pub fn State.repile(mut s: State, keep: bool) {
     // With nothing above it, what is downloaded needs no name.
     if !got.is_empty() && !mine.is_empty() { s.pile.push(.Downloaded) }
     for i in got { s.pile.push(.Stock(i)) }
-    if part.is_empty() && mine.is_empty() && !got.is_empty() { s.pile.push(.Own) }
+    if part.is_empty() && !s.pile.is_empty() { s.pile.push(.Own) }
     let n = s.pile.len()
     let heights = [ui.engine.units(r.height()) for r in s.pile]
     if n > 0 { heights[n - 1] += ui.engine.units(FOOT) }
