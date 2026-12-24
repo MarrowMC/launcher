@@ -17,9 +17,23 @@ test "a pack is not deleted while it is played" {
     tell_it(mut s, .DeletePack)
     assert s.packs.len() == 1 && s.deleted.len() == 1
     // Its folder would not go, so it is back, and that is said.
-    s.undelete("Something else is using it.")
+    s.undelete("p1")
     assert s.packs.len() == 2 && s.deleted.is_empty()
-    assert s.notice is .Some(m) && m.text.contains("Something else")
+    assert s.notice is .Some(m) && m.text == "Something else is using the folder of Mine, so it is still here."
+}
+
+test "the pack whose folder would not go is the one that comes back" {
+    let s = two_packs()
+    s.show_pack(0)
+    tell_it(mut s, .DeletePack)
+    tell_it(mut s, .DeletePack)
+    assert s.packs.is_empty() && s.notice is .Some(n) && n.text.contains("Other")
+    s.undelete("p1")
+    assert s.packs.len() == 1 && s.packs[0].id == "p1" && s.at == .Some(0)
+    assert s.notice is .Some(m) && m.before is .Some(b) && b.id == "p2" && m.text.contains("folder of Mine")
+    // The other one can still be had back.
+    tell_it(mut s, .Undo)
+    assert s.packs.len() == 2
 }
 
 test "trouble is brought to the player wherever they are, and is gone once seen" {
@@ -36,6 +50,60 @@ test "trouble is brought to the player wherever they are, and is gone once seen"
     s.play_pack(1)
     s.fail(Trouble { id: "p1", said: "It broke.", todo: "Try again.", log: "" }, "stopped by itself.")
     assert s.unseen
+}
+
+test "Play still leads somewhere when the pack in trouble is deleted" {
+    let s = two_packs()
+    tell_it(mut s, .Browse)
+    s.fail(Trouble { id: "p1", said: "It broke.", todo: "Try again.", log: "" }, "stopped by itself.")
+    s.show_pack(0)
+    tell_it(mut s, .DeletePack)
+    assert s.packs.len() == 1 && !s.unseen
+    tell_it(mut s, .Browse)
+    tell_it(mut s, .Trouble)
+    assert s.page is .Home
+}
+
+test "a pack whose game never started is not said to have stopped" {
+    let s = two_packs()
+    tell_it(mut s, .Browse)
+    s.playing = .Some(Playing { id: "p1", at: .Getting, since: s.now })
+    s.hear(.Stuck { said: "Could not reach Mojang.", todo: "Try again.", log: "", fix: .Nothing })
+    assert s.notice is .Some(n) && n.text == "Mine could not be started."
+    s.playing = .Some(Playing { id: "p1", at: .Running, since: s.now })
+    s.hear(.Stuck { said: "It broke.", todo: "Try again.", log: "x", fix: .Nothing })
+    assert s.notice is .Some(m) && m.text == "Mine stopped by itself."
+}
+
+test "undo gives back the memory when that is what it stands beside" {
+    let s = two_packs()
+    s.ram_mb = 32_768
+    s.packs[0].memory_mb = 4_096
+    s.play_pack(0)
+    s.trouble = .Some(Trouble { id: "p1", said: "Out of memory.", todo: "", log: "x", fix: .MoreMemory })
+    tell_it(mut s, .Mend)
+    assert s.packs[0].memory_mb > 4_096 && s.notice is .Some(n) && n.before is .Some(_)
+    s.packs[0].played = 77
+    tell_it(mut s, .Undo)
+    assert s.packs[0].memory_mb == 4_096 && s.packs[0].played == 77
+}
+
+test "what a mod can newly do stays said when another is switched" {
+    let s = two_packs()
+    s.show_pack(0)
+    tell_it(mut s, .Remove(1))
+    s.note("Ember can now also change your worlds.", true)
+    tell_it(mut s, .Toggle(0))
+    assert s.notice is .Some(n) && n.sticky && n.before is .None && n.text.contains("Ember can now also")
+}
+
+test "sending again for a mod that is in the pack turns nothing on" {
+    let s = two_packs()
+    s.show_pack(0)
+    s.packs[0].items[0].on = false
+    let at = s.catalogue.find("rift") ?? 0
+    add(mut s, at, mut ui.Cmds.new<Msg>())
+    assert !s.packs[0].items[0].on
 }
 
 test "undo takes back only what it stands beside" {

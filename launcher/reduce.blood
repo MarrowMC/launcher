@@ -109,11 +109,11 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = fals
     }
     let before = s.packs[ix].clone()
     let added = s.packs[ix].add(s.catalogue, entry)
-    let woken = s.packs[ix].wake(s.catalogue, s.catalogue.entries[entry].id)
     s.pressed(entry)
     let needs = s.with_needs(entry)
     s.fetch(.Some(ix), s.catalogue.entries[entry].name.clone(), [i.clone() for i in s.packs[ix].items if needs.any({ n => n.id == i.id }) && (added.contains(i.id) || !s.here(i.id))])
     if added.is_empty() { return }
+    let woken = s.packs[ix].wake(s.catalogue, s.catalogue.entries[entry].id)
     if is_shader(s.catalogue.entries[entry].id) { say_shader(mut s, mut cmds, ix, entry, added, woken, move before); return }
     s.touch(ix)
     s.remod(true)
@@ -254,6 +254,10 @@ priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let gone = s.packs.remove(ix) ?? return
     s.unsaved = [id.clone() for id in s.unsaved if id != gone.id]
     s.deleted.push(gone.id.clone())
+    s.buried.retain { p => p.id != gone.id }
+    s.buried.push(gone.clone())
+    // There is no page any more that says what was wrong with it.
+    if s.trouble is .Some(t) && t.id == gone.id { s.unseen = false }
     s.trail.clear()
     s.tab = .Mods
     s.at = .None
@@ -308,10 +312,22 @@ priv fn go_back(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.page is .Open { cmds.focus(code_id()) }
 }
 
-/// Puts back a pack whose folder would not go, and says why.
-pub fn State.undelete(mut s: State, move why: str) {
-    if s.notice is .Some(n) && n.before is .Some(b) && !s.packs.any({ p => p.id == b.id }) { undo(mut s) }
-    s.note(why)
+/// Puts back the pack `id`, whose folder would not go, and says why. The player stays where they are.
+pub fn State.undelete(mut s: State, id: str) {
+    let .Some(i) = s.buried.find_index({ p => p.id == id }) else { return }
+    let p = s.buried[i].clone()
+    if s.notice is .Some(n) && n.before is .Some(b) && b.id == id { s.notice = .None }
+    let name = p.name.clone()
+    if !s.packs.any({ q => q.id == id }) {
+        s.deleted = [d.clone() for d in s.deleted if d != id]
+        let ix = s.keep_new(move p)
+        s.reshelve(true)
+        if s.packs.len() == 1 {
+            let page = s.page
+            if page is .Home { s.play_pack(ix) } else { s.show_pack(ix); s.page = page }
+        }
+    }
+    s.note("Something else is using the folder of ${name}, so it is still here.")
 }
 
 priv fn undo(mut s: State) {
@@ -758,11 +774,16 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // take this back too, so it goes.
             if !why.is_empty() { say(mut s, mut cmds, "Turned ${it.name} off.${why}", .Some(move before))
             } else if !woken.is_empty() { say(mut s, mut cmds, "Turned ${it.name} on, and ${together(woken)} with it.", .Some(move before))
-            } else if s.notice is .Some(n) && n.before is .Some(b) && b.id == before.id { s.notice = .None }
+            } else if s.notice is .Some(n) && n.before is .Some(b) && b.id == before.id {
+                // What a mod can newly do is still to be read.
+                s.notice = if n.sticky { .Some(Notice { serial: n.serial, text: n.text.clone(), sticky: true, leads: n.leads }) } else { .None }
+            }
         }
-        .Trouble => if s.trouble is .Some(t) {
+        .Trouble => {
             s.notice = .None
-            if s.packs.find_index({ p => p.id == t.id }) is .Some(ix) { s.trail.clear(); s.play_pack(ix) }
+            s.unseen = false
+            s.trail.clear()
+            if s.trouble is .Some(t) && s.packs.find_index({ p => p.id == t.id }) is .Some(ix) { s.play_pack(ix) } else { s.enter(.Home) }
         }
         .Undo => undo(mut s)
         .Expire(serial) => {
