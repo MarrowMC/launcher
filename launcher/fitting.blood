@@ -1,0 +1,39 @@
+/// The Marrow a pack gets when it is first played. A new Marrow can need every mod built again,
+/// which takes a while, so the newest is not always the one to take.
+namespace launcher
+
+/// How many releases back anybody looks.
+const RELEASES_BACK: u64 = 4
+
+/// Which of `releases`, newest first, a pack with these mods should have: the newest in which none
+/// of them still has to be built, or the one that leaves out the fewest. Nothing if there is none.
+fn fitting(home: str, mods: Vec<store.Wanted>, on: str, releases: Vec<str>) -> str needs { store.Direct, net.Net, std.sys.Fs, std.tasks.Tasks } {
+    if releases.is_empty() { return "" }
+    if mods.is_empty() || releases.len() == 1 { return releases[0].clone() }
+    let best = releases[0].clone()
+    let fewest = mods.len()
+    for v in releases[0..std.num.min(releases.len(), RELEASES_BACK)] {
+        let schema = to_store_schema(schema_of(home, v))
+        if schema.hash.is_empty() { continue }
+        let p = store.plan(home, mods, on, schema) ?? continue
+        let out = [1u64 for l in p.lost if comes_later(l.why)].len()
+        if out < fewest {
+            best = v.clone()
+            fewest = out
+        }
+        if out == 0 { break }
+    }
+    best
+}
+
+/// The same, from all there are. The registry is only asked when nothing is known, since what it
+/// said when the launcher was opened is new enough.
+fn marrow_for(home: str, mods: Vec<store.Wanted>, on: str) -> str needs { store.Direct, net.Net, std.sys.Fs, std.tasks.Tasks } {
+    let have = game.marrow_here(runtime_dir(home), on, game.Platform.here()) ?? ""
+    let all = game.read_releases(last_answer(home, "runtime.json") ?? "", on)
+    if have.is_empty() && all.is_empty() { if ask_registry(home, "runtime.json") is .Fresh(t) { all = game.read_releases(t, on) } }
+    // One that is here and that the registry has not told of is newer than its last answer.
+    let from: Vec<str> = if !have.is_empty() && (all.is_empty() || game.is_newer(have, all[0])) { [have] } else { [] }
+    for v in all { from.push(v.clone()) }
+    fitting(home, mods, on, from)
+}

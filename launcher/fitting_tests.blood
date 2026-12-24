@@ -1,0 +1,37 @@
+namespace launcher
+
+const OLD_SDK: str = "0x00000000000000AA"
+const NEW_SDK: str = "0x00000000000000BB"
+
+/// A registry that was reached before and is not now, with one mod built for each of `builds`.
+priv fn told_before(id: str, builds: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kind = "clot-${store.this_system()}"
+    let sum = std.text.repeat("a", 64)
+    let layers = std.text.join([
+        "{\"kind\":\"${kind}\",\"blake3\":\"${sum}\",\"size\":9,\"sdk_schema_hash\":\"${b}\",\"urls\":[\"https://github.com/MarrowMC/registry/releases/download/clots-1/${id}\"]}" for b in builds
+    ], ",")
+    std.sys.Fs.make_dir_all("/m/registry/v1/mods")?
+    std.sys.Fs.write("/m/registry/v1/mods/${id}.json", std.bytes.of_str("{\"schema\":1,\"id\":\"${id}\",\"versions\":[{\"version\":\"0.0.1\",\"mc\":\"26.4.1\",\"layers\":[${layers}]}]}"))?
+}
+
+priv fn release_line(v: str, sdk: str) -> str { "{\"version\":\"${v}\",\"channel\":\"stable\",\"mc\":\"26.4.1\",\"sdk_schema_hash\":\"${sdk}\"}" }
+
+test "a pack that was never played gets the newest Marrow its mods are ready for" {
+    provide { std.sys.MemFs, Alone, std.sys.Clock.Test, store.Direct.Live, std.tasks.PoolTasks } {
+        told_before("both", [OLD_SDK, NEW_SDK])?
+        told_before("behind", [OLD_SDK])?
+        told_before("ahead", [NEW_SDK])?
+        told_before("never", [])?
+        std.sys.Fs.write("/m/registry/v1/runtime.json", std.bytes.of_str("{\"releases\":[${release_line("0.3.5", NEW_SDK)},${release_line("0.3.4", NEW_SDK)},${release_line("0.3.3", OLD_SDK)}]}"))?
+        for (ids, marrow) in [
+            ("both", "0.3.5"), ("behind", "0.3.3"), ("both behind", "0.3.3"), ("ahead", "0.3.5"),
+            // A mod nobody has built at all holds nothing back. When no release suits them all it
+            // is the one that suits the most, and the newest of those.
+            ("never", "0.3.5"), ("never behind", "0.3.3"), ("behind ahead both", "0.3.5")
+        ] {
+            assert marrow_for("/m", [store.Wanted { id: i.clone() } for i in ids.split(" ")], "26.4.1") == marrow
+        }
+        assert marrow_for("/m", [], "26.4.1") == "0.3.5"
+        assert marrow_for("/empty", [], "26.4.1").is_empty()
+    }
+}

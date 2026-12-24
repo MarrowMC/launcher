@@ -87,12 +87,8 @@ priv fn Off.has(o: Off, stops: std.sync.Channel<u64>, n: u64) -> bool needs { st
 }
 
 /// What the Marrow that will load these expects.
-priv fn schema_for(home: str, g: Get) -> store.Schema needs { net.Net, std.sys.Fs } {
-    if !g.marrow.is_empty() { return to_store_schema(schema_of(home, g.marrow)) }
-    let offer = game.read_offer(last_answer(home, "runtime.json") ?? "", g.game)
-    // A first download can be pressed before the registry has said what there is.
-    if !(offer is .Newest(_)) { if ask_registry(home, "runtime.json") is .Fresh(t) { offer = game.read_offer(t, g.game) } }
-    to_store_schema(schema_of(home, match offer { .Newest(v) => v.clone(), _ => game.marrow_here(runtime_dir(home), g.game, game.Platform.here()) ?? "" }))
+priv fn schema_for(home: str, g: Get) -> store.Schema needs { store.Direct, net.Net, std.sys.Fs, std.tasks.Tasks } {
+    to_store_schema(schema_of(home, if g.marrow.is_empty() { marrow_for(home, g.mods, g.game) } else { g.marrow.clone() }))
 }
 
 /// Looks the mods up and brings what is not here. Capability gains are checked against the pack's
