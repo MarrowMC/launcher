@@ -93,6 +93,35 @@ test "a mod that was off while the pack was played is still asked about when an 
     }
 }
 
+test "a pack keeps a version it has when its author takes it back, and says it once for those it has not" {
+    provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/m/registry/v1/mods")?
+        for id in ["ember", "rift", "jei"] {
+            let old = release_of("1.0.0", "").replace("\"needs_pc_access\":true", "\"yanked\":${id != "jei"},\"needs_pc_access\":false")
+            let new = release_of("2.0.0", "").replace("\"needs_pc_access\":true", "\"needs_pc_access\":false")
+            std.sys.Fs.write("/m/registry/v1/mods/${id}.json", std.bytes.of_str("{\"schema\":1,\"id\":\"${id}\",\"versions\":[${old},${new}]}"))?
+        }
+        let mods = [Item { id: id.clone(), name: id.clone(), version: "1.0.0" } for id in ["ember", "rift", "jei"]]
+        let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: move mods }], 1_000_000)
+        s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "A" }] }
+        s.play_pack(0)
+        // Somebody who was sent the pack is asked once, about both.
+        s.start()
+        let .Some(w) = looked_up(s) else { assert false; return }
+        assert w is .Stuck { fix, .. } && fix is .Newest(ids) && ids == ["ember", "rift"]
+        // It was played with one of them. Adding another mod does not take that one away.
+        let l = built_layer()
+        std.sys.Fs.make_dir_all(std.path.parent(l.path("/m"))?)?
+        std.sys.Fs.write(l.path("/m"), std.bytes.of_str(std.text.repeat("x", 100)))?
+        store.write_lock(pack_dir("/m", "p1"), store.plan_of("/m", store.Lock { mods: [store.Mod { id: "ember", version: "1.0.0", layers: [l] }] }), store.Core { marrow: "0.3.3" })?
+        s.start()
+        assert looked_up(s) is .Some(.Stuck { fix, .. }) && fix is .Newest(ids) && ids == ["rift"]
+        let _ = s.packs[0].remove("rift")
+        s.start()
+        assert looked_up(s) is .None
+    }
+}
+
 test "microphone trust stays separate from host access and tracks last-played versions" {
     provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/m/registry/v1/mods")?

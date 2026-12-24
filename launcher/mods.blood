@@ -31,11 +31,13 @@ priv fn way_round(l: store.Lost) -> Fix {
     }
 }
 
-/// Why a pack cannot be played as it is. Mods that are not ready yet are named together, since
-/// that is one thing to know and one thing to do.
+/// Why a pack cannot be played as it is. Mods that are not ready yet are named together, and so are
+/// those whose versions are gone, since each is one thing to know and one thing to do.
 priv fn missing(s: Start, lost: Vec<store.Lost>) -> Word {
     let names: Map<str, str> = Map.new()
     for i in s.mods { names.insert(i.id.clone(), i.name.clone()) }
+    let gone = [l.id.clone() for l in lost if l.why is .Yanked | .NoVersion]
+    if gone.len() > 1 { return .Stuck { said: "These versions of ${together([names.lookup(id) ?? id.clone() for id in gone])} can no longer be downloaded.", todo: "Their authors took them back. Play with newer ones instead.", log: "", fix: .Newest(gone) } }
     for l in lost { if !(l.why is .NoRelease | .NoBuild | .Unmarked) { return stuck(l.why.advice(names.lookup(l.id) ?? l.id), way_round(l)) } }
     if lost.len() == 1 { return stuck(lost[0].why.advice(names.lookup(lost[0].id) ?? lost[0].id), way_round(lost[0])) }
     .Stuck { said: "${together([names.lookup(l.id) ?? l.id.clone() for l in lost])} are not ready to play yet.", todo: "Turn them off for now, and check back later.", log: "", fix: .Without([l.id.clone() for l in lost]) }
@@ -98,7 +100,13 @@ priv fn plan_mods(home: str, s: Start, schema: store.Schema, marrow: str, last: 
     }
     into.release()
     steps.release()
-    match move got { .Ok(p) => p, .Err(e) => fail e }
+    match move got {
+        .Ok(p) => {
+            if last is .Some(lock) { p.keep_had(home, lock, schema) }
+            p
+        }
+        .Err(e) => fail e
+    }
 }
 
 /// Whether a mod the pack cannot have now may simply be left out: nobody has built it yet, and the
