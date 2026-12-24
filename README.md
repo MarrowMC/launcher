@@ -8,8 +8,8 @@ It keeps packs, gets Minecraft and Marrow, signs you in and starts the game.
 In development, with no release yet.
 
 - **Game:** unmodified Minecraft Java Edition `26.4.1` on JDK 25. The launcher gets both.
-- **Systems:** Windows x86_64 is the one it is built and tested on. There is code for macOS and Linux, on x86_64
-  and arm64, that has not been verified.
+- **Systems:** Windows x86_64 is the one it is built and tested on. On Linux x86_64 it builds, passes its tests and
+  starts Minecraft, but nobody has opened a world there yet. The code for macOS, and for arm64, has not been verified.
 - **Mods:** a mod from the registry can be played once the registry has a build of it for your kind of computer.
   Not every mod has one yet. The launcher builds only the mods you are making yourself.
 - **Sign-in:** for testing only. `packages/account/stand_in.blood` uses Minecraft's own client ID and has to be
@@ -59,8 +59,11 @@ The app may use any package. No package uses the app.
 - `packages/net/native`: C and Objective-C, for WinHTTP, libcurl and Foundation.
 - `packages/account/native`: C and Objective-C, for each system's keychain.
 - `scripts/*.ps1`: PowerShell, for building, packing and capturing on Windows.
+- `scripts/*.sh`: Bash, for building and packing on Linux. They use Python 3 to unpack the renderer and the icon.
 - `scripts/*.mjs` and `scripts/*.py`: Node, and Python with Pillow. They refresh the catalogue the launcher ships
   with, lay captures side by side, and stand in for a release service in a test. Building needs neither.
+- On Linux, [wgpu-native](https://github.com/gfx-rs/wgpu-native): the renderer, written in Rust. `scripts/env.sh`
+  downloads one fixed version and checks its SHA-256.
 
 ## Build
 
@@ -74,9 +77,20 @@ blood build launcher.main --release -o out\marrow.exe
 .\scripts\pack.ps1                 # out\Marrow, as players get it
 ```
 
+On Linux you need Clang 19 or newer with lld, Python 3, and the development packages of curl, Wayland, XCB, xkbcommon,
+FreeType, HarfBuzz and Fontconfig.
+
+```bash
+. scripts/env.sh                   # finds Clang, and gets the renderer the first time
+blood check --all-errors
+blood test launcher                # packages/account needs an unlocked keyring
+bash scripts/pack.sh               # out/marrow-linux, as players get it
+```
+
 Two tests in `launcher/bench_live_tests.blood` play the real game: one plays a mod being made and saves into it, the
 other downloads a published pack. They do nothing, and still pass, unless `MARROW_BENCH_LIVE` names a folder set up as the
 file describes. Other live tests say in their comments what they need.
+
 ## Licence
 
 MIT. Fonts and pictures from others are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

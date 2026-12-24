@@ -55,7 +55,14 @@ priv fn open_door(home: str, word: str) -> Option<std.os.Fd> needs { std.sys.Net
     let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { reuse_addr: false }) ?? return .None
     let noted = try {
         std.sys.Fs.make_dir_all(home)?
-        std.sys.Fs.write_atomic(port_path(home), "${std.sys.Net.local_port(fd)?} ${word}")?
+        let path = port_path(home)
+        // `Fs.write` creates a new file with mode 0600 on POSIX, but keeps an existing file's mode,
+        // so drop any stale file first (such as one left at 0644 by an older build).
+        std.sys.Fs.remove(path) catch {
+            std.sys.IoError { kind: .NotFound, .. } => ()
+            e => fail e
+        }
+        std.sys.Fs.write(path, std.bytes.of_str("${std.sys.Net.local_port(fd)?} ${word}"))?
         true
     } catch { std.sys.IoError { .. } => false }
     if noted { return .Some(move fd) }

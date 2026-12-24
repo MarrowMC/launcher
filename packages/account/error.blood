@@ -34,6 +34,8 @@ pub enum Error {
     Untrusted
     /// The system's keychain refused.
     Keychain
+    /// There is no keychain, which some Linux systems leave to the player.
+    NoKeychain
     /// `accounts.json` cannot be read or written.
     List
     NotASkin
@@ -65,6 +67,7 @@ pub fn words(e: Error) -> str {
         .Offline => "Marrow can't reach the sign-in servers. Check your internet connection."
         .Untrusted => "The connection isn't secure. Check this computer's clock, then try another network."
         .Keychain => "Marrow couldn't use this computer's keychain. Unlock it, then try again."
+        .NoKeychain => "This computer has no keychain to keep your sign-in safe. On Linux, install GNOME Keyring or KWallet, then try again."
         .List => "Marrow can't read or save its list of accounts. Check free disk space and accounts.json."
         .NotASkin => "That isn't a Minecraft skin. It has to be a PNG, 64 by 64 or 64 by 32."
         .Cancelled => "Sign-in was cancelled."
@@ -83,7 +86,7 @@ pub fn help(e: Error) -> Option<str> {
         .NotOwned => .Some("https://www.minecraft.net/store/minecraft-java-bedrock-edition-pc")
         .NoName => .Some("https://www.minecraft.net/msaprofile/mygames/editprofile")
         .Busy => .Some("https://support.xbox.com/xbox-live-status")
-        .NoClient | .NotApproved | .SignInAgain | .Refused | .Expired | .Offline | .Untrusted | .Keychain | .List | .NotASkin | .Cancelled | .Unknown(_) => .None
+        .NoClient | .NotApproved | .SignInAgain | .Refused | .Expired | .Offline | .Untrusted | .Keychain | .NoKeychain | .List | .NotASkin | .Cancelled | .Unknown(_) => .None
     }
 }
 
@@ -95,6 +98,8 @@ fn Error.of_fault(f: net.Fault) -> Error {
         .Invalid | .TooLarge | .Mismatch | .Disk => .Unknown(0)
     }
 }
+
+fn Error.of_keychain(f: Secrets.Fault) -> Error { if f == .Missing { .NoKeychain } else { .Keychain } }
 
 /// For a status no step has its own meaning for.
 fn Error.of_status(status: u64) -> Error { if status == 429 || status >= 500 { .Busy } else { .Unknown(status) } }

@@ -180,15 +180,18 @@ fn Version.jars(v: Version, on: Platform) -> Vec<Need> {
     move out
 }
 
-/// Jars to unpack for their native code, and what to leave in each.
+/// Jars to unpack for their native code, and what to leave in each. Every jar has a `META-INF` of
+/// its own, and in one folder they would replace each other.
 fn Version.packed(v: Version, on: Platform) -> Vec<(Need, Vec<str>)> {
     let out: Vec<(Need, Vec<str>)> = []
     for lib in v.libraries {
         if !allows(lib.rules, on, []) { continue }
+        let leave = lib.leave.clone()
+        if !leave.contains("META-INF/") { leave.push("META-INF/") }
         for (os, name) in lib.natives {
             if os != on.os.name() { continue }
             let want = name.replace("$${arch}", "64")
-            for (key, need) in lib.packed { if key == want { out.push((need.clone(), lib.leave.clone())) } }
+            for (key, need) in lib.packed { if key == want { out.push((need.clone(), leave.clone())) } }
         }
     }
     move out
