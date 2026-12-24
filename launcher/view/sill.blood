@@ -1,0 +1,56 @@
+/// The top of the window where the system draws no title: a strip to move it by, and the three keys
+/// every window has. Its sizes are also in `native/frame_win.c`.
+namespace launcher
+
+pub const SILL_H: f32 = 36.0
+priv const SILL_KEY_W: f32 = 46.0
+priv const GLYPH: f32 = 10.0
+
+pub fn sill_id(key: str) -> ui.Id { ui.key("root").child("sill").child("keys").child("three").child(key) }
+
+priv fn sill_key(mut v: ui.View<Msg>, key: str, what: Sill, full: bool, k: Kit) {
+    let shuts = what is .Shut
+    let st = v.style(ui.Style { hover_bg: .Some(if shuts { k.look.marrow } else { k.look.row_on }), pressed_bg: .Some(if shuts { k.look.marrow_press } else { k.look.raised_edge }) })
+    let ink = k.look.text
+    v.row(key, ui.Box { w: .Fixed(SILL_KEY_W), h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(.Sill(what))
+        v.canvas_static(if full { "small" } else { "mark" }, ui.Size { w: GLYPH, h: GLYPH }) { mut c =>
+            let st = ui.canvas.StrokeStyle { width: 1.0, ink }
+            match what {
+                .Away => c.line(at(0.0, 5.5), at(10.0, 5.5), st)
+                // As large as the screen, it shows the window it goes back to being.
+                .Full => if full {
+                    box(mut c, 0.5, 2.5, 7.0, st)
+                    c.line(at(2.5, 2.5), at(2.5, 0.5), st)
+                    c.line(at(2.5, 0.5), at(9.5, 0.5), st)
+                    c.line(at(9.5, 0.5), at(9.5, 7.5), st)
+                    c.line(at(9.5, 7.5), at(7.5, 7.5), st)
+                } else { box(mut c, 0.5, 0.5, 9.0, st) }
+                .Shut => {
+                    c.line(at(0.5, 0.5), at(9.5, 9.5), st)
+                    c.line(at(9.5, 0.5), at(0.5, 9.5), st)
+                }
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// Stands over every page. What a page rolls up goes under it, and Play keeps its picture to the top.
+priv fn sill(mut v: ui.View<Msg>, s: State, k: Kit) {
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    let bare = s.page is .Home || s.large
+    // Over a picture the keys stand on a ground of their own.
+    let ground = v.style(ui.Style { bg: if bare { .Some(ui.Color.from_rgb(CANVAS, 0.92)) } else { .Some(k.look.canvas) } })
+    v.col("sill", ui.Box { h: .Fill, style: over }) { mut v =>
+        v.row("keys", ui.Box { h: .Fixed(SILL_H) }) { mut v =>
+            v.spacer("rail", .Fixed(RAIL_W), .Fixed(1.0))
+            v.rect("strip", ui.Box { h: .Fill, style: v.style(ui.Style { bg: if bare { .None } else { .Some(k.look.canvas) } }) })
+            v.row("three", ui.Box { w: .Hug, h: .Fill, style: ground }) { mut v =>
+                sill_key(mut v, "away", .Away, false, k)
+                sill_key(mut v, "full", .Full, s.full, k)
+                sill_key(mut v, "shut", .Shut, false, k)
+            }
+        }
+    }
+}
