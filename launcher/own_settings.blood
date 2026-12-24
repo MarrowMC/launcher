@@ -1,0 +1,55 @@
+/// Minecraft keeps its settings in each game folder: keys, video, sound, language. A pack that is
+/// played for the first time starts with those of the pack played last, or else with those of the
+/// player's ordinary Minecraft, so that nobody sets their keys twice. Settings that are there are
+/// never touched.
+namespace launcher
+
+priv const OPTIONS_MAX: u64 = 1_048_576
+/// What belongs to the folder a game was played in, not to the player.
+priv const OF_ONE_GAME: [str; 3] = ["resourcePacks", "incompatibleResourcePacks", "lastServer"]
+
+/// The settings that go along to another pack, or nothing when this is no such file. Minecraft
+/// writes its data version first and brings older settings up to date by it.
+priv fn passed_on(text: str) -> Option<str> {
+    if !text.starts_with("version:") { return .None }
+    let first = text.lines()[0][8..].trim()
+    if first.is_empty() || first.len() > 9 { return .None }
+    for i in 0..first.len() { if first.byte(i) < '0' || first.byte(i) > '9' { return .None } }
+    let out = ""
+    for line in text.lines() {
+        let at = line.find(":") ?? continue
+        let own = false
+        for key in OF_ONE_GAME { if line[0..at] == key { own = true } }
+        if !own { out.push(line.trim()); out.push("\n") }
+    }
+    .Some(out)
+}
+
+priv fn options_of(dir: str) -> str { "${dir}/options.txt" }
+
+/// The settings of a game folder and when they were written, if there are any to pass on.
+priv fn read_options(dir: str) -> Option<(str, i64)> needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(options_of(dir)) ?? return .None
+    if !(st.kind is .File) || st.len > OPTIONS_MAX { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(options_of(dir), OPTIONS_MAX) ?? return .None
+    let text = passed_on(bytes.to_str() ?? return .None)?
+    .Some((text, st.modified.ns))
+}
+
+/// Gives a pack without settings those of the pack played last, or of the game in `ordinary`.
+priv fn bring_settings(home: str, id: str, ordinary: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = pack_dir(home, id)
+    if entry_stat(options_of(dir))? is .Some(_) { return }
+    let best: Option<(str, i64)> = .None
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list("${home}/instances") ?? []
+    for d in all {
+        if !(d.kind is .Dir) || d.name == id { continue }
+        let .Some(found) = read_options("${home}/instances/${d.name}") else { continue }
+        if best is .Some(b) && b.1 >= found.1 { continue }
+        best = .Some(found)
+    }
+    if best is .None && !ordinary.is_empty() { best = read_options(ordinary) }
+    let .Some(got) = best else { return }
+    ensure_real_dir(dir)?
+    std.sys.Fs.write_atomic(options_of(dir), std.bytes.of_str(got.0).view_of())?
+}
