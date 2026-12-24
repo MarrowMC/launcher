@@ -76,6 +76,20 @@ test "gains diffs against a pack's lock rather than the global shelf" {
     }
 }
 
+test "one pack's list that cannot be read keeps nothing else from being removed" {
+    provide { Stage, std.sys.MemFs } {
+        let p = plan_of("m", only_x(offer("x1", code("x", 100)), "1.0.0"))
+        assert fetched("m", p).0 is .None
+        keep("m", p)?
+        write_lock("m/instances/b-pack", p, Core { marrow: "0.3.3" })?
+        std.sys.Fs.make_dir_all("m/instances/a-pack")?
+        std.sys.Fs.write("m/instances/a-pack/marrow.lock.json", std.bytes.of_str("{"))?
+        assert (try let_go("m", "xx")) is .Ok(_) && stock("m").is_empty()
+        // Whoever can still read it finds it as it was.
+        assert std.sys.Fs.read_text("m/instances/a-pack/marrow.lock.json")? == "{"
+    }
+}
+
 test "the shelf is not downgraded, ignores other platforms, rejects overflow, and clears stale locks" {
     provide { Stage, std.sys.MemFs } {
         let (one, two) = (offer("x1", code("x", 100)), offer("x2", code("x", 200)))

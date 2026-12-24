@@ -112,7 +112,8 @@ pub fn gains_since(home: str, plan: Plan, lock: Lock) -> Vec<Gain> needs { std.s
 
 /// Takes one mod off the shelf and out of any stale pack locks, so `stock` does not bring it back
 /// after it was removed from a pack without playing. Callers must verify no pack still uses `id`.
-/// Its files stay until somebody tidies.
+/// Its files stay until somebody tidies. A pack's lock that cannot be read is passed over, as `stock`
+/// does, and left as it is.
 pub fn let_go(home: str, id: str) needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
     let turn = hold(home, { => () })?
     defer std.sys.Fs.close_quiet(move turn)
@@ -124,7 +125,8 @@ pub fn let_go(home: str, id: str) needs { std.sys.Fs, std.tasks.Tasks } fails { 
     names.sort()
     for name in names {
         let path = "${home}/instances/${name}"
-        let .Some(lock) = read_lock(path)? else { continue }
+        let had: Option<Lock> = try { read_lock(path)? } catch { Error.BadLock { .. } => .None, e => fail e }
+        let .Some(lock) = move had else { continue }
         if !lock.mods.any({ m => m.id == id }) { continue }
         put_lock(path, Lock { mods: [m.clone() for m in lock.mods if m.id != id], ..lock })?
     }
