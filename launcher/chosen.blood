@@ -4,7 +4,16 @@ namespace launcher
 
 /// A version that was picked, while it is being looked up.
 @derive(Eq, Show)
-pub struct Picking { pub n: u64, pub pack: str, pub id: str, pub version: str, pub game: str, pub marrow: str }
+pub struct Picking {
+    pub n: u64
+    pub pack: str
+    pub id: str
+    pub version: str
+    pub game: str
+    pub marrow: str
+    /// The pack did not have the mod, and gets it with this version.
+    pub adds: bool = false
+}
 
 /// How a version stands with the pack that mods go to.
 @derive(Copy, Eq, Show)
@@ -14,6 +23,8 @@ pub enum Stand {
     Using
     Checking
     Use
+    /// The pack does not have the mod, and can have it with this version.
+    Add
 }
 
 /// How release `i` of an entry stands with the pack on hand.
@@ -21,19 +32,23 @@ pub fn State.release_way(s: State, entry: u64, i: u64) -> Stand {
     let e = s.catalogue.entries[entry]
     let .Some(ix) = s.target() else { return .None }
     if e.pack || is_shader(e.id) || i >= e.releases.len() { return .None }
-    let .Some(at) = s.packs[ix].index(e.id) else { return .None }
     let r = e.releases[i]
+    let checking = s.picking is .Some(c) && c.pack == s.packs[ix].id && c.id == e.id && c.version == r.version
+    let .Some(at) = s.packs[ix].index(e.id) else {
+        // On its way, or not to be had, is what the page's own key says.
+        if !(s.standing(entry) is .Get | .Add) || s.waits(entry) || (!r.game.is_empty() && r.game != s.packs[ix].game) { return .None }
+        return if checking { .Checking } else { .Add }
+    }
     if !s.packs[ix].items[at].dir.is_empty() || (!r.game.is_empty() && r.game != s.packs[ix].game) { return .None }
     // A pack that never played has the newest.
     let has = s.packs[ix].items[at].version
     if has == r.version || (has.is_empty() && i == 0) { return .Using }
-    if s.picking is .Some(c) && c.pack == s.packs[ix].id && c.id == e.id && c.version == r.version { return .Checking }
-    .Use
+    if checking { .Checking } else { .Use }
 }
 
 /// Looks a version up for the pack on hand. Picking another one meanwhile is what counts.
 pub fn State.choose(mut s: State, entry: u64, i: u64) {
-    if entry >= s.catalogue.entries.len() || s.release_way(entry, i) != .Use { return }
+    if entry >= s.catalogue.entries.len() || !(s.release_way(entry, i) is .Use | .Add) { return }
     let ix = s.target() ?? return
     s.look_up(ix, s.catalogue.entries[entry].id.clone(), s.catalogue.entries[entry].releases[i].version.clone())
 }
@@ -42,7 +57,7 @@ pub fn State.choose(mut s: State, entry: u64, i: u64) {
 priv fn State.look_up(mut s: State, ix: u64, id: str, version: str) {
     let (game, marrow) = (s.packs[ix].game.clone(), s.packs[ix].marrow.clone())
     s.tickets += 1
-    s.picking = .Some(Picking { n: s.tickets, pack: s.packs[ix].id.clone(), id: id.clone(), version: version.clone(), game: game.clone(), marrow: marrow.clone() })
+    s.picking = .Some(Picking { n: s.tickets, pack: s.packs[ix].id.clone(), id: id.clone(), version: version.clone(), game: game.clone(), marrow: marrow.clone(), adds: s.packs[ix].index(id) is .None })
     s.gets.push(Get { n: s.tickets, mods: [store.Wanted { id: id.clone(), version: version.clone() }], game, marrow, look: true, picks: true })
 }
 
@@ -52,7 +67,7 @@ priv fn chosen(mut s: State, n: u64, missed: Vec<Missed>, said: str) {
     if c.n != n { return }
     s.picking = .None
     // An answer about what the pack ran on before says nothing about now.
-    if s.packs.find_index({ p => p.id == c.pack }) is .Some(ix) && (s.packs[ix].marrow != c.marrow || s.packs[ix].game != c.game) && s.packs[ix].index(c.id) is .Some(at) && s.packs[ix].items[at].dir.is_empty() {
+    if s.packs.find_index({ p => p.id == c.pack }) is .Some(ix) && (s.packs[ix].marrow != c.marrow || s.packs[ix].game != c.game) && (match s.packs[ix].index(c.id) { .Some(at) => s.packs[ix].items[at].dir.is_empty(), .None => c.adds }) {
         s.look_up(ix, c.id, c.version)
         return
     }
@@ -64,14 +79,17 @@ priv fn chosen(mut s: State, n: u64, missed: Vec<Missed>, said: str) {
     }
     // The pack can be gone by now, or the mod out of it.
     let .Some(ix) = s.packs.find_index({ p => p.id == c.pack }) else { return }
+    let before = s.packs[ix].clone()
+    let added: Vec<str> = []
+    if c.adds && !before.has(c.id) && s.catalogue.find(c.id) is .Some(entry) { added = s.packs[ix].add(s.catalogue, entry) }
     let .Some(at) = s.packs[ix].index(c.id) else { return }
     if !s.packs[ix].items[at].dir.is_empty() { return }
-    let before = s.packs[ix].clone()
     s.packs[ix].items[at].version = c.version.clone()
     let newest = match s.catalogue.find(c.id) { .Some(e) => s.catalogue.entries[e].version(), .None => "" }
     s.packs[ix].items[at].past = if newer(newest, c.version) { newest } else { "" }
     s.touch(ix)
     if s.at == .Some(ix) { s.remod(true) }
-    s.fetch(.Some(ix), before.items[at].name.clone(), [s.packs[ix].items[at].clone()])
-    say(mut s, mut ui.Cmds.new<Msg>(), "${before.name} plays ${before.items[at].name} ${c.version} now.", .Some(move before))
+    let name = s.packs[ix].items[at].name.clone()
+    s.fetch(.Some(ix), name, [i.clone() for i in s.packs[ix].items if i.id == c.id || added.contains(i.id)])
+    say(mut s, mut ui.Cmds.new<Msg>(), if added.is_empty() { "${before.name} plays ${name} ${c.version} now." } else { "Added ${name} ${c.version} to ${before.name}." }, .Some(move before))
 }

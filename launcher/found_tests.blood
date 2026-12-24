@@ -1,0 +1,124 @@
+/// Getting things from the catalogue while something else happens: another pack, a slow answer, news,
+/// a change of mind.
+namespace launcher
+
+priv fn place_in(s: State, id: str, pack: bool = false) -> u64 { s.catalogue.find(id, pack) ?? 99 }
+
+test "what is on its way to one pack can be had for another, and goes to both" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    tell(mut s, .AddEntry(ember))
+    assert s.standing(ember) is .Coming(_)
+    tell(mut s, .IntoNew)
+    assert !s.packs[1].has("ember") && s.standing(ember) == .Get
+    tell(mut s, .AddEntry(ember))
+    // The file is only fetched once.
+    assert s.packs[1].has("ember") && s.standing(ember) is .Coming(_) && s.gets.len() == 1
+}
+
+test "Stop says that the mod is still in the pack, and Undo stops what it takes out" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    tell(mut s, .AddEntry(ember))
+    tell(mut s, .CallOff(s.coming[0].n))
+    assert s.packs[0].has("ember") && s.notice is .Some(n) && n.text.contains("Stopped. Ember is still in A.")
+    let t = one_pack()
+    tell(mut t, .AddEntry(ember))
+    tell(mut t, .Undo)
+    assert !t.packs[0].has("ember") && t.coming.is_empty() && t.ungets.len() == 1
+}
+
+test "news leaves an open page as it is, with its picture and the choice of pack" {
+    let s = one_pack()
+    tell(mut s, .OpenMod(place_in(s, "bloodstream")))
+    tell(mut s, .Shot(2))
+    tell(mut s, .Large)
+    tell(mut s, .Into)
+    assert s.large && s.shot == 2 && s.into
+    s.renew(sample().entries)
+    assert s.page is .Mod(_) && s.large && s.shot == 2 && s.into
+}
+
+test "the list stays where it is when mods go to the library alone" {
+    let s = State.open(sample(200), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.play_pack(0)
+    s.show_browse()
+    let _ = s.list.scroll_by(900.0)
+    let was = s.list.offset()
+    assert was > 0
+    tell(mut s, .IntoNone)
+    assert s.list.offset() == was
+    tell(mut s, .AddTo(0))
+    tell(mut s, .OpenMod(s.found[8]))
+    tell(mut s, .IntoNone)
+    tell(mut s, .Back)
+    assert s.page is .Browse && s.list.offset() == was
+}
+
+test "a double click on Added takes the mod out, once" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    tell(mut s, .AddEntry(ember))
+    arrive(mut s)
+    tell(mut s, .Rested)
+    tell(mut s, .LeaveOut(ember))
+    tell(mut s, .AddEntry(ember))
+    assert !s.packs[0].has("ember")
+    tell(mut s, .Steady)
+    tell(mut s, .AddEntry(ember))
+    assert s.packs[0].has("ember")
+}
+
+test "a published pack that arrives late leaves the page of another pack alone" {
+    let s = one_pack()
+    for id in ["ember", "vault", "vein", "shrine", "jei", "chandelier"] { tell(mut s, .AddEntry(place_in(s, id))) }
+    tell(mut s, .AddEntry(place_in(s, "starter", true)))
+    tell(mut s, .EditAt(0))
+    s.found_out("starter", true, false)
+    assert s.packs.len() == 2 && s.at == .Some(0) && s.page is .Pack && s.inside.len() == s.packs[0].items.len()
+    // It used to draw one pack's rows with the other's mods, and end there.
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+}
+
+test "a download that fails says which one it was" {
+    let s = one_pack()
+    tell(mut s, .AddEntry(place_in(s, "ember")))
+    tell(mut s, .AddEntry(place_in(s, "shrine")))
+    let n = s.coming[0].n
+    s.notice = .None
+    s.hear(.Fetched { n, ids: ["ember"], missed: [], said: "The download was cut off. Check your connection and try again." })
+    assert s.notice is .Some(o) && o.text == "Ember did not arrive. The download was cut off. Check your connection and try again."
+}
+
+test "a published pack for another Minecraft is not begun, whatever is pressed" {
+    let s = one_pack()
+    let at = place_in(s, "starter", true)
+    s.catalogue.entries[at].games = ["26.3"]
+    assert s.standing(at) == .Wrong
+    tell(mut s, .AddEntry(at))
+    assert s.coming.is_empty() && s.notice is .Some(n) && n.text.contains("runs on Minecraft 26.3")
+}
+
+test "what two packs wait for still comes when one of them takes it out" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    tell(mut s, .AddEntry(ember))
+    let both = s.packs[0].clone()
+    s.packs.push(Pack { id: "p2", name: "B", ..both })
+    tell(mut s, .Undo)
+    assert !s.packs[0].has("ember") && s.packs[1].has("ember")
+    assert s.coming.len() == 1 && s.ungets.is_empty()
+}
+
+test "Stop names the pack that is looked at, also when another one sent for the mod" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    tell(mut s, .AddEntry(ember))
+    tell(mut s, .IntoNew)
+    let name = s.packs[1].name.clone()
+    tell(mut s, .AddEntry(ember))
+    tell(mut s, .CallOff(s.coming[0].n))
+    assert s.notice is .Some(n) && n.text.contains("Stopped. Ember is still in ${name}.")
+}
