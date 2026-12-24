@@ -288,6 +288,8 @@ pub struct State {
     serial: u64 = 0
     /// Ids of packs that differ from what is on disk, and of those deleted.
     unsaved: Vec<str> = []
+    /// The pack that the note and the search in it are about, by its id.
+    about: str = ""
     deleted: Vec<str> = []
     tab: Tab = .Mods
     /// What has changed in the open pack since its version, in words.
@@ -418,6 +420,7 @@ priv fn State.last_played(s: State) -> u64 {
 /// Shows a pack ready to play.
 pub fn State.play_pack(mut s: State, ix: u64) {
     s.show_pack(ix)
+    s.within.set("")
     s.page = .Home
     s.worlds.clear()
     s.errands.push(.Worlds(s.packs[ix].id.clone()))
@@ -430,8 +433,12 @@ pub fn State.show_pack(mut s: State, ix: u64) {
     s.at = .Some(ix)
     s.page = .Pack
     s.name.set(s.packs[ix].name)
-    s.within.set("")
-    s.note.set("")
+    // What was being written about a pack stays until another one is opened.
+    if s.about != s.packs[ix].id {
+        s.about = s.packs[ix].id.clone()
+        s.within.set("")
+        s.note.set("")
+    }
     s.draft = s.packs[ix].draft()
     s.remod(false)
     s.look_over(ix)
@@ -860,7 +867,7 @@ pub fn search_id() -> ui.Id { page_id().child("head").child("line").child("find"
 pub fn within_id() -> ui.Id { page_id().child("head").child("tabs").child("within").child("well").child("floor").child("find") }
 /// Element id of the library search field.
 pub fn kept_id() -> ui.Id { page_id().child("head").child("line").child("kept").child("floor").child("find") }
-pub fn sought_id() -> ui.Id { page_id().child("head").child("sought").child("well").child("floor").child("find") }
+pub fn sought_id() -> ui.Id { page_id().child("head").child("air").child("sought").child("well").child("floor").child("find") }
 pub fn note_id() -> ui.Id { page_id().child("versions").child("all").child("draft").child("note").child("floor").child("text") }
 pub fn code_id() -> ui.Id { page_id().child("open").child("all").child("find").child("floor").child("code") }
 pub fn name_id() -> ui.Id { page_id().child("head").child("line").child("name") }

@@ -348,3 +348,38 @@ test "a second press on Add does not take it out again until the pointer has lef
     w.input_with(mut s, .Activate { id: way.child("held") }, paint, react)
     assert !s.packs[0].has(id)
 }
+
+test "a picture on Play says which pack it is, and the rest are a press away" {
+    let s = State.open(sample(), [Pack { id: "p${1_000 + i}", name: "Pack ${i}", game: GAME_LATEST } for i in 0..12], 1_000_000)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let others = page_id().child("home").child("others")
+    let play = w.rect_of(page_id().child("home").child("words").child("top").child("keys").child("play"))
+    let one = others.child("line").child("pack").index(5)
+    let r = w.rect_of(one) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert r.w > 0.0
+    w.input_with(mut s, .Move { x: r.x + 5.0, y: r.y + 5.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert w.rect_of(one) == .Some(r) && w.rect_of(page_id().child("home").child("words").child("top").child("keys").child("play")) == play
+    w.input_with(mut s, .Activate { id: others.child("line").child("all").child("key") }, paint, react)
+    assert s.page is .Packs
+}
+
+test "no key in a small window is taller or cut because of its words" {
+    let s = State.open(sample(), [Pack { id: "p${1_000 + i}", name: "Pack ${i}", game: GAME_LATEST } for i in 0..12], 1_000_000)
+    s.enter(.Packs)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_MIN_W, WINDOW_MIN_H)
+    s.win = ui.WindowInfo { w: WINDOW_MIN_W, h: WINDOW_MIN_H, ..s.win }
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let head = page_id().child("head")
+    let open = w.rect_of(head.child("open")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let new = w.rect_of(head.child("new")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    // As wide as in a large one, and still on the page.
+    let big = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    s.win = ui.WindowInfo { w: WINDOW_W, h: WINDOW_H, ..s.win }
+    let _ = big.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert (big.rect_of(head.child("open")) ?? open).w == open.w && open.w > 0.0
+    assert new.x + new.w <= WINDOW_MIN_W - EDGE + 0.5
+}

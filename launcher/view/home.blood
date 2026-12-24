@@ -6,7 +6,8 @@ namespace launcher
 priv fn words(mut v: ui.View<Msg>, title: str, line: str, k: Kit, keys: |mut ui.View<Msg>| -> ()) {
     v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
         v.text("title", title, k.title)
-        v.text("line", line, k.soft)
+        // Beside the bone, never over it.
+        v.col("say", ui.Box { max_w: ASIDE_W }) { mut v => v.text("line", line, k.soft) }
         v.spacer("air", .Fixed(1.0), .Fixed(16.0))
         v.row("keys", ui.Box { gap: 12.0 }) { mut v => keys(mut v) }
     }
@@ -16,12 +17,21 @@ priv fn bone(mut v: ui.View<Msg>, s: State) { stand(mut v, "bone", s.image("marr
 
 /// The other packs, a press away, along the foot of the page.
 priv fn others(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
-    v.col("others", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: TOP } }) { mut v =>
+    let order = s.recent()
+    let shown = others_shown(s.win)
+    order.truncate(shown)
+    // The open one is always among them.
+    if !order.contains(ix) { order[shown - 1] = ix }
+    v.col("others", ui.Box { h: .Fill, justify: .End, gap: 8.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: TOP } }) { mut v =>
+        // Which one the pointer or the keyboard is on. Its line is always kept free.
+        let line = v.scope_id().child("line")
+        let at = ""
+        for i in order {
+            let id = line.child("pack").index(i)
+            if i != ix && (v.is_hovered(id) || k.focus == id) { at = s.packs[i].name.clone() }
+        }
+        v.text_box("which", at, .Fill, .Fixed(18.0), k.small_lit)
         v.row("line", ui.Box { gap: 12.0 }) { mut v =>
-            let order = s.recent()
-            order.truncate(OTHERS_MAX)
-            // The open one is always among them.
-            if !order.contains(ix) { order[OTHERS_MAX - 1] = ix }
             for i in order {
                 let st = choice_st(mut v, "pack", i, i == ix, 0.45)
                 let lit = v.style(ui.Style { bg: if i == ix { .Some(k.look.marrow) } else { .None } })
@@ -32,11 +42,34 @@ priv fn others(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 }
                 heed(mut v, k.focus, v.id_at("pack", i))
             }
+            if s.packs.len() > order.len() { v.row("all", ui.Box { w: .Hug, h: .Fixed(ICON), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => link(mut v, k, "key", "All ${s.packs.len()}", k.link_small, .Packs) } }
         }
     }
 }
 
 const OTHERS_MAX: u64 = 9
+
+/// How many pictures there is room for, so that the words after them stand in the dark too. The
+/// print begins further to the right at the foot of the page than it does above.
+priv fn others_shown(win: ui.WindowInfo) -> u64 {
+    let room = dark_w(win) + print_size(win).w * 0.3 - ALL_W
+    std.num.clamp(room / (ICON + 12.0), 3.0, OTHERS_MAX.to_f32()).to_u64()
+}
+
+/// How wide the page is before the print begins.
+priv fn dark_w(win: ui.WindowInfo) -> f32 { page_w(win) - print_size(win).w - EDGE }
+
+priv const ALL_W: f32 = 64.0
+
+/// How tall the open pack's name stands, on its one line or, when it is long, on two smaller ones.
+priv const NAME_H: f32 = 56.0
+priv const NAME_LONG_H: f32 = 76.0
+/// About how wide one letter of it is.
+priv const NAME_LETTER: f32 = 25.0
+/// The print is still faint this far in.
+priv const FAINT_W: f32 = 40.0
+
+priv fn is_long(win: ui.WindowInfo, name: str) -> bool { name.len().to_f32() * NAME_LETTER > dark_w(win) + FAINT_W }
 
 /// What a pack is, in one line that fits beside the print.
 fn about(s: State, p: Pack) -> str {
@@ -98,7 +131,7 @@ priv fn channel(mut v: ui.View<Msg>, share: f32, k: Kit) {
 /// What stands on Play without its worlds, with three of them, and the row of packs at its foot.
 const READY_H: f32 = 208.0
 const READY_WORLDS_H: f32 = 400.0
-const OTHERS_H: f32 = 116.0
+const OTHERS_H: f32 = 142.0
 
 /// Where the pack's name stands. Only the window decides it, so that nothing under the pointer moves
 /// when a pack starts, stops, or turns out to have worlds.
@@ -137,9 +170,12 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let now: Option<Playing> = match s.playing { .Some(q) if q.id == p.id => .Some(Playing { id: q.id.clone(), at: q.at, got: q.got, since: q.since, stopping: q.stopping }), _ => .None }
     let cure = match trouble { .Some(t) => s.cure(p, t.fix), .None => "" }
     let line = match now { .Some(q) => doing(s, q), .None => match trouble { .Some(t) => t.said.clone(), .None => about(s, p) } }
-    v.col("words", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: EDGE - REACH, top: ready_top(s.win), right: EDGE - REACH, bottom: 0.0 } }) { mut v =>
+    // A long name grows upward, so the keys below it stand where they always do.
+    let long = is_long(s.win, p.name)
+    let top = ready_top(s.win) - (if long { NAME_LONG_H - NAME_H } else { 0.0 })
+    v.col("words", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: EDGE - REACH, top, right: EDGE - REACH, bottom: 0.0 } }) { mut v =>
         v.col("top", ui.Box { gap: 12.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
-            v.text("title", p.name, k.title)
+            v.text_box("title", p.name, .Fixed(dark_w(s.win) + FAINT_W), .Fixed(if long { NAME_LONG_H } else { NAME_H }), if long { k.head } else { k.title })
             v.col("say", ui.Box { gap: 8.0, max_w: ASIDE_W }) { mut v =>
                 // Only trouble may take more than the one line.
                 if now is .None && trouble is .Some(_) { v.text("line", line, k.body) } else { v.text_box("line", line, .Fill, .Fixed(20.0), k.soft) }
@@ -216,9 +252,11 @@ const SOUGHT_FROM: u64 = 8
 fn packs_page(mut v: ui.View<Msg>, s: State, k: Kit) {
     v.row("head", ui.Box { h: .Fixed(TOP + PLAY_H), max_w: PAGE_MAX + 2.0 * EDGE, align: .Center, gap: 12.0, pad: ui.Insets { left: EDGE, top: TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
         v.text("title", "Packs", k.head)
-        v.space()
-        if s.packs.len() >= SOUGHT_FROM {
-            v.row("sought", ui.Box { w: .Fixed(220.0) }) { mut v => finder(mut v, "well", "find", "Find a pack", s.sought, .Fill, PLAY_H, k) { move c => .Sought(move c) } }
+        // The field gives way in a small window, never the words on the keys.
+        v.row("air", ui.Box { justify: .End }) { mut v =>
+            if s.packs.len() >= SOUGHT_FROM {
+                v.row("sought", ui.Box { max_w: 220.0 }) { mut v => finder(mut v, "well", "find", "Find a pack", s.sought, .Fill, PLAY_H, k) { move c => .Sought(move c) } }
+            }
         }
         press(mut v, "open", "Open a shared pack", .Hug, PLAY_H, k.quiet, .OpenShared)
         press(mut v, "new", "New pack", .Hug, PLAY_H, k.bone, .NewPack, .Some(.Plus))
