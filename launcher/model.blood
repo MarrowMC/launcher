@@ -235,6 +235,8 @@ pub fn State.note(mut s: State, move text: str, sticky: bool = false) {
         shown = if o.text.contains(shown) { o.text.clone() } else { "${o.text} ${shown}" }
     }
     s.serial += 1
+    // What was typed after the one before was typed after what this one still speaks of.
+    if s.notice is .Some(o) && s.wrote == o.serial { s.wrote = s.serial }
     s.notice = .Some(Notice { serial: s.serial, text: move shown, before, sticky: keep_sticky, leads, hid, back })
 }
 
@@ -618,6 +620,8 @@ pub fn State.enter(mut s: State, to: Page) {
             s.repile(true)
         }
         .Packs => {
+            // With few packs there is no field to see the search in, or to clear it.
+            if s.packs.len() < SOUGHT_FROM { s.sought.set("") }
             s.reshelve(true)
             for i in 0..s.packs.len() { s.look_newer(i) }
             if s.packs.is_empty() { for i in s.catalogue.ready() { s.want_row(i) } }

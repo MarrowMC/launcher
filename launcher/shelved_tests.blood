@@ -106,3 +106,45 @@ test "a thing in packs says which, and a mistake says first where it is" {
     assert (smith.Mistake { message: "No name `glow` here.", file: "lib.blood", line: 41 }).placed() == "lib.blood, line 41: No name `glow` here."
     assert (smith.Mistake { message: "No name.", file: "lib.blood" }).placed() == "lib.blood: No name." && (smith.Mistake { message: "No name." }).placed() == "No name."
 }
+
+test "what the running game was started with stays, also once it is out of the pack" {
+    let s = one_pack()
+    s.hear(.Stocked([in_stock("rift")]))
+    s.enter(.Library)
+    s.tried = [Item { id: "rift", name: "Rift", version: "1.0.0" }]
+    s.playing = .Some(Playing { id: "p1", at: .Running })
+    s.errands.clear()
+    tell(mut s, .LetGo("rift"))
+    assert s.errands.is_empty() && s.notice is .Some(n) && n.text.contains("being played")
+    s.playing = .None
+    tell(mut s, .LetGo("rift"))
+    assert s.errands.any({ e => e is .LetGo(id) && id == "rift" })
+}
+
+test "news that comes while somebody types leaves Ctrl+Z with the field" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    s.show_pack(0)
+    tell(mut s, .DeletePack)
+    s.show_pack(0)
+    s.focus = name_id()
+    assert s.takes_back()
+    s.pasted_text("xy", name_id())
+    assert !s.takes_back()
+    s.note("A mod came.")
+    assert s.notice is .Some(n) && n.undoes() && !s.takes_back()
+    // Something the player does after it is what the key takes back again.
+    tell(mut s, .DeletePack)
+    assert s.takes_back()
+}
+
+test "a search for a pack does not stay when its field goes" {
+    let s = State.open(sample(), [Pack { id: "p${i}", name: "Pack ${i}", game: GAME_LATEST } for i in 1..SOUGHT_FROM + 1], 1_000_000)
+    tell(mut s, .Packs)
+    s.sought.set("pack 1")
+    s.reshelve(false)
+    assert s.shelf.len() == 1
+    s.show_pack(0)
+    tell(mut s, .DeletePack)
+    s.enter(.Packs)
+    assert s.sought.value.is_empty() && s.shelf.len() == SOUGHT_FROM - 1
+}

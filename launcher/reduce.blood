@@ -455,6 +455,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 say(mut s, mut cmds, "${s.name_of(id)} is still in ${count_of(used, "pack", "packs")}. Remove it there first.")
                 return
             }
+            // The game may still read the files it was started with, whatever the pack has by now.
+            if s.playing is .Some(_) && s.tried.any({ it => it.id == id && it.dir.is_empty() }) {
+                say(mut s, mut cmds, "${s.name_of(id)} is being played. Close the game first.")
+                return
+            }
             if s.may_slide(mut cmds) { s.errands.push(.LetGo(id.clone())) }
         }
         .AddFolder => if !s.choosing && !s.errands.any({ e => e is .Choose | .ChoosePack }) { s.choosing = true; s.errands.push(.Choose) }
