@@ -10,6 +10,7 @@ priv const LARGE_GAP: f32 = 16.0
 /// The page's entry, when it has a picture to show large.
 pub fn State.pictured(s: State) -> Option<u64> {
     let .Mod(entry) = s.page else { return .None }
+    if entry >= s.catalogue.entries.len() { return .None }
     let e = s.catalogue.entries[entry]
     if s.shot < e.shots.len() || (is_shader(e.id) && !e.art.is_empty()) { .Some(entry) } else { .None }
 }
@@ -17,22 +18,24 @@ pub fn State.pictured(s: State) -> Option<u64> {
 /// Goes `by` pictures on, and from the last to the first.
 pub fn State.turn_shot(mut s: State, by: i64) {
     let .Mod(entry) = s.page else { return }
+    if entry >= s.catalogue.entries.len() { return }
     let n = s.catalogue.entries[entry].shots.len()
     if n < 2 { return }
-    s.show_shot(((s.shot + n).to_i64() + by).to_u64() % n)
+    let ni = n.to_i64()
+    s.show_shot(((s.shot.to_i64() + (by % ni) + ni) % ni).to_u64())
 }
 
 /// Shows the page's picture `i`, when there is one.
 pub fn State.show_shot(mut s: State, i: u64) {
     let .Mod(entry) = s.page else { return }
-    if i >= s.catalogue.entries[entry].shots.len() { return }
+    if entry >= s.catalogue.entries.len() || i >= s.catalogue.entries[entry].shots.len() { return }
     s.shot = i
     let art = s.catalogue.entries[entry].shots[i].art.clone()
     s.want("${art}@stage")
 }
 
 priv fn large_size(win: ui.WindowInfo) -> ui.Size {
-    let w = std.f32.floor(std.num.min(win.w - 2.0 * LARGE_EDGE, (win.h - 2.0 * LARGE_EDGE - LARGE_GAP - LARGE_FOOT) / 0.5625))
+    let w = std.num.max(1.0, std.f32.floor(std.num.min(win.w - 2.0 * LARGE_EDGE, (win.h - 2.0 * LARGE_EDGE - LARGE_GAP - LARGE_FOOT) / 0.5625)))
     ui.Size { w, h: std.f32.floor(w * 0.5625) }
 }
 
