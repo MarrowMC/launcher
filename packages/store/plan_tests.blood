@@ -64,14 +64,15 @@ test "of the builds of a mod only the one for this Marrow is taken" {
         let other = Layer { sdk_schema_hash: "0x00000000000000AA", ..offer("c", code("c", 1), "clot-amiga-m68k") }
         list("m1", [release("0.0.1", [offer("s", code("s", 1), "code"), old.clone(), other.clone(), new.clone()])])
         list("m2", [release("0.0.1", [old.clone()]), release("0.0.2", [new.clone()])])
-        // One whose release says it for all of its files.
+        // One whose release says it for all of its files, and one whose layer overrides the release.
         list("m3", [Release { sdk_schema_hash: "0x00000000000000AA", ..release("0.0.1", [Layer { sdk_schema_hash: "", ..offer("d", code("d", 1)) }]) }])
-        let p = plan("m", wanted(["m1", "m2", "m3"]), GAME, "0x00000000000000aa")?
-        assert [f.mod.layers.len() for f in p.mods] == [1, 1, 1]
+        list("m4", [Release { sdk_schema_hash: "0x00000000000000AA", ..release("0.0.1", [Layer { sdk_schema_hash: "0x00000000000000BB", ..offer("e", code("e", 1)) }]) }])
+        let p = plan("m", wanted(["m1", "m2", "m3", "m4"]), GAME, "0x00000000000000aa")?
+        assert [f.mod.layers.len() for f in p.mods] == [1, 1, 1] && whys(p) == [("m4", .OtherMarrow)]
         assert p.mods[0].mod.layers[0] == old && p.mods[1].mod.version == "0.0.1" && p.mods[2].mod.layers[0].sdk_schema_hash == "0x00000000000000AA"
         for f in p.mods { assert f.mod.loads("0x00000000000000aa") && !f.mod.loads("0x00000000000000bb") }
-        let q = plan("m", wanted(["m1", "m2", "m3"]), GAME, "0x00000000000000bb")?
-        assert q.mods[0].mod.layers == [new.clone()] && q.mods[1].mod.version == "0.0.2" && whys(q) == [("m3", .OtherMarrow)]
+        let q = plan("m", wanted(["m1", "m2", "m3", "m4"]), GAME, "0x00000000000000bb")?
+        assert q.mods[0].mod.layers == [new.clone()] && q.mods[1].mod.version == "0.0.2" && q.mods[2].mod.id == "m4" && q.mods[2].mod.layers[0].sdk_schema_hash == "0x00000000000000BB" && whys(q) == [("m3", .OtherMarrow)]
         assert whys(plan("m", [Wanted { id: "m2", version: "0.0.1" }], GAME, "0x00000000000000bb")?) == [("m2", .OtherMarrow)]
         // What it was built for is in the lock, or nobody could tell later.
         write_lock("q", p, Core { marrow: "" })?
@@ -141,7 +142,7 @@ test "an answer that makes no sense is not kept, and does not replace one that d
         let good = release("0.0.1", [l.clone()])
         let bad: Vec<Release> = [
             release("../0", [l.clone()]), release("0.0.1", []), release("0.0.1", [Layer { size: 0, ..l.clone() }]), release("0.0.1", [Layer { size: LAYER_MAX + 1, ..l.clone() }])
-            release("0.0.1", [Layer { blake3: "../../../x", ..l.clone() }]), release("0.0.1", [Layer { urls: [], ..l.clone() }]), release("0.0.1", [l.clone() for _ in 0..64])
+            release("0.0.1", [Layer { blake3: "../../../x", ..l.clone() }]), release("0.0.1", [Layer { urls: [], ..l.clone() }]), release("0.0.1", [Layer { urls: ["https://github.com/author/a.clot"], ..l.clone() }]), release("0.0.1", [l.clone() for _ in 0..64])
         ]
         for i in 0..bad.len() {
             list("b${i}", [bad[i].clone()])

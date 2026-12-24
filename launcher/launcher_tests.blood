@@ -38,9 +38,9 @@ test "only a plain https address is opened, and as it was understood" {
             ("https://marrowmc.com/a?otc=AB-1&b=%2F#c", "https://marrowmc.com/a?otc=AB-1&b=%2F#c"), ("HTTPS://Example.com", "https://example.com/")
             ("https://example.com/a\" b", "https://example.com/a%22%20b"), ("https://example.com\\@evil.example/", "https://example.com/@evil.example/")
         ] {
-            let c = browser_for(url) ?? std.sys.command("")
-            assert c.args[c.args.len() - 1] == opened
-            if std.os.windows() { assert c.program == "D:\\Win\\System32\\rundll32.exe" }
+            let .Some(c) = browser_for(url) else { assert false; return }
+            assert !c.args.is_empty() && c.args[c.args.len() - 1] == opened
+            if std.os.windows() { assert c.program == "D:\\Win\\System32\\rundll32.exe" && c.args[0] == "D:\\Win\\System32\\url.dll,FileProtocolHandler" }
         }
         for url in ["", "http://example.com/", "file:///c:/windows/system32/calc.exe", "https:", "https://", "javascript:alert(1)", "https://example.com@evil.example/", "calc.exe", "ms-settings:"] { assert browser_for(url) is .None }
     }

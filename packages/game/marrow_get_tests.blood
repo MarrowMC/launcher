@@ -39,8 +39,9 @@ test "a release is put in place whole, beside the one before it" {
     provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
         assert marrow_here("r", "26.4.1", here()) is .None
         publish("0.3.3", "")?
-        get_marrow("r", "0.3.3", "26.4.1", here())?
+        get_marrow("r", "0.3.3", "26.4.1", here(), "0x00000000000000AA")?
         assert marrow_here("r", "26.4.1", here()) == .Some("0.3.3") && marrow_here("r", "1.12.2", here()) is .None
+        assert installed_schema("r", "0.3.3") == "0x00000000000000AA" && installed_schema("r", "0.3.9") == "" && installed_schema("r", "..") == ""
         assert std.sys.Fs.read_text("r/0.3.3/marrow.dll")? == "library 0.3.3"
         assert !(std.sys.Fs.exists("r/0.3.3/native")?) && !(std.sys.Fs.exists("r/0.3.3.part")?)
         publish("0.3.10", "")?
@@ -71,7 +72,21 @@ test "a release with a wrong or missing file is not installed" {
         Script.drop("${RELEASES}/v0.3.3/marrow-bridge-core.jar")
         assert (try get_marrow("r", "0.3.3", "26.4.1", here())) is .Err(.MarrowNet(.Broken))
         assert (try get_marrow("r", "..", "26.4.1", here())) is .Err(.Bad { .. })
-        assert marrow_here("r", "26.4.1", here()) is .None
+        assert marrow_here("r", "26.4.1", here()) is .None && !(std.sys.Fs.exists("r/0.3.3.part")?)
+    }
+}
+
+test "a failed reinstall over an existing folder clears runtime.json and removes .part" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        publish("0.3.3", "")?
+        get_marrow("r", "0.3.3", "26.4.1", here(), "0xAA")?
+        // Replace marrow.dll with a non-empty folder so renaming the new file over it fails.
+        std.sys.Fs.remove("r/0.3.3/marrow.dll")?
+        std.sys.Fs.make_dir_all("r/0.3.3/marrow.dll")?
+        std.sys.Fs.write("r/0.3.3/marrow.dll/held", std.bytes.of_str("busy"))?
+        assert (try get_marrow("r", "0.3.3", "26.4.1", here(), "0xBB")) is .Err(.Disk { .. })
+        assert !(std.sys.Fs.exists("r/0.3.3/runtime.json")?) && !has_marrow("r", "0.3.3", "26.4.1", here())
+        assert !(std.sys.Fs.exists("r/0.3.3.part")?)
     }
 }
 

@@ -56,13 +56,17 @@ pub fn unpack(archive: str, to: str, wants: Vec<str>, program: str) needs { std.
     sweep(to)
     errdefer sweep(to)
     std.sys.Fs.make_dir_all(to) catch { std.sys.IoError { .. } => fail Flaw.Disk }
+    let left = ALL_MAX
     for i in 0..names.len() {
         let path = "${to}/${names[i]}"
         if path.ends_with("/") {
             std.sys.Fs.make_dir_all(path[..path.len() - 1]) catch { std.sys.IoError { .. } => fail Flaw.Disk }
             continue
         }
-        let plain = all.bytes_at(i, limits) ?? fail Flaw.Unreadable
+        let cap = std.num.min(ONE_MAX, left)
+        let plain = all.bytes_at(i, zip.Options { max_entry_bytes: cap, max_inflated_bytes: left, max_inflate_bytes: cap, ..limits }) ?? fail Flaw.Unreadable
+        if plain.len() > left { fail Flaw.Unreadable }
+        left -= plain.len()
         try {
             std.sys.Fs.make_dir_all(std.path.parent(path) ?? to)?
             let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, if names[i] == program { 0o755u32 } else { 0o644u32 })?

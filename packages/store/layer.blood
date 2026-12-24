@@ -35,7 +35,9 @@ pub struct Mod {
 }
 
 fn Layer.is_sound(l: Layer) -> bool {
-    is_sum(l.blake3) && l.size > 0 && l.size <= LAYER_MAX && !l.urls.is_empty() && l.urls.len() <= URLS_MAX
+    if !is_sum(l.blake3) || l.size == 0 || l.size > LAYER_MAX || l.urls.is_empty() || l.urls.len() > URLS_MAX { return false }
+    for u in l.urls { if !may_ask(l.kind, u, false) { return false } }
+    true
 }
 
 fn all_sound(layers: Vec<Layer>) -> bool {
@@ -52,10 +54,10 @@ fn layer_path(home: str, sum: str) -> str { "${home}/store/v1/layers/${sum[0..2]
 pub fn Layer.path(l: Layer, home: str) -> str { layer_path(home, l.blake3) }
 
 /// Whether a layer is a built file, for whatever computer.
-fn is_built_kind(kind: str) -> bool { kind.starts_with("clot-") }
+priv fn is_built_kind(kind: str) -> bool { kind.starts_with("clot-") }
 
-/// What the game loads on this computer. Whoever publishes a mod builds it, for every system, and
-/// the launcher takes that one file and leaves the source it was built from where it is.
+/// What the game loads on this computer. The registry builds it for every system from the published
+/// source, and the launcher takes that one file and leaves the source where it is.
 fn built_kind() -> str {
     let cpu = match std.os.host_cpu() { .X86_64 => "x86_64", .Aarch64 => "arm64" }
     let os = match std.os.target() { .Windows => "windows", .MacOs => "macos", .Linux | .Wasm => "linux" }
@@ -66,7 +68,7 @@ fn built_kind() -> str {
 /// none. `usual` stands for a file that does not say what it expects. A mod is built again whenever
 /// Marrow changes, so there can be several for one computer, and of those only one may be loaded.
 /// Nothing is guessed: a file that fits by luck could as well crash the game or harm a world.
-fn built_for_here(layers: Vec<Layer>, usual: str, schema: str) -> Layer fails { Why } {
+priv fn built_for_here(layers: Vec<Layer>, usual: str, schema: str) -> Layer fails { Why } {
     let kind = built_kind()
     let why: Why = .NoBuild
     let i = layers.len()
@@ -82,9 +84,9 @@ fn built_for_here(layers: Vec<Layer>, usual: str, schema: str) -> Layer fails { 
     fail why
 }
 
-/// Whether these are what a pack loads here: one built file, and nothing else. They were held
-/// against the pack's Marrow before they went into its lock, so when nobody can say what that one
-/// has, as without a network, it is enough that the file says what it is for.
+/// Whether these are what a pack loads here: one built file, and nothing else. When `schema` is
+/// empty (for example offline), this only checks that the file records a hash; callers must first
+/// verify that the lock's `marrow` is non-empty and equals the target Marrow version.
 pub fn Mod.loads(m: Mod, schema: str) -> bool {
     if m.layers.len() != 1 || m.layers[0].kind != built_kind() || m.layers[0].sdk_schema_hash.is_empty() { return false }
     schema.is_empty() || m.layers[0].sdk_schema_hash.eq_ignore_ascii_case(schema)

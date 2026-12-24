@@ -82,6 +82,9 @@ fn Lock.encode(lock: Lock) -> std.bytes.Bytes {
 fn read_lock_bytes(bytes: [u8]) -> Option<Lock> {
     let lock = std.json.decode_bytes<Lock>(bytes) ?? return .None
     if lock.schema != 1 || lock.mods.len() > MODS_MAX { return .None }
+    for v in [lock.marrow.clone(), lock.host.clone(), lock.blood.clone()] {
+        if !v.is_empty() && !is_version(v) { return .None }
+    }
     for m in lock.mods { if !is_id(m.id) || !is_version(m.version) || !all_sound(m.layers) { return .None } }
     .Some(lock)
 }
@@ -101,7 +104,7 @@ pub fn read_lock(instance: str) -> Option<Lock> needs { std.sys.Fs } fails { Err
 /// can say.
 priv fn filled_in(on: Core, instance: str) -> Core needs { std.sys.Fs } {
     let had: Option<Lock> = try { read_lock(instance)? } catch { e => .None }
-    let same = had is .Some(l) && l.marrow == on.marrow
+    let same = !on.marrow.is_empty() && had is .Some(l) && l.marrow == on.marrow
     let (host, blood) = match had { .Some(l) if same => (l.host.clone(), l.blood.clone()), _ => ("", "") }
     Core { marrow: on.marrow.clone(), host: if on.host.is_empty() { host } else { on.host.clone() }, blood: if on.blood.is_empty() { blood } else { on.blood.clone() } }
 }
@@ -114,6 +117,6 @@ pub fn write_lock(instance: str, plan: Plan, on: Core) needs { std.sys.Fs } fail
     let bytes = std.bytes.Bytes.into_vec((Lock { marrow, host, blood, ..plan.lock() }).encode())
     try {
         std.sys.Fs.make_dir_all(instance)?
-        std.sys.Fs.write_durable(path, bytes.view_of(), .Ordered)?
+        std.sys.Fs.write_durable(path, bytes.view_of(), .Stable)?
     } catch { std.sys.IoError { .. } => fail .Disk { path } }
 }

@@ -47,7 +47,7 @@ priv fn pass_steps(steps: std.sync.Channel<game.Progress>, orders: std.sync.Chan
 
 /// Which Marrow a pack is played with: what is here, and a newer one if there is one. `needed` when
 /// the pack's mods were looked up for the newer one and would not load in the other.
-priv struct Pick { have: str, want: str, needed: bool = false }
+priv struct Pick { have: str, want: str, needed: bool = false, schema: str = "" }
 
 /// A pack that has been played keeps to its Marrow, here or not. For any other this asks the
 /// registry only when nothing is known, since what it said when the launcher was opened is new
@@ -72,7 +72,7 @@ priv fn get_both(home: str, s: Start, p: Pick, on: game.Platform, into: std.sync
     needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { game.Error } {
     if !p.want.is_empty() {
         let _ = into.try_send(game.Progress { step: .Looking })
-        try { game.get_marrow(runtime_dir(home), p.want, s.game, on)? } catch {
+        try { game.get_marrow(runtime_dir(home), p.want, s.game, on, p.schema)? } catch {
             game.Error.Stopped => fail .Stopped
             e => if p.have.is_empty() || p.needed { fail e }
         }
@@ -160,15 +160,31 @@ priv fn let_in(home: str, uuid: str) -> Pass
     Pass { name: book.accounts[who].name.clone(), key: account.fresh(client(), home, uuid)? }
 }
 
+/// The SDK schema for `version`, from the cached registry `runtime.json` or the installed runtime.
+priv fn known_schema(home: str, told: str, version: str) -> str needs { std.sys.Fs } {
+    if version.is_empty() { return "" }
+    let from_registry = game.read_schema(told, version)
+    if !from_registry.is_empty() { return from_registry }
+    game.installed_schema(runtime_dir(home), version)
+}
+
+/// Whether falling back from `want` to the installed Marrow is unsafe for a pack's mods.
+priv fn needs_wanted(has_mods: bool, want: str, have_schema: str, want_schema: str) -> bool {
+    has_mods && !want.is_empty() && (want_schema.is_empty() || have_schema.is_empty() || !have_schema.eq_ignore_ascii_case(want_schema))
+}
+
 priv fn play_one(home: str, s: Start, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Word
     needs { store.Direct, account.Secrets, account.Turns, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell }
     fails { game.Error } {
     // Cheapest first, so nobody waits for a download that could never have been played.
     let pick = pick_marrow(home, s)?
     let told = last_answer(home, "runtime.json") ?? ""
-    let schema = game.read_schema(told, if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() })
-    pick.needed = !s.mods.is_empty() && game.read_schema(told, pick.have) != schema
-    let mods = match look_up_mods(home, s, schema, orders, tell) {
+    let target = if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() }
+    let schema = known_schema(home, told, target)
+    let have_schema = known_schema(home, told, pick.have)
+    pick.schema = schema.clone()
+    pick.needed = needs_wanted(!s.mods.is_empty(), pick.want, have_schema, schema)
+    let mods = match look_up_mods(home, s, schema, target, orders, tell) {
         .All(p) => p.clone()
         .Not(w) => return w.clone()
     }
@@ -177,7 +193,7 @@ priv fn play_one(home: str, s: Start, orders: std.sync.Channel<game.Order>, tell
     defer std.crypto.Secret.wipe(move key)
     let ready = get_game(home, s, pick, orders, tell)?
     let had = if game.has_marrow(runtime_dir(home), pick.want, s.game, game.Platform.here()) { pick.want.clone() } else { pick.have.clone() }
-    if had.is_empty() { fail .NoMarrow }
+    if had.is_empty() || (had != target && pick.needed) { fail .NoMarrow }
     let marrow = (game.Runtime { dir: "${runtime_dir(home)}/${had}" }).check(s.game, game.Platform.here())?
     let (host, blood) = game.read_parts(told, had)
     try { bring_mods(home, s, mods, store.Core { marrow: had.clone(), host, blood }, orders, tell)? } catch {
