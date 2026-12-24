@@ -291,19 +291,19 @@ priv fn busy(mut v: ui.View<Msg>, s: State, entry: u64, c: Coming, w: f32, h: f3
 }
 
 /// The one key of an entry, wherever it stands: it downloads or adds it, says how far that is, and
-/// then that it is there. `long` names the pack. It is as wide whatever it says, so nothing beside it
-/// ever moves.
+/// then that it is there. `long` is for an entry's own page, which has room to say more. It is as
+/// wide whatever it says, so nothing beside it ever moves.
 priv fn way_key(mut v: ui.View<Msg>, s: State, entry: u64, main: bool, long: bool, w: f32, h: f32, k: Kit) {
     let e = s.catalogue.entries[entry]
     let face = if main { k.bone } else { k.quiet }
-    let to = match s.target() { .Some(ix) if long && !e.pack => " to ${short(s.packs[ix].name)}", .None if long && !s.loose && !e.pack => " to a new pack", _ => "" }
+    let to = if long && !e.pack && s.at is .None && !s.loose { " to a new pack" } else { "" }
     match s.standing(entry) {
         // Nothing to press: the pack is on a Minecraft this mod does not run on yet.
         .Wrong => v.row("wrong", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v => if long { v.text("words", "Not for this Minecraft yet", k.soft) } }
         .Coming(i) => busy(mut v, s, entry, s.coming[i], w, h, k)
-        .Waits => held(mut v, s, entry, match s.target() { .Some(ix) if long => "In ${short(s.packs[ix].name)}", _ => "Not ready yet" }, false, .Fixed(w), h, k)
+        .Waits => held(mut v, s, entry, if long { "Added" } else { "Not ready yet" }, false, .Fixed(w), h, k)
         .Held => match s.target() {
-            .Some(ix) => held(mut v, s, entry, if long { "In ${short(s.packs[ix].name)}" } else { "Added" }, true, .Fixed(w), h, k)
+            .Some(_) => held(mut v, s, entry, "Added", true, .Fixed(w), h, k)
             .None => {
                 let words = if long { "In your library" } else { "Got it" }
                 // Do not offer Remove in library-only mode while a pack still uses it.
@@ -321,7 +321,17 @@ priv fn way_key(mut v: ui.View<Msg>, s: State, entry: u64, main: bool, long: boo
     }
 }
 
-/// Under a page's main key: the way to have it without a pack, or what is worth knowing first.
+/// How tall a page's own keys are together, down to the choice of pack.
+priv const WAYS_H: f32 = PLAY_H + 8.0 + KEY_H
+
+/// The keys of an entry's own page: the one that gets it, the pack it goes to, and what is worth
+/// knowing first.
+priv fn ways(mut v: ui.View<Msg>, s: State, entry: u64, w: f32, k: Kit) {
+    way_key(mut v, s, entry, true, true, w, PLAY_H, k)
+    if s.at is .Some(ix) && !s.catalogue.entries[entry].pack { v.row("into", ui.Box { h: .Fixed(KEY_H) }) { mut v => into_key(mut v, s, ix, k) } }
+    way_aside(mut v, s, entry, k)
+}
+
 priv fn way_aside(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     let e = s.catalogue.entries[entry]
     v.row("aside", ui.Box { h: .Fixed(ASIDE_H), align: .Center, justify: .Center }) { mut v =>
@@ -333,8 +343,7 @@ priv fn way_aside(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
         let why = s.waits_for(e.id)
         if !why.is_empty() { v.text("why", why, k.small); return }
         if s.target() is .None { return }
-        if s.here(e.id) { if !s.holds(e.id) { v.text("here", "In your library", k.small) } }
-        else if s.coming_with(e.id) is .None { link(mut v, k, "only", "Download without adding", k.link_small, .GetOnly(entry)) }
+        if s.here(e.id) && !s.holds(e.id) { v.text("here", "In your library", k.small) }
     }
 }
 
@@ -366,13 +375,3 @@ priv fn held_key(mut v: ui.View<Msg>, just: bool, move out: Msg, words: str, goo
     heed(mut v, k.focus, v.scope_id().child("held"))
 }
 
-/// Letters of a pack's name that fit on a key.
-priv const SHORT_MAX: u64 = 13
-
-/// A name cut to fit on a key, never through a letter.
-priv fn short(name: str) -> str {
-    if name.len() <= SHORT_MAX { return name.clone() }
-    let at = SHORT_MAX - 1
-    while at > 0 && name.byte(at) >= 128 && name.byte(at) < 192 { at -= 1 }
-    "${name[0..at].trim()}..."
-}

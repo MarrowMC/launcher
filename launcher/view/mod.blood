@@ -273,7 +273,7 @@ priv fn version_words(s: State, e: Entry) -> str {
 priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k: Kit) {
     v.col("who", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: BACK_TOP, right: EDGE, bottom: 32.0 } }) { mut v =>
         back(mut v, k)
-        v.row("line", ui.Box { align: .Center, gap: 24.0 }) { mut v =>
+        v.row("line", ui.Box { align: if keyed { .Start } else { .Center }, gap: 24.0 }) { mut v =>
             icon(mut v, "block", s, e, if keyed { WHO_SMALL } else { WHO_H }, k)
             v.col("words", ui.Box { gap: 6.0, style: k.clip }) { mut v =>
                 if keyed { v.text_box("name", e.name, .Fill, .Fixed(34.0), k.head) } else { v.text("name", e.name, k.head) }
@@ -291,12 +291,9 @@ priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k:
     }
 }
 
-/// The key at the end of a page's head, where there is no column to put it in.
+/// The keys at the end of a page's head, where there is no column to put them in.
 priv fn way_beside(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
-    v.col("beside", ui.Box { w: .Fixed(BESIDE_W), gap: 8.0, pad: ui.Insets { left: 0.0, top: ASIDE_H + 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        way_key(mut v, s, entry, true, true, BESIDE_W, PLAY_H, k)
-        way_aside(mut v, s, entry, k)
-    }
+    v.col("beside", ui.Box { w: .Fixed(BESIDE_W), gap: 8.0 }) { mut v => ways(mut v, s, entry, BESIDE_W, k) }
 }
 
 /// How wide the words beside a mod's picture may be, in a wide window.
@@ -307,14 +304,16 @@ priv const WHO_H: f32 = 104.0
 /// The same in a small window, where the key stands beside it.
 priv const WHO_SMALL: f32 = 72.0
 priv const BESIDE_W: f32 = 236.0
-/// From the top of the page to the key beside the name.
-priv const BESIDE_TOP: f32 = BACK_TOP + KEY_H + 24.0 + (WHO_H - PLAY_H) / 2.0
+/// From the top of the page to its name.
+priv const HEAD_TOP: f32 = BACK_TOP + KEY_H + 24.0
+/// From there to the key beside the name.
+priv const BESIDE_TOP: f32 = HEAD_TOP + (WHO_H - WAYS_H) / 2.0
 
 /// About how tall the narrow column is, never less than it turns out.
 priv fn side_h(s: State, e: Entry) -> f32 {
     let holding = [i for i in 0..s.packs.len() if s.packs[i].has(e.id)].len()
     let lines = 8 + e.asks.len() + e.needs.len() + holding + (if e.suggests.is_empty() { 0u64 } else { 2u64 })
-    PLAY_H + 8.0 + ASIDE_H + 6.0 * 28.0 + 34.0 * lines.to_f32()
+    WAYS_H + 8.0 + ASIDE_H + 6.0 * 28.0 + 34.0 * lines.to_f32()
 }
 
 /// The key and the narrow column. They stay where they are while the rest of the page rolls by, so
@@ -322,10 +321,7 @@ priv fn side_h(s: State, e: Entry) -> f32 {
 priv fn stays(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
     v.row("stays", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * EDGE, justify: .End, pad: ui.Insets { left: EDGE, top: BESIDE_TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
         v.col("column", ui.Box { w: .Fixed(SIDE_W), h: .Fill, gap: 28.0 }) { mut v =>
-            v.col("key", ui.Box { gap: 8.0 }) { mut v =>
-                way_key(mut v, s, entry, true, true, SIDE_W, PLAY_H, k)
-                way_aside(mut v, s, entry, k)
-            }
+            v.col("key", ui.Box { gap: 8.0 }) { mut v => ways(mut v, s, entry, SIDE_W, k) }
             if side_h(s, e) <= s.win.h - BESIDE_TOP { side(mut v, s, e, k) }
             else { v.scroll(turn_key("rest", s.turn), ui.Box { h: .Fill }) { mut v => v.col("all", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: EDGE } }) { mut v => side(mut v, s, e, k) } } }
         }
