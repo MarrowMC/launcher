@@ -8,6 +8,9 @@ const LAYER_MAX: u64 = 134_217_728
 const LAYERS_MAX: u64 = 63
 const URLS_MAX: u64 = 7
 const MODS_MAX: u64 = 1_023
+/// The most services, and calls in one of them, that the `marrow` command reads.
+const SERVICES_MAX: u64 = 64
+const OPS_MAX: u32 = 255
 
 @derive(std.Json, Eq, Show)
 pub struct Layer {
@@ -16,13 +19,32 @@ pub struct Layer {
     /// BLAKE3-256 as 64 small hex digits.
     pub blake3: str
     pub size: u64
-    /// For a built file, what it expects of Marrow. It only loads in a Marrow with the same one.
+    /// For a built file, what it expects of Marrow. It only loads in a Marrow that takes it.
     pub sdk_schema_hash: str = ""
+    /// How many calls each service had in that Marrow. Only Marrow can check it, so it is just kept.
+    pub sdk_op_counts: Vec<u32> = []
+    /// The form of built file that Marrow made, or 0 when nobody says.
+    pub bmod_abi: u32 = 0
     /// The Marrow that built it.
     pub marrow_version: str = ""
     /// The same file in several places, best first.
     pub urls: Vec<str>
 }
+
+/// Which built files one Marrow loads, as the registry tells of it. Only Marrow can work out which
+/// older ones it still takes, so nothing is worked out here.
+pub struct Takes {
+    /// Its own. Empty when nobody knows, and then nothing is taken.
+    pub schema: str
+    /// Those of an older Marrow that it still loads.
+    pub older: Vec<str> = []
+    /// The form of built file it loads, or 0 when nobody says.
+    pub bmod_abi: u32 = 0
+}
+
+priv fn Takes.has_older(t: Takes, needs: str) -> bool { t.older.any({ o => o.eq_ignore_ascii_case(needs) }) }
+
+priv fn Takes.form_fits(t: Takes, l: Layer) -> bool { t.bmod_abi == 0 || l.bmod_abi == 0 || t.bmod_abi == l.bmod_abi }
 
 /// One version of a mod, as a pack's lock holds it.
 @derive(std.Json, Eq, Show)
@@ -36,6 +58,7 @@ pub struct Mod {
 
 fn Layer.is_sound(l: Layer) -> bool {
     is_sum(l.blake3) && l.size > 0 && l.size <= LAYER_MAX && !l.urls.is_empty() && l.urls.len() <= URLS_MAX
+        && l.sdk_op_counts.len() <= SERVICES_MAX && !l.sdk_op_counts.any({ n => n > OPS_MAX })
 }
 
 fn all_sound(layers: Vec<Layer>) -> bool {
@@ -62,32 +85,35 @@ fn built_kind() -> str {
     "clot-${os}-${cpu}"
 }
 
-/// The one file of these that loads on this computer in a Marrow that has `schema`, or why there is
-/// none. `usual` stands for a file that does not say what it expects. A mod is built again whenever
+/// The one file of these that loads on this computer in a Marrow that `takes` it, or why there is
+/// none. `usual` stands for a file that does not say what it expects. A mod can be built again when
 /// Marrow changes, so there can be several for one computer, and of those only one may be loaded.
-/// Nothing is guessed: a file that fits by luck could as well crash the game or harm a world.
-fn built_for_here(layers: Vec<Layer>, usual: str, schema: str) -> Layer fails { Why } {
+/// It is the one `marrow add` takes: the one built for this very Marrow, or else the first built for
+/// an older one that it still loads. Nothing is guessed: a file that fits by luck could as well crash
+/// the game or harm a world.
+fn built_for_here(layers: Vec<Layer>, usual: str, takes: Takes) -> Layer fails { Why } {
     let kind = built_kind()
     let why: Why = .NoBuild
-    let i = layers.len()
-    while i > 0 {
-        i -= 1
-        if layers[i].kind != kind { continue }
-        if schema.is_empty() { fail .UnknownMarrow }
-        let needs = if layers[i].sdk_schema_hash.is_empty() { usual.clone() } else { layers[i].sdk_schema_hash.clone() }
+    let older: Option<Layer> = .None
+    for l in layers {
+        if l.kind != kind { continue }
+        if takes.schema.is_empty() { fail .UnknownMarrow }
+        let needs = if l.sdk_schema_hash.is_empty() { usual.clone() } else { l.sdk_schema_hash.clone() }
         if needs.is_empty() { if why is .NoBuild { why = .Unmarked }; continue }
-        if needs.eq_ignore_ascii_case(schema) { return Layer { sdk_schema_hash: needs, ..layers[i].clone() } }
         why = .OtherMarrow
+        if !takes.form_fits(l) { continue }
+        if needs.eq_ignore_ascii_case(takes.schema) { return Layer { sdk_schema_hash: needs, ..l.clone() } }
+        if older is .None && takes.has_older(needs) { older = .Some(Layer { sdk_schema_hash: needs, ..l.clone() }) }
     }
-    fail why
+    match move older { .Some(l) => l, .None => fail why }
 }
 
 /// Whether these are what a pack loads here: one built file, and nothing else. They were held
 /// against the pack's Marrow before they went into its lock, so when nobody can say what that one
 /// has, as without a network, it is enough that the file says what it is for.
-pub fn Mod.loads(m: Mod, schema: str) -> bool {
+pub fn Mod.loads(m: Mod, takes: Takes) -> bool {
     if m.layers.len() != 1 || m.layers[0].kind != built_kind() || m.layers[0].sdk_schema_hash.is_empty() { return false }
-    schema.is_empty() || m.layers[0].sdk_schema_hash.eq_ignore_ascii_case(schema)
+    takes.schema.is_empty() || (try built_for_here(m.layers, "", takes)) is .Ok(_)
 }
 
 const CLOT_MARK: str = "CLOTIMG1"

@@ -20,6 +20,20 @@ test "a lock the marrow command wrote is read, and written again to the same byt
     }
 }
 
+test "what the marrow command notes about a built file stays in the lock, to the byte" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("p")?
+        let built = "\"size\":1200,\"sdk_schema_hash\":\"0x00000000000000AA\",\"sdk_op_counts\":[17,12,3],\"bmod_abi\":4,\"marrow_version\":\"0.3.4\","
+        let text = THEIRS.replace("\"size\":1200,", built)
+        std.sys.Fs.write("p/marrow.lock.json", std.bytes.of_str(text))?
+        write_lock("q", plan_of("m", read_lock("p")? ?? Lock { mods: [] }), Core { marrow: "" })?
+        assert std.sys.Fs.read_text("q/marrow.lock.json")? == text
+        // More than the command reads.
+        std.sys.Fs.write("p/marrow.lock.json", std.bytes.of_str(text.replace("[17,12,3]", "[17,256,3]")))?
+        assert (try read_lock("p")) is .Err(.BadLock { .. })
+    }
+}
+
 test "a lock names the Marrow it was played with, and keeps what is known of that one" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("p")?

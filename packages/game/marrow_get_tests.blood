@@ -7,6 +7,20 @@ priv fn told_of(all: Vec<(str, str, str)>) -> str {
     "{\"releases\":[${std.text.join(out, ",")}]}"
 }
 
+test "a release says which older builds it loads, and a mistake there hides nothing else" {
+    let own = SAID.replace("\"jdk\":25", "\"sdk_schema_hash\":\"0xAB\"")
+    let (none, no_form) = read_older(own, "0.3.2")
+    assert none.is_empty() && no_form == 0
+    let said = own.replace("\"0xAB\"", "\"0xAB\",\"bmod_abi\":4,\"compatible_sdk_schema_hashes\":[\"0xAA\",\"0xA9\"]")
+    let (older, form) = read_older(said, "0.3.2")
+    assert older == ["0xAA", "0xA9"] && form == 4 && read_schema(said, "0.3.2") == "0xAB"
+    let (others, _) = read_older(said, "0.3.3")
+    assert others.is_empty()
+    let wrong = own.replace("\"0xAB\"", "\"0xAB\",\"compatible_sdk_schema_hashes\":\"0xAA\"")
+    let (bad, _) = read_older(wrong, "0.3.2")
+    assert bad.is_empty() && read_schema(wrong, "0.3.2") == "0xAB"
+}
+
 test "the newest release that works is offered" {
     assert read_offer(SAID, "26.4.1") == .Broken("0.3.2") && read_offer(SAID, "1.12.2") == .Nothing && read_offer("no", "26.4.1") == .Nothing
     let all: Vec<(str, str, str)> = [("0.3.9", "stable", "26.4.1"), ("0.3.10", "stable", "26.4.1"), ("0.4.0", "nightly", "26.4.1"), ("0.5.0", "stable", "27.1"), ("../0.9.0", "stable", "26.4.1")]

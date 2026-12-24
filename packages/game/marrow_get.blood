@@ -41,6 +41,19 @@ pub fn read_schema(text: str, version: str) -> str {
     ""
 }
 
+/// What one release says about the built files it loads besides its own. Read apart from the rest, so
+/// that a mistake in it cannot hide the release.
+@derive(std.Json) priv struct Loads { version: str = "", compatible_sdk_schema_hashes: Vec<str> = [], bmod_abi: u32 = 0 }
+@derive(std.Json) priv struct ToldLoads { releases: Vec<Loads> = [] }
+
+/// Which mods built for an older Marrow still load in this release, and the form of built file it
+/// loads. Nothing and 0 if the registry does not say.
+pub fn read_older(text: str, version: str) -> (Vec<str>, u32) {
+    let told = std.json.decode<ToldLoads>(text) ?? return ([], 0)
+    for r in told.releases { if r.version == version { return (r.compatible_sdk_schema_hashes.clone(), r.bmod_abi) } };
+    ([], 0)
+}
+
 /// The adapter for Minecraft in this release and the Blood it was built with, as far as the registry
 /// says.
 pub fn read_parts(text: str, version: str) -> (str, str) {

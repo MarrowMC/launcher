@@ -26,9 +26,14 @@ test "a pack that was played before plays on without a network, with the builds 
     let lock = store.Lock { mc: GAME_LATEST, mods: [store.Mod { id: "ember", version: "1.0.0", layers: [file.clone()] }] }
     let s = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "", memory_mb: 0, mods: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }
     // Nobody may be there to say what this Marrow has.
-    assert same_mods(lock, s, "") && same_mods(lock, s, "0xaa") && !same_mods(lock, s, "0xBB")
+    let unknown = store.Takes { schema: "" }
+    let own = store.Takes { schema: "0xaa" }
+    let other = store.Takes { schema: "0xBB" }
+    assert same_mods(lock, s, unknown) && same_mods(lock, s, own) && !same_mods(lock, s, other)
+    // A newer Marrow that still takes them plays the very same files.
+    assert same_mods(lock, s, store.Takes { schema: "0xBB", older: ["0xAA"] })
     lock.mods[0].layers[0].sdk_schema_hash = ""
-    assert !same_mods(lock, s, "") && !same_mods(lock, s, "0xAA")
+    assert !same_mods(lock, s, unknown) && !same_mods(lock, s, own)
 }
 
 test "a saved version brings its Marrow back with it" {

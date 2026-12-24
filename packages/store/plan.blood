@@ -43,14 +43,14 @@ priv fn find(home: str, m: Mod) -> Found needs { std.sys.Fs } {
 
 priv enum Looked { Found { found: Found, fresh: bool }, Lost(Why) }
 
-priv fn look(home: str, w: Wanted, game: str, schema: str, silent: std.sync.Atomic<bool>) -> Looked needs { Direct, std.sys.Fs } {
+priv fn look(home: str, w: Wanted, game: str, takes: Takes, silent: std.sync.Atomic<bool>) -> Looked needs { Direct, std.sys.Fs } {
     // Every turn is taken even once the player has stopped, so the rest are made short.
     if std.tasks.scope_cancelled() { return .Lost(.Unseen) }
     if !is_id(w.id) || (!w.version.is_empty() && !is_version(w.version)) { return .Lost(.BadName) }
     try {
         let told = look_up(home, w.id, silent)?
-        let at = told.entry.choose(w.version, game, schema)?
-        .Found { found: find(home, told.entry.mod_at(at, schema)?), fresh: told.fresh }
+        let at = told.entry.choose(w.version, game, takes)?
+        .Found { found: find(home, told.entry.mod_at(at, takes)?), fresh: told.fresh }
     } catch { why => .Lost(why) }
 }
 
@@ -65,14 +65,14 @@ priv fn bytes_left(mods: Vec<Found>) -> u64 {
     n
 }
 
-/// Looks up every mod for a pack that plays `game` with a Marrow that has `schema`. When that is
-/// empty nobody knows, and no mod can be had. An id that comes twice counts once.
-pub fn plan(home: str, mods: Vec<Wanted>, game: str, schema: str) -> Plan needs { Direct, std.sys.Fs, std.tasks.Tasks } fails { Error } {
+/// Looks up every mod for a pack that plays `game` with a Marrow that `takes` some builds. When
+/// nobody knows which, no mod can be had. An id that comes twice counts once.
+pub fn plan(home: str, mods: Vec<Wanted>, game: str, takes: Takes) -> Plan needs { Direct, std.sys.Fs, std.tasks.Tasks } fails { Error } {
     if mods.len() > MODS_MAX { fail .TooMany }
     let seen: Set<str> = Set.new()
     let once = [i for i in 0..mods.len() if seen.insert(mods[i].id.clone())]
     let silent = std.sync.Atomic.new(false)
-    let looked = std.tasks.for_n_bounded(once.len(), ASKS, { i => look(home, mods[once[i]], game, schema, silent) })
+    let looked = std.tasks.for_n_bounded(once.len(), ASKS, { i => look(home, mods[once[i]], game, takes, silent) })
     if std.tasks.scope_cancelled() { fail .Stopped }
     let p = Plan { game: game.clone(), mods: [], lost: [], left: 0, offline: false }
     let i: u64 = 0

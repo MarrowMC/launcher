@@ -7,12 +7,12 @@ priv enum Looked { All(store.Plan), Not(Word) }
 
 /// The same mods at the same versions as the last time this pack was played, built for the Marrow
 /// it is played with now.
-fn same_mods(lock: store.Lock, s: Start, schema: str) -> bool {
+fn same_mods(lock: store.Lock, s: Start, takes: store.Takes) -> bool {
     if lock.mc != s.game || lock.mods.len() != s.mods.len() { return false }
     let had: Map<str, str> = Map.new()
     for m in lock.mods {
         // The `marrow` command also keeps the source, which nothing here can load.
-        if !m.loads(schema) { return false }
+        if !m.loads(takes) { return false }
         had.insert(m.id.clone(), m.version.clone())
     }
     for i in s.mods { if (had.lookup(i.id) ?? "") != i.version || i.version.is_empty() { return false } }
@@ -58,18 +58,18 @@ priv fn pass_mods(steps: std.sync.Channel<store.Progress>, orders: std.sync.Chan
     }
 }
 
-priv fn plan_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> store.Plan
+priv fn plan_mods(home: str, s: Start, takes: store.Takes, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> store.Plan
     needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
     // The same mods as last time need nobody asked, so the pack also plays without a network.
     let last: Option<store.Lock> = try { store.read_lock(pack_dir(home, s.id))? } catch { e => .None }
-    if last is .Some(lock) && same_mods(lock, s, schema) { return store.plan_of(home, lock) }
+    if last is .Some(lock) && same_mods(lock, s, takes) { return store.plan_of(home, lock) }
     let steps = std.sync.Channel.new<store.Progress>(STEPS_KEPT)
     let into = steps.sink()
     let wanted = [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in s.mods]
     let got: Result<store.Plan, store.Error> = scope {
         let off = std.tasks.scope_token()
         let passer = fork { pass_mods(steps, orders, off, s.host, tell) }
-        let r: Result<store.Plan, store.Error> = try store.plan(home, wanted, s.game, schema)
+        let r: Result<store.Plan, store.Error> = try store.plan(home, wanted, s.game, takes)
         into.close()
         let _ = passer.join()
         r
@@ -80,9 +80,9 @@ priv fn plan_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<gam
 }
 
 /// Everything a pack is made of, as long as all of it can be had and the player trusts it.
-priv fn look_up_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Looked
+priv fn look_up_mods(home: str, s: Start, takes: store.Takes, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Looked
     needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } {
-    let p = try { plan_mods(home, s, schema, orders, tell)? } catch {
+    let p = try { plan_mods(home, s, takes, orders, tell)? } catch {
         store.Error.Stopped => return .Not(.Closed)
         e => return .Not(stuck(e.advice()))
     }

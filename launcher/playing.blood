@@ -166,9 +166,11 @@ priv fn play_one(home: str, s: Start, orders: std.sync.Channel<game.Order>, tell
     // Cheapest first, so nobody waits for a download that could never have been played.
     let pick = pick_marrow(home, s)?
     let told = last_answer(home, "runtime.json") ?? ""
-    let schema = game.read_schema(told, if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() })
-    pick.needed = !s.mods.is_empty() && game.read_schema(told, pick.have) != schema
-    let mods = match look_up_mods(home, s, schema, orders, tell) {
+    let on = if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() }
+    let (older, bmod_abi) = game.read_older(told, on)
+    let takes = store.Takes { schema: game.read_schema(told, on), older, bmod_abi }
+    pick.needed = !s.mods.is_empty() && game.read_schema(told, pick.have) != takes.schema
+    let mods = match look_up_mods(home, s, takes, orders, tell) {
         .All(p) => p.clone()
         .Not(w) => return w.clone()
     }
