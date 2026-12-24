@@ -49,6 +49,17 @@ test "a release is put in place whole, beside the one before it" {
     }
 }
 
+test "a release goes beside what the marrow command has of it" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("r/0.3.3/bin")?
+        std.sys.Fs.write("r/0.3.3/bin/marrow.exe", std.bytes.of_str("theirs"))?
+        assert marrow_here("r", "26.4.1", here()) is .None
+        publish("0.3.3", "")?
+        get_marrow("r", "0.3.3", "26.4.1", here())?
+        assert has_marrow("r", "0.3.3", "26.4.1", here()) && std.sys.Fs.read_text("r/0.3.3/bin/marrow.exe")? == "theirs" && !(std.sys.Fs.exists("r/0.3.3.part")?)
+    }
+}
+
 test "a release with a wrong or missing file is not installed" {
     provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
         for name in ["marrow-v0.3.3-windows-x86_64.zip", "marrow-agent-core.jar", "marrow-bridge-core.jar"] {

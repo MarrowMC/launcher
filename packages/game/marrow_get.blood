@@ -123,8 +123,11 @@ priv fn bring_marrow(dir: str, version: str, game: str, on: Platform) needs { ne
     std.sys.Fs.remove_tree("${part}/native") ?? fail .Disk { path: part }
     std.sys.Fs.remove("${part}/${native}") ?? fail .Disk { path: part }
     std.sys.Fs.write("${part}/runtime.json", std.bytes.of_str(std.json.encode(Supports { games: [game.clone()] }))) ?? fail .Disk { path: part }
-    std.sys.Fs.remove_tree(whole) ?? fail .Disk { path: whole }
-    std.sys.Fs.rename(part, whole) ?? fail .Disk { path: whole }
+    // The `marrow` command may keep its own files of this release there, so ours go beside them. The
+    // last one is what says that the others are there.
+    std.sys.Fs.make_dir_all(whole) ?? fail .Disk { path: whole }
+    for name in [AGENT, BRIDGE, library, "runtime.json"] { std.sys.Fs.rename("${part}/${name}", "${whole}/${name}") ?? fail .Disk { path: whole } }
+    std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part }
 }
 
 /// Puts a release into a folder of its own in `dir`, whole or not at all.
