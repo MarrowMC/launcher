@@ -112,13 +112,18 @@ pub fn read_lock(instance: str) -> Option<Lock> needs { std.sys.Fs } fails { Err
     move lock
 }
 
+/// `v`, or nothing when it is no version. Reading a lock refuses one that is not, so what the
+/// registry says is held to the same before it is written.
+priv fn version_or_none(v: str) -> str { if is_version(v) { v.clone() } else { "" } }
+
 /// The rest of `on` from the lock that is there, when that is of the same Marrow and nobody else
 /// can say.
 priv fn filled_in(on: Core, instance: str) -> Core needs { std.sys.Fs } {
     let had: Option<Lock> = try { read_lock(instance)? } catch { e => .None }
     let same = !on.marrow.is_empty() && had is .Some(l) && l.marrow == on.marrow
     let (host, blood) = match had { .Some(l) if same => (l.host.clone(), l.blood.clone()), _ => ("", "") }
-    Core { marrow: on.marrow.clone(), host: if on.host.is_empty() { host } else { on.host.clone() }, blood: if on.blood.is_empty() { blood } else { on.blood.clone() } }
+    let (new_host, new_blood) = (version_or_none(on.host), version_or_none(on.blood))
+    Core { marrow: on.marrow.clone(), host: if new_host.is_empty() { host } else { new_host }, blood: if new_blood.is_empty() { blood } else { new_blood } }
 }
 
 /// Makes the files of `plan` the pack's own, to be played with `on`.
