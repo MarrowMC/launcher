@@ -137,6 +137,7 @@ pub fn State.answered(mut s: State, reached: bool, now: u64) {
         return
     }
     s.silences = 0
+    s.heard_at = now
     s.ask_at = now + NEWS_REST_S
     if !back { return }
     s.asked.clear()
@@ -147,17 +148,66 @@ pub fn State.answered(mut s: State, reached: bool, now: u64) {
 
 priv const ASK_REST_S: u64 = 120
 /// A launcher that stays open asks for news this often. Mostly the answer is that there is none.
-priv const NEWS_REST_S: u64 = 900
+priv const NEWS_REST_S: u64 = 300
+/// Whoever opens the catalogue or comes back to the window is told what is new, unless the registry
+/// was asked this short a time ago. It keeps its own answers for as long.
+priv const NEWS_OLD_S: u64 = 60
+/// News this soon after a page was opened comes before anybody reads it.
+priv const NEWS_SOON_S: u64 = 2
 
 /// Asks the registry again when it is time to: after a silence, or for news. News waits until the
-/// player is in the window, and until they have `returned` to it if they are looking through the
-/// catalogue, so that its rows never move under the pointer.
+/// player is in the window, and is looked for at once when they have `returned` to it.
 pub fn State.ask_again(mut s: State, now: u64, front: bool = true, returned: bool = false) {
+    if s.reached && returned { s.freshen(now) }
     if now < s.ask_at || s.refreshing { return }
-    if s.reached && (!front || (s.page is .Browse && !returned)) { return }
+    if s.reached && !front { return }
     // Until the answer is here, which says when the next time is.
     s.ask_at = now + ASK_REST_S
     s.queue_refresh()
+}
+
+/// Has the registry asked at the next turn if its last answer is no longer new.
+pub fn State.freshen(mut s: State, now: u64) { if s.reached && now >= s.heard_at + NEWS_OLD_S { s.ask_at = std.num.min(s.ask_at, now) } }
+
+/// Takes in what the registry has. While somebody looks through the catalogue its rows stay where
+/// they are: what is new is said, and is there as soon as they do anything with the list.
+pub fn State.take_catalogue(mut s: State, all: Vec<Entry>) {
+    let more = [i for i in 0..all.len() if s.catalogue.find(all[i].id, all[i].pack) is .None]
+    let read = s.page is .Browse && s.now > s.entered_at + NEWS_SOON_S
+    if more.is_empty() || !read || s.late is .Some(_) || s.catalogue.entries.is_empty() {
+        s.news = .None
+        s.renew(all)
+        return
+    }
+    s.arrived = [(all[i].id.clone(), all[i].pack) for i in more]
+    s.news = .Some(all.clone())
+    // Something that waits for an answer, or can be taken back, is not talked over.
+    if s.notice is .Some(n) && (n.sticky || n.undoes()) { return }
+    let first = all[more[0]].name.clone()
+    s.serial += 1
+    s.notice = .Some(Notice { serial: s.serial, text: if more.len() == 1 { "${first} is new." } else { "${first} and ${more.len() - 1} more are new." }, news: true })
+}
+
+/// Puts what was only said to be new into the catalogue.
+pub fn State.settle_news(mut s: State) {
+    let .Some(all) = std.mem.take(mut s.news) else { return }
+    if s.notice is .Some(n) && n.news { s.notice = .None }
+    s.renew(all)
+}
+
+/// Opens what is new: its own page, or the whole catalogue when it is more than one.
+pub fn State.show_news(mut s: State) {
+    s.settle_news()
+    s.notice = .None
+    if s.arrived.len() == 1 {
+        let (id, pack) = s.arrived[0].clone()
+        if s.catalogue.find(id, pack) is .Some(at) { s.go(.Mod(at)) }
+        return
+    }
+    s.sort = if s.arrived.all({ a => a.1 }) { .Packs } else if s.arrived.all({ a => is_shader(a.0) }) { .Shaders } else { .Mods }
+    s.kind = .None
+    s.search.set("")
+    s.refind()
 }
 
 priv fn newer_key(p: Pack, i: Item, newest: str) -> str { "${p.game}/${p.marrow}/${i.id}@${i.version}/${newest}" }
