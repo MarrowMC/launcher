@@ -16,10 +16,7 @@ struct Release {
 }
 
 /// The file of this release that loads here, in a Marrow that has `schema`.
-priv fn Release.built(r: Release, schema: str) -> Option<Layer> { built_for_here(r.layers, r.sdk_schema_hash, schema) }
-
-/// Why none of its files does.
-priv fn Release.unbuilt(r: Release) -> Why { if r.built("") is .None { .NoBuild } else { .OtherMarrow } }
+priv fn Release.built(r: Release, schema: str) -> Layer fails { Why } { built_for_here(r.layers, r.sdk_schema_hash, schema)? }
 
 @derive(std.Json)
 struct Entry {
@@ -49,7 +46,7 @@ fn Entry.choose(e: Entry, version: str, game: str, schema: str) -> u64 fails { W
         let r: view Release = e.versions[at]
         if r.yanked { fail .Yanked }
         if r.mc != game { fail .OtherGame { game: r.mc.clone() } }
-        if r.built(schema) is .None { fail r.unbuilt() }
+        let _ = r.built(schema)?
         return at
     }
     let other: Option<u64> = .None
@@ -59,8 +56,12 @@ fn Entry.choose(e: Entry, version: str, game: str, schema: str) -> u64 fails { W
         i -= 1
         if e.versions[i].yanked { continue }
         if e.versions[i].mc == game {
-            if e.versions[i].built(schema) is .Some(_) { return i }
-            if !(unbuilt is .Some(.OtherMarrow)) { unbuilt = .Some(e.versions[i].unbuilt()) }
+            let got: Result<Layer, Why> = try e.versions[i].built(schema)
+            match got {
+                .Ok(_) => return i
+                // That there is no build at all says the least.
+                .Err(why) => if unbuilt is .None | .Some(.NoBuild) { unbuilt = .Some(why.clone()) }
+            }
         }
         if other is .None { other = .Some(i) }
     }
@@ -68,8 +69,7 @@ fn Entry.choose(e: Entry, version: str, game: str, schema: str) -> u64 fails { W
     match other { .Some(at) => fail .OtherGame { game: e.versions[at].mc.clone() }, .None => fail .Yanked }
 }
 
-fn Entry.mod_at(e: Entry, at: u64, schema: str) -> Mod {
+fn Entry.mod_at(e: Entry, at: u64, schema: str) -> Mod fails { Why } {
     let r: view Release = e.versions[at]
-    let layers: Vec<Layer> = match r.built(schema) { .Some(l) => [l.clone()], .None => [] }
-    Mod { id: e.id.clone(), version: r.version.clone(), needs_pc_access: e.needs_pc_access || r.needs_pc_access, layers }
+    Mod { id: e.id.clone(), version: r.version.clone(), needs_pc_access: e.needs_pc_access || r.needs_pc_access, layers: [r.built(schema)?] }
 }
