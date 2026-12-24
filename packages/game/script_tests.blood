@@ -1,0 +1,67 @@
+/// A small Minecraft and the Mojang that serves it, so that installing can be tested whole.
+namespace game
+
+struct Site { files: Map<str, Vec<u8>> = Map.new(), asked: Vec<str> = [], open: Vec<Vec<u8>> = [] }
+
+shareable service Script {
+    fn put(url: str, bytes: Vec<u8>)
+    fn drop(url: str)
+    /// Every address asked for since the last time this was called.
+    fn asked() -> Vec<str>
+}
+
+layer Site.Live: net.Net, Script {
+    let site: Shared<Mutex<Site>> = Shared.new_mutex<Site>(Site {})
+    fn open(req: net.Request) -> net.Reply fails { net.Fault } {
+        site.with_mutex { mut s =>
+            s.asked.push(req.url.clone())
+            let body: Vec<u8> = s.files.lookup(req.url) ?? []
+            let status: u64 = if s.files.contains(req.url) { 200 } else { 404 }
+            s.open.push(move body)
+            net.Reply { id: s.open.len(), status, headers: [] }
+        }
+    }
+    fn read(id: u64, _max: u64) -> Vec<u8> fails { net.Fault } { site.with_mutex { mut s => std.mem.take(mut s.open[id - 1]) } }
+    fn close(_id: u64) {}
+    fn put(url: str, bytes: Vec<u8>) { site.with_mutex { mut s => s.files.insert(url.clone(), bytes.clone()) } }
+    fn drop(url: str) { site.with_mutex { mut s => { let _ = s.files.remove(url) } } }
+    fn asked() -> Vec<str> { site.with_mutex { mut s => std.mem.take(mut s.asked) } }
+}
+
+fn sum(text: str) -> str { std.enc.hex_str(std.crypto.sha1(text)) }
+
+/// Serves `text` at `https://t/name` and describes it as Mojang would.
+fn offer(name: str, text: str) -> str needs { Script } {
+    Script.put("https://t/${name}", std.bytes.of_str(text))
+    "\"sha1\":\"${sum(text)}\",\"size\":${text.len()},\"url\":\"https://t/${name}\""
+}
+
+const HERE: str = "windows-x64"
+
+fn here() -> Platform { Platform { os: .Windows, cpu: .X64, release: "10.0.19045" } }
+
+fn sound_url(text: str) -> str { "https://resources.download.minecraft.net/${sum(text)[0..2]}/${sum(text)}" }
+
+/// Versions `one` and `two`, which share a library, a sound and a Java.
+fn open_site() needs { Script } {
+    let list: str = ""
+    for id in ["one", "two"] {
+        let objects: str = ""
+        for text in ["shared sound", "sound of ${id}"] {
+            Script.put(sound_url(text), std.bytes.of_str(text))
+            objects.push("${if objects.is_empty() { "" } else { "," }}\"${text}\":{\"hash\":\"${sum(text)}\",\"size\":${text.len()}}")
+        }
+        Script.put(sound_url("a song"), std.bytes.of_str("a song"))
+        objects.push(",\"minecraft/sounds/music/menu.ogg\":{\"hash\":\"${sum("a song")}\",\"size\":6}")
+        Script.put(sound_url("a step"), std.bytes.of_str("a step"))
+        objects.push(",\"minecraft/sounds/step/stone1.ogg\":{\"hash\":\"${sum("a step")}\",\"size\":6}")
+        // The same bytes under a name the game needs at once.
+        objects.push(",\"minecraft/lang/xx_yy.json\":{\"hash\":\"${sum("shared sound")}\",\"size\":12}")
+        let index = offer("index-${id}", "{\"objects\":{${objects}}}")
+        let version = "{\"id\":\"${id}\",\"type\":\"release\",\"mainClass\":\"Main\",\"minecraftArguments\":\"--username $${auth_player_name}\",\"javaVersion\":{\"component\":\"j\",\"majorVersion\":25},\"downloads\":{\"client\":{${offer("client-${id}", "client ${id}")}}},\"assetIndex\":{\"id\":\"${id}\",${index}},\"libraries\":[{\"name\":\"a:b:1\",\"downloads\":{\"artifact\":{\"path\":\"a/b.jar\",${offer("lib", "library")}}}}]}"
+        list.push("${if list.is_empty() { "" } else { "," }}{\"id\":\"${id}\",${offer("version-${id}", version)}}")
+    }
+    Script.put(VERSION_LIST, std.bytes.of_str("{\"latest\":{\"release\":\"two\"},\"versions\":[${list}]}"))
+    let files = "{\"files\":{\"bin\":{\"type\":\"directory\"},\"bin/javaw.exe\":{\"type\":\"file\",\"executable\":true,\"downloads\":{\"raw\":{${offer("javaw", "java itself")}}}}}}"
+    Script.put(JAVA_LIST, std.bytes.of_str("{\"${HERE}\":{\"j\":[{\"manifest\":{${offer("java-files", files)}},\"version\":{\"name\":\"25\"}}]}}"))
+}

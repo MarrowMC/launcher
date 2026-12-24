@@ -1,0 +1,127 @@
+/// Getting Marrow itself. Its releases lie on GitHub, each beside a list of what its files add up
+/// to. Every release has a folder of its own, so a game that runs keeps the one it was started with.
+namespace game
+
+const RELEASES: str = "https://github.com/MarrowMC/marrow/releases/download"
+/// The last release that stops every game it is attached to from starting. Nothing up to it is used.
+const BROKEN: str = "0.3.2"
+const VERSION_MAX: u64 = 24
+
+/// One release, as the registry tells of it.
+@derive(std.Json) priv struct Release { version: str = "", channel: str = "", mc: str = "", sdk_schema_hash: str = "" }
+@derive(std.Json) priv struct Told { releases: Vec<Release> = [] }
+
+/// What there is for a version of Minecraft: the newest release that works, or one that does not.
+@derive(Eq, Show) pub enum Offer { Nothing, Broken(str), Newest(str) }
+
+/// `1.20.3` and the like, which is safe in an address and as a folder.
+priv fn is_plain(version: str) -> bool {
+    if version.is_empty() || version.len() > VERSION_MAX { return false }
+    for part in version.split(".") {
+        if part.is_empty() { return false }
+        for i in 0..part.len() { if part.byte(i) < '0' || part.byte(i) > '9' { return false } }
+    }
+    true
+}
+
+/// Reads the registry's `runtime.json`.
+pub fn read_offer(text: str, game: str) -> Offer {
+    let told = std.json.decode<Told>(text) ?? return .Nothing
+    let best = ""
+    for r in told.releases {
+        if r.channel == "stable" && r.mc == game && is_plain(r.version) && (best.is_empty() || is_before(best, r.version)) { best = r.version.clone() }
+    }
+    if best.is_empty() { .Nothing } else if is_before(BROKEN, best) { .Newest(best) } else { .Broken(best) }
+}
+
+/// What mods have to be built for to load in this release, or nothing if the registry does not say.
+pub fn read_schema(text: str, version: str) -> str {
+    let told = std.json.decode<Told>(text) ?? return ""
+    for r in told.releases { if r.version == version { return r.sdk_schema_hash.clone() } }
+    ""
+}
+
+/// The newest release that works, by version of Minecraft.
+pub fn read_newest(text: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let told = std.json.decode<Told>(text) ?? return move out
+    for r in told.releases {
+        if out.lookup(r.mc) is .None && read_offer(text, r.mc) is .Newest(v) { out.insert(r.mc.clone(), v.clone()) }
+    }
+    move out
+}
+
+/// Whether this one release is in `dir`, whole, and runs `game`.
+pub fn has_marrow(dir: str, version: str, game: str, on: Platform) -> bool needs { std.sys.Fs } {
+    is_plain(version) && (try (Runtime { dir: "${dir}/${version}" }).check(game, on)) is .Ok(_)
+}
+
+/// Whether `version` is worth getting for someone who has `have`, which is empty for nothing.
+pub fn is_newer(version: str, have: str) -> bool { !version.is_empty() && (have.is_empty() || is_before(have, version)) }
+
+/// The newest release in `dir` that is whole and runs `game`.
+pub fn marrow_here(dir: str, game: str, on: Platform) -> Option<str> needs { std.sys.Fs } {
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? return .None
+    let best = ""
+    for e in all {
+        if !is_plain(e.name) || !is_newer(e.name, best) { continue }
+        if (try (Runtime { dir: "${dir}/${e.name}" }).check(game, on)) is .Ok(_) { best = e.name.clone() }
+    }
+    if best.is_empty() { .None } else { .Some(best) }
+}
+
+/// The archive that holds the part made for this machine, and what it is called.
+priv fn native_name(version: str, on: Platform) -> str {
+    let os = match on.os { .Windows => "windows", .Mac => "macos", .Linux => "linux" }
+    "marrow-v${version}-${os}-${on.cpu.name()}.${if on.os == .Windows { "zip" } else { "tar.gz" }}"
+}
+
+/// The digest of `name` in a list as `sha256sum` writes it.
+priv fn find_sum(list: str, name: str) -> Option<str> {
+    for line in list.split("\n") {
+        let at = line.find(" ") ?? continue
+        let rest = line[at..].trim()
+        let bare: str = if rest.starts_with("*") { rest[1..].clone() } else { rest.clone() }
+        if bare == name && is_hex(line[0..at].clone(), 64) { return .Some(line[0..at].clone()) }
+    }
+    .None
+}
+
+/// Marrow's own files come from elsewhere than Minecraft's, and so does the blame.
+priv fn blame(e: Error) -> Error { match e { .Net(f) => .MarrowNet(f), .Stopped => .Stopped, .Disk { path } => .Disk { path: path.clone() }, _ => .Bad { what: "Marrow" } } }
+
+priv fn bring_marrow(dir: str, version: str, game: str, on: Platform) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
+    let from = "${RELEASES}/v${version}"
+    let part = "${dir}/${version}.part"
+    let whole = "${dir}/${version}"
+    std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part }
+    let list = fetch_text("${from}/SHA256SUMS")?
+    let sums = list.to_str() ?? fail .Bad { what: "Marrow" }
+    let native = native_name(version, on)
+    let files: Vec<net.File> = []
+    for name in [AGENT, BRIDGE, native.clone()] {
+        let sum = find_sum(sums, name) ?? fail .Bad { what: "Marrow" }
+        files.push(net.File { url: "${from}/${name}", to: "${part}/${name}", digest: .Some(.Sha256(sum)) })
+    }
+    try { net.download_all(files) { p => !std.tasks.scope_cancelled() }? } catch {
+        net.Failed { why: .Fault(.Cancelled), .. } => fail .Stopped
+        net.Failed { why: .Fault(f), .. } => fail .Net(f)
+        net.Failed { why: .Refused(_), .. } => fail .Net(.Broken)
+    }
+    let bytes = std.sys.Fs.read("${part}/${native}") ?? fail .Disk { path: part }
+    if on.os == .Windows { let _ = unpack_zip(bytes.view_of(), "${part}/native", [], 0)? } else { unpack_tar(bytes.view_of(), "${part}/native", 0)? }
+    let library = library_name(on.os)
+    std.sys.Fs.rename("${part}/native/lib/${library}", "${part}/${library}") ?? fail .Bad { what: "Marrow" }
+    std.sys.Fs.remove_tree("${part}/native") ?? fail .Disk { path: part }
+    std.sys.Fs.remove("${part}/${native}") ?? fail .Disk { path: part }
+    std.sys.Fs.write("${part}/runtime.json", std.bytes.of_str(std.json.encode(Supports { games: [game.clone()] }))) ?? fail .Disk { path: part }
+    std.sys.Fs.remove_tree(whole) ?? fail .Disk { path: whole }
+    std.sys.Fs.rename(part, whole) ?? fail .Disk { path: whole }
+}
+
+/// Puts a release into a folder of its own in `dir`, whole or not at all.
+pub fn get_marrow(dir: str, version: str, game: str, on: Platform) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
+    if !is_plain(version) { fail .Bad { what: "Marrow" } }
+    let r: Result<(), Error> = try bring_marrow(dir, version, game, on)
+    if r is .Err(e) { fail blame(e) }
+}

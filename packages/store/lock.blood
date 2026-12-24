@@ -1,0 +1,93 @@
+/// `marrow.lock.json` in a pack's folder: exactly which files the pack is made of. The `marrow`
+/// command reads and writes the same file, down to the last byte.
+namespace store
+
+const LOCK_NAME: str = "marrow.lock.json"
+const LOCK_MAX: u64 = 16_777_216
+
+@derive(std.Json, Eq, Show)
+pub struct Lock {
+    pub schema: u64 = 1
+    /// The Minecraft it is for. Without one, the first that Marrow ran on.
+    pub mc: str = "26.4.1"
+    /// By id.
+    pub mods: Vec<Mod>
+}
+
+fn lock_path(instance: str) -> str { "${instance}/${LOCK_NAME}" }
+
+pub fn Plan.lock(p: Plan) -> Lock { Lock { mc: p.game.clone(), mods: [f.mod.clone() for f in p.mods] } }
+
+priv fn put_layer(mut b: std.bytes.Bytes, l: Layer) {
+    b.push_str("{\"kind\":")
+    std.json.push_str(mut b, l.kind)
+    b.push_str(",\"blake3\":")
+    std.json.push_str(mut b, l.blake3)
+    b.push_str(",\"size\":")
+    b.push_u64(l.size)
+    if !l.sdk_schema_hash.is_empty() {
+        b.push_str(",\"sdk_schema_hash\":")
+        std.json.push_str(mut b, l.sdk_schema_hash)
+    }
+    if !l.marrow_version.is_empty() {
+        b.push_str(",\"marrow_version\":")
+        std.json.push_str(mut b, l.marrow_version)
+    }
+    b.push_str(",\"urls\":[")
+    for i in 0..l.urls.len() {
+        if i > 0 { b.push_byte(',') }
+        std.json.push_str(mut b, l.urls[i])
+    }
+    b.push_str("]}")
+}
+
+/// One mod to a line, so that a change to a pack reads well in a comparison.
+fn Lock.encode(lock: Lock) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\n  \"schema\": 1,\n  \"mc\": ")
+    std.json.push_str(mut b, lock.mc)
+    b.push_str(",\n  \"mods\": [")
+    for i in 0..lock.mods.len() {
+        let m: view Mod = lock.mods[i]
+        b.push_str(if i > 0 { ",\n    {\"id\":" } else { "\n    {\"id\":" })
+        std.json.push_str(mut b, m.id)
+        b.push_str(",\"version\":")
+        std.json.push_str(mut b, m.version)
+        b.push_str(if m.needs_pc_access { ",\"needs_pc_access\":true,\"layers\":[" } else { ",\"needs_pc_access\":false,\"layers\":[" })
+        for j in 0..m.layers.len() {
+            if j > 0 { b.push_byte(',') }
+            put_layer(mut b, m.layers[j])
+        }
+        b.push_str("]}")
+    }
+    b.push_str(if lock.mods.is_empty() { "]\n}\n" } else { "\n  ]\n}\n" })
+    move b
+}
+
+fn read_lock_bytes(bytes: [u8]) -> Option<Lock> {
+    let lock = std.json.decode_bytes<Lock>(bytes) ?? return .None
+    if lock.schema != 1 || lock.mods.len() > MODS_MAX { return .None }
+    for m in lock.mods { if !is_id(m.id) || !is_version(m.version) || !all_sound(m.layers) { return .None } }
+    .Some(lock)
+}
+
+/// The lock in a pack's folder, or nothing if the pack never had one.
+pub fn read_lock(instance: str) -> Option<Lock> needs { std.sys.Fs } fails { Error } {
+    let path = lock_path(instance)
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, LOCK_MAX)? } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound | .NotDir { return .None } else { fail .Disk { path } }
+    }
+    let lock = read_lock_bytes(bytes.view_of())
+    if lock is .None { fail .BadLock { path } }
+    move lock
+}
+
+/// Makes the files of `plan` the pack's own. The old lock stays whole until the new one is.
+pub fn write_lock(instance: str, plan: Plan) needs { std.sys.Fs } fails { Error } {
+    let path = lock_path(instance)
+    let bytes = std.bytes.Bytes.into_vec(plan.lock().encode())
+    try {
+        std.sys.Fs.make_dir_all(instance)?
+        std.sys.Fs.write(path, bytes)?
+    } catch { std.sys.IoError { .. } => fail .Disk { path } }
+}

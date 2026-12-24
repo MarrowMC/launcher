@@ -1,0 +1,254 @@
+/// One version of Minecraft as Mojang describes it. What the launcher uses must be there and make
+/// sense. Anything it does not know is passed over, because Mojang adds things.
+namespace game
+
+pub struct Library {
+    /// `group:name:version`, and sometimes `:classifier`.
+    pub name: str
+    pub rules: Vec<Rule> = []
+    pub jar: Option<Need> = .None
+    /// Older versions pack their native code in jars of its own, one for each system.
+    pub natives: Vec<(str, str)> = []
+    pub packed: Vec<(str, Need)> = []
+    /// Starts of paths to leave in those jars.
+    pub leave: Vec<str> = []
+}
+
+pub struct Arg { pub rules: Vec<Rule> = [], pub values: Vec<str> }
+
+pub struct LogConfig { pub arg: str, pub file: Need }
+
+pub struct Version {
+    pub id: str
+    pub kind: str
+    pub main: str
+    pub client: Need
+    pub assets: str
+    pub index: Need
+    pub java: str
+    pub java_major: u64
+    pub libraries: Vec<Library> = []
+    pub log: Option<LogConfig> = .None
+    pub play_args: Vec<Arg> = []
+    pub java_args: Vec<Arg> = []
+    /// What Mojang suggests for players who set nothing themselves.
+    pub usual_args: Vec<Arg> = []
+}
+
+const SHA1_LEN: u64 = 40
+
+/// `to` is partly Mojang's word, so it must stay inside the store.
+priv fn read_need(c: std.json.Cursor, move to: str) -> Need fails { std.json.Bad, std.Malformed } {
+    let sha1 = c.field("sha1")?.as_str()?
+    let url = c.field("url")?.as_str()?
+    if !is_inside(to) || !is_hex(sha1, SHA1_LEN) || !url.starts_with("https://") { fail std.Malformed { at: c.offset() } }
+    Need { url, to, size: c.field("size")?.as_u64()?, digest: .Sha1(sha1) }
+}
+
+priv fn read_rules(c: std.json.Cursor) -> Vec<Rule> fails { std.json.Bad } {
+    let out: Vec<Rule> = []
+    let .Some(list) = c.opt_field("rules")? else { return move out }
+    while list.next_elem()? is .Some(r) {
+        let rule = Rule { allow: r.field("action")?.as_str()? == "allow" }
+        if r.opt_field("os")? is .Some(os) {
+            rule.os = os.str_or("name", "")?
+            rule.arch = os.str_or("arch", "")?
+            // A pattern in name only: Mojang has never used more than `^10\.`.
+            rule.release = os.str_or("version", "")?.replace("^", "").replace("\\", "")
+            if os.opt_field("versionRange")? is .Some(range) {
+                rule.from = range.str_or("min", "")?
+                rule.below = range.str_or("max", "")?
+            }
+        }
+        if r.opt_field("features")? is .Some(found) {
+            let all = found
+            while all.next_field()? is .Some(f) { rule.features.push((f.key_str()?, f.value.as_bool()?)) }
+        }
+        out.push(move rule)
+    }
+    move out
+}
+
+/// Arguments are plain words, or a word or several behind rules.
+priv fn read_args(c: std.json.Cursor, key: str) -> Vec<Arg> fails { std.json.Bad } {
+    let out: Vec<Arg> = []
+    let .Some(list) = c.opt_field(key)? else { return move out }
+    while list.next_elem()? is .Some(e) {
+        if e.kind()? is .Str { out.push(Arg { values: [e.as_str()?] }); continue }
+        let value = e.field("value")?
+        let values: Vec<str> = []
+        if value.kind()? is .Str { values.push(value.as_str()?) } else {
+            while value.next_elem()? is .Some(v) { values.push(v.as_str()?) }
+        }
+        out.push(Arg { rules: read_rules(e)?, values })
+    }
+    move out
+}
+
+priv fn read_library(c: std.json.Cursor) -> Library fails { std.json.Bad, std.Malformed } {
+    let lib = Library { name: c.field("name")?.as_str()?, rules: read_rules(c)? }
+    let files = c.field("downloads")?
+    if files.opt_field("artifact")? is .Some(a) { lib.jar = .Some(read_need(a, "libraries/${a.field("path")?.as_str()?}")?) }
+    if files.opt_field("classifiers")? is .Some(found) {
+        let all = found
+        while all.next_field()? is .Some(f) {
+            lib.packed.push((f.key_str()?, read_need(f.value, "libraries/${f.value.field("path")?.as_str()?}")?))
+        }
+    }
+    if c.opt_field("natives")? is .Some(found) {
+        let all = found
+        while all.next_field()? is .Some(f) { lib.natives.push((f.key_str()?, f.value.as_str()?)) }
+    }
+    if c.opt_field("extract")? is .Some(x) && x.opt_field("exclude")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(e) { lib.leave.push(e.as_str()?) }
+    }
+    move lib
+}
+
+fn Version.parse(bytes: [u8]) -> Version fails { std.json.Bad, std.Malformed } {
+    let c = std.json.Cursor.new(bytes)
+    let id = c.field("id")?.as_str()?
+    let index = c.field("assetIndex")?
+    let assets = index.field("id")?.as_str()?
+    let v = Version {
+        id: id.clone()
+        kind: c.str_or("type", "release")?
+        main: c.field("mainClass")?.as_str()?
+        client: read_need(c.field("downloads")?.field("client")?, "versions/${id}/${id}.jar")?
+        index: read_need(index, "assets/indexes/${assets}.json")?
+        assets
+        java: "jre-legacy"
+        java_major: 8
+    }
+    if c.opt_field("javaVersion")? is .Some(j) {
+        v.java = j.field("component")?.as_str()?
+        v.java_major = j.field("majorVersion")?.as_u64()?
+    }
+    let list = c.field("libraries")?
+    while list.next_elem()? is .Some(e) { v.libraries.push(read_library(e)?) }
+    if c.opt_field("logging")? is .Some(l) && l.opt_field("client")? is .Some(client) {
+        let file = client.field("file")?
+        v.log = .Some(LogConfig { arg: client.field("argument")?.as_str()?, file: read_need(file, "assets/log_configs/${file.field("id")?.as_str()?}")? })
+    }
+    if c.opt_field("arguments")? is .Some(a) {
+        v.play_args = read_args(a, "game")?
+        v.java_args = read_args(a, "jvm")?
+        v.usual_args = read_args(a, "default-user-jvm")?
+    } else {
+        v.play_args = [Arg { values: [w.clone()] } for w in c.field("minecraftArguments")?.as_str()?.split(" ")]
+    }
+    move v
+}
+
+/// `natives-windows-arm64` is for one processor, `natives-windows` for the usual one.
+priv fn is_for(classifier: str, cpu: Cpu) -> bool {
+    let arm = classifier.contains("arm64") || classifier.contains("aarch")
+    let old = classifier.ends_with("-x86")
+    match cpu { .X64 => !arm && !old, .Arm64 => arm }
+}
+
+priv fn classifier(name: str) -> str {
+    let parts = name.split(":")
+    if parts.len() > 3 { parts[3].clone() } else { "" }
+}
+
+/// `name` without its classifier.
+priv fn plain_name(name: str) -> str {
+    let parts = name.split(":")
+    if parts.len() > 3 { "${parts[0]}:${parts[1]}:${parts[2]}" } else { name.clone() }
+}
+
+/// The jars the game runs with here. Native code for another processor is left out, but only when
+/// the same library also comes in ours: some are published for one processor and work without.
+fn Version.jars(v: Version, on: Platform) -> Vec<Need> {
+    let here = [i for i in 0..v.libraries.len() if allows(v.libraries[i].rules, on, [])]
+    let ours: Set<str> = Set.new()
+    for i in here {
+        let c = classifier(v.libraries[i].name)
+        if !c.is_empty() && is_for(c, on.cpu) { let _ = ours.insert(plain_name(v.libraries[i].name)) }
+    }
+    let seen: Set<str> = Set.new()
+    let out: Vec<Need> = []
+    for i in here {
+        let lib = v.libraries[i]
+        let .Some(jar) = lib.jar else { continue }
+        let c = classifier(lib.name)
+        if !c.is_empty() && !is_for(c, on.cpu) && ours.contains(plain_name(lib.name)) { continue }
+        if seen.insert(jar.to.clone()) { out.push(jar.clone()) }
+    }
+    move out
+}
+
+/// Jars to unpack for their native code, and what to leave in each.
+fn Version.packed(v: Version, on: Platform) -> Vec<(Need, Vec<str>)> {
+    let out: Vec<(Need, Vec<str>)> = []
+    for lib in v.libraries {
+        if !allows(lib.rules, on, []) { continue }
+        for (os, name) in lib.natives {
+            if os != on.os.name() { continue }
+            let want = name.replace("$${arch}", "64")
+            for (key, need) in lib.packed { if key == want { out.push((need.clone(), lib.leave.clone())) } }
+        }
+    }
+    move out
+}
+
+/// Where a version's description is and what it must hash to.
+pub struct Listed { pub id: str, pub url: str, pub sha1: str }
+
+/// Finds one version in Mojang's list.
+fn find_listed(list: [u8], id: str) -> Option<Listed> fails { std.json.Bad } {
+    let all = std.json.Cursor.new(list).field("versions")?
+    while all.next_elem()? is .Some(e) {
+        if e.field("id")?.as_str()? == id { return .Some(Listed { id: id.clone(), url: e.field("url")?.as_str()?, sha1: e.field("sha1")?.as_str()? }) }
+    }
+    .None
+}
+
+/// The newest release and every version, newest first, for a picker.
+fn list_versions(list: [u8]) -> (str, Vec<str>) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(list)
+    let ids: Vec<str> = []
+    let all = c.field("versions")?
+    while all.next_elem()? is .Some(e) { ids.push(e.field("id")?.as_str()?) }
+    (c.field("latest")?.field("release")?.as_str()?, move ids)
+}
+
+/// What an asset index lists, by when the game wants it, once each.
+struct Assets {
+    /// Before it starts, with the sounds its own menus make.
+    pub first: Vec<Need> = []
+    /// Languages. English is in the game itself, and a language that is not there yet leaves it in
+    /// English.
+    pub words: Vec<Need> = []
+    /// Thousands of small files, each opened when it is first heard. One that is not there then
+    /// stays silent until the game is started again, so these come before anybody is in a world.
+    pub sounds: Vec<Need> = []
+    /// Music and records, which are most of the download. The game opens a song when it plays it,
+    /// and one that is not there yet is not played.
+    pub songs: Vec<Need> = []
+}
+
+fn read_assets(index: [u8]) -> Assets fails { std.json.Bad, std.Malformed } {
+    let all: Vec<(Need, u8)> = []
+    let at: Map<str, u64> = Map.new()
+    let objects = std.json.Cursor.new(index).field("objects")?
+    while objects.next_field()? is .Some(f) {
+        let hash = f.value.field("hash")?.as_str()?
+        if !is_hex(hash, SHA1_LEN) { fail std.Malformed { at: f.value.offset() } }
+        let name = f.key_str()?
+        let turn: u8 = if name.starts_with("minecraft/sounds/random/") || name.starts_with("minecraft/sounds/ui/") { 0 } else if name.starts_with("minecraft/lang/") { 1 } else if name.starts_with("minecraft/sounds/music/") || name.starts_with("minecraft/sounds/records/") { 3 } else if name.starts_with("minecraft/sounds/") { 2 } else { 0 }
+        // Two names can share a file, which is then wanted by whichever needs it first.
+        if at.lookup(hash) is .Some(i) {
+            all[i].1 = std.num.min(all[i].1, turn)
+            continue
+        }
+        at.insert(hash.clone(), all.len())
+        let place = "${hash[0..2]}/${hash}"
+        all.push((Need { url: "https://resources.download.minecraft.net/${place}", to: "assets/objects/${place}", size: f.value.field("size")?.as_u64()?, digest: .Sha1(hash) }, turn))
+    }
+    let out = Assets {}
+    for (n, turn) in move all { match turn { 0 => out.first.push(n.clone()), 1 => out.words.push(n.clone()), 2 => out.sounds.push(n.clone()), _ => out.songs.push(n.clone()) } }
+    move out
+}

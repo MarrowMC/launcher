@@ -1,0 +1,49 @@
+/// Asking Marrow's registry what is new. Every answer is kept beside the `marrow` command's own, in
+/// `<home>/registry/v1`, and asked for again only if it has changed, so most asks are empty. When
+/// there is no network the last answer stands.
+namespace launcher
+
+/// What came back: something new, nothing new, or no answer at all.
+pub enum Answer { Fresh(str), Same, Silent }
+
+const ANSWER_MAX: u64 = 4_194_304
+const ASK_MS: u64 = 20_000
+
+priv fn cached(home: str, name: str) -> str { "${home}/registry/v1/${name}" }
+
+/// The last answer about `name`, if there has been one.
+pub fn last_answer(home: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(cached(home, name), ANSWER_MAX) ?? return .None
+    let text = bytes.to_str() ?? return .None
+    .Some(text)
+}
+
+pub fn ask_registry(home: str, name: str) -> Answer needs { net.Net, std.sys.Fs } {
+    let path = cached(home, name)
+    let known = last_answer(home, name) is .Some(_)
+    let req = net.Request { url: "${REGISTRY}/${name}", headers: [net.Header { name: "Accept", value: "application/json" }], timeout_ms: ASK_MS }
+    if known {
+        let tag = (std.sys.Fs.read_text("${path}.etag") ?? "").trim().clone()
+        if !tag.is_empty() { req.headers.push(net.Header { name: "If-None-Match", value: tag }) }
+    }
+    let got = net.send(req, ANSWER_MAX) ?? return .Silent
+    if got.status == 304 { return .Same }
+    if got.status != 200 { return .Silent }
+    let text = got.body.to_str() ?? return .Silent
+    let tag = ""
+    for h in got.headers { if h.name.eq_ignore_ascii_case("etag") { tag = h.value.clone() } }
+    // The tag goes last, so a tag never stands beside an older answer.
+    let _ = try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? home)?
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+        std.sys.Fs.write("${path}.etag", std.bytes.of_str(tag))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    .Fresh(text)
+}
+
+/// One entry in full, as its own file has it.
+pub fn read_entry(text: str, pack: bool) -> Option<Entry> {
+    let l = std.json.decode<Listed>(text) ?? return .None
+    l.entry("", pack)
+}

@@ -1,0 +1,168 @@
+/// Browse: one search over every mod, published pack and shader, as a list, or for shaders as
+/// pictures. What to look for stands
+/// beside it. A row opens its page and its key adds it. Arrows move and Enter adds, all while the
+/// search keeps the keyboard.
+namespace launcher
+
+/// Add or get, or the quiet word that it is already there.
+priv fn row_key(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit) {
+    let e = s.catalogue.entries[entry]
+    v.row("way", ui.Box { w: .Fixed(88.0), align: .Center, justify: .End }) { mut v =>
+        if !e.pack && s.holds(e.id) {
+            held(mut v, s, entry, "Added", .Fixed(88.0), KEY_H, k)
+        } else if s.fits(entry) {
+            press(mut v, "add", if e.pack { "Get" } else { "Add" }, .Fixed(88.0), KEY_H, if on { k.bone } else { k.quiet }, .AddEntry(entry), .Some(.Plus))
+        }
+    }
+}
+
+/// What sets an entry apart from the ones around it, in a few words.
+priv fn kin(s: State, e: Entry, fits: bool) -> str {
+    if !fits { return "Runs on Minecraft ${e.games[0]}, not ${s.game()} yet" }
+    if e.pack { return "${count_of(e.count, "mod", "mods")} on Minecraft ${e.games[0]}" }
+    let kind = if is_shader(e.id) { "Shader" } else if e.upstream is .Some(_) { "${e.kind.name()}, unofficial port" } else { e.kind.name() }
+    if e.needs.is_empty() { return kind }
+    let first = match s.catalogue.find(e.needs[0]) { .Some(at) => s.catalogue.entries[at].name.clone(), .None => e.needs[0].clone() }
+    let more = if e.needs.len() == 1 { "" } else { " and ${e.needs.len() - 1} more" }
+    "${kind}, comes with ${first}${more}"
+}
+
+/// One entry as a row, wherever entries are listed.
+fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, alone: bool = false) {
+    let e = s.catalogue.entries[entry]
+    let fits = s.fits(entry)
+    let ground = focal(mut v, v.scope_id().child("entry"), ui.Style { radius: R_KEY, bg: if on { .Some(k.look.row_on) } else { .None }, hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on), clip_children: true })
+    let dim = v.style(ui.Style { opacity: if fits { 1.0 } else { 0.5 } })
+    v.row("entry", ui.Box { h: .Fixed(ENTRY_H), align: .Center, gap: 24.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
+        v.on_click(.OpenMod(entry))
+        v.row("what", ui.Box { align: .Center, gap: 16.0, style: dim }) { mut v =>
+            icon(mut v, "block", s, e, ENTRY_ICON, k)
+            v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
+                v.row("line", ui.Box { gap: 8.0, align: .End }) { mut v =>
+                    v.text("name", e.name, k.strong)
+                    if !alone { v.text("by", "by ${e.author}", k.small) }
+                }
+                v.text_box("summary", e.summary, .Fill, .Fixed(20.0), k.soft)
+                v.text_box("kin", kin(s, e, fits), .Fill, .Fixed(18.0), k.small)
+            }
+        }
+        if wide(s.win) && e.pack { brought(mut v, s, [m.id.clone() for m in e.mods], k) }
+        if wide(s.win) && !e.version().is_empty() { v.text("version", e.version(), k.small) }
+        row_key(mut v, s, entry, on, k)
+    }
+    heed(mut v, k.focus, v.scope_id().child("entry"))
+}
+
+priv fn results(mut v: ui.View<Msg>, s: State, k: Kit) {
+    let at = s.list.shown()
+    v.col("results", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * REACH, style: k.clip }) { mut v =>
+        if s.found.is_empty() {
+            v.col("none", ui.Box { gap: 6.0, pad: ui.Insets.xy(REACH, 8.0) }) { mut v =>
+                v.text("head", match s.sort { .Mods => "No mods by that name", .Packs => "No packs by that name", .Shaders => "No shaders by that name" }, k.strong)
+                v.text("body", "Try fewer or shorter words.", k.soft)
+            }
+        } else if s.sort is .Shaders { shader_cards(mut v, s, k)
+        } else {
+            v.list("list", ui.Box { h: .Fill }, at) { mut v =>
+                for i in at.first..at.end {
+                    v.row_ix(i, ui.Box { h: .Fixed(ENTRY_H + (if i + 1 == s.found.len() { FOOT } else { 0.0 })) }) { mut v => entry_row(mut v, s, s.found[i], i == s.cursor && s.moved, k) }
+                }
+            }
+        }
+    }
+}
+
+/// One of a column of choices, and how much is behind it.
+priv fn pick(mut v: ui.View<Msg>, key: str, words: str, n: Option<u64>, on: bool, k: Kit, move msg: Msg) {
+    let ground = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY, bg: if on { .Some(k.look.row_on) } else { .None }, hover_bg: .Some(if on { k.look.row_on } else { k.look.row_hover }) })
+    let none = n == .Some(0) && !on
+    let ink = v.style(ui.Style { hover_color: .Some(k.look.bone_hover), inherit_hover: true, ..type_st(FACE_STRONG, PT_BODY, if on { k.look.bone } else if none { k.look.faint } else { k.look.soft }) })
+    v.row(key, ui.Box { h: .Fixed(PICK_H), align: .Center, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
+        v.on_click(move msg)
+        v.text("words", words, ink)
+        v.space()
+        if n is .Some(count) && !none { v.text("n", "${count}", k.small) }
+    }
+    heed(mut v, k.focus, v.scope_id().child(key))
+}
+
+priv fn section(mut v: ui.View<Msg>, key: str, words: str, k: Kit, rows: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+        v.row("label", ui.Box { h: .Fixed(28.0), pad: ui.Insets.xy(REACH, 0.0) }) { mut v => v.text("words", words, k.small) }
+        rows(mut v)
+    }
+}
+
+/// The pack that mods and shaders are added to, at the end of the line of tabs. The others hang from
+/// it when it is pressed.
+priv fn into(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
+    v.space()
+    v.row("into", ui.Box { w: .Hug, h: .Fill, align: .End }) { mut v =>
+        v.row("line", ui.Box { w: .Hug, h: .Fixed(KEY_H), align: .Center, gap: 12.0 }) { mut v =>
+            if wide(s.win) { v.text("label", "Adding to", k.small) }
+            v.row("in", ui.Box { w: .Fixed(INTO_W) }) { mut v => into_key(mut v, s, ix, k) }
+        }
+    }
+}
+priv fn into_key(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
+    cap(mut v, "open", .Fill, KEY_H, .Start, CHOICE_SIDE, k.quiet, .Into) { mut v =>
+        block(mut v, "block", s, s.packs[ix].art, CHOICE_ICON)
+        v.text_box("name", s.packs[ix].name, .Fill, .Fixed(20.0), k.strong)
+        mark(mut v, "mark", .Down, k.look.faint)
+    }
+}
+
+/// What to look for.
+priv fn picks(mut v: ui.View<Msg>, s: State, k: Kit) {
+    v.scroll("picks", ui.Box { w: .Fixed(PICKS_W), h: .Fill }) { mut v =>
+        v.col("all", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FOOT } }) { mut v =>
+            section(mut v, "kinds", "Kind", k) { mut v =>
+                let all: u64 = 0
+                for n in s.counts { all += n }
+                pick(mut v, "all", "Everything", .Some(all), s.kind is .None, k, .Filter(.None))
+                for kind in KINDS { pick(mut v, kind.name(), kind.name(), .Some(s.counts[kind.place()]), s.kind == .Some(kind), k, .Filter(.Some(kind))) }
+            }
+        }
+    }
+}
+
+/// A field to look for something in, with the glass beside it.
+fn finder(mut v: ui.View<Msg>, key: str, name: str, hint: str, text: ui.TextField, w: ui.Sizing, h: f32, k: Kit, change: |move ui.FieldChange| -> Msg) {
+    let bare = field(mut v, text, k)
+    well(mut v, key, w, h, k) { mut v =>
+        mark(mut v, "mark", .Find, k.look.faint)
+        v.text_field(name, hint, text, ui.FieldSpec { h: .Fixed(24.0), style: bare }, change)
+    }
+}
+
+fn browse(mut v: ui.View<Msg>, s: State, k: Kit) {
+    v.key(.Down, ui.Mods {}, .Step(1))
+    v.key(.Up, ui.Mods {}, .Step(-1))
+    v.key(.PageDown, ui.Mods {}, .Step(6))
+    v.key(.PageUp, ui.Mods {}, .Step(-6))
+    v.key(.Enter, ui.Mods {}, .AddPointed)
+    v.key(.Enter, ui.Mods { cmd: true }, .OpenPointed)
+    v.col("head", ui.Box { h: .Fixed(HEAD_H), max_w: PAGE_MAX + 2.0 * EDGE, pad: ui.Insets { left: EDGE, top: TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
+        v.row("line", ui.Box { h: .Fixed(PLAY_H) }) { mut v =>
+            finder(mut v, "find", "search", match s.sort { .Mods => "Search mods", .Packs => "Search packs", .Shaders => "Search shaders" }, s.search, .Fill, PLAY_H, k) { move c => .Search(move c) }
+        }
+        v.row("tabs", ui.Box { h: .Fixed(TABS_H), gap: 24.0 }) { mut v =>
+            for (sort, key, name) in [(Sort.Mods, "mods", "Mods"), (Sort.Packs, "packs", "Modpacks"), (Sort.Shaders, "shaders", "Shaders")] {
+                // While searching, the other tabs say whether they are worth a look.
+                let n = s.fitting[sort.place()]
+                tab(mut v, key, if s.sort == sort || s.search.value.is_empty() || n == 0 { name.clone() } else { "${name} ${n}" }, s.sort == sort, k, .List(sort))
+            }
+            if !(s.sort is .Packs) && s.at is .Some(ix) { into(mut v, s, ix, k) }
+        }
+    }
+    // Choices and rows both reach past their words, so their words line up with the head.
+    v.row("body", ui.Box { h: .Fill, gap: PICKS_GAP - REACH, pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: 0.0 } }) { mut v =>
+        // The registry sorts mods by kind, and the others by nothing.
+        if s.sort is .Mods { picks(mut v, s, k) }
+        // Rows end where the search above them does.
+        v.stack("room", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * REACH - (if s.sort is .Mods { PICKS_W + PICKS_GAP - REACH } else { 0.0 }) }) { mut v =>
+            results(mut v, s, k)
+        }
+    }
+    wheel(mut v)
+}

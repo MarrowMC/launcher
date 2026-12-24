@@ -1,0 +1,91 @@
+/// A picture on the clipboard, going to a chat or coming from one. Windows only for now; elsewhere
+/// the picture is saved to a file instead.
+namespace launcher
+
+/// Handles are owned by the clipboard once it has them, and by us until then.
+pub shareable extern service Clip {
+    priv fn format(@ptr name: [u16]) -> u32 = "RegisterClipboardFormatW"
+    priv fn open(window: u64) -> i32 = "OpenClipboard"
+    priv fn close() -> i32 = "CloseClipboard"
+    priv fn clear() -> i32 = "EmptyClipboard"
+    priv fn get(format: u32) -> u64 = "GetClipboardData"
+    priv fn set(format: u32, handle: u64) -> u64 = "SetClipboardData"
+    priv fn files(drop: u64, which: u32, @ptr mut path: [u16], units: u32) -> u32 = "DragQueryFileW"
+    priv fn room(flags: u32, len: u64) -> u64 = "GlobalAlloc"
+    priv fn size(handle: u64) -> u64 = "GlobalSize"
+    priv fn lock(handle: u64) -> u64 = "GlobalLock"
+    priv fn unlock(handle: u64) -> i32 = "GlobalUnlock"
+    priv fn free(handle: u64) -> u64 = "GlobalFree"
+    priv fn copy_out(@ptr mut to: [u8], from: u64, len: u64) = "RtlMoveMemory"
+    priv fn copy_in(to: u64, @ptr from: [u8], len: u64) -> u64 = "memmove"
+}
+
+const FILES: u32 = 15u32
+const MOVEABLE: u32 = 2u32
+const PATH_UNITS: u64 = 4_096
+/// Another program may have it open for a moment.
+const CLIP_TRIES: u64 = 10
+const CLIP_WAIT_MS: i64 = 20
+
+/// Whether a picture can be copied here at all.
+pub fn can_copy_picture() -> bool { std.os.windows() }
+
+priv fn png_format() -> u32 needs { Clip } {
+    let name = std.utf16.utf8_to_utf16("PNG")
+    name.push(0u16)
+    Clip.format(name.view_of())
+}
+
+priv fn open_clip() -> bool needs { Clip, std.sys.Clock } {
+    if !std.os.windows() { return false }
+    for _ in 0..CLIP_TRIES {
+        if Clip.open(0) != 0i32 { return true }
+        std.sys.Clock.sleep(std.time.millis(CLIP_WAIT_MS))
+    }
+    false
+}
+
+/// Leaves a PNG for the next paste.
+pub fn copy_png(png: [u8]) -> bool needs { Clip, std.sys.Clock } {
+    if !open_clip() { return false }
+    defer { let _ = Clip.close() }
+    let handle = Clip.room(MOVEABLE, png.len())
+    if handle == 0 { return false }
+    let at = Clip.lock(handle)
+    if at == 0 { let _ = Clip.free(handle); return false }
+    let _ = Clip.copy_in(at, png, png.len())
+    let _ = Clip.unlock(handle)
+    if Clip.clear() != 0i32 && Clip.set(png_format(), handle) != 0 { return true }
+    let _ = Clip.free(handle)
+    false
+}
+
+/// The PNG that was copied, if one was and it is no larger than `most`.
+pub fn copied_png(most: u64) -> Option<Vec<u8>> needs { Clip, std.sys.Clock } {
+    if !open_clip() { return .None }
+    defer { let _ = Clip.close() }
+    let handle = Clip.get(png_format())
+    if handle == 0 { return .None }
+    let len = Clip.size(handle)
+    if len == 0 || len > most { return .None }
+    let at = Clip.lock(handle)
+    if at == 0 { return .None }
+    let out = [0u8 for _ in 0..len]
+    Clip.copy_out(mut out, at, len)
+    let _ = Clip.unlock(handle)
+    .Some(move out)
+}
+
+/// The file that was copied in a folder window, if it was just one.
+pub fn copied_file() -> Option<str> needs { Clip, std.sys.Clock } {
+    if !open_clip() { return .None }
+    defer { let _ = Clip.close() }
+    let drop = Clip.get(FILES)
+    if drop == 0 { return .None }
+    let path = [0u16 for _ in 0..PATH_UNITS]
+    if Clip.files(drop, 0xffff_ffffu32, mut path, 0u32) != 1u32 { return .None }
+    let n = Clip.files(drop, 0u32, mut path, PATH_UNITS.to_u32()).to_u64()
+    if n == 0 || n >= PATH_UNITS { return .None }
+    let text = std.utf16.utf16_to_utf8_strict(path[0..n]) ?? return .None
+    .Some(text.replace("\\", "/"))
+}

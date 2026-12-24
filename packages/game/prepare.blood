@@ -1,0 +1,267 @@
+/// Makes a version of Minecraft ready to start. All packs share one store of libraries, assets and
+/// Javas, and what is already there and right is never fetched again.
+namespace game
+
+const VERSION_LIST: str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+
+const LOCK_WAIT_MS: i64 = 100
+const JSON_MAX: u64 = 67_108_864
+
+/// How long the game's sounds may take to arrive while it loads. Where the network is slower than
+/// that they come before it starts, so that nobody walks through a silent world.
+const SOUNDS_S: u64 = 6
+
+priv fn receipt_path(store: str, game: str) -> str { "${store}/receipts/${game}" }
+
+/// What `finish` brought.
+priv fn rest_path(store: str, game: str) -> str { "${store}/receipts/${game}.rest" }
+
+priv fn version_path(game: str) -> str { "versions/${game}/${game}.json" }
+
+/// The version, if everything it needs is in place. Never touches the network, and never hashes.
+pub fn is_ready(store: str, game: str, on: Platform) -> Option<Ready> needs { std.sys.Fs, Machine, std.tasks.Tasks } {
+    if !is_inside(game) { return .None }
+    let .Some(r) = read_receipt(receipt_path(store, game)) else { return .None }
+    if !r.holds(store) { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded("${store}/${version_path(game)}", JSON_MAX) ?? return .None
+    let version = Version.parse(bytes.view_of()) ?? return .None
+    .Some(Ready { store: store.clone(), on: Platform { os: on.os, cpu: on.cpu, release: on.release.clone() }, version, java: r.java.clone() })
+}
+
+/// Has the next `prepare` hash every file again, for when a game that looked whole did not start.
+pub fn doubt(store: str, game: str) needs { std.sys.Fs } fails { Error } {
+    if !is_inside(game) { return }
+    for path in [receipt_path(store, game), rest_path(store, game)] {
+        if std.sys.Fs.exists(path) ?? false { std.sys.Fs.remove(path) ?? fail .Disk { path: path.clone() } }
+    }
+}
+
+/// Mojang's list as last seen, or a new copy when it is missing or does not know `game` yet.
+priv fn find_version(store: str, game: str) -> Listed needs { net.Net, std.sys.Fs } fails { Error } {
+    let path = "${store}/versions/list.json"
+    let old: Vec<u8> = std.sys.Fs.read(path) ?? []
+    let known: Option<Listed> = find_listed(old.view_of(), game) ?? .None
+    match move known { .Some(v) => return v, .None => {} }
+    let now = fetch_text(VERSION_LIST)?
+    let found = find_listed(now.view_of(), game) ?? fail .Bad { what: "Mojang's list of versions" }
+    keep(path, now)?
+    match move found { .Some(v) => v, .None => fail .NoVersion { game: game.clone() } }
+}
+
+priv fn keep(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.make_dir_all(folder_of(path)) ?? fail .Disk { path: path.clone() }
+    std.sys.Fs.write_atomic(path, bytes.view_of()) ?? fail .Disk { path: path.clone() }
+}
+
+/// A small file that is in the store under its digest, or is fetched into it.
+priv fn read_or_fetch(store: str, to: str, url: str, digest: Digest) -> (Vec<u8>, Need) needs { net.Net, std.sys.Fs } fails { Error } {
+    let path = "${store}/${to}"
+    let bytes: Vec<u8> = std.sys.Fs.read(path) ?? []
+    if !digest.matches(bytes.view_of()) {
+        bytes = fetch_text(url)?
+        if !digest.matches(bytes.view_of()) { fail .Net(.Mismatch) }
+        keep(path, bytes)?
+    }
+    let need = Need { url: url.clone(), to: to.clone(), size: bytes.len(), digest: digest.clone() }
+    (move bytes, need)
+}
+
+/// One of Mojang's lists that change, or the last copy of it when Mojang cannot be reached.
+priv fn latest_list(url: str, path: str) -> Vec<u8> needs { net.Net, std.sys.Fs } fails { Error } {
+    try {
+        let now = fetch_text(url)?
+        keep(path, now)?
+        now
+    } catch {
+        Error.Net(f) => std.sys.Fs.read(path) ?? fail .Net(f)
+        e => fail e
+    }
+}
+
+/// The newest release, and every version there is with the newest first, for a picker.
+pub fn versions(store: str) -> (str, Vec<str>) needs { net.Net, std.sys.Fs } fails { Error } {
+    let list = latest_list(VERSION_LIST, "${store}/versions/list.json")?
+    list_versions(list.view_of()) ?? fail .Bad { what: "Mojang's list of versions" }
+}
+
+priv fn choose_java(store: str, v: Version, on: Platform) -> Java needs { net.Net, std.sys.Fs } fails { Error } {
+    let list = latest_list(JAVA_LIST, "${store}/java/list.json")?
+    let found = find_java(list.view_of(), v.java, on) ?? fail .Bad { what: "Mojang's list of Javas" }
+    if found is .Some(m) {
+        let (files, _) = read_or_fetch(store, m.to, m.url, m.digest)?
+        return read_java(files.view_of(), m.to[0..m.to.len() - ".json".len()].clone(), on.os) ?? fail .Bad { what: "Mojang's list of Java's files" }
+    }
+    let answer = fetch_text(temurin_url(v.java_major, on))?
+    let other = read_temurin(answer.view_of()) ?? .None
+    match move other { .Some(j) => j, .None => fail .NoJava { major: v.java_major } }
+}
+
+/// Which files are missing or wrong. Hashes whatever is there.
+priv fn missing(store: str, needs: Vec<Need>) -> Vec<Need> needs { std.sys.Fs, std.tasks.Tasks } {
+    let met = std.tasks.par_map(needs.view_of(), { n => n.is_met(store) })
+    [needs[i].clone() for i in 0..needs.len() if !met[i]]
+}
+
+/// Holds the store while it is being changed. A second pack waits here, then finds most of its
+/// work done. The system lets go of the lock if the launcher dies.
+priv fn hold(store: str, tell: std.sync.Sink<Progress>) -> std.os.Fd needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let path = "${store}/lock"
+    std.sys.Fs.make_dir_all(store) ?? fail .Disk { path }
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) ?? fail .Disk { path }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    loop {
+        let got = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { false } else { fail .Disk { path } } }
+        if got { break }
+        let _ = tell.try_send(Progress { step: .Waiting })
+        std.tasks.sleep(std.time.millis(LOCK_WAIT_MS)) ?? fail .Stopped
+    }
+    fd
+}
+
+/// Copies what another launcher on this computer already has, and says what is still missing. They
+/// all keep Minecraft's files in Mojang's own layout. Nothing of theirs is changed, and nothing is
+/// taken that is not the promised file.
+priv fn borrow(store: str, others: Vec<str>, needs: Vec<Need>) -> Vec<Need> needs { std.sys.Fs, std.tasks.Tasks } {
+    if others.is_empty() { return needs.clone() }
+    let got = std.tasks.par_map(needs.view_of()) { n =>
+        if std.tasks.scope_cancelled() { return false }
+        for from in others {
+            if (std.sys.Fs.stat("${from}/${n.to}") ?? continue).len != n.size { continue }
+            let bytes = std.sys.Fs.read("${from}/${n.to}") ?? continue
+            if !n.digest.matches(bytes.view_of()) { continue }
+            let to = "${store}/${n.to}"
+            std.sys.Fs.make_dir_all(folder_of(to)) ?? return false
+            std.sys.Fs.write("${to}.part", bytes) ?? return false
+            std.sys.Fs.rename("${to}.part", to) ?? return false
+            return true
+        }
+        false
+    }
+    [needs[i].clone() for i in 0..needs.len() if !got[i]]
+}
+
+/// Whether `bytes` of sounds at `speed` bytes a second would not be here in time.
+fn too_slow(bytes: u64, speed: u64) -> bool { speed > 0 && bytes / speed >= SOUNDS_S }
+
+priv fn bytes_of(needs: Vec<Need>) -> u64 {
+    let n: u64 = 0
+    for need in needs { n += need.size }
+    n
+}
+
+/// Brings whatever of `needs` is not here, from this computer if it can be had there. Says how many
+/// bytes a second the network gave, or 0 when it was not asked for any.
+priv fn bring(store: str, others: Vec<str>, needs: Vec<Need>, tell: std.sync.Sink<Progress>) -> u64 needs { net.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let wanted = borrow(store, others, missing(store, needs))
+    if std.tasks.scope_cancelled() { fail .Stopped }
+    if wanted.is_empty() { return 0 }
+    let began = std.sys.Clock.now()
+    fetch(store, wanted, tell)?
+    std.num.max(speed(bytes_of(wanted), std.sys.Clock.now() - began), 1)
+}
+
+/// Writes down that `needs` are in place, so that the next look is quick.
+priv fn sign(store: str, path: str, java: str, needs: Vec<Need>) needs { std.sys.Fs, Machine } fails { Error } {
+    let r = Receipt.of(java, needs)
+    r.look(store)?
+    std.sys.Fs.make_dir_all(folder_of(path)) ?? fail .Disk { path: path.clone() }
+    std.sys.Fs.write(path, r.encode()) ?? fail .Disk { path: path.clone() }
+}
+
+/// Everything there is to do before the game can start, with the store held.
+priv fn install(store: str, game: str, on: Platform, others: Vec<str>, tell: std.sync.Sink<Progress>) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
+    let _ = tell.try_send(Progress { step: .Looking })
+    let listed = find_version(store, game)?
+    if !is_hex(listed.sha1, 40) { fail .Bad { what: "Mojang's list of versions" } }
+    let (text, about) = read_or_fetch(store, version_path(game), listed.url, .Sha1(listed.sha1.clone()))?
+    let v = Version.parse(text.view_of()) ?? fail .Bad { what: "Minecraft ${game}'s description" }
+    let java = choose_java(store, v, on)?
+    let (index, index_need) = read_or_fetch(store, v.index.to, v.index.url, v.index.digest)?
+    let needs = v.jars(on)
+    needs.push(v.client.clone())
+    if v.log is .Some(log) { needs.push(log.file.clone()) }
+    let packed = v.packed(on)
+    for (n, _) in packed { needs.push(n.clone()) }
+    let assets = read_assets(index.view_of()) ?? fail .Bad { what: "Minecraft ${game}'s list of sounds" }
+    for n in assets.first { needs.push(n.clone()) }
+    // An archived Java is fetched only when it has not been unpacked yet.
+    let here = false
+    match java {
+        .Files { needs: files, .. } => for n in files { needs.push(n.clone()) }
+        .Archive { dir, need } => {
+            here = std.sys.Fs.exists("${store}/${dir}") ?? false
+            if !here { needs.push(need.clone()) }
+        }
+    }
+    let speed = bring(store, others, needs, tell)?
+    if too_slow(bytes_of(assets.sounds), speed) { let _ = bring(store, others, assets.sounds, tell)? }
+    let _ = tell.try_send(Progress { step: .Unpacking })
+    // What is written down is what the game will use, which an archive that was unpacked is not.
+    let exe = ""
+    match java {
+        .Files { dir, exe: program, runs, links, .. } => {
+            exe = program.clone()
+            for path in runs { Machine.allow_run("${store}/${path}") }
+            for (name, target) in links { put_link("${store}/${dir}", name, target)? }
+        }
+        .Archive { dir, need } => {
+            needs = [n.clone() for n in needs if n.to != need.to]
+            let (program, files) = if here { found_archive(store, dir, on.os)? } else { place_archive(store, dir, need, on.os)? }
+            exe = program.clone()
+            for n in files { needs.push(n.clone()) }
+        }
+    }
+    let natives = "natives/${game}"
+    std.sys.Fs.make_dir_all("${store}/${natives}") ?? fail .Disk { path: natives }
+    for (n, leave) in packed {
+        let bytes = std.sys.Fs.read("${store}/${n.to}") ?? fail .Disk { path: n.to.clone() }
+        for name in unpack_zip(bytes.view_of(), "${store}/${natives}", leave, 0)? {
+            let path = "${natives}/${name}"
+            let size = try { std.sys.Fs.stat("${store}/${path}")?.len } catch { std.sys.IoError { .. } => fail .Disk { path } }
+            needs.push(Need { url: "", to: path, size, digest: n.digest.clone() })
+        }
+    }
+    needs.push(about)
+    needs.push(index_need)
+    sign(store, receipt_path(store, game), exe, needs)?
+}
+
+/// Gets what `game` can start without: its sounds and music, and every language but English. That is
+/// two thirds of it, so it comes while the game loads. Nothing happens when all of it is here.
+pub fn finish(store: str, game: str, others: Vec<str>, tell: std.sync.Sink<Progress>)
+    needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
+    if !is_inside(game) { return }
+    let path = rest_path(store, game)
+    if read_receipt(path) is .Some(r) && r.holds(store) { return }
+    let lock = hold(store, tell)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let text = std.sys.Fs.read("${store}/${version_path(game)}") ?? return
+    let v = Version.parse(text.view_of()) ?? return
+    let index = std.sys.Fs.read("${store}/${v.index.to}") ?? return
+    let assets = read_assets(index.view_of()) ?? return
+    // In the order the game asks for them: a language as it loads, a song last.
+    let needs: Vec<Need> = []
+    for part in [assets.words.clone(), assets.sounds.clone(), assets.songs.clone()] {
+        let _ = bring(store, others, part, tell)?
+        for n in part { needs.push(n.clone()) }
+    }
+    sign(store, path, "", needs)?
+}
+
+/// Gets everything `game` needs to start into `store`, and says how to run it. `others` are folders
+/// of other launchers, which may have some of it. Blocks until it is done, so it belongs on a
+/// worker. Cancelling its task stops it within a moment, and the next call carries on from there.
+pub fn prepare(store: str, game: str, on: Platform, others: Vec<str>, tell: std.sync.Sink<Progress>) -> Ready
+    needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
+    if !is_inside(game) || game.contains("/") { fail .NoVersion { game: game.clone() } }
+    let ready = is_ready(store, game, on)
+    if ready is .None {
+        let lock = hold(store, tell)?
+        defer std.sys.Fs.close_quiet(move lock)
+        // Whoever held the store before may have been preparing this very version.
+        if is_ready(store, game, on) is .None { install(store, game, on, others, tell)? }
+        ready = is_ready(store, game, on)
+    }
+    let _ = tell.try_send(Progress { step: .Ready })
+    match move ready { .Some(r) => r, .None => fail .Disk { path: store.clone() } }
+}

@@ -1,0 +1,30 @@
+/// Geist and Geist Mono (OFL 1.1, `fonts/OFL.txt`), registered in user face slots so text looks
+/// the same on every system. A missing file falls back to the system's own face.
+namespace launcher
+
+/// The folder of captures, which ships beside the fonts.
+pub fn art_dir() -> str needs { std.sys.Process, std.sys.Fs } { "${font_dir()}/../art" }
+
+priv fn font_dir() -> str needs { std.sys.Process, std.sys.Fs } {
+    let exe = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "" }
+    let beside = std.path.parent(exe.replace("\\", "/")) ?? ""
+    for dir in ["${beside}/fonts", "${beside}/../Resources/fonts", "launcher/fonts"] {
+        if std.sys.Fs.exists("${dir}/Geist-Regular.ttf") ?? false { return dir.clone() }
+    }
+    ""
+}
+
+priv fn font_spec(dir: str, file: str, fallback: str) -> str {
+    if dir.is_empty() { fallback.clone() } else { "${dir}/${file}" }
+}
+
+pub fn fonts() -> ui.app.FontSet needs { std.sys.Process, std.sys.Fs } {
+    let dir = font_dir()
+    let sans = if std.os.windows() { "Segoe UI" } else if std.os.macos() { "Helvetica Neue" } else { "sans-serif" }
+    let mono = if std.os.windows() { "Consolas" } else if std.os.macos() { "Menlo" } else { "monospace" }
+    let set = ui.app.FontSet.new()
+    set.add(FACE_TEXT, font_spec(dir, "Geist-Regular.ttf", sans), 0u8)
+    set.add(FACE_STRONG, font_spec(dir, "Geist-Medium.ttf", sans), 1u8)
+    set.add(FACE_CODE, font_spec(dir, "GeistMono-Regular.ttf", mono), 0u8)
+    move set
+}

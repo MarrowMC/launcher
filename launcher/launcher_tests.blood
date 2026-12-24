@@ -1,0 +1,585 @@
+namespace launcher
+
+priv fn opened(move packs: Vec<Pack>) -> State { State.open(sample(), move packs, 1_000_000) }
+
+priv fn send(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, move msg, mut cmds)
+}
+
+priv fn typed(text: str) -> ui.FieldChange {
+    ui.FieldChange { operation: .Type, selection: ui.FieldSelection {}, text: text.clone() }
+}
+
+priv fn said(s: State) -> str { match s.notice { .Some(n) => n.text.clone(), .None => "" } }
+
+priv fn item(id: str, version: str = "1", on: bool = true) -> Item { Item { id: id.clone(), name: id.clone(), version: version.clone(), on } }
+
+test "search ranks a name's start over its words over its inside over the summary" {
+    let c = sample()
+    let found: Vec<u64> = []
+    c.search("shr", mut found)
+    assert c.entries[found[0]].name == "Shrine"
+    c.search("s", mut found)
+    assert c.entries[found[0]].name == "Shrine" && c.entries[found[1]].name == "Starter"
+    c.search("storage", mut found)
+    assert c.entries[found[0]].name == "Refined Storage 2" && c.entries[found[1]].id == "vault"
+    c.search("TINDER ore", mut found)
+    assert found.len() == 1 && c.entries[found[0]].id == "vein"
+    c.search("nothing like this", mut found)
+    assert found.is_empty()
+    c.search("  ", mut found)
+    assert found.len() == c.entries.len()
+}
+
+/// As the registry really answers, with one entry that tries to be more than it should.
+const FEED: str = "{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"laserio\",\"name\":\"LaserIO\",\"summary\":\"Lasers.\",\"category\":\"tech\",\"author\":\"MarrowMC\",\"official\":true,\"side\":\"both\",\"license\":\"MIT\",\"cover\":\"https://marrowmc.com/media/standalone-laserio-beams.webp\",\"needs_pc_access\":false,\"latest\":null,\"new_field\":[1,2]},{\"id\":\"echo\",\"name\":\"Echo\",\"category\":\"library\",\"cover\":null,\"side\":\"client\"},{\"id\":\"../../evil\",\"name\":\"Evil\"},{\"id\":\"sly\",\"name\":\"Sly\",\"cover\":\"https://marrowmc.com/media/../../x.webp\",\"repo\":\"file:///c:/\"}],\"packs\":[{\"id\":\"marrow-tech\",\"name\":\"Marrow Tech\",\"mc\":\"26.4.1\",\"banner\":\"https://marrowmc.com/media/factory-cross-mod-poster.webp\",\"latest\":\"0.0.1\",\"mod_count\":6}]}"
+
+test "the registry's own answer becomes entries, and nothing in it is trusted" {
+    let all = read_feed(FEED)?.entries()
+    assert all.len() == 4 && !all.any({ e => is_shader(e.id) })
+    assert all[0].art == "standalone-laserio-beams" && all[0].kind is .Tech && all[0].official && all[0].version().is_empty()
+    assert all[1].art.is_empty() && all[1].kind is .Library && all[1].side is .Yours && all[1].games == ["26.4.1"]
+    assert all[2].id == "sly" && all[2].art.is_empty() && all[2].source.is_empty()
+    assert all[3].pack && all[3].art == "factory" && all[3].count == 6 && all[3].version() == "0.0.1"
+    let old: Option<Feed> = try read_feed("{\"schema\":2}")
+    assert old is .None
+}
+
+test "what the index leaves out is kept from what was known, and an open page stays on its mod" {
+    let s = opened([])
+    s.go(.Mod(s.catalogue.find("rift") ?? 99))
+    s.renew(read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"new\",\"name\":\"New\"},{\"id\":\"rift\",\"name\":\"Rift\",\"summary\":\"Changed.\"}]}")?.entries())
+    let .Mod(at) = s.page else { assert false; return }
+    assert at == 1 && s.catalogue.entries[at].summary == "Changed." && s.catalogue.entries[at].releases.len() == 2
+    s.renew(read_feed("{\"schema\":1,\"mods\":[{\"id\":\"new\",\"name\":\"New\"}]}")?.entries())
+    assert s.page is .Browse
+}
+
+test "a published pack becomes one of the player's, with what its mods need" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST }])
+    send(mut s, .AddEntry(s.catalogue.find("starter", true) ?? 99))
+    assert s.packs.len() == 2 && s.at == .Some(1) && s.page is .Home
+    assert s.packs[1].name == "Starter" && s.packs[1].has("rift") && s.packs[1].has("ember") && s.packs[1].versions.len() == 1
+}
+
+test "adding with no pack makes one, brings what the mod needs, and undo takes both back" {
+    let s = opened([])
+    s.show_browse()
+    s.search.set("rift")
+    s.refind()
+    send(mut s, .AddPointed)
+    assert s.packs.len() == 1 && s.at == .Some(0) && s.page is .Browse
+    assert s.packs[0].name == "New pack" && s.packs[0].has("rift") && s.packs[0].has("ember")
+    assert said(s) == "Added Rift and 1 mod it needs to New pack."
+    send(mut s, .AddPointed)
+    assert s.packs[0].items.len() == 2
+    send(mut s, .Undo)
+    assert s.packs[0].items.is_empty() && s.notice is .None
+    assert s.unsaved.len() == 1
+}
+
+priv fn word(mut raw: Vec<u8>, t: str) {
+    raw.push(0u8)
+    raw.push(t.len().to_u8())
+    for b in std.bytes.of_str(t).view_of() { raw.push(b) }
+}
+
+test "servers are read from the game's own list, and one opens straight away" {
+    // {servers: [{hidden: 1, ip: "10.0.0.2", name: "x"}, {ip: "play.example.org:25566", name: "Friends"}, {ip: "--demo", name: "Trap"}]}
+    let raw: Vec<u8> = []
+    raw.push(10u8); word(mut raw, ""); raw.push(9u8); word(mut raw, "servers"); raw.push(10u8)
+    for b in [0u8, 0u8, 0u8, 3u8] { raw.push(b) }
+    raw.push(1u8); word(mut raw, "hidden"); raw.push(1u8)
+    for (ip, name) in [("10.0.0.2", "x"), ("play.example.org:25566", "Friends"), ("--demo", "Trap")] {
+        raw.push(8u8); word(mut raw, "ip"); word(mut raw, ip)
+        raw.push(8u8); word(mut raw, "name"); word(mut raw, name)
+        raw.push(0u8)
+    }
+    raw.push(0u8)
+    let found = read_servers(raw.clone())
+    assert found == [World { name: "Friends", server: "play.example.org:25566" }]
+    // A file cut off anywhere is no list, and no trouble.
+    for n in 0..raw.len() - 1 { assert read_servers([raw[i] for i in 0..n]).len() <= 1 }
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST }])
+    s.book = alex()
+    s.play_pack(0)
+    s.worlds = move found
+    send(mut s, .Enter(0))
+    assert s.starts[0].into == .Server("play.example.org:25566")
+}
+
+test "packs come newest first, and can be searched" {
+    let packs = [Pack { id: "p${1_000 + i}", name: "Pack ${i}", game: GAME_LATEST, art: "art-${i}" } for i in 0..100]
+    packs[3].played = 5_000
+    let s = opened(move packs)
+    let order = s.recent()
+    assert order[0] == 3 && order[1] == 99 && order[99] == 0
+    s.enter(.Packs)
+    assert s.shelf.len() == 100
+    s.sought.set("pack 42")
+    s.reshelve(false)
+    assert s.shelf == [42]
+}
+
+test "a double click on Play plays" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST }])
+    s.book = alex()
+    s.play_pack(0)
+    send(mut s, .Play)
+    send(mut s, .Stop)
+    assert s.playing is .Some(p) && !p.stopping && !s.stop_game
+    send(mut s, .Steady)
+    send(mut s, .Stop)
+    assert s.stop_game
+}
+
+test "a copy of a pack is another pack" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST, played: 9, items: [item("ember", "1", true)] }])
+    s.play_pack(0)
+    send(mut s, .CopyPack)
+    assert s.packs.len() == 2 && s.at == .Some(1) && s.packs[1].has("ember")
+    assert s.packs[1].id != "p1" && s.packs[1].name != "A" && s.packs[1].played == 0
+}
+
+test "a pack that comes back to its maker is the one they have, whatever they turned off" {
+    let p = Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "1", true), item("vein", "9", false)] }
+    let s = opened([p.clone()])
+    assert changes(p.items, p.after(p.shared(), s.catalogue)).is_empty()
+}
+
+test "a picture that is opened with the launcher is looked at, and never followed as a link" {
+    let s = opened([])
+    s.follow("C:/Users/user/Downloads/A.marrow.png")
+    assert s.errands.any({ e => e is .Picture(_) }) && s.offered is .None && !(s.page is .Open)
+}
+
+test "Browse takes a mod out again, and says what the other tab has" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST }])
+    s.play_pack(0)
+    let ember = s.catalogue.find("ember") ?? 99
+    send(mut s, .AddEntry(ember))
+    send(mut s, .LeaveOut(ember))
+    assert !s.packs[0].has("ember")
+    send(mut s, .Undo)
+    assert s.packs[0].has("ember")
+    s.search.set("starter")
+    s.refind()
+    assert s.fitting == [0, 1, 0]
+}
+
+test "a mod for another Minecraft is never added" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST }])
+    let at = s.catalogue.find("bloodstream") ?? 99
+    assert !s.fits(at)
+    send(mut s, .AddEntry(at))
+    assert s.packs[0].items.is_empty() && said(s) == "Bloodstream runs on Minecraft 26.1.2, and A is on 26.4.1."
+    s.packs[0].game = "26.1.2"
+    send(mut s, .AddEntry(at))
+    assert s.packs[0].has("bloodstream")
+}
+
+test "removing a mod another one needs says so and can be undone" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST }])
+    send(mut s, .AddEntry(s.catalogue.find("rift") ?? 99))
+    send(mut s, .Remove(s.packs[0].index("ember") ?? 9))
+    assert said(s) == "Removed Ember. 1 mod still needs it."
+    send(mut s, .Undo)
+    assert s.packs[0].has("ember")
+}
+
+priv fn alex() -> account.Book { account.Book { chosen: "a1", accounts: [account.Account { uuid: "a1", name: "Alex" }] } }
+
+test "Play asks who you are first, and carries on once it knows" {
+    let s = opened([])
+    send(mut s, .NewPack)
+    s.start(.World("Winter Harbour"))
+    assert s.page is .Account && s.playing is .None && s.starts.is_empty()
+    send(mut s, .SignIn(.Browser))
+    assert s.knocks.len() == 1 && s.entering is .Some(_)
+    s.hear(.Entering(.Browser { url: "https://login" }))
+    assert s.errands[s.errands.len() - 1] is .Visit(_)
+    s.hear(.Known(alex()))
+    assert s.page is .Home && s.playing is .Some(_) && s.starts.len() == 1 && s.starts[0].uuid == "a1"
+    assert s.starts[0].into == .World("Winter Harbour") && s.bound_for is .Menu
+}
+
+test "calling a sign-in off, or being turned away, does not start a game later" {
+    let s = opened([])
+    send(mut s, .NewPack)
+    send(mut s, .Play)
+    send(mut s, .SignIn(.Browser))
+    send(mut s, .StayOut)
+    s.hear(.Turned(.Cancelled))
+    assert s.stop_entering && s.entering is .None && s.turned is .None
+    send(mut s, .SignIn(.Browser))
+    s.hear(.Turned(.NotOwned))
+    assert s.turned == .Some(.NotOwned)
+    s.hear(.Known(alex()))
+    assert s.playing is .None && s.starts.is_empty()
+}
+
+test "a game goes from fetched to played to closed, and only one runs" {
+    let s = opened([])
+    send(mut s, .NewPack)
+    send(mut s, .NewPack)
+    s.book = alex()
+    send(mut s, .PlayAt(0))
+    s.hear(.Getting(game.Progress { step: .Downloading, done: 5, total: 10 }))
+    s.hear(.Starting)
+    s.hear(.Started)
+    s.hear(.Speaking)
+    assert s.runs(0) && s.packs[0].played == s.now && s.playing is .Some(p) && p.at is .Running
+    send(mut s, .PlayAt(1))
+    assert s.starts.len() == 1 && said(s) == "New pack is being played. Close it first."
+    send(mut s, .PlayAt(0))
+    send(mut s, .Steady)
+    send(mut s, .Stop)
+    assert s.stop_game
+    s.hear(.Closed)
+    assert s.playing is .None && s.trouble is .None
+}
+
+test "a game that broke says why until it is tried again" {
+    let s = opened([])
+    send(mut s, .NewPack)
+    s.book = alex()
+    send(mut s, .Play)
+    s.hear(.Stuck { said: "It broke.", todo: "Try again.", log: "l", fix: .Nothing })
+    assert s.playing is .None && s.trouble is .Some(t) && t.said == "It broke."
+    send(mut s, .Play)
+    assert s.trouble is .None && s.starts.len() == 2
+}
+
+test "what stopped a pack can be put right with one press, and undone" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "1", true), item("vein", "9", true)] }])
+    s.ram_mb = 49_152
+    s.book = alex()
+    s.play_pack(0)
+    for (fix, words) in [(Fix.Without(["ember"]), "Play without ember"), (Fix.MoreMemory, "Play with 8 GB"), (Fix.Newest(["vein"]), "Play with the newest"), (Fix.Without(["ember", "vein"]), "Play without them"), (Fix.Without(["gone"]), "")] {
+        assert s.cure(s.packs[0], fix) == words
+    }
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Stuck { said: "It broke.", todo: "", log: "", fix: .Without(["ember"]) })
+    send(mut s, .Mend)
+    assert !s.packs[0].items[0].on && s.starts.len() == 1 && s.starts[0].mods.len() == 1 && s.trouble is .None
+    send(mut s, .Undo)
+    assert s.packs[0].items[0].on
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Stuck { said: "It broke.", todo: "", log: "", fix: .MoreMemory })
+    send(mut s, .Mend)
+    assert s.packs[0].memory_mb == 8_192 && s.starts[1].memory_mb == 8_192
+}
+
+test "a pack can have more memory than the others, and gives it up again" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }])
+    s.ram_mb = 49_152
+    s.settings.memory_mb = 6_144
+    s.play_pack(0)
+    send(mut s, .PackMemory(true))
+    assert s.memory_of(s.packs[0]) == 8_192 && s.memory_of(s.packs[1]) == 6_144 && s.settings.memory_mb == 6_144
+    send(mut s, .PackMemoryUsual)
+    assert s.memory_of(s.packs[0]) == 6_144
+}
+
+test "memory steps between what the computer can spare" {
+    assert next_memory(6_144, true, 49_152) == 8_192 && next_memory(6_144, false, 49_152) == 5_120
+    assert next_memory(4_096, true, 8_192) == 4_096 && next_memory(2_048, false, 8_192) == 2_048
+}
+
+test "a notice only expires itself" {
+    let s = opened([])
+    send(mut s, .NewPack)
+    send(mut s, .CopyLink)
+    let old = s.serial
+    send(mut s, .CopyLink)
+    send(mut s, .Expire(old))
+    assert s.notice is .Some(_)
+    send(mut s, .Expire(s.serial))
+    assert s.notice is .None
+}
+
+test "typing renames the open pack, and an emptied name keeps the last one" {
+    let s = opened([])
+    send(mut s, .NewPack)
+    send(mut s, .NewPack)
+    assert s.packs[1].name == "New pack 2" && s.packs[0].id != s.packs[1].id
+    s.name.set("")
+    send(mut s, .Rename(typed("Railworks")))
+    assert s.packs[1].name == "Railworks"
+    s.name.select_all()
+    send(mut s, .Rename(ui.FieldChange { operation: .Backspace, selection: s.name.selection }))
+    assert s.name.value.is_empty() && s.packs[1].name == "Railworks"
+}
+
+test "the cursor stays inside the results and the list follows it" {
+    let s = opened([])
+    send(mut s, .Step(-1))
+    assert s.cursor == 0
+    send(mut s, .Step(500))
+    assert s.cursor == s.found.len() - 1 && s.list.offset() > 0
+    let at = s.list.shown()
+    assert at.end == s.found.len()
+    send(mut s, .Step(-500))
+    assert s.cursor == 0 && s.list.offset() == 0
+}
+
+test "Back returns through the pages it came by, and Browse keeps its place" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST }])
+    send(mut s, .Browse)
+    send(mut s, .OpenPointed)
+    // Nothing is chosen until an arrow is pressed, and the first press only shows where it is.
+    assert s.page is .Browse
+    send(mut s, .Step(1))
+    send(mut s, .Step(3))
+    send(mut s, .OpenPointed)
+    let .Mod(entry) = s.page else { assert false; return }
+    send(mut s, .OpenMaker(entry))
+    send(mut s, .Back)
+    assert s.page == .Mod(entry)
+    send(mut s, .Escape)
+    assert s.page is .Browse && s.cursor == 3
+}
+
+test "changes are told in words a player would use" {
+    let from: Vec<Item> = [item("Ember"), item("JEI"), item("Vein"), item("Rift")]
+    let to: Vec<Item> = [item("Ember", "2"), item("Vein", "1", false), item("Rift"), item("Vault"), item("Shrine")]
+    assert changes(from, to) == "Added Vault and Shrine. Removed JEI. Updated Ember. Turned off Vein."
+    assert changes(from, from) == ""
+}
+
+test "a version keeps what its maker says, and knows which mods it brought" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] }])
+    send(mut s, .EditAt(0))
+    s.note.set("  First try ")
+    send(mut s, .SaveVersion)
+    assert s.packs[0].versions[0].note == "First try" && s.note.value.is_empty()
+    assert arrived([item("a"), item("b")], [item("a"), item("b", "2"), item("c")]) == ["b", "c"]
+}
+
+test "playing a pack settles its versions, and an update is offered and can be undone" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "")] }])
+    send(mut s, .EditAt(0))
+    send(mut s, .SaveVersion)
+    s.hear(.Pinned { id: "p1", mods: [("ember", "0.0.1")] })
+    assert s.packs[0].items[0].version == "0.0.1" && s.packs[0].versions[0].items[0].version == "0.0.1" && s.packs[0].draft().is_empty()
+    assert newer("1.10.0", "1.9.3") && !newer("1.0", "1.0.0") && !newer("1.0.0", "1.0.1")
+    let at = s.catalogue.find("ember") ?? 99
+    s.catalogue.entries[at].releases = []
+    s.catalogue.entries[at].latest = "0.0.2"
+    send(mut s, .Update)
+    assert s.packs[0].items[0].version == "0.0.2" && s.packs[0].draft() == "Updated ember."
+    send(mut s, .Undo)
+    assert s.packs[0].items[0].version == "0.0.1"
+}
+
+test "a mod that reaches outside the game waits for a yes, and is asked about once" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] }])
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary(["ember"]))
+    assert s.playing is .None && s.trouble is .Some(_)
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Me" }] }
+    send(mut s, .Mend)
+    assert s.packs[0].trusted == ["ember"] && s.starts.len() == 1 && s.starts[0].trusted == ["ember"] && s.trouble is .None
+}
+
+test "going back to a version never loses what was there" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("a")] }])
+    send(mut s, .SaveVersion)
+    send(mut s, .SaveVersion)
+    assert s.packs[0].versions.len() == 1 && s.draft.is_empty()
+    s.packs[0].items.push(item("b"))
+    s.touch(0)
+    assert s.draft == "Added b."
+    send(mut s, .GoBack(1))
+    assert s.packs[0].items.len() == 1 && s.packs[0].base == 1
+    assert said(s) == "Back to version 1. What you had is saved as version 2."
+    send(mut s, .GoBack(2))
+    assert s.packs[0].items.len() == 2 && s.packs[0].versions.len() == 2
+    send(mut s, .CopyVersion(1))
+    assert s.packs.len() == 2 && s.at == .Some(1) && s.packs[1].name == "A 2" && s.packs[1].items.len() == 1
+}
+
+test "old versions make room for new ones, and numbers are never used twice" {
+    let p = Pack { id: "p1", name: "A", game: GAME_LATEST }
+    for i in 0u64..70 {
+        p.items.push(item("m${i}"))
+        assert p.save_version(i)
+    }
+    assert p.versions.len() == VERSIONS_MAX && p.base == 70 && p.versions[0].n == 7
+}
+
+test "deleting a pack can be undone, and the last one leaves the welcome page" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("a")] }])
+    send(mut s, .DeletePack)
+    assert s.packs.is_empty() && s.at is .None && s.deleted.len() == 1
+    send(mut s, .Undo)
+    assert s.packs.len() == 1 && s.packs[0].id == "p1" && s.packs[0].has("a")
+    assert s.deleted.is_empty() && s.unsaved.len() == 1
+}
+
+priv fn sent() -> Pack {
+    Pack { id: "p1", name: "D\u{e9}j\u{e0} \"vu\"", game: GAME_LATEST, art: "coast", items: [item("ember", "0.2.0"), item("jei", "1.0.0", false), item("gone-mod")] }
+}
+
+test "a shared pack reads back from text in the middle of a message" {
+    let bytes = sent().shared().bytes() ?? []
+    let s = read_code("try this one! ${code_of(bytes)} its good")?
+    assert s.name == sent().name && s.art == "coast" && s.mods.len() == 2 && s.mods[1].i == "gone-mod"
+    let lost: Option<Shared> = try read_code("marrow:")
+    assert lost is .None
+}
+
+test "a link opens the right page, and a stranger's link cannot do more" {
+    let .Some(Link.Mod(a)) = read_link("look: marrow://install/mod/laserio@0.0.1 !") else { assert false; return }
+    let .Some(Link.Pack(b)) = read_link("https://marrowmc.com/packs/marrow-tech/") else { assert false; return }
+    assert a == "laserio" && b == "marrow-tech"
+    let p = Pack { id: "p1", name: "Tea & D\u{e9}j\u{e0}, vu", game: GAME_LATEST, items: [item("ember"), item("jei", "1", false), item("rift")] }
+    let .Some(Link.Shared(s)) = read_link("${p.link()}\nhave fun") else { assert false; return }
+    assert s.name == p.name && s.mods.len() == 2 && s.mods[1].i == "rift"
+    for bad in ["marrow://install/mod/../../x", "marrow://run/mod/jei", "https://marrowmc.com.evil.com/mods/jei", "marrow://install/shared?mods=%00,../a", "marrow://install/mod/", "hello"] {
+        assert read_link(bad) is .None
+    }
+    let state = opened([])
+    state.offer("marrow://install/pack/starter")
+    let .Mod(at) = state.page else { assert false; return }
+    assert state.catalogue.entries[at].id == "starter" && state.packs.is_empty()
+}
+
+test "a shared pack reads back from its picture, at any whole size" {
+    let bytes = sent().shared().bytes() ?? []
+    let cells = band(bytes)
+    for dot in 1u64..5 {
+        let i = enlarge(cells, dot)
+        // The card lies over the band, so only the foot of the picture may matter.
+        let s = read_card(i)?
+        assert s.name == sent().name && s.mods.len() == 2
+    }
+}
+
+/// Any single damaged byte is refused, never half read.
+test "a player's own picture stays on their computer" {
+    let p = sent()
+    p.art = "own/p1/2026-12-24_00.30.11"
+    let s = opened([p.clone()])
+    send(mut s, .Share)
+    assert s.own_art == p.art && p.shared().art == WORLDS[0] && !p.link().contains("own")
+    assert own_path("/m", p.art) == .Some("/m/instances/p1/screenshots/2026-12-24_00.30.11.png")
+    for bad in ["own/p1/../../x", "own/../2026", "own/p1/2026/1", "own/p1/x", "dusk"] { assert own_path("/m", bad) is .None }
+}
+
+test "worlds are found by when they were played, and one opens straight away" {
+    provide { std.sys.MemFs } {
+        // A compound holding LevelName, and a number before it to be passed over.
+        let nbt: Vec<u8> = [10, 0, 0, 10, 0, 4, 'D', 'a', 't', 'a', 3, 0, 1, 'x', 0, 0, 0, 1, 8, 0, 9]
+        for b in std.bytes.of_str("LevelName") { nbt.push(b) }
+        nbt.push(0u8)
+        nbt.push(5u8)
+        for b in std.bytes.of_str("Caf\u{e9}") { nbt.push(b) }
+        let saves = "/m/instances/p1/saves"
+        std.sys.Fs.make_dir_all("${saves}/New World (1)")?
+        std.sys.Fs.make_dir_all("${saves}/empty")?
+        std.sys.Fs.write("${saves}/New World (1)/level.dat", std.compress.gzip.compress(nbt.view_of()))?
+        let found = find_worlds("/m", "p1")
+        assert found.len() == 1 && found[0].name == "Caf\u{e9}" && found[0].folder == "New World (1)"
+        assert world_path("/m", found[0].art("p1")) == .Some("${saves}/New World (1)/icon.png")
+        assert level_name(std.bytes.of_str("not a world").view_of()) is .None
+        let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST }])
+        s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Me" }] }
+        s.worlds = move found
+        send(mut s, .Enter(0))
+        assert s.starts.len() == 1 && s.starts[0].into == .World("New World (1)")
+    }
+    let up = World { folder: "..", name: "", at: 0 }
+    assert world_path("/m", up.art("p1")) is .None && world_path("/m", "world/p1/x/y") is .None
+}
+
+test "a damaged pack is refused" {
+    let bytes = sent().shared().bytes() ?? []
+    for i in 0..bytes.len() {
+        let hurt = bytes.clone()
+        hurt[i] = hurt[i] ^ 0x20u8
+        let read: Option<Shared> = try Shared.read(hurt)
+        assert read is .None
+        let short: Option<Shared> = try Shared.read([b for b in bytes[0..i]])
+        assert short is .None
+    }
+}
+
+test "a pack made to do harm is refused, and a picture it names is one of ours" {
+    let evil = sent().shared()
+    evil.art = "../../secret"
+    let kind = Shared.read(evil.bytes() ?? [])?
+    assert kind.art == WORLDS[0]
+    evil.mods[0].i = "../../evil"
+    let read: Option<Shared> = try Shared.read(evil.bytes() ?? [])
+    assert read is .None
+    evil.mods.clear()
+    evil.name = "a\nb"
+    let named: Option<Shared> = try Shared.read(evil.bytes() ?? [])
+    assert named is .None
+    assert file_name("../a:b") == "---a-b" && file_name("  ") == "Pack"
+}
+
+test "taking a shared pack keeps its versions and mods we do not know, and leaves out what was off" {
+    let s = opened([Pack { id: "p9", name: "D\u{e9}j\u{e0} \"vu\"", game: GAME_LATEST }])
+    s.offer(code_of(sent().shared().bytes() ?? []))
+    assert s.offered is .Some(_)
+    send(mut s, .TakeCode)
+    let p = s.packs[1]
+    assert p.name == "D\u{e9}j\u{e0} \"vu\" 2" && p.items.len() == 2
+    assert p.items[0].name == "Ember" && p.items[1].name == "gone-mod" && p.versions.len() == 1
+    assert s.page is .Home && s.at == .Some(1) && s.offered is .None
+}
+
+test "a pack shared again brings the copy up to date, and leaves what the player did to it" {
+    let s = opened([])
+    s.offer("https://marrowmc.com/packs/shared/?name=Winter&mods=ember,vein")
+    send(mut s, .TakeCode)
+    assert s.packs.len() == 1 && s.packs[0].versions[0].got && s.twin(Shared { name: "winter", game: GAME_LATEST }) == .Some(0)
+    s.packs[0].items[0].on = false
+    s.packs[0].items[0].version = "1.2.0"
+    s.packs[0].items.push(item("mine", "3", true))
+    s.offer("https://marrowmc.com/packs/shared/?name=Winter&mods=ember,jei")
+    assert s.page is .Home && s.offered is .Some(_)
+    send(mut s, .RenewCode)
+    let p = s.packs[0]
+    assert s.packs.len() == 1 && [i.id.clone() for i in p.items] == ["ember", "jei", "mine"]
+    assert !p.items[0].on && p.items[0].version == "1.2.0"
+    // What the player had, and then what they got.
+    assert p.versions.len() == 3 && !p.versions[1].got && p.versions[2].got && p.draft().is_empty()
+    send(mut s, .Undo)
+    assert [i.id.clone() for i in s.packs[0].items] == ["ember", "vein", "mine"] && s.packs[0].versions.len() == 1
+}
+
+test "packs survive the disk, and a damaged one is counted and left alone" {
+    provide { std.sys.MemFs } {
+        let p = Pack { id: "p7", name: "D\u{e9}j\u{e0} \"vu\"", game: GAME_LATEST, items: [item("a", "1", false)], played: 9 }
+        assert p.save_version(5)
+        write_pack("/m", p)?
+        std.sys.Fs.make_dir_all("/m/instances/p8")?
+        std.sys.Fs.write("/m/instances/p8/pack.json", std.bytes.of_str("{ not json"))?
+        let (packs, bad) = read_packs("/m")
+        assert packs.len() == 1 && bad == 1
+        assert packs[0].name == p.name && !packs[0].items[0].on && packs[0].played == 9 && packs[0].versions[0].at == 5
+        assert std.sys.Fs.read_text("/m/instances/p8/pack.json")? == "{ not json"
+    }
+}
+
+test "a pack from before versions still opens" {
+    let p = std.json.decode<Pack>("{\"id\":\"p1\",\"name\":\"Old\",\"game\":\"26.4.1\",\"items\":[]}")?
+    assert p.versions.is_empty() && p.base == 0 && p.art == "dusk"
+}
+
+test "a deleted pack leaves its folder whole, and writing it again brings that back" {
+    provide { std.sys.MemFs } {
+        let p = Pack { id: "p7", name: "A", game: GAME_LATEST }
+        write_pack("/m", p)?
+        std.sys.Fs.write("/m/instances/p7/world.dat", std.bytes.of_str("a world"))?
+        put_away("/m", "p7")?
+        let (none, _) = read_packs("/m")
+        assert none.is_empty()
+        write_pack("/m", p)?
+        assert std.sys.Fs.read_text("/m/instances/p7/world.dat")? == "a world"
+    }
+}

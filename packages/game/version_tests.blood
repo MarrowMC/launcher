@@ -1,0 +1,96 @@
+namespace game
+
+priv fn on(os: Os, cpu: Cpu) -> Platform { Platform { os, cpu, release: "10.0.19045" } }
+
+priv fn names(v: Version, os: Os, cpu: Cpu) -> str { std.text.join([std.path.file_name(n.to) ?? "" for n in v.jars(on(os, cpu))], " ") }
+
+test "a new version is read whole" {
+    let v = Version.parse(NEW)?
+    assert v.id == "26.4.1" && v.java == "java-runtime-epsilon" && v.java_major == 25 && v.assets == "36"
+    assert v.client.size == 42_629_497 && v.client.to == "versions/26.4.1/26.4.1.jar"
+    assert v.log is .Some(_) && v.usual_args.len() == 3
+}
+
+test "a version from before arguments had rules is read whole" {
+    let v = Version.parse(OLD)?
+    assert v.id == "1.12.2" && v.java == "jre-legacy" && v.java_major == 8
+    assert v.play_args.len() == 18 && v.java_args.is_empty()
+}
+
+test "each machine gets its own native libraries and no other's" {
+    let v = Version.parse(NEW)?
+    assert names(v, .Windows, .X64) == "jtracy-1.14.42.jar jtracy-1.14.42-natives-windows.jar lwjgl-3.4.3-mojang.jar lwjgl-3.4.3-mojang-natives-windows.jar"
+    assert names(v, .Mac, .Arm64) == "java-objc-bridge-1.1.jar jtracy-1.14.42.jar jtracy-1.14.42-natives-macos-arm64.jar lwjgl-3.4.3-mojang.jar lwjgl-3.4.3-mojang-natives-macos-arm64.jar"
+    assert names(v, .Linux, .X64) == "jtracy-1.14.42.jar jtracy-1.14.42-natives-linux.jar lwjgl-3.4.3-mojang.jar lwjgl-3.4.3-mojang-natives-linux.jar"
+}
+
+test "a library published for one processor only is kept for the other" {
+    let jars = names(Version.parse(NEW)?, .Windows, .Arm64)
+    assert jars.contains("jtracy-1.14.42-natives-windows.jar") && jars.contains("lwjgl-3.4.3-mojang-natives-windows-arm64.jar")
+    assert !jars.contains("lwjgl-3.4.3-mojang-natives-windows.jar")
+}
+
+test "an old version's native jars are picked by system" {
+    let v = Version.parse(OLD)?
+    let here = [std.path.file_name(n.to) ?? "" for (n, _) in v.packed(on(.Windows, .X64))]
+    assert std.text.join(here, " ") == "lwjgl-platform-2.9.4-nightly-20150209-natives-windows.jar text2speech-1.10.3-natives-windows.jar"
+    assert v.packed(on(.Mac, .X64)).len() == 1 && v.packed(on(.Windows, .X64))[0].1 == ["META-INF/"]
+}
+
+test "the last rule that matches decides, and no match means no" {
+    let win = on(.Windows, .X64)
+    let rules: Vec<Rule> = [Rule { allow: true }, Rule { allow: false, os: "osx" }]
+    assert allows([], win, []) && allows(rules, win, []) && !allows(rules, on(.Mac, .X64), [])
+    assert !allows([Rule { allow: true, os: "linux" }], win, [])
+    assert !allows([Rule { allow: true, features: [(SIZED.clone(), true)] }], win, [])
+    assert allows([Rule { allow: true, features: [(SIZED.clone(), true)] }], win, [SIZED.clone()])
+}
+
+test "a range of releases starts at its lowest and ends before its highest" {
+    let at = Platform { os: .Windows, cpu: .X64, release: "10.0.17134" }
+    assert allows([Rule { allow: true, from: "10.0.17134" }], at, []) && !allows([Rule { allow: true, below: "10.0.17134" }], at, [])
+    assert is_before("10.0.9", "10.0.17134") && !is_before("11", "10.0.17134") && !is_before("10.0", "10")
+}
+
+test "things Mojang adds later are passed over, and things it must say are not" {
+    assert Version.parse(NEW.replace("\"mainClass\"", "\"news\":{\"a\":[1,{\"b\":null}]},\"mainClass\""))?.id == "26.4.1"
+    for bad in ["", "[]", "{\"id\":\"x\"}", NEW.replace("mainClass", "other"), NEW.replace("com/mojang/jtracy", "../../x"), NEW.replace("https://libraries", "http://libraries")] {
+        let v: Option<Version> = try Version.parse(bad)
+        assert v is .None
+    }
+}
+
+test "a version is found in Mojang's list" {
+    assert find_listed(LIST, "26.4.1")? is .Some(_) && find_listed(LIST, "26.4.2")? is .None
+    assert list_versions(LIST)? == ("26.4.1", ["26.4.1", "1.12.2"])
+}
+
+test "Java comes from Mojang, and from nowhere when it has none" {
+    let win = find_java(JAVAS, "java-runtime-epsilon", on(.Windows, .X64))?
+    assert win is .Some(n) && n.to == "java/java-runtime-epsilon-25.0.5.1-1.json" && n.size == 152_710
+    assert find_java(JAVAS, "jre-legacy", on(.Windows, .Arm64))? is .None
+}
+
+test "a Java's list gives its program, its links and what must be runnable" {
+    let sum = "a2ca9a6925de17d7692bd6528ae58c3c26abde52"
+    let file = "{\"type\":\"file\",\"executable\":true,\"downloads\":{\"raw\":{\"sha1\":\"${sum}\",\"size\":4,\"url\":\"https://a/b\"}}}"
+    let list = "{\"files\":{\"bin\":{\"type\":\"directory\"},\"jre.bundle/Contents/Home/bin/java\":${file},\"legal/a\":{\"type\":\"link\",\"target\":\"../jre.bundle/x\"}}}"
+    let j = read_java(list, "java/x", .Mac)?
+    assert j is .Files { exe, runs, links, .. } && exe == "java/x/jre.bundle/Contents/Home/bin/java" && runs.len() == 1 && links.len() == 1
+    let escapes: Option<Java> = try read_java(list.replace("../jre", "../../jre"), "java/x", .Mac)
+    let elsewhere: Option<Java> = try read_java(list, "java/x", .Windows)
+    assert escapes is .None && elsewhere is .None
+}
+
+test "Temurin's answer gives one archive with its digest" {
+    let sum = std.enc.hex_str(std.crypto.sha256("x"))
+    let answer = "[{\"release_name\":\"jdk-25.0.1+8\",\"binary\":{\"package\":{\"checksum\":\"${sum}\",\"link\":\"https://github.com/a.zip\",\"size\":9}}}]"
+    let j = read_temurin(answer)?
+    assert j is .Some(.Archive { dir, need }) && dir == "java/temurin-jdk-25.0.1+8" && need.to.ends_with("+8.zip") && need.digest == .Sha256(sum)
+    assert read_temurin("[]")? is .None
+}
+
+test "a path from outside never leaves its folder" {
+    for good in ["a", "a/b.c/d", "META-INF/x", "..a/b"] { assert is_inside(good) }
+    for bad in ["", "/a", "a//b", "../a", "a/../b", "a/.", "a\\b", "C:/a", "a\u{0}", "a /b", "a./b", "a/"] { assert !is_inside(bad) }
+}

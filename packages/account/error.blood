@@ -1,0 +1,114 @@
+/// What can go wrong, as things a player can act on. No case holds anything a server wrote.
+namespace account
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// This build has no client ID.
+    NoClient
+    /// Minecraft has not approved Marrow's client ID yet.
+    NotApproved
+    /// The Microsoft account never made an Xbox profile.
+    NoXbox
+    /// The Xbox terms were never accepted.
+    Terms
+    /// A child's account that no adult has added to a family.
+    Child
+    /// A child's account whose family does not allow this.
+    Guardian
+    Country
+    AgeCheck
+    Banned
+    NotOwned
+    /// Owns the game and has not picked a player name.
+    NoName
+    /// Microsoft no longer accepts what was kept.
+    SignInAgain
+    /// The player, or Microsoft, said no in the browser.
+    Refused
+    /// Nobody finished signing in in time.
+    Expired
+    /// Microsoft, Xbox or Minecraft is overloaded or down.
+    Busy
+    Offline
+    /// The connection is not really to who it claims.
+    Untrusted
+    /// The system's keychain refused.
+    Keychain
+    /// `accounts.json` cannot be read or written.
+    List
+    NotASkin
+    Cancelled
+    /// An answer nobody planned for: its status, or Microsoft's or Xbox's own number. Marrow's own
+    /// are 0 for an answer that makes no sense, 1 for no randomness, 2 for a different player
+    /// coming back, and 3 for no port to listen on.
+    Unknown(u64)
+}
+
+/// One sentence or two for the player: what happened, and what to do.
+pub fn words(e: Error) -> str {
+    match e {
+        .NoClient => "This early copy of Marrow can't sign in yet. It has no client ID from Microsoft."
+        .NotApproved => "Minecraft hasn't approved Marrow yet, so nobody can sign in with it for now."
+        .NoXbox => "This Microsoft account has no Xbox profile yet. Make one, then sign in again."
+        .Terms => "Accept the Xbox terms for this account, then sign in again."
+        .Child => "This is a child's account. An adult has to add it to their Microsoft family first."
+        .Guardian => "A parent or guardian has to allow this account in Microsoft's family settings."
+        .Country => "Xbox isn't available in this account's country, so Minecraft can't sign it in."
+        .AgeCheck => "Xbox needs to check this account's age. Do that on their site, then sign in again."
+        .Banned => "Xbox has banned this account, so it can't sign in to Minecraft."
+        .NotOwned => "This account doesn't own Minecraft: Java Edition."
+        .NoName => "This account has no Minecraft name yet. Pick one, then sign in again."
+        .SignInAgain => "Microsoft needs you to sign in again."
+        .Refused => "Sign-in was turned down in the browser."
+        .Expired => "Sign-in took too long. Try again."
+        .Busy => "The sign-in servers are busy. Try again in a few minutes."
+        .Offline => "Marrow can't reach the sign-in servers. Check your internet connection."
+        .Untrusted => "The connection isn't secure. Check this computer's clock, then try another network."
+        .Keychain => "Marrow couldn't use this computer's keychain. Unlock it, then try again."
+        .List => "Marrow can't read or save its list of accounts. Check free disk space and accounts.json."
+        .NotASkin => "That isn't a Minecraft skin. It has to be a PNG, 64 by 64 or 64 by 32."
+        .Cancelled => "Sign-in was cancelled."
+        .Unknown(n) => "Something went wrong while signing in (${n}). Try again."
+    }
+}
+
+/// Where the player can put it right, when there is such a place.
+pub fn help(e: Error) -> Option<str> {
+    match e {
+        .NoXbox | .Terms => .Some("https://www.xbox.com/live")
+        .Child | .Guardian => .Some("https://account.microsoft.com/family")
+        .Country => .Some("https://www.xbox.com/regions")
+        .AgeCheck => .Some("https://support.xbox.com/help/family-online-safety/online-safety/age-verification")
+        .Banned => .Some("https://enforcement.xbox.com")
+        .NotOwned => .Some("https://www.minecraft.net/store/minecraft-java-bedrock-edition-pc")
+        .NoName => .Some("https://www.minecraft.net/msaprofile/mygames/editprofile")
+        .Busy => .Some("https://support.xbox.com/xbox-live-status")
+        .NoClient | .NotApproved | .SignInAgain | .Refused | .Expired | .Offline | .Untrusted | .Keychain | .List | .NotASkin | .Cancelled | .Unknown(_) => .None
+    }
+}
+
+fn Error.of_fault(f: net.Fault) -> Error {
+    match f {
+        .Offline | .Timeout | .Broken => .Offline
+        .Untrusted => .Untrusted
+        .Cancelled => .Cancelled
+        .Invalid | .TooLarge | .Mismatch | .Disk => .Unknown(0)
+    }
+}
+
+/// For a status no step has its own meaning for.
+fn Error.of_status(status: u64) -> Error { if status == 429 || status >= 500 { .Busy } else { .Unknown(status) } }
+
+/// Xbox's `XErr`.
+fn Error.of_xbox(code: u64) -> Error {
+    match code {
+        2_148_916_222 | 2_148_916_236 | 2_148_916_237 => .AgeCheck
+        2_148_916_227 => .Banned
+        2_148_916_229 => .Guardian
+        2_148_916_233 => .NoXbox
+        2_148_916_234 => .Terms
+        2_148_916_235 => .Country
+        2_148_916_238 => .Child
+        _ => .Unknown(code)
+    }
+}

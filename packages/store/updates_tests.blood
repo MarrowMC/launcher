@@ -1,0 +1,29 @@
+namespace store
+
+test "updates are what the registry last said, unless it is to be asked again" {
+    provide { Stage, std.sys.MemFs } {
+        let l = offer("l", code("l", 1))
+        let out = Release { needs_pc_access: true, ..release("0.0.2", [l.clone()]) }
+        let other = Release { mc: "27.0", ..release("0.0.3", [l.clone()]) }
+        for id in ["one", "two"] { list(id, [release("0.0.1", [l.clone()])]) }
+        let lock = plan("m", wanted(["one", "two"]), GAME)?.lock()
+        list("one", [release("0.0.1", [l.clone()]), out.clone(), other.clone()])
+        let _ = Script.asked()
+        assert updates("m", lock, false).is_empty() && Script.asked().is_empty()
+        let new = updates("m", lock, true)
+        assert new.len() == 1 && new[0].id == "one" && new[0].from == "0.0.1" && new[0].to == "0.0.2" && new[0].needs_pc_access
+        assert Script.asked().len() == 2
+        Script.offline(true)
+        assert updates("m", lock, false).len() == 1 && updates("m", lock, true).len() == 1
+    }
+}
+
+test "a version its author took back is never offered, and nor is an older one" {
+    provide { Stage, std.sys.MemFs } {
+        let l = offer("l", code("l", 1))
+        list("one", [release("0.0.1", [l.clone()]), release("0.0.2", [l.clone()])])
+        let lock = plan("m", wanted(["one"]), GAME)?.lock()
+        list("one", [release("0.0.1", [l.clone()]), Release { yanked: true, ..release("0.0.2", [l.clone()]) }, Release { yanked: true, ..release("0.0.3", [l.clone()]) }])
+        assert updates("m", lock, true).is_empty()
+    }
+}

@@ -1,0 +1,150 @@
+/// Versions of a pack: its mods as they were at a moment, numbered in order. Saving is the only way
+/// to make one, and going back to one never loses what was there.
+namespace launcher
+
+@derive(std.Json)
+pub struct Version {
+    n: u64
+    /// Unix seconds when it was saved.
+    at: u64
+    /// What changed since the one before, in words, and what its maker says about it.
+    what: str = ""
+    note: str = ""
+    items: Vec<Item> = []
+    /// Whether this is what somebody shared, not what the player saved.
+    got: bool = false
+    /// The Marrow it was played with, or nothing if it never was.
+    marrow: str = ""
+}
+
+/// Versions a pack keeps. The oldest goes when there are more.
+const VERSIONS_MAX: u64 = 64
+
+/// `Ember`, `Ember and JEI`, `Ember, JEI and Vein`, then `Ember, JEI and 4 more`.
+priv fn together(names: Vec<str>) -> str {
+    let n = names.len()
+    if n == 1 { return names[0].clone() }
+    if n == 2 { return "${names[0]} and ${names[1]}" }
+    if n == 3 { return "${names[0]}, ${names[1]} and ${names[2]}" }
+    "${names[0]}, ${names[1]} and ${n - 2} more"
+}
+
+/// What turns `from` into `to`, in words, or nothing when they hold the same mods.
+pub fn changes(from: Vec<Item>, to: Vec<Item>) -> str {
+    let was: Map<str, u64> = Map.new()
+    for i in 0..from.len() { was.insert(from[i].id.clone(), i) }
+    let stay: Set<str> = Set.new()
+    let groups: [Vec<str>; 5] = [[], [], [], [], []]
+    for item in to {
+        let _ = stay.insert(item.id.clone())
+        match was.lookup(item.id) {
+            .None => groups[0].push(item.name.clone())
+            .Some(i) => {
+                // A version that was never settled is not one it could have changed from.
+                if from[i].version != item.version && !from[i].version.is_empty() { groups[2].push(item.name.clone()) }
+                if from[i].on != item.on { groups[if item.on { 3u64 } else { 4u64 }].push(item.name.clone()) }
+            }
+        }
+    }
+    for item in from { if !stay.contains(item.id) { groups[1].push(item.name.clone()) } }
+    let verbs = ["Added", "Removed", "Updated", "Turned on", "Turned off"]
+    let said = ""
+    for g in 0..groups.len() {
+        if groups[g].is_empty() { continue }
+        if !said.is_empty() { said.push(" ") }
+        said.push("${verbs[g]} ${together(groups[g])}.")
+    }
+    move said
+}
+
+/// The mods a version has that the one before did not, or has another version of.
+pub fn arrived(from: Vec<Item>, to: Vec<Item>) -> Vec<str> {
+    let was: Map<str, str> = Map.new()
+    for i in from { was.insert(i.id.clone(), i.version.clone()) }
+    let out: Vec<str> = []
+    for i in to {
+        let known = match was.lookup(i.id) { .Some(v) => v == i.version || v.is_empty(), .None => false }
+        if !known { out.push(i.id.clone()) }
+    }
+    move out
+}
+
+pub fn Pack.version(p: Pack, n: u64) -> Option<u64> {
+    for i in 0..p.versions.len() { if p.versions[i].n == n { return .Some(i) } }
+    .None
+}
+
+/// The mods `p` would have after taking `shared`, which is the same pack from somebody else. Mods
+/// the player put on top of what they last got stay, and one they turned off stays, and stays off:
+/// what is shared leaves those out, so their absence says nothing. Neither does a shader's, since a
+/// link has room for one only.
+pub fn Pack.after(p: Pack, shared: Shared, c: Catalogue) -> Vec<Item> {
+    let mine: Map<str, u64> = Map.new()
+    for i in 0..p.items.len() { mine.insert(p.items[i].id.clone(), i) }
+    let out: Vec<Item> = []
+    let came = shared.items(c)
+    for m in came {
+        let it = m.clone()
+        if mine.lookup(it.id) is .Some(i) {
+            it.on = p.items[i].on
+            // A link does not say which version, and there is no reason to change it then.
+            if it.version.is_empty() { it.version = p.items[i].version.clone() }
+        }
+        out.push(move it)
+    }
+    let got: Option<u64> = .None
+    for i in 0..p.versions.len() { if p.versions[i].got { got = .Some(i) } }
+    for i in p.items {
+        if came.any({ m => m.id == i.id }) { continue }
+        let added = match got { .Some(at) => !p.versions[at].items.any({ g => g.id == i.id }), .None => false }
+        if added || !i.on || is_shader(i.id) { out.push(i.clone()) }
+    }
+    move out
+}
+
+/// Makes the pack what `shared` says. What was there becomes a version first if it was not one.
+pub fn Pack.take(mut p: Pack, shared: Shared, c: Catalogue, now: u64) {
+    let items = p.after(shared, c)
+    let _ = p.save_version(now)
+    p.items = move items
+    p.game = shared.game.clone()
+    p.mark_got(now)
+}
+
+/// Saves the pack as a version that somebody shared.
+pub fn Pack.mark_got(mut p: Pack, now: u64) {
+    if p.save_version(now, "Shared with you") { p.versions[p.versions.len() - 1].got = true }
+}
+
+pub fn Pack.next_version(p: Pack) -> u64 { if p.versions.is_empty() { 1 } else { p.versions[p.versions.len() - 1].n + 1 } }
+
+/// What has changed since the version its mods came from.
+pub fn Pack.draft(p: Pack) -> str {
+    match p.version(p.base) {
+        .Some(i) => changes(p.versions[i].items, p.items)
+        .None => if p.items.is_empty() { "" } else { "${count_in(p.items)} to start with." }
+    }
+}
+
+/// Saves the pack as its next version. Returns whether there was anything to save.
+pub fn Pack.save_version(mut p: Pack, now: u64, note: str = "") -> bool {
+    let what = p.draft()
+    if what.is_empty() { return false }
+    let n = p.next_version()
+    p.versions.push(Version { n, at: now, what, note: note.clone(), items: p.items.clone(), marrow: p.marrow.clone() })
+    if p.versions.len() > VERSIONS_MAX { p.versions = [v.clone() for v in p.versions[1..]] }
+    p.base = n
+    true
+}
+
+/// Puts the pack back to version `n`. Anything unsaved becomes a version first.
+pub fn Pack.go_back(mut p: Pack, n: u64, now: u64) -> bool {
+    if p.version(n) is .None { return false }
+    let _ = p.save_version(now)
+    let .Some(i) = p.version(n) else { return false }
+    p.items = p.versions[i].items.clone()
+    let marrow = p.versions[i].marrow.clone()
+    if !marrow.is_empty() { p.use_marrow(marrow) }
+    p.base = n
+    true
+}

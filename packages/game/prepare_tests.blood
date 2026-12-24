@@ -1,0 +1,228 @@
+namespace game
+
+priv fn try_prepare(store: str, id: str) -> Result<str, str> needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } {
+    let steps = std.sync.Channel.new<Progress>(256)
+    defer std.sync.Channel.release(move steps)
+    let tell = steps.sink()
+    defer std.sync.Sink.release(move tell)
+    try { .Ok(prepare(store, id, here(), ["theirs"], tell)?.java) } catch { e => .Err(e.advice().said) }
+}
+
+priv fn try_finish(store: str, id: str, others: Vec<str>) -> Result<(), Error> needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } {
+    let steps = std.sync.Channel.new<Progress>(1)
+    defer std.sync.Channel.release(move steps)
+    let tell = steps.sink()
+    defer std.sync.Sink.release(move tell)
+    try finish(store, id, others, tell)
+}
+
+test "music and languages come after the game can start, once" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        open_site()
+        assert try_prepare("s", "one") is .Ok(_)
+        let asked = Script.asked()
+        assert !asked.contains(sound_url("a song")) && !asked.contains(sound_url("a step")) && !(std.sys.Fs.exists("s/receipts/one.rest")?)
+        // Unless they would come too late.
+        assert too_slow(60 * 1_048_576, 10 * 1_048_576) && !too_slow(60 * 1_048_576, 40 * 1_048_576) && !too_slow(60 * 1_048_576, 0)
+        // Without them the game can start all the same.
+        Script.drop(sound_url("a song"))
+        assert try_finish("s", "one", []) is .Err(_) && is_ready("s", "one", here()) is .Some(_)
+        open_site()
+        let _ = Script.asked()
+        assert try_finish("s", "one", []) is .Ok(_) && Script.asked() == [sound_url("a song")] && std.sys.Fs.exists("s/receipts/one.rest")?
+        assert try_finish("s", "one", []) is .Ok(_) && Script.asked().is_empty()
+        doubt("s", "one")?
+        assert try_finish("s", "one", []) is .Ok(_) && Script.asked().is_empty() && std.sys.Fs.exists("s/receipts/one.rest")?
+        assert try_finish("s", "never", []) is .Ok(_)
+    }
+}
+
+priv fn their_sound(text: str) -> str { "theirs/assets/objects/${sum(text)[0..2]}/${sum(text)}" }
+
+test "what another launcher has is copied, if it is the real thing" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        open_site()
+        for (path, text) in [("theirs/libraries/a/b.jar", "library"), ("theirs/versions/one/one.jar", "client 0ne"), (their_sound("shared sound"), "shared sound"), (their_sound("a song"), "a song")] {
+            std.sys.Fs.make_dir_all(folder_of(path))?
+            std.sys.Fs.write(path, std.bytes.of_str(text))?
+        }
+        assert try_prepare("s", "one") is .Ok(_)
+        let asked = Script.asked()
+        assert !asked.contains("https://t/lib") && !asked.contains(sound_url("shared sound")) && asked.contains("https://t/client-one")
+        assert std.sys.Fs.read_text("s/libraries/a/b.jar")? == "library" && std.sys.Fs.read_text("s/versions/one/one.jar")? == "client one"
+        assert std.sys.Fs.read_text("theirs/versions/one/one.jar")? == "client 0ne"
+        assert try_finish("s", "one", ["nowhere", "theirs"]) is .Ok(_) && !(Script.asked().contains(sound_url("a song")))
+    }
+}
+
+/// Needs `MARROW_LIVE_GAME`, a version of Minecraft. With `MARROW_LIVE_FROM`, the folder of another
+/// launcher, it also counts what that saves.
+test "a real Minecraft is ready" {
+    provide { std.sys.Env.Snapshot, std.sys.SystemFs, std.sys.SystemStdio, net.Native, net.Net.System, net.Net.Redirects, Machine.Live, Kernel, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let game = std.sys.Env.var("MARROW_LIVE_GAME") ?? return
+        let from = std.sys.Env.var("MARROW_LIVE_FROM") ?? ""
+        let store = temp("live")
+        std.sys.Fs.remove_tree(store)?
+        defer std.sys.Fs.remove_tree(store)?
+        let steps = std.sync.Channel.new<Progress>(1)
+        defer std.sync.Channel.release(move steps)
+        let tell = steps.sink()
+        defer std.sync.Sink.release(move tell)
+        let others: Vec<str> = if from.is_empty() { [] } else { [from.replace("\\", "/")] }
+        let began = std.sys.Clock.now()
+        assert (try prepare(store, game, Platform.here(), others, tell)) is .Ok(_)
+        let ready = std.sys.Clock.now()
+        assert (try finish(store, game, others, tell)) is .Ok(_)
+        std.sys.Stdio.eprintln("ready to start after ${(ready - began) / 1_000_000} ms, the rest ${(std.sys.Clock.now() - ready) / 1_000_000} ms later")
+    }
+}
+
+test "a version is installed from nothing, and a second time asks nobody" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        open_site()
+        assert try_prepare("s", "one") == .Ok("java/j-25/bin/javaw.exe")
+        assert Script.asked().len() == 10
+        assert std.sys.Fs.read_text("s/versions/one/one.jar")? == "client one" && std.sys.Fs.read_text("s/libraries/a/b.jar")? == "library"
+        assert try_prepare("s", "one") == .Ok("java/j-25/bin/javaw.exe") && Script.asked().is_empty()
+    }
+}
+
+test "a second version fetches only what the first did not" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        open_site()
+        assert try_prepare("s", "one") is .Ok(_)
+        let _ = Script.asked()
+        assert try_prepare("s", "two") is .Ok(_)
+        let asked = Script.asked()
+        assert asked.contains("https://t/client-two") && asked.contains(sound_url("sound of two"))
+        assert !asked.contains("https://t/lib") && !asked.contains("https://t/javaw") && !asked.contains(sound_url("shared sound"))
+    }
+}
+
+test "an install that broke off carries on where it was" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        open_site()
+        Script.drop("https://t/lib")
+        assert try_prepare("s", "one") == .Err("Could not reach Mojang.")
+        assert !(std.sys.Fs.exists("s/receipts/one")?) && !(std.sys.Fs.exists("s/libraries/a/b.jar")?)
+        let had = [std.sys.Fs.exists("s/${p}")? for p in ["versions/one/one.jar", "java/j-25/bin/javaw.exe"]]
+        open_site()
+        let _ = Script.asked()
+        assert try_prepare("s", "one") is .Ok(_)
+        let asked = Script.asked()
+        assert asked.contains("https://t/lib") && asked.contains("https://t/client-one") != had[0] && asked.contains("https://t/javaw") != had[1]
+    }
+}
+
+test "a file that changed is noticed and replaced, and nothing else is fetched" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        open_site()
+        assert try_prepare("s", "one") is .Ok(_)
+        let _ = Script.asked()
+        std.sys.Fs.write("s/versions/one/one.jar", std.bytes.of_str("damage"))?
+        assert try_prepare("s", "one") is .Ok(_)
+        assert Script.asked() == [JAVA_LIST, "https://t/client-one"] && std.sys.Fs.read_text("s/versions/one/one.jar")? == "client one"
+    }
+}
+
+test "damage that keeps a file's size and time is found once the install is doubted" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        open_site()
+        assert try_prepare("s", "one") is .Ok(_)
+        std.sys.Fs.write("s/versions/one/one.jar", std.bytes.of_str("client 0ne"))?
+        doubt("s", "one")?
+        assert try_prepare("s", "one") is .Ok(_) && std.sys.Fs.read_text("s/versions/one/one.jar")? == "client one"
+    }
+}
+
+test "bytes that are not the promised ones never get a file's name" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        open_site()
+        Script.put("https://t/lib", std.bytes.of_str("librarY"))
+        assert try_prepare("s", "one") == .Err("A download was not what it should be.") && !(std.sys.Fs.exists("s/libraries/a/b.jar")?)
+    }
+}
+
+test "stopping is answered, and the next try finishes" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        open_site()
+        scope {
+            std.tasks.scope_token().cancel()
+            assert try_prepare("s", "one") == .Err("Stopped.")
+        }
+        assert try_prepare("s", "one") is .Ok(_)
+    }
+}
+
+test "the list of versions is there without a connection once it was seen" {
+    provide { Site.Live, std.sys.MemFs } {
+        open_site()
+        assert versions("s")? == ("two", ["one", "two"])
+        Script.drop(VERSION_LIST)
+        assert versions("s")?.0 == "two" && (try versions("other")) is .Err(.Net(_))
+    }
+}
+
+test "a version nobody knows, or that is a path, is refused" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        open_site()
+        for id in ["three", "../one", "a/b", ""] { assert try_prepare("s", id) == .Err("There is no Minecraft ${id}.") }
+    }
+}
+
+priv fn temp(name: str) -> str needs { std.sys.Env } { "${(std.os.env("TEMP") ?? std.os.env("TMPDIR") ?? "/tmp").replace("\\", "/")}/marrow-game-${name}" }
+
+test "two packs preparing at once both end up whole" {
+    provide { Site.Live, std.sys.SystemFs, std.sys.Env.Snapshot, Machine.Live, Kernel, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let store = temp("two")
+        std.sys.Fs.remove_tree(store)?
+        defer std.sys.Fs.remove_tree(store)?
+        open_site()
+        let (a, b) = all { try_prepare(store, "one"), try_prepare(store, "two") }
+        assert a is .Ok(_) && b is .Ok(_)
+        assert is_ready(store, "one", here()) is .Some(_) && is_ready(store, "two", here()) is .Some(_)
+        assert [u.clone() for u in Script.asked() if u == "https://t/lib"].len() == 1
+    }
+}
+
+test "deciding that 5,000 files are all in place takes under 50 ms" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, Machine.Live, Kernel, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let store = temp("many")
+        std.sys.Fs.remove_tree(store)?
+        defer std.sys.Fs.remove_tree(store)?
+        let needs: Vec<Need> = []
+        for i in 0..5_000 {
+            let hash = sum("${i}")
+            needs.push(Need { url: "", to: "${hash[0..2]}/${hash}", size: 1, digest: .Sha1(hash) })
+        }
+        let _ = std.tasks.par_map(needs.view_of()) { n =>
+            std.sys.Fs.make_dir_all("${store}/${folder_of(n.to)}") ?? return false
+            std.sys.Fs.write("${store}/${n.to}", [1u8]) ?? return false
+            true
+        }
+        let r = Receipt.of("java", needs)
+        r.look(store)?
+        std.sys.Fs.write("${store}/receipt", r.encode())?
+        let best: u64 = 1_000_000
+        for _ in 0..5 {
+            let began = std.sys.Clock.now()
+            let back = read_receipt("${store}/receipt")
+            assert back is .Some(kept) && kept.holds(store)
+            best = std.num.min(best, (std.sys.Clock.now() - began) / 1_000)
+        }
+        assert best < 50_000
+        std.sys.Fs.remove("${store}/${needs[2_500].to}")?
+        assert !r.holds(store)
+    }
+}
+
+test "a damaged receipt is no receipt" {
+    let r = Receipt.of("java", [Need { url: "", to: "a/b", size: 7, digest: .Sha1("cc") }])
+    let bytes = r.encode()
+    assert Receipt.decode(bytes) is .Some(back) && back.java == "java" && back.folders[0].path == "a" && back.folders[0].files[0].size == 7
+    for i in 0..bytes.len() {
+        let bad = bytes.clone()
+        bad[i] ^= 1u8
+        assert Receipt.decode(bad) is .None && Receipt.decode(bytes[0..i]) is .None
+    }
+}

@@ -1,0 +1,67 @@
+/// Who can play, and the worker that lets them in. Signing in takes as long as the player does, so
+/// it has a worker to itself, and it can always be called off.
+namespace launcher
+
+/// Who we are to Microsoft. This is not Marrow's own ID yet, so a build with it is for testing only.
+/// `MARROW_CLIENT` takes its place.
+const CLIENT: str = account.STAND_IN
+
+pub enum Knock {
+    In(account.Way)
+    /// Makes an account the one that plays.
+    Pick(str)
+    Out(str)
+}
+
+/// A knock, and the window to wake with every answer.
+pub struct Knocked { host: u64, knock: Knock }
+
+fn client() -> account.Client needs { std.sys.Env } { account.Client { id: std.sys.Env.var_non_empty("MARROW_CLIENT") ?? CLIENT } }
+
+/// The way in that this build has.
+fn way_in() -> account.Way needs { std.sys.Env } { if client().stands_in() { .Code } else { .Browser } }
+
+/// Where an account's skin is kept, which its face is cut from.
+fn skin_path(home: str, uuid: str) -> str { "${home}/skins/${uuid}.png" }
+
+/// A face is only for looking at, so nobody is kept out for want of one.
+priv fn keep_skin(home: str, a: account.Account) needs { net.Net, std.sys.Fs } {
+    if a.skin.is_empty() { return }
+    let png: Vec<u8> = account.fetch_texture(a.skin) ?? []
+    if png.is_empty() { return }
+    std.sys.Fs.make_dir_all("${home}/skins") ?? return
+    std.sys.Fs.write_atomic(skin_path(home, a.uuid), png.view_of()) ?? return
+}
+
+priv fn answer(home: str, k: Knocked, stops: std.sync.Channel<()>, tell: std.sync.Sink<Word>) -> account.Book
+    needs { account.Secrets, account.Turns, net.Net, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.tasks.Tasks, Bell } fails { account.Error } {
+    match k.knock {
+        .In(way) => {
+            // A stop meant for the last sign-in says nothing about this one.
+            while stops.try_recv() is .Ok(_) {}
+            let host = k.host
+            let a = account.sign_in(client(), home, way, { step =>
+                let _ = tell.send(.Entering(step.clone()))
+                ring(host)
+            }, { => stops.try_recv() is .Ok(_) })?
+            keep_skin(home, a)
+        }
+        .Pick(uuid) => account.choose(home, uuid)?
+        .Out(uuid) => {
+            account.sign_out(home, uuid)?
+            std.sys.Fs.remove(skin_path(home, uuid)) ?? ()
+        }
+    }
+    account.read_book(home)?
+}
+
+pub fn keep_door(home: str, knocks: std.sync.Channel<Knocked>, stops: std.sync.Channel<()>, tell: std.sync.Sink<Word>)
+    needs { account.Secrets, account.Turns, net.Net, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.tasks.Tasks, Bell } {
+    loop {
+        let k = try { knocks.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let host = k.host
+        let word: Word = try { .Known(answer(home, k, stops, tell)?) } catch { e => .Turned(e) }
+        if tell.send(move word) is .Err(_) { return }
+        ring(host)
+    }
+}

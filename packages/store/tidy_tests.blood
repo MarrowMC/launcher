@@ -1,0 +1,49 @@
+namespace store
+
+const TWO_DAYS_NS: i64 = 172_800_000_000_000
+
+/// Makes a file as if it had been there for two days.
+priv fn age(path: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.set_times(path, .Omit, .At { value: std.time.Timestamp { ns: std.sys.Clock.wall().ns - TWO_DAYS_NS } })?
+}
+
+test "tidying takes what no pack uses, and nothing new, used or strange" {
+    provide { Site.Live, Direct.Live, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-store")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        let layers = [offer("l${i}", code("l${i}", 100)) for i in 0..3]
+        let p = plan_of(home, Lock { mods: [Mod { id: "one", version: "1.0.0", layers: layers.clone() }] })
+        assert fetched(home, p).0 is .None
+        assert unused(home)? == Spare { files: 0, bytes: 0 }
+        let used_one = plan_of(home, Lock { mods: [Mod { id: "one", version: "1.0.0", layers: [layers[0].clone()] }] })
+        write_lock("${home}/instances/pack", used_one)?
+        std.sys.Fs.make_dir_all("${home}/instances/bare")?
+        for l in layers { age(l.path(home))? }
+        // Used again today, by a pack that has no lock yet.
+        let soon = plan_of(home, Lock { mods: [Mod { id: "one", version: "1.0.0", layers: [layers[1].clone()] }] })
+        assert fetched(home, soon).0 is .None
+        let strange = "${home}/store/v1/layers/${layers[2].blake3[0..2]}/notes.txt"
+        let part = "${home}/store/v1/tmp/old.part"
+        for path in [strange.clone(), part.clone()] {
+            std.sys.Fs.write(path, [1u8, 2, 3])?
+            age(path)?
+        }
+        let spare = Spare { files: 2, bytes: layers[2].size + 3 }
+        assert unused(home)? == spare
+        // One lock that cannot be read may be the one that says a file is in use.
+        std.sys.Fs.write("${home}/instances/bare/marrow.lock.json", std.bytes.of_str("{"))?
+        assert (try tidy(home)) is .Err(.BadLock { .. }) && layers[2].is_here(home)
+        std.sys.Fs.remove("${home}/instances/bare/marrow.lock.json")?
+        assert tidy(home)? == spare
+        assert layers[0].is_here(home) && layers[1].is_here(home) && !layers[2].is_here(home)
+        assert std.sys.Fs.exists(strange)? && !(std.sys.Fs.exists(part)?)
+        assert unused(home)? == Spare { files: 0, bytes: 0 }
+    }
+}
+
+test "a store that was never used is empty" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.MemFs } {
+        assert unused("m")? == Spare { files: 0, bytes: 0 } && tidy("m")? == Spare { files: 0, bytes: 0 }
+    }
+}

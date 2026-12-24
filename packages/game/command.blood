@@ -1,0 +1,187 @@
+/// The command that starts the game. Building it reads nothing and starts nothing, so every part
+/// of it can be tested for every system.
+namespace game
+
+/// A signed-in player. The token is worth as much as a password: it is never printed or logged.
+pub struct Player { pub name: str, pub uuid: str, pub token: str }
+
+/// How one pack wants to be played.
+pub struct Setup {
+    /// The pack's own folder, where its worlds and settings are.
+    pub dir: str
+    /// 0 chooses from the machine's memory.
+    pub memory_mb: u64 = 0
+    /// The player's own Java arguments, which replace Mojang's suggestions.
+    pub args: Vec<str> = []
+    /// Fused mods to mount, besides the pack's own `pack.clot`.
+    pub clots: Vec<str> = []
+    /// The folder Marrow takes for its own, where Bloodstream looks for shaders. Its usual one if
+    /// empty.
+    pub marrow_home: str = ""
+    pub size: Option<(u64, u64)> = .None
+    /// Go straight to a server, or to the folder name of a world.
+    pub server: str = ""
+    pub world: str = ""
+    /// For people who make mods: lets `marrow dev` change them while the game runs.
+    pub live: bool = false
+    /// For developers: start Minecraft without Marrow.
+    pub without_marrow: bool = false
+}
+
+/// A game with every file in place.
+pub struct Ready {
+    pub store: str
+    pub on: Platform
+    pub version: Version
+    /// The Java to run, inside the store.
+    pub java: str
+}
+
+pub struct Command {
+    pub program: str
+    pub args: Vec<str>
+    pub dir: str
+    priv secret: str
+}
+
+/// The arguments with the token hidden: the only form fit to show or log.
+pub fn Command.shown(c: Command) -> Vec<str> { [hide(a, c.secret) for a in c.args] }
+
+/// `text` with the player's token taken out.
+fn hide(text: str, secret: str) -> str { if secret.is_empty() { text.clone() } else { text.replace(secret, "<token>") } }
+
+const MB: u64 = 1_048_576
+const LEAST_MB: u64 = 2_048
+/// More makes the game pause longer to clean up, and seldom makes it faster.
+const MOST_MB: u64 = 6_144
+
+/// A quarter of the machine's memory, within reason, and never more than half of it.
+pub fn usual_memory(ram: u64) -> u64 {
+    let mb = ram / MB
+    if mb == 0 { return LEAST_MB }
+    std.num.min(std.num.clamp(mb / 4, LEAST_MB, MOST_MB), std.num.max(mb / 2, 512)) / 256 * 256
+}
+
+/// Starts of arguments that would undo what the launcher sets.
+const OURS: [str; 20] = ["-Xmx", "-XX:MaxHeapSize", "-XX:MaxRAM", "-Xss", "-XX:ThreadStackSize", "-cp", "-classpath", "--class-path", "-jar", "-javaagent", "-agentlib", "-agentpath", "-Xbootclasspath", "-XX:Flags", "-XX:VMOptionsFile", "-Djava.library.path", "-Dmarrow.", "-Dlog4j", "-Dminecraft.launcher", "-Djava.class.path"]
+
+/// The first argument the player may not set, if any.
+pub fn refused_arg(args: Vec<str>) -> Option<str> {
+    for a in args {
+        // Anything that is not an option would be taken for the game's own name.
+        if !a.starts_with("-") || a.contains("$${") { return .Some(a.clone()) }
+        for start in OURS { if a.starts_with(start) { return .Some(a.clone()) } }
+    }
+    .None
+}
+
+/// Replaces every `$${name}` using `values`. One nobody knows becomes nothing.
+fn fill(text: str, values: Map<str, str>) -> str {
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let from = text.find_from("$${", at) ?? break
+        let to = text.find_from("}", from) ?? break
+        out.push(text[at..from])
+        if values.get_view(text[from + 2..to].clone()) is .Some(v) { out.push(v) }
+        at = to + 1
+    }
+    out.push(text[at..])
+    move out
+}
+
+/// Windows programs read both slashes, but Java's own messages and some old code expect these.
+priv fn native(path: str, os: Os) -> str { if os == .Windows { path.replace("/", "\\") } else { path.clone() } }
+
+priv fn values(r: Ready, s: Setup, p: Player) -> Map<str, str> {
+    let os = r.on.os
+    let v = r.version
+    let jars = [native("${r.store}/${n.to}", os) for n in v.jars(r.on)]
+    jars.push(native("${r.store}/${v.client.to}", os))
+    let (w, h) = s.size ?? (0, 0)
+    let all: Map<str, str> = Map.new()
+    for (key, value) in [
+        ("natives_directory", native("${r.store}/natives/${v.id}", os))
+        ("library_directory", native("${r.store}/libraries", os))
+        ("classpath_separator", os.separator())
+        ("classpath", std.text.join(jars, os.separator()))
+        ("launcher_name", "marrow-launcher")
+        ("launcher_version", "0.1")
+        ("version_name", v.id.clone())
+        ("version_type", v.kind.clone())
+        ("game_directory", native(s.dir, os))
+        ("assets_root", native("${r.store}/assets", os))
+        ("assets_index_name", v.assets.clone())
+        ("auth_player_name", p.name.clone())
+        ("auth_uuid", p.uuid.replace("-", ""))
+        ("auth_access_token", p.token.clone())
+        ("auth_session", p.token.clone())
+        ("auth_xuid", "0")
+        ("clientid", "0")
+        ("user_type", "msa")
+        ("user_properties", "{}")
+        ("resolution_width", "${w}")
+        ("resolution_height", "${h}")
+        ("quickPlaySingleplayer", s.world.clone())
+        ("quickPlayMultiplayer", s.server.clone())
+    ] { all.insert(key.clone(), value.clone()) }
+    move all
+}
+
+priv fn add_args(mut out: Vec<str>, args: Vec<Arg>, on: Platform, asked: Vec<str>, values: Map<str, str>) {
+    for a in args { if allows(a.rules, on, asked) { for word in a.values { out.push(fill(word, values)) } } }
+}
+
+priv fn add_once(mut out: Vec<str>, arg: str) { if !out.contains(arg) { out.push(arg.clone()) } }
+
+/// Marrow's side of the contract: an agent, its native library and where the pack is.
+priv fn add_marrow(mut out: Vec<str>, m: Marrow, r: Ready, s: Setup) {
+    let os = r.on.os
+    add_once(mut out, "--enable-native-access=ALL-UNNAMED")
+    if os == .Mac { add_once(mut out, "-XstartOnFirstThread") }
+    out.push("-Xss8m")
+    out.push("-javaagent:${native(m.agent, os)}")
+    out.push("-Dmarrow.dll=${native(m.library, os)}")
+    out.push("-Dmarrow.mc=${r.version.id}")
+    if !s.clots.is_empty() { out.push("-Dmarrow.clot=${std.text.join([native(c, os) for c in s.clots], os.separator())}") }
+    out.push("-Dmarrow.gamedir=${native(s.dir, os)}")
+    if s.live { out.push("-Dmarrow.agent=true") }
+    if !s.marrow_home.is_empty() { out.push("-Dmarrow.home=${native(s.marrow_home, os)}") }
+}
+
+/// Versions from before quick play take a server as two arguments.
+priv fn add_old_server(mut out: Vec<str>, v: Version, server: str) {
+    if server.is_empty() { return }
+    for a in v.play_args { for r in a.rules { for (name, _) in r.features { if name == TO_SERVER { return } } } }
+    let at = server.find(":") ?? server.len()
+    out.push("--server")
+    out.push(server[0..at].clone())
+    if at < server.len() {
+        out.push("--port")
+        out.push(server[at + 1..].clone())
+    }
+}
+
+/// `ram` is the machine's memory in bytes.
+pub fn command(r: Ready, s: Setup, p: Player, marrow: Option<Marrow>, ram: u64) -> Command fails { Error } {
+    if refused_arg(s.args) is .Some(arg) { fail .Argument { arg: arg.clone() } }
+    if marrow is .None && !s.without_marrow { fail .NoMarrow }
+    let v = r.version
+    let asked: Vec<str> = []
+    if s.size is .Some(_) { asked.push(SIZED.clone()) }
+    if !s.server.is_empty() { asked.push(TO_SERVER.clone()) } else if !s.world.is_empty() { asked.push(TO_WORLD.clone()) }
+    let known = values(r, s, p)
+    let out: Vec<str> = []
+    if s.args.is_empty() { add_args(mut out, v.usual_args, r.on, asked, known) } else { for a in s.args { out.push(a.clone()) } }
+    // After the suggestions, because the last one said is the one Java keeps.
+    out.push("-Xmx${if s.memory_mb > 0 { s.memory_mb } else { usual_memory(ram) }}M")
+    if v.java_args.is_empty() {
+        for a in ["-Djava.library.path=$${natives_directory}", "-cp", "$${classpath}"] { out.push(fill(a, known)) }
+    } else { add_args(mut out, v.java_args, r.on, asked, known) }
+    if marrow is .Some(m) && !s.without_marrow { add_marrow(mut out, m, r, s) }
+    if v.log is .Some(log) { out.push(log.arg.replace("$${path}", native("${r.store}/${log.file.to}", r.on.os))) }
+    out.push(v.main.clone())
+    add_args(mut out, v.play_args, r.on, asked, known)
+    add_old_server(mut out, v, s.server)
+    Command { program: native("${r.store}/${r.java}", r.on.os), args: out, dir: s.dir.clone(), secret: p.token.clone() }
+}

@@ -1,0 +1,233 @@
+/// Shaders: from the registry's answer, through a pack and what is shared of it, to the files
+/// Bloodstream reads.
+namespace launcher
+
+const LOOKS: str = "{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"bloodstream\",\"name\":\"Bloodstream\",\"category\":\"visuals\",\"side\":\"client\",\"latest\":null},{\"id\":\"jei\",\"name\":\"JEI\",\"latest\":\"1.0.0\"}],\"packs\":[{\"id\":\"workshop\",\"name\":\"Workshop\",\"mc\":\"26.4.1\",\"recommended_shader\":\"amber-dusk\"}],\"shaders\":[{\"id\":\"amber-dusk\",\"name\":\"Amber Dusk\",\"summary\":\"Warm golden skies.\",\"kind\":\"look\",\"author\":\"MarrowMC\",\"official\":true,\"license\":\"MIT\",\"requires\":\"bloodstream\",\"before\":\"https://marrowmc.com/media/standalone-sunset-vanilla.webp\",\"after\":\"https://marrowmc.com/media/standalone-sunset-comp.webp\",\"latest\":\"0.0.1\"},{\"id\":\"jei\",\"name\":\"Same id as a mod\",\"kind\":\"look\",\"requires\":\"bloodstream\",\"before\":null,\"after\":null,\"latest\":\"2.0.0\"},{\"id\":\"../../evil\",\"name\":\"Evil\",\"kind\":\"look\"},{\"id\":\"pipeline\",\"name\":\"Pipeline\",\"kind\":\"glsl\"},{\"id\":\"two-lines\",\"name\":\"a\\nb\",\"kind\":\"look\"},{\"id\":\"sly\",\"name\":\"Sly\",\"kind\":\"look\",\"requires\":\"../x\",\"before\":\"https://evil.com/media/a.webp\",\"after\":\"https://marrowmc.com/media/../../x.webp\"}]}"
+
+const AMBER: str = "shader/amber-dusk"
+const AMBER_FULL: str = "{\"schema\":1,\"id\":\"amber-dusk\",\"name\":\"Amber Dusk\",\"kind\":\"look\",\"requires\":\"bloodstream\",\"owners\":[\"x\"],\"versions\":[{\"version\":\"0.0.1\",\"mc\":\"26.4.1\",\"released\":\"2026-12-24\",\"notes\":\"First.\",\"yanked\":false,\"params\":{\"warmth\":0.35,\"exposure\":900,\"tonemap\":\"aces\",\"run\":\"calc\"}},{\"version\":\"0.0.2\",\"yanked\":true,\"params\":{\"warmth\":0.1}},{\"version\":\"0.0.3\",\"params\":{\"tonemap\":\"evil\",\"fog\":0.5}}]}"
+
+priv fn looks() -> Vec<Entry> { let f: Option<Feed> = try read_feed(LOOKS); match f { .Some(x) => x.entries(), .None => [] } }
+priv fn shop(move packs: Vec<Pack>) -> State { State.open(Catalogue.from(looks()), move packs, 1_000_000) }
+priv fn tell_it(mut s: State, move msg: Msg) { update(mut s, move msg, mut ui.Cmds.new<Msg>()) }
+priv fn one() -> Vec<Pack> { [Pack { id: "p1", name: "A", game: GAME_LATEST }] }
+priv fn note(s: State) -> str { match s.notice { .Some(n) => n.text.clone(), .None => "" } }
+priv fn at_of(s: State, id: str) -> u64 { s.catalogue.find(id) ?? 99 }
+
+test "the registry's shaders become entries, and nothing in them is trusted" {
+    let all = [e.clone() for e in looks() if is_shader(e.id)]
+    assert [e.id.clone() for e in all] == [AMBER, "shader/jei", "shader/sly"]
+    assert all[0].art == "dusk" && all[0].before == .Some("vanilla") && all[0].needs == ["bloodstream"] && all[0].license == "MIT"
+    assert all[0].version() == "0.0.1" && all[0].games == ["26.4.1"] && !all[0].pack
+    // No pictures, none from elsewhere, and nothing needed that no mod could be called.
+    assert all[1].art.is_empty() && all[1].before is .None
+    assert all[2].art.is_empty() && all[2].before is .None && all[2].needs.is_empty()
+    let whole = read_shader(AMBER_FULL) ?? all[1].clone()
+    assert [r.version.clone() for r in whole.releases] == ["0.0.3", "0.0.1"]
+    assert read_shader("{\"id\":\"x\"}") is .None && read_shader("[]") is .None
+}
+
+test "each tab lists its own, and says what the others have" {
+    let s = shop([])
+    tell_it(mut s, .List(.Shaders))
+    assert s.found.len() == 3 && !s.found.any({ i => !is_shader(s.catalogue.entries[i].id) })
+    s.search.set("jei")
+    s.refind()
+    assert s.fitting == [1, 0, 0] && s.found.is_empty()
+    s.search.set("golden")
+    s.refind()
+    assert s.found.len() == 1 && s.catalogue.entries[s.found[0]].id == AMBER
+    tell_it(mut s, .List(.Mods))
+    assert s.found.is_empty()
+}
+
+test "a shader brings Bloodstream in the same click, and one undo takes both back" {
+    let s = shop(one())
+    tell_it(mut s, .AddEntry(at_of(s, AMBER)))
+    assert s.packs[0].has(AMBER) && s.packs[0].has("bloodstream") && s.packs[0].items.len() == 2
+    assert note(s) == "Added Amber Dusk and Bloodstream to A."
+    tell_it(mut s, .AddEntry(at_of(s, "shader/jei")))
+    assert note(s) == "Added Same id as a mod to A." && !s.packs[0].has("jei") && count_in(s.packs[0].items) == "1 mod and 2 shaders"
+    tell_it(mut s, .Undo)
+    assert s.packs[0].has(AMBER) && s.packs[0].items.len() == 2
+    tell_it(mut s, .Remove(s.packs[0].index("bloodstream") ?? 9))
+    assert note(s) == "Removed Bloodstream. 1 shader still needs it."
+    let t = shop(one())
+    tell_it(mut t, .AddEntry(at_of(t, AMBER)))
+    tell_it(mut t, .Undo)
+    assert t.packs[0].items.is_empty()
+}
+
+test "a shader turns Bloodstream on again when it was off" {
+    let s = shop([Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "bloodstream", name: "Bloodstream", version: "", on: false }] }])
+    tell_it(mut s, .AddEntry(at_of(s, AMBER)))
+    assert s.packs[0].items[0].on && note(s) == "Added Amber Dusk to A, and turned Bloodstream on."
+    tell_it(mut s, .Undo)
+    assert !s.packs[0].items[0].on && s.packs[0].items.len() == 1
+}
+
+test "versions and copies of a pack hold its shaders" {
+    let s = shop(one())
+    tell_it(mut s, .AddEntry(at_of(s, AMBER)))
+    assert s.packs[0].draft() == "1 mod and 1 shader to start with." && s.packs[0].save_version(5)
+    let n = s.packs[0].base
+    s.packs[0].remove(AMBER)
+    assert s.packs[0].draft().contains("Amber Dusk") && s.packs[0].go_back(n, 9) && s.packs[0].has(AMBER)
+    s.play_pack(0)
+    tell_it(mut s, .CopyPack)
+    assert s.packs[1].has(AMBER)
+}
+
+/// What a launcher from before shaders knows of a shared pack.
+@derive(std.Json) struct OldShared { name: str, mods: Vec<SharedMod> = [] }
+
+test "a picture carries shaders, an older launcher passes them over, and a link holds the first" {
+    let s = shop(one())
+    tell_it(mut s, .AddEntry(at_of(s, AMBER)))
+    let p = s.packs[0].clone()
+    let shared = p.shared()
+    assert [m.i.clone() for m in shared.mods] == ["bloodstream"] && [m.i.clone() for m in shared.shaders] == ["amber-dusk"]
+    let back = Shared.read(shared.bytes() ?? [])?
+    assert [i.id.clone() for i in back.items(s.catalogue)] == ["bloodstream", AMBER]
+    let old = std.json.decode<OldShared>(std.json.encode(shared))?
+    assert old.name == "A" && old.mods.len() == 1
+    p.items.push(Item { id: "shader/sly", name: "Sly", version: "" })
+    assert p.link() == "https://marrowmc.com/packs/shared/?name=A&mods=bloodstream&shader=amber-dusk"
+    let .Some(Link.Shared(l)) = read_link(p.link()) else { assert false; return }
+    assert [i.id.clone() for i in l.items(s.catalogue)] == ["bloodstream", AMBER]
+    // What a link has no room for is not taken away.
+    assert [i.id.clone() for i in p.after(l, s.catalogue)].contains("shader/sly")
+    let .Some(Link.Shared(plain)) = read_link("https://marrowmc.com/packs/shared/?name=A&mods=jei&shader=../x") else { assert false; return }
+    assert plain.shaders.is_empty()
+    let evil = shared.clone()
+    evil.shaders[0].i = "../evil"
+    let read: Option<Shared> = try Shared.read(evil.bytes() ?? [])
+    assert read is .None
+    tell_it(mut s, .DeletePack)
+    s.offer(code_of(shared.bytes() ?? []))
+    tell_it(mut s, .TakeCode)
+    assert s.packs[s.packs.len() - 1].has(AMBER)
+}
+
+test "a link opens a shader's page, and one that nobody published opens nothing" {
+    for link in ["https://marrowmc.com/shaders/amber-dusk/", "marrow://install/shader/amber-dusk", "marrow://install/shader/amber-dusk@0.0.1"] {
+        let s = shop([])
+        s.offer(link)
+        let .Mod(at) = s.page else { assert false; return }
+        assert s.catalogue.entries[at].id == AMBER && s.packs.is_empty()
+    }
+    for bad in ["https://marrowmc.com/shaders/shared/?name=x&warmth=0.2", "https://marrowmc.com/shaders/../x", "https://marrowmc.com/shaders/", "marrow://install/shader-look?name=x"] { assert read_link(bad) is .None }
+}
+
+/// Nobody at the other end.
+layer Alone: net.Net {
+    fn open(_req: net.Request) -> net.Reply fails { net.Fault } { fail .Offline }
+    fn read(_id: u64, _max: u64) -> Vec<u8> fails { net.Fault } { fail .Offline }
+    fn close(_id: u64) {}
+}
+
+priv fn shader_start(shaders: Vec<Item>) -> Start { Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "u", memory_mb: 0, shaders: shaders.clone() } }
+priv fn amber(version: str, on: bool = true) -> Item { Item { id: AMBER, name: "Amber Dusk", version: version.clone(), on } }
+
+test "Play writes the pack's shaders where Bloodstream looks, and only those that are on" {
+    provide { std.sys.MemFs, Alone } {
+        let words = std.sync.Channel.new<Word>(8)
+        defer std.sync.Channel.release(move words)
+        let tell = words.sink()
+        defer std.sync.Sink.release(move tell)
+        let dir = "/m/instances/p1/bloodstream/shaders/looks"
+        std.sys.Fs.make_dir_all("/m/registry/v1/shaders")?
+        std.sys.Fs.write("/m/registry/v1/shaders/amber-dusk.json", std.bytes.of_str(AMBER_FULL))?
+        std.sys.Fs.make_dir_all("/m/shaders/looks")?
+        std.sys.Fs.write("/m/shaders/looks/mine.json", std.bytes.of_str("{}"))?
+        assert put_shaders("/m", shader_start([]), tell) is .None && !std.sys.Fs.exists(dir)?
+        assert put_shaders("/m", shader_start([amber("0.0.1")]), tell) is .None
+        let text = std.sys.Fs.read_text("${dir}/amber-dusk.json")?
+        // The version the pack has, without the number no setting could be or what else came along.
+        assert text.contains("\"0.0.1\"") && text.contains("0.35") && !text.contains("900") && !text.contains("calc") && !text.contains("0.0.3")
+        assert std.sys.Fs.exists("${dir}/mine.json")? && words.try_recv() is .Err(_)
+        // Without a version it is the newest, and the pack hears which that was.
+        assert put_shaders("/m", shader_start([amber("")]), tell) is .None
+        let .Ok(.Pinned { id, mods }) = words.try_recv() else { assert false; return }
+        assert id == "p1" && mods == [(AMBER.clone(), "0.0.3")]
+        assert put_shaders("/m", shader_start([amber("0.0.1", false)]), tell) is .None
+        assert !std.sys.Fs.exists("${dir}/amber-dusk.json")? && std.sys.Fs.exists("${dir}/mine.json")?
+        // One that cannot be had stops Play and says so.
+        for (v, id) in [("0.0.2", AMBER), ("7", AMBER), ("1", "shader/unknown")] {
+            let it = Item { id: id.clone(), name: "Amber Dusk", version: v.clone() }
+            assert put_shaders("/m", shader_start([it]), tell) is .Some(_)
+        }
+    }
+}
+
+test "Play is told of the shaders apart from the mods" {
+    let s = shop(one())
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Me" }] }
+    tell_it(mut s, .AddEntry(at_of(s, AMBER)))
+    s.at = .Some(0)
+    s.start()
+    assert [i.id.clone() for i in s.starts[0].mods] == ["bloodstream"] && [i.id.clone() for i in s.starts[0].shaders] == [AMBER]
+}
+
+priv fn paint_it(s: State, mut v: ui.View<Msg>) { draw(.Main, s, mut v) }
+priv fn react_to(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { update(mut s, move msg, mut cmds); move cmds }
+
+test "each card has its own line, moved by the pointer or the arrow keys, and a drag opens nothing" {
+    let s = shop(one())
+    s.sort = .Shaders
+    s.refind()
+    s.show_browse()
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    s.win.w = 1280.0
+    s.win.h = 800.0
+    s.refind()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint_it)
+    let card = page_id().child("body").child("room").child("results").child("list").index(0).child("at").index(0).child("card")
+    let size = card_size(s.win)
+    let left = RAIL_W + EDGE
+    w.input_with(mut s, .Down { x: left + size.w * 0.4, y: 300.0 }, paint_it, react_to)
+    w.input_with(mut s, .Move { x: left + size.w * 0.7, y: 300.0 }, paint_it, react_to)
+    w.input_with(mut s, .Up { x: left + size.w * 0.7, y: 300.0 }, paint_it, react_to)
+    assert std.f32.abs(s.split(AMBER) - 0.7) < 0.01 && s.split("shader/jei") == SPLIT && s.page is .Browse
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint_it)
+    w.input_with(mut s, .Focus { id: card.child("compare") }, paint_it, react_to)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint_it)
+    w.input_with(mut s, .Key { key: .Left }, paint_it, react_to)
+    assert std.f32.abs(s.split(AMBER) - 0.65) < 0.01
+    for _ in 0..12 {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint_it)
+        w.input_with(mut s, .Key { key: .Right }, paint_it, react_to)
+    }
+    assert s.split(AMBER) == 1.0
+    w.input_with(mut s, .Activate { id: card }, paint_it, react_to)
+    assert s.page == .Mod(at_of(s, AMBER)) && s.split(AMBER) == 1.0
+}
+/// What moving the line costs, with nothing asked for on the way.
+test "the line follows the pointer well within a frame" {
+    provide { std.sys.Host } {
+        let s = shop(one())
+        s.sort = .Shaders
+        s.win.w = 1920.0
+        s.win.h = 1080.0
+        s.refind()
+        s.show_browse()
+        let w = ui.Scene.open<Msg>(1024, 1920.0, 1080.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint_it)
+        let left = RAIL_W + EDGE
+        w.input_with(mut s, .Down { x: left + 100.0, y: 400.0 }, paint_it, react_to)
+        let asked = s.wanted.len()
+        let frames: Vec<u64> = []
+        for i in 0u64..200 {
+            let t = std.sys.Clock.now()
+            w.input_with(mut s, .Move { x: left + 100.0 + (i * 2).to_f32(), y: 400.0 }, paint_it, react_to)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint_it)
+            frames.push(std.sys.Clock.now() - t)
+        }
+        frames.sort()
+        std.sys.Stdio.eprintln("drag p50 ${frames[100] / 1_000} us, p99 ${frames[198] / 1_000} us")
+        assert s.split(AMBER) > 0.5 && s.wanted.len() == asked && frames[100] < 8_000_000
+    }
+}

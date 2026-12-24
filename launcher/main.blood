@@ -1,0 +1,493 @@
+/// The host loop: opens the window, then carries out what the pure model queued. Disk work runs
+/// on a worker, so a slow disk never costs a frame.
+namespace launcher
+
+struct Args {
+    /// Render one frame offscreen to this PNG and exit.
+    shot: str = ""
+    page: str = ""
+    /// Which mod or maker `--page` opens.
+    at: u64 = 0
+    find: str = ""
+    /// A link to open, as the site's Install keys hand over.
+    link: str = ""
+    /// Draw only the card of the pack in this code.
+    card: str = ""
+    /// The picture on that card, when it is one of the player's own.
+    art: str = ""
+    tab: str = ""
+    pose: str = ""
+    size: ui.app.Size = ui.app.Size.new(WINDOW_W, WINDOW_H)
+    /// Print how long the first frame took, then exit.
+    time: bool = false
+    /// Draw one frame that nobody sees and exit, to show that this launcher works here.
+    proof: bool = false
+}
+
+/// Turns a capture waits after its last picture, so the frame that shows it has been drawn.
+const SETTLED: u64 = 80
+const CAPTURE_WAIT_MS: u64 = 4
+
+/// A page rolls most of the way in about this long. No step is shorter than the first of these, or
+/// counts for more than the second, so a page that rested starts as softly as it goes on.
+const ROLL_NS: f32 = 55_000_000.0
+const ROLL_STEP_NS: u64 = 6_000_000
+const ROLL_MOST_NS: u64 = 17_000_000
+
+/// While the screen sleeps or the graphics driver is busy, a frame may not be taken, and Blood then
+/// tries again without waiting. This many turns in a row that each took next to no time are that,
+/// since otherwise every frame waits for the screen, and they are given a rest between them.
+const RUSHED: u64 = 24
+const RUSHED_NS: u64 = 2_500_000
+const REST_MS: i64 = 8
+
+/// The window the launcher was drawn for. On a larger one everything grows, as the game's own
+/// screens do, up to half as large again.
+const DRAWN_W: f32 = 1280.0
+const DRAWN_H: f32 = 800.0
+const SCALE_MAX: f32 = 1.5
+
+/// Thousandths of its usual size to draw at in a window of `w` by `h` unscaled points.
+fn scale_for(w: f32, h: f32) -> u64 {
+    let fits = std.f32.floor(std.num.min(w / DRAWN_W, h / DRAWN_H) * 4.0) / 4.0
+    (std.num.clamp(fits, 1.0, SCALE_MAX) * 1_000.0).to_u64()
+}
+
+priv fn read_args() -> Args needs { std.sys.Env } {
+    let a = Args {}
+    let args = std.os.args()
+    let i: u64 = 0
+    while i < args.len() {
+        let value = args.get_cloned(i + 1) ?? ""
+        let taken: u64 = match args[i] {
+            "--shot" => { a.shot = move value; 2 }
+            "--page" => { a.page = move value; 2 }
+            "--at" => { a.at = std.num.parse_u64(value) ?? 0; 2 }
+            "--card" => { a.card = move value; 2 }
+            "--art" => { a.art = move value; 2 }
+            "--pose" => { a.pose = move value; 2 }
+            "--tab" => { a.tab = move value; 2 }
+            "--find" => { a.find = move value; 2 }
+            "--width" => { a.size.w = (std.num.parse_u64(value) ?? 1120).to_f32(); 2 }
+            "--height" => { a.size.h = (std.num.parse_u64(value) ?? 740).to_f32(); 2 }
+            "--time" => { a.time = true; 1 }
+            "--proof" => { a.proof = true; 1 }
+            other => {
+                if other.starts_with(HANDLED) || other.starts_with(SITE) { a.link = other.clone() }
+                // A picture dropped on the launcher's icon, or opened with it. The system gives
+                // the whole path, which the window that is open already can read too.
+                if other.ends_with(".png") && (other.starts_with("/") || other[1..].starts_with(":")) { a.link = other.clone() }
+                1
+            }
+        }
+        i += taken
+    }
+    move a
+}
+
+/// Rolls the page a part of the way a mouse wheel asked for, as a touchpad would, and says when.
+/// Every step wakes the next.
+priv fn roll(mut r: ui.app.Runner<Win, Msg>, mut s: State, last: u64) -> u64 needs { ui.WindowHost, std.sys.Clock } {
+    if s.roll == 0.0 { return std.sys.Clock.now() }
+    let now = std.sys.Clock.now()
+    let ns = now - last
+    if ns < ROLL_STEP_NS { std.sys.Clock.sleep(std.time.nanos(ROLL_STEP_NS - ns)) }
+    let at = std.sys.Clock.now()
+    let part = 1.0 - std.f32.exp(-std.num.min(at - last, ROLL_MOST_NS).to_f32() / ROLL_NS)
+    let by = if std.f32.abs(s.roll) < 1.0 { s.roll } else { s.roll * std.num.min(part, 1.0) }
+    s.roll -= by
+    let _ = r.with_window(.Main) { mut w => { let _ = w.post_event(ui.engine.EV_SCROLL, ui.engine.WHEEL_PRECISE, 0, (-by * 16.0).to_i32()) } }
+    at
+}
+
+/// Draws everything at the scale that suits the window. Changing the scale also resizes the window
+/// to hold as many points as before, so it is put back to the size the player gave it, and told so,
+/// since a size the program chose is not announced.
+priv fn fit(mut r: ui.app.Runner<Win, Msg>, mut s: State) needs { ui.WindowHost } {
+    let fits = scale_for(s.win.w * s.zoom, s.win.h * s.zoom).to_f32() / 1_000.0
+    if fits == s.zoom { return }
+    let shrink = s.zoom / fits
+    let (w_pt, h_pt) = ((s.win.w * shrink + 0.5).to_u32(), (s.win.h * shrink + 0.5).to_u32())
+    let took = false
+    let _ = r.with_window(.Main) { mut w =>
+        took = w.set_ui_scale((fits * 1_000.0).to_u64())
+        if took {
+            w.set_logical_size(w_pt, h_pt)
+            let _ = w.post_event(ui.engine.EV_RESIZE, 0, (w_pt * 16).to_i32(), (h_pt * 16).to_i32())
+        }
+    }
+    if took { s.zoom = fits }
+}
+
+/// What was known when the launcher last ran, over the catalogue it ships with. It is on screen
+/// before the registry is asked.
+priv fn known(art: str, home: str) -> Catalogue needs { std.sys.Fs } {
+    let shipped: Option<Feed> = try read_feed(std.sys.Fs.read_text("${art}/../catalogue.json") ?? "")
+    let c = Catalogue.from(match shipped { .Some(f) => f.entries(), .None => [] })
+    let last: Option<Feed> = try read_feed(last_answer(home, "index.json") ?? "")
+    match last { .Some(f) => c.renewed(f.entries()), .None => move c }
+}
+
+/// Uploads the pictures that are ready, and frees the oldest when there are many.
+priv fn take_pictures(mut r: ui.app.Runner<Win, Msg>, mut s: State, ready: std.sync.Channel<Picture>) needs { ui.WindowHost, std.tasks.Tasks } {
+    let took = false
+    loop {
+        let .Ok(p) = ready.try_recv() else { break }
+        took = true
+        s.waiting = if s.waiting > 0 { s.waiting - 1 } else { 0 }
+        let id = ui.ImageId.none()
+        if p.w > 0 { let _ = r.with_window(.Main) { mut w => id = w.upload_image(p.rgba.view_of(), p.w, p.h) } }
+        if p.key.ends_with("@print") || p.key.ends_with("@live") { s.printing = false }
+        s.held.push(Held { key: p.key.clone(), id })
+    }
+    s.want_print()
+    if !took { return }
+    for (kind, most) in [("@print", PRINTS_MAX), ("@live", PRINTS_MAX), ("@card", LARGE_MAX), ("@stage", STAGES_MAX)] { thin(mut r, mut s, kind, most) }
+    r.invalidate(.Main)
+}
+
+/// What the keyboard is on now, or none while the player uses the mouse.
+priv fn focus_of(mut r: ui.app.Runner<Win, Msg>) -> ui.Id {
+    let .Some(ix) = r.find_slot(.Main) else { return ui.Id.none() }
+    let .Some(slot) = r.take_slot(ix) else { return ui.Id.none() }
+    let on = if slot.session.scene.focus_visible() { slot.session.scene.focused() } else { ui.Id.none() }
+    r.restore_slot(ix, move slot)
+    on
+}
+
+/// Gives the pointer the shape of what it is over.
+priv fn point(mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    let .Some(ix) = r.find_slot(.Main) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    let on = slot.session.scene.hovered()
+    r.restore_slot(ix, move slot)
+    let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(pointer_for(on)) } }
+}
+
+/// Lets the oldest pictures of a kind go until at most `most` are left.
+priv fn thin(mut r: ui.app.Runner<Win, Msg>, mut s: State, kind: str, most: u64) needs { ui.WindowHost } {
+    let n: u64 = 0
+    for h in s.held { if h.key.ends_with(kind) { n += 1 } }
+    let kept: Vec<Held> = []
+    for h in s.held {
+        if n > most && h.key.ends_with(kind) {
+            let _ = r.with_window(.Main) { mut w => w.release_image(h.id) }
+            n -= 1
+        } else { kept.push(Held { key: h.key.clone(), id: h.id }) }
+    }
+    s.held = kept
+}
+
+/// The ways to the two long workers.
+struct Long {
+    knocks: std.sync.Sink<Knocked>
+    stops: std.sync.Sink<()>
+    starts: std.sync.Sink<Start>
+    orders: std.sync.Sink<game.Order>
+    /// The window, once there is one.
+    hosts: std.sync.Sink<u64>
+    drawn: std.sync.Sink<u64>
+    wishes: std.sync.Sink<renew.Order>
+}
+
+priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: std.sync.Channel<str>, asks: std.sync.Sink<Ask>, ready: std.sync.Channel<Picture>, chores: std.sync.Sink<Sent>, news: std.sync.Channel<News>, long: Long, words: std.sync.Channel<Word>, began: u64) -> u8
+    needs { ui.WindowHost, Front, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let opening = std.sys.Clock.now()
+    let r = if a.shot.is_empty() && !a.proof { ui.app.Runner.open<Win, Msg>() } else { ui.app.Runner.open_headless<Win, Msg>() }
+    defer r.close()
+    r.set_fonts(fonts())
+    let opened = std.sys.Clock.now()
+    if !a.shot.is_empty() { r.set_idle_wait_ms(CAPTURE_WAIT_MS) }
+    let turns: u64 = 0
+    let still: u64 = 0
+    let rushed: u64 = 0
+    let turned = opened
+    let rolled = opened
+    while r.next(mut s, shell, draw, update) {
+        turns += 1
+        let at = std.sys.Clock.now()
+        rushed = if at - turned < RUSHED_NS { rushed + 1 } else { 0 }
+        if rushed >= RUSHED && a.shot.is_empty() { std.tasks.sleep(std.time.millis(REST_MS)) ?? {} }
+        turned = std.sys.Clock.now()
+        if turns == 1 {
+            if r.has_open_error(.Main) {
+                std.sys.Stdio.eprintln("Marrow Launcher could not open a window.")
+                return 2
+            }
+            if a.proof { return 0 }
+            if a.time {
+                std.sys.Stdio.eprintln("read ${(opening - began) / 1_000} us, window ${(opened - opening) / 1_000} us, first frame ${(std.sys.Clock.now() - opened) / 1_000} us")
+                return 0
+            }
+        }
+        rolled = roll(mut r, mut s, rolled)
+        let on = focus_of(mut r)
+        if on != s.focus { s.focus = on; r.invalidate(.Main) }
+        point(mut r)
+        let host = r.window_handle(.Main)
+        if turns == 1 {
+            let _ = long.hosts.try_send(host)
+            let _ = long.drawn.try_send(host)
+            if a.shot.is_empty() { dress("${art_dir()}/marrow.ico") }
+        }
+        if std.mem.replace(mut s.forward, false) { come_forward() }
+        if std.mem.replace(mut s.settled, false) && a.shot.is_empty() { fit(mut r, mut s) }
+        for key in s.wanted { if asks.send(Ask { key: key.clone(), dot: dots(s.scale()), host }) is .Ok(_) { s.waiting += 1 } }
+        s.wanted.clear()
+        take_pictures(mut r, mut s, ready)
+        for id in s.unsaved {
+            for p in s.packs { if p.id == id { let _ = jobs.send(Keep { id: id.clone(), pack: .Some(p.clone()), host }) } }
+        }
+        s.unsaved.clear()
+        for id in s.deleted { let _ = jobs.send(Keep { id: id.clone(), pack: .None, host }) }
+        s.deleted.clear()
+        if failed.try_recv() is .Ok(text) {
+            s.notice = .Some(Notice { serial: s.serial, text })
+            r.invalidate(.Main)
+        }
+        let errands = std.mem.take(mut s.errands)
+        for errand in move errands {
+            if !a.shot.is_empty() && errand is .Detail { .. } { continue }
+            if chores.send(Sent { host, errand }) is .Ok(_) { s.away += 1 }
+        }
+        if news.try_recv() is .Ok(n) {
+            // One that has more to say is still out.
+            if !(n is .Marrows(_)) && !(n is .Told { more, .. } && more) { s.away = if s.away > 0 { s.away - 1 } else { 0 } }
+            match n {
+                .Say(text) => if !text.is_empty() { s.notice = .Some(Notice { serial: s.serial, text: text.clone() }) }
+                .Fresh(all) => {
+                    s.reached = true
+                    s.renew(all)
+                    if s.page is .Packs && s.packs.is_empty() { s.enter(.Packs) }
+                }
+                .Told { entry: e, .. } => {
+                    s.catalogue.tell(e)
+                    let page = s.page
+                    if page is .Mod(entry) { s.want_mod(entry) }
+                }
+                .Quiet { reached } => s.reached = reached
+                .Marrows(all) => s.newest = all.clone()
+                .Lives { id, worlds } => if s.at is .Some(ix) && s.packs[ix].id == id {
+                    s.worlds = worlds.clone()
+                    for w in worlds { if w.server.is_empty() { s.want("${w.art(id)}@icon") } }
+                }
+                .Took { id, shots } => if s.at is .Some(ix) && s.packs[ix].id == id {
+                    s.took = shots.clone()
+                    for art in shots { s.want("${art}@card") }
+                }
+                .Weighed(spare) => s.spare = spare
+                .Tidied(spare) => {
+                    s.spare = store.Spare { files: 0, bytes: 0 }
+                    s.notice = .Some(Notice { serial: s.serial, text: "Deleted ${size_of(spare.bytes)}." })
+                }
+                .Handed(shared) => {
+                    s.show_offer(shared)
+                    s.go(.Open)
+                }
+                .Found(cards) => {
+                    s.cards = cards.clone()
+                    for c in cards { s.want("${c.art}@icon") }
+                }
+            }
+            r.invalidate(.Main)
+        }
+        let knocks = std.mem.take(mut s.knocks)
+        if std.mem.replace(mut s.stop_entering, false) { let _ = long.stops.try_send(()) }
+        for knock in move knocks { let _ = long.knocks.send(Knocked { host, knock }) }
+        if std.mem.replace(mut s.stop_game, false) { let _ = long.orders.try_send(.Stop) }
+        for start in std.mem.take(mut s.starts) { let _ = long.starts.send(Start { host, ..start.clone() }) }
+        for wish in std.mem.take(mut s.renewal.wishes) { let _ = long.wishes.send(wish.clone()) }
+        if s.renewal.left { return 0 }
+        while words.try_recv() is .Ok(w) { s.hear(w); r.invalidate(.Main) }
+        if std.mem.take(mut s.to_copy) is .Some(text) { let _ = r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
+        if s.to_paste {
+            s.to_paste = false
+            let text = ""
+            let _ = r.with_window(.Main) { mut w => text = w.clipboard_read() ?? "" }
+            s.offer(text)
+            if s.offered is .Some(_) { s.go(.Open); r.invalidate(.Main) } else if !(s.page is .Mod(_)) { s.errands.push(.Held) }
+        }
+        s.now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+        if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 { still += 1 }
+        if still >= SETTLED {
+            let ok = false
+            let _ = r.with_window(.Main) { mut w => ok = w.screenshot(a.shot) }
+            return if ok { 0 } else { 3 }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    // The system's own environment is for one thread. This copy of it is for them all.
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, Bell, Front, Clip, account.Secrets.Live, account.Keychain, account.Turns.Live, game.Machine.Live, game.Kernel, store.Host } {
+        if kept_house() { return 0 }
+        let began = std.sys.Clock.now()
+        let a = read_args()
+        let root = home()
+        let live = a.shot.is_empty() && a.card.is_empty() && !a.time && !a.proof
+        if live && hand_over(root, a.link) { return 0 }
+        let here = place_of(std.sys.Process.self_path() ?? "")
+        if live && !renew.begin(here, myself(), if a.link.is_empty() { [] } else { [a.link.clone()] }) { return 0 }
+        let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+        // A process that only draws a card has no business with the player's packs.
+        let none: Vec<Pack> = []
+        let (packs, bad) = if a.card.is_empty() && !a.proof { read_packs(root) } else { (move none, 0u64) }
+        let s = State.open(known(art_dir(), root), move packs, now)
+        s.settings = read_settings(root)
+        s.way = way_in()
+        s.newest = game.read_newest(last_answer(root, "runtime.json") ?? "")
+        s.renewal.can = can_renew()
+        s.ram_mb = game.Machine.memory() / 1_048_576
+        s.folder = root.clone()
+        s.program = std.sys.Process.self_path() ?? ""
+        let book: Option<account.Book> = try account.read_book(root)
+        if book is .Some(b) { s.book = b }
+        // Pictures of the window are taken of what is here, so they come out the same every time.
+        if a.shot.is_empty() { s.errands.push(.Refresh) }
+        s.win.w = a.size.w
+        s.win.h = a.size.h
+        match a.page {
+            "browse" => s.show_browse()
+            "modpacks" => { s.sort = .Packs; s.refind(); s.show_browse() }
+            "shaders" => { s.sort = .Shaders; s.refind(); s.show_browse(); if a.at > 0 { s.open_choices() } }
+            "shader" => {
+                let all = [i for i in 0..s.catalogue.entries.len() if is_shader(s.catalogue.entries[i].id)]
+                if a.at < all.len() { s.go(.Mod(all[a.at])) }
+            }
+            "adding" => { s.show_browse(); s.open_choices() }
+            "packs" => s.enter(.Packs)
+            "edit" => s.go(.Pack)
+            "account" => s.enter(.Account)
+            "settings" => s.enter(.Settings)
+            "mod" => s.go(.Mod(a.at))
+            "maker" => s.go(.Maker(a.at))
+            "share" => s.go(.Share)
+            "open" => s.go(.Open)
+            _ => {}
+        }
+        match a.tab {
+            "versions" => { s.go(.Pack); s.tab = .Versions }
+            "setup" => { s.tab = .Setup; if s.at is .Some(ix) { s.show_pack(ix) } }
+            _ => {}
+        }
+        if !a.pose.is_empty() { s.pose(a.pose) }
+        if !a.card.is_empty() {
+            s.offer(a.card)
+            if a.art.starts_with(OWN) {
+                s.own_art = a.art.clone()
+                s.want("${a.art}@stage")
+            }
+            if s.offered is .None { return 4 }
+            s.card = s.offered.clone()
+            s.wanted = [key.clone() for key in s.wanted if key != BONE]
+        }
+        s.follow(a.link)
+        if !a.find.is_empty() { s.search.set(a.find); s.refind() }
+        if bad > 0 { s.notice = .Some(Notice { serial: 0, text: "${count_of(bad, "pack", "packs")} could not be read. Nothing was changed." }) }
+        let jobs = std.sync.Channel.new<Keep>(0)
+        let chores = std.sync.Channel.new<Sent>(0)
+        let news = std.sync.Channel.new<News>(0)
+        let chores_tx = chores.sink()
+        let news_tx = news.sink()
+        let failed = std.sync.Channel.new<str>(8)
+        let tx = jobs.sink()
+        let failed_tx = failed.sink()
+        let asks = std.sync.Channel.new<Ask>(0)
+        let ready = std.sync.Channel.new<Picture>(0)
+        let asks_tx = asks.sink()
+        let ready_tx = ready.sink()
+        let dirs = Dirs { art: art_dir(), kept: "${root}/registry/v1/media", home: root.clone() }
+        let far = std.sync.Channel.new<Ask>(0)
+        let far_tx = far.sink()
+        let saves = downloads()
+        let knocks = std.sync.Channel.new<Knocked>(0)
+        let stops = std.sync.Channel.new<()>(1)
+        let starts = std.sync.Channel.new<Start>(0)
+        let orders = std.sync.Channel.new<game.Order>(4)
+        let words = std.sync.Channel.new<Word>(0)
+        let words_tx = words.sink()
+        let hosts = std.sync.Channel.new<u64>(1)
+        let drawn = std.sync.Channel.new<u64>(1)
+        let wishes = std.sync.Channel.new<renew.Order>(0)
+        let long = Long { knocks: knocks.sink(), stops: stops.sink(), starts: starts.sink(), orders: orders.sink(), hosts: hosts.sink(), drawn: drawn.sink(), wishes: wishes.sink() }
+        let (can, follows) = (s.renewal.can, s.settings.follows())
+        let code: u8 = scope(max_concurrency = 16) {
+            let door = fork { keep_door(root, knocks, stops, words_tx) }
+            let games = fork { run_games(root, starts, orders, words_tx) }
+            // A launcher that only takes a picture meets nobody.
+            if !live { long.hosts.close(); long.drawn.close() }
+            let one_only = fork { if live { keep_one(root, hosts, words_tx) } }
+            let renewer = fork { if live { run_renewal(here, can, follows, drawn, wishes, words_tx) } }
+            let runner = fork { run_errands(root, saves, chores, news_tx) }
+            let second = fork { run_errands(root, saves, chores, news_tx) }
+            let fetcher = fork { paint_pictures(dirs, far, far_tx, true, ready_tx) }
+            let keeper = fork { keep_packs(root, jobs, failed_tx) }
+            let one = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }
+            let two = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }
+            let three = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }
+            let result = window_loop(a, mut s, tx, failed, asks_tx, ready, chores_tx, news, long, words, began)
+            tx.close()
+            chores_tx.close()
+            let _ = long.stops.try_send(())
+            // A running game goes on alone.
+            let _ = long.orders.try_send(.Leave)
+            long.hosts.close()
+            long.drawn.close()
+            long.wishes.close()
+            if live { let _ = hand_over(root, GOODBYE) }
+            long.knocks.close()
+            long.starts.close()
+            // Nobody waits for a server once the window is closed.
+            net.Native.cancel_all()
+            let _ = runner.join()
+            let _ = second.join()
+            let _ = door.join()
+            let _ = games.join()
+            let _ = one_only.join()
+            let _ = renewer.join()
+            asks_tx.close()
+            let _ = keeper.join()
+            let _ = one.join()
+            let _ = two.join()
+            let _ = three.join()
+            far_tx.close()
+            let _ = fetcher.join()
+            result
+        }
+        let Long { knocks: a_tx, stops: b_tx, starts: c_tx, orders: d_tx, hosts: e_tx, drawn: f_tx, wishes: g_tx } = move long
+        a_tx.release()
+        b_tx.release()
+        c_tx.release()
+        d_tx.release()
+        e_tx.release()
+        f_tx.release()
+        g_tx.release()
+        let _ = std.sync.Channel.into_vec(move drawn)
+        let _ = std.sync.Channel.into_vec(move wishes)
+        let _ = std.sync.Channel.into_vec(move hosts)
+        words_tx.release()
+        let _ = std.sync.Channel.into_vec(move knocks)
+        let _ = std.sync.Channel.into_vec(move stops)
+        let _ = std.sync.Channel.into_vec(move starts)
+        let _ = std.sync.Channel.into_vec(move orders)
+        let _ = std.sync.Channel.into_vec(move words)
+        tx.release()
+        far_tx.release()
+        failed_tx.release()
+        asks_tx.release()
+        ready_tx.release()
+        chores_tx.release()
+        news_tx.release()
+        let _ = std.sync.Channel.into_vec(move chores)
+        let _ = std.sync.Channel.into_vec(move news)
+        let _ = std.sync.Channel.into_vec(move asks)
+        let _ = std.sync.Channel.into_vec(move far)
+        let _ = std.sync.Channel.into_vec(move ready)
+        let _ = std.sync.Channel.into_vec(move jobs)
+        let _ = std.sync.Channel.into_vec(move failed)
+        // The window is closed. What lies ready goes in now, unless a game is still running.
+        if live && s.renewal.can is .Yes && s.playing is .None { let _ = renew.hand_off(here, myself(), s.renewal.left) }
+        code
+    }
+}

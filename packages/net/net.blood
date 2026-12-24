@@ -1,0 +1,68 @@
+/// HTTPS through the operating system. Tokens and downloads both go this way, so the certificate
+/// check, the proxy and the address family are the system's own.
+///
+/// `Net` is as small as a stream can be. Everything else here is written over it and tested
+/// against a scripted one.
+namespace net
+
+/// Why nothing came back. A status the server chose, 404 included, is a `Reply` and not a fault.
+@derive(Copy, Eq, Show) pub enum Fault {
+    /// Not a usable `https` address, header or method.
+    Invalid
+    /// No route, no name or no answer.
+    Offline
+    Timeout
+    /// The other end could not prove who it is.
+    Untrusted
+    /// The connection ended early.
+    Broken
+    /// More bytes than the caller allowed.
+    TooLarge
+    /// The bytes are not the ones that were promised.
+    Mismatch
+    /// The disk refused the file.
+    Disk
+    Cancelled
+}
+
+pub struct Header { pub name: str, pub value: str }
+
+/// Only `https` leaves this machine.
+pub struct Request {
+    pub url: str
+    pub method: str = "GET"
+    pub headers: Vec<Header> = []
+    pub body: Vec<u8> = []
+    pub timeout_ms: u64 = 30_000
+}
+
+/// The head of an answer. `id` names the open body, which is read to its end and closed once.
+pub struct Reply { pub id: u64, pub status: u64, pub headers: Vec<Header> }
+
+pub shareable service Net {
+    fn open(req: Request) -> Reply fails { Fault }
+    /// The next bytes, at most `max`. Empty at the end of the body.
+    fn read(id: u64, max: u64) -> Vec<u8> fails { Fault }
+    /// Never fails, and an unknown number is ignored.
+    fn close(id: u64)
+}
+
+/// A whole small answer.
+pub struct Response { pub status: u64, pub headers: Vec<Header>, pub body: Vec<u8> }
+
+pub const SMALL_MAX: u64 = 8_388_608
+const CHUNK: u64 = 65_536
+
+/// Sends a request and reads the whole answer, up to `max` bytes.
+pub fn send(req: Request, max: u64 = SMALL_MAX) -> Response needs { Net } fails { Fault } {
+    let head = Net.open(req)?
+    defer Net.close(head.id)
+    let body: Vec<u8> = []
+    loop {
+        let part = Net.read(head.id, CHUNK)?
+        if part.is_empty() { break }
+        if body.len() + part.len() > max { fail .TooLarge }
+        body.push_bytes(part.view_of())
+    }
+    Response { status: head.status, headers: head.headers.clone(), body }
+}

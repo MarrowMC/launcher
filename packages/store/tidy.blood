@@ -1,0 +1,65 @@
+/// Making room: files in the store that no pack's lock names. A pack that is being put together has
+/// no lock yet, so anything newer than a day is left alone.
+namespace store
+
+const DAY_NS: i64 = 86_400_000_000_000
+
+/// Files nobody uses.
+@derive(Copy, Eq, Show) pub struct Spare { pub files: u64, pub bytes: u64 }
+
+/// What is in a folder. One that was never made is empty, and one that cannot be read is an error,
+/// because it may hold the very lock that says something is in use.
+priv fn listed(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Error } {
+    try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { [] } else { fail .Disk { path: path.clone() } }
+    }
+}
+
+/// Every layer some pack is made of.
+priv fn used(home: str) -> Set<str> needs { std.sys.Fs } fails { Error } {
+    let sums: Set<str> = Set.new()
+    for d in listed("${home}/instances")? {
+        if d.kind is .File { continue }
+        let .Some(lock) = read_lock("${home}/instances/${d.name}")? else { continue }
+        for m in lock.mods { for l in m.layers { let _ = sums.insert(l.blake3.clone()) } }
+    }
+    move sums
+}
+
+/// Goes through every old file no pack uses, and deletes it when told to.
+priv fn sweep(home: str, delete: bool) -> Spare needs { std.sys.Clock, std.sys.Fs } fails { Error } {
+    let keep = used(home)?
+    let before = std.sys.Clock.wall().ns - DAY_NS
+    let found: Vec<str> = []
+    let layers = "${store_folder(home)}/layers"
+    for d in listed(layers)? {
+        if !(d.kind is .Dir) { continue }
+        // Whatever else somebody put here is not ours to judge.
+        for f in listed("${layers}/${d.name}")? {
+            if is_sum(f.name) && f.name.starts_with(d.name) && !keep.contains(f.name) { found.push("${layers}/${d.name}/${f.name}") }
+        }
+    }
+    let tmp = "${store_folder(home)}/tmp"
+    for f in listed(tmp)? { if f.name.ends_with(".part") { found.push("${tmp}/${f.name}") } }
+    let s = Spare { files: 0, bytes: 0 }
+    for path in found {
+        let about = std.sys.Fs.stat(path) ?? continue
+        if !(about.kind is .File) || about.modified.ns > before { continue }
+        // One that is open somewhere stays, and is not counted as gone.
+        if delete { std.sys.Fs.remove(path) ?? continue }
+        s.files += 1
+        s.bytes += about.len
+    }
+    s
+}
+
+/// How much of the store no pack uses. Changes nothing.
+pub fn unused(home: str) -> Spare needs { std.sys.Clock, std.sys.Fs } fails { Error } { sweep(home, false)? }
+
+/// Deletes what no pack uses and says how much that was. If any pack's lock cannot be read, nothing
+/// is deleted at all.
+pub fn tidy(home: str) -> Spare needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let lock = hold(home, { => () })?
+    defer std.sys.Fs.close_quiet(move lock)
+    sweep(home, true)?
+}

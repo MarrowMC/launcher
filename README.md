@@ -1,0 +1,64 @@
+# Marrow Launcher
+
+The desktop launcher for [Marrow](https://github.com/MarrowMC/marrow), a standalone Minecraft mod loader.
+It keeps packs, gets Minecraft and Marrow, signs you in and starts the game.
+
+## Status
+
+In development, with no release yet.
+
+- **Game:** unmodified Minecraft Java Edition `26.4.1` on JDK 25. The launcher gets both.
+- **Systems:** Windows x86_64 is the one it is built and tested on. There is code for macOS and Linux, on x86_64
+  and arm64, that has not been verified.
+- **Mods:** a mod can be played once the registry has a build of it for your kind of computer. The registry has
+  none yet, and the launcher never builds one itself.
+- **Sign-in:** for testing only. `packages/account/stand_in.blood` uses Minecraft's own client ID and has to be
+  replaced by one of Marrow's, approved by Microsoft, before anything here is public.
+- **Updating itself:** the launcher's half is written and is off. It has no address to ask and no key to trust yet.
+
+## Signing in
+
+You sign in with Microsoft, in your browser (PKCE) or with a code to type on their page. Minecraft then says
+whether you own the game, and nobody plays without that. Tokens stay in the system's keychain: Credential Manager
+on Windows, Keychain on macOS, the Secret Service on Linux. There is no file to fall back to.
+
+## Layout
+
+| Folder | What it is |
+| --- | --- |
+| `launcher/` | The app: its window, its state, and the workers behind it |
+| `packages/net` | HTTPS and downloads, through each system's own library |
+| `packages/store` | Mods from the registry: planning, fetching, checking and locking them |
+| `packages/account` | Microsoft sign-in, and secrets kept by the system |
+| `packages/game` | Getting Minecraft, Java and Marrow, and starting the game |
+| `packages/renew` | How the launcher replaces itself with a newer, signed one |
+| `packages/art` | Bakes the pictures the launcher ships with |
+| `assets/brand` | The logo sources |
+| `scripts` | Building, packing and capturing the launcher |
+| `docs/design.md` | What has been decided, and why |
+
+The app may use any package. No package uses the app.
+
+## What is not Blood
+
+- `packages/net/native`: C and Objective-C, for WinHTTP, libcurl and Foundation.
+- `packages/account/native`: C and Objective-C, for each system's keychain.
+- `scripts/*.ps1`: PowerShell, for building, packing and capturing on Windows.
+- `scripts/*.mjs` and `scripts/*.py`: Node, and Python with Pillow. They refresh the catalogue the launcher ships
+  with, lay captures side by side, and stand in for a release service in a test. Building needs neither.
+
+## Build
+
+You need Blood `0.0.21`. On Windows you also need Visual Studio Build Tools with the C++ workload.
+
+```powershell
+. .\scripts\env.ps1                # Windows only: finds the C tools
+blood check --all-errors
+blood test launcher                # or packages/net, packages/store and so on
+blood build launcher.main --release -o out\marrow.exe
+.\scripts\pack.ps1                 # out\Marrow, as players get it
+```
+
+## Licence
+
+MIT. Fonts and pictures from others are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,213 @@
+namespace store
+
+priv fn whys(p: Plan) -> Vec<(str, Why)> { [(l.id.clone(), l.why.clone()) for l in p.lost] }
+
+test "a plan says what is here, what is left and what cannot be had, and downloads nothing" {
+    provide { Stage, std.sys.MemFs } {
+        let one = offer("one", code("one", 10))
+        let two = offer("two", code("two", 20))
+        let source = offer("source", code("source", 90), "code")
+        list("one", [release("0.0.1", [source.clone(), one.clone()])])
+        for id in ["two", "same"] { list(id, [release("0.0.1", [two.clone(), source.clone()])], true) }
+        list("none", [])
+        std.sys.Fs.make_dir_all(std.path.parent(one.path("m"))?)?
+        std.sys.Fs.write(one.path("m"), code("one", 10))?
+        let p = plan("m", wanted(["two", "one", "same", "none", "nobody", "../x", "one"]), GAME)?
+        assert [f.mod.id.clone() for f in p.mods] == ["one", "same", "two"]
+        // The source is nobody's business but the one who builds it.
+        assert p.mods[0].here == [true] && p.mods[1].here == [false] && p.mods[2].mod.layers == [two.clone()]
+        assert !p.mods[0].mod.needs_pc_access && p.mods[1].mod.needs_pc_access
+        // The file two of them share is counted once.
+        assert p.mods[0].left() == 0 && p.mods[1].left() == two.size && p.left == two.size && !p.offline
+        assert whys(p) == [("none", .NoRelease), ("nobody", .Unknown), ("../x", .BadName)]
+        for r in Script.asked() { assert r.url.starts_with("https://marrowmc.com/registry/v1/mods/") }
+        assert Script.left_open() == 0
+    }
+}
+
+test "the version is the one asked for, or the newest that fits and was not taken back" {
+    provide { Stage, std.sys.MemFs } {
+        let l = offer("l", code("l", 1))
+        let old = Release { mc: "26.3", ..release("0.0.4", [l.clone()]) }
+        let taken = Release { yanked: true, ..release("0.0.3", [l.clone()]) }
+        list("m1", [release("0.0.1", [l.clone()]), release("0.0.2", [l.clone()]), taken.clone(), old.clone()])
+        list("m2", [taken.clone()])
+        list("m3", [old.clone()])
+        let ask: Vec<Wanted> = [Wanted { id: "m1" }, Wanted { id: "m2" }, Wanted { id: "m3" }]
+        let p = plan("m", ask, GAME)?
+        assert p.mods.len() == 1 && p.mods[0].mod.version == "0.0.2"
+        assert whys(p) == [("m2", .Yanked), ("m3", .OtherGame { game: "26.3" })]
+        for (version, why) in [("0.0.3", Why.Yanked), ("0.0.4", Why.OtherGame { game: "26.3" }), ("0.0.9", Why.NoVersion), ("../1", Why.BadName)] {
+            assert whys(plan("m", [Wanted { id: "m1", version: version.clone() }], GAME)?) == [("m1", why.clone())]
+        }
+        assert plan("m", [Wanted { id: "m1", version: "0.0.1" }], GAME)?.mods[0].mod.version == "0.0.1"
+    }
+}
+
+test "a mod nobody has built for this computer is told apart, and an older one that is built will do" {
+    provide { Stage, std.sys.MemFs } {
+        let source = offer("s", code("s", 1), "code")
+        let other = offer("o", code("o", 1), "clot-amiga-m68k")
+        let l = offer("l", code("l", 1))
+        list("m1", [release("0.0.1", [source.clone(), other.clone()])])
+        list("m2", [release("0.0.1", [source.clone(), l.clone()]), release("0.0.2", [source.clone()])])
+        let p = plan("m", wanted(["m1", "m2"]), GAME)?
+        assert whys(p) == [("m1", .NoBuild)] && p.mods[0].mod.version == "0.0.1" && p.mods[0].mod.layers == [l.clone()]
+        assert whys(plan("m", [Wanted { id: "m2", version: "0.0.2" }], GAME)?) == [("m2", .NoBuild)]
+    }
+}
+
+test "of the builds of a mod only the one for this Marrow is taken" {
+    provide { Stage, std.sys.MemFs } {
+        let old = Layer { sdk_schema_hash: "0x00000000000000AA", ..offer("a", code("a", 1)) }
+        let new = Layer { sdk_schema_hash: "0x00000000000000BB", marrow_version: "0.4.0", ..offer("b", code("b", 1)) }
+        let other = Layer { sdk_schema_hash: "0x00000000000000AA", ..offer("c", code("c", 1), "clot-amiga-m68k") }
+        list("m1", [release("0.0.1", [offer("s", code("s", 1), "code"), old.clone(), other.clone(), new.clone()])])
+        list("m2", [release("0.0.1", [old.clone()]), release("0.0.2", [new.clone()])])
+        // One whose release says it for all of its files.
+        list("m3", [Release { sdk_schema_hash: "0x00000000000000AA", ..release("0.0.1", [offer("d", code("d", 1))]) }])
+        let p = plan("m", wanted(["m1", "m2", "m3"]), GAME, "0x00000000000000aa")?
+        assert [f.mod.layers.len() for f in p.mods] == [1, 1, 1]
+        assert p.mods[0].mod.layers[0] == old && p.mods[1].mod.version == "0.0.1" && p.mods[2].mod.layers[0].sdk_schema_hash == "0x00000000000000AA"
+        for f in p.mods { assert f.mod.loads("0x00000000000000aa") && f.mod.loads("") && !f.mod.loads("0x00000000000000bb") }
+        let q = plan("m", wanted(["m1", "m2", "m3"]), GAME, "0x00000000000000bb")?
+        assert q.mods[0].mod.layers == [new.clone()] && q.mods[1].mod.version == "0.0.2" && whys(q) == [("m3", .OtherMarrow)]
+        assert whys(plan("m", [Wanted { id: "m2", version: "0.0.1" }], GAME, "0x00000000000000bb")?) == [("m2", .OtherMarrow)]
+        // Without knowing the Marrow, the last one built is the best guess, and still only one.
+        assert plan("m", wanted(["m1"]), GAME)?.mods[0].mod.layers == [new.clone()]
+        // What it was built for is in the lock, or nobody could tell later.
+        write_lock("q", p)?
+        let lock = read_lock("q")? ?? Lock { mods: [] }
+        assert lock.mods[0].layers == [old.clone()] && lock == p.lock()
+    }
+}
+
+test "an answer is kept as the marrow command keeps it, and asked for again only if it changed" {
+    provide { Stage, std.sys.MemFs } {
+        list("one", [release("0.0.1", [offer("one", code("one", 10))])])
+        let _ = plan("m", wanted(["one"]), GAME)?
+        assert std.sys.Fs.exists("m/registry/v1/mods/one.json")?
+        let tag = std.sys.Fs.read_text("m/registry/v1/mods/one.json.etag")?
+        assert tag.starts_with("\"") && tag.ends_with("\"\n")
+        let _ = Script.asked()
+        assert plan("m", wanted(["one"]), GAME)?.mods.len() == 1
+        let again = Script.asked()
+        assert net.header(again[0].headers, "if-none-match") == .Some(tag.trim())
+        list("one", [release("0.0.1", [offer("one", code("one", 10))]), release("0.0.2", [offer("two", code("two", 10))])])
+        assert plan("m", wanted(["one"]), GAME)?.mods[0].mod.version == "0.0.2"
+        // A copy that was damaged is not offered back, or nobody would ever send a whole one.
+        std.sys.Fs.write("m/registry/v1/mods/one.json", std.bytes.of_str("{\"schema\":1"))?
+        let _ = Script.asked()
+        assert plan("m", wanted(["one"]), GAME)?.mods[0].mod.version == "0.0.2"
+        assert net.header(Script.asked()[0].headers, "if-none-match") is .None
+    }
+}
+
+test "without a connection the last answer stands, and one wait is enough for every mod" {
+    provide { Stage, std.sys.MemFs } {
+        list("one", [release("0.0.1", [offer("one", code("one", 10))])])
+        let _ = plan("m", wanted(["one"]), GAME)?
+        Script.offline(true)
+        let _ = Script.asked()
+        let many = wanted(["m${i}" for i in 0..200])
+        many.push(Wanted { id: "one" })
+        let p = plan("m", many, GAME)?
+        assert p.offline && p.mods.len() == 1 && p.lost.len() == 200
+        assert p.lost[0].why == .Unseen
+        assert Script.asked().len() <= 2 * ASKS
+    }
+}
+
+test "an answer that makes no sense is not kept, and does not replace one that did" {
+    provide { Stage, std.sys.MemFs } {
+        let l = offer("l", code("l", 1))
+        let good = release("0.0.1", [l.clone()])
+        let bad: Vec<Release> = [
+            release("../0", [l.clone()]), release("0.0.1", []), release("0.0.1", [Layer { size: 0, ..l.clone() }]), release("0.0.1", [Layer { size: LAYER_MAX + 1, ..l.clone() }])
+            release("0.0.1", [Layer { blake3: "../../../x", ..l.clone() }]), release("0.0.1", [Layer { urls: [], ..l.clone() }]), release("0.0.1", [l.clone() for _ in 0..64])
+        ]
+        for i in 0..bad.len() {
+            list("b${i}", [bad[i].clone()])
+            assert whys(plan("m", wanted(["b${i}"]), GAME)?)[0].1 == .Damaged
+            assert !(std.sys.Fs.exists("m/registry/v1/mods/b${i}.json")?)
+        }
+        Script.put(registry_url("other"), Page { body: std.bytes.of_str(std.json.encode(Entry { schema: 1, id: "one", versions: [good.clone()] })) })
+        assert whys(plan("m", wanted(["other"]), GAME)?)[0].1 == .Damaged
+        list("one", [good.clone()])
+        let _ = plan("m", wanted(["one"]), GAME)?
+        list("one", [bad[0].clone()])
+        let p = plan("m", wanted(["one"]), GAME)?
+        assert p.mods[0].mod.version == "0.0.1" && p.offline
+    }
+}
+
+test "the registry may not send anybody elsewhere" {
+    provide { Stage, std.sys.MemFs } {
+        Script.put(registry_url("one"), Page { status: 302, headers: [net.Header { name: "Location", value: "https://evil.example/one.json" }] })
+        assert whys(plan("m", wanted(["one"]), GAME)?) == [("one", .Unseen)]
+        assert Script.asked().len() == 1
+    }
+}
+
+test "a pack's lock plans the very same files, asking nobody" {
+    provide { Stage, std.sys.MemFs } {
+        list("one", [release("0.0.1", [offer("one", code("one", 10))])])
+        let p = plan("m", wanted(["one"]), GAME)?
+        let _ = Script.asked()
+        let again = plan_of("m", p.lock())
+        assert again.mods[0].mod == p.mods[0].mod && again.left == p.left && again.game == GAME
+        assert Script.asked().is_empty()
+    }
+}
+
+test "a plan can be stopped, and one that is too long is refused" {
+    provide { Stage, std.sys.MemFs } {
+        scope {
+            std.tasks.scope_token().cancel()
+            assert (try plan("m", wanted(["one"]), GAME)) is .Err(.Stopped)
+        }
+        assert Script.asked().is_empty()
+        assert (try plan("m", wanted(["m${i}" for i in 0..1_024]), GAME)) is .Err(.TooMany)
+    }
+}
+
+test "planning 200 mods that are all here takes under 10 ms" {
+    provide { Site.Live, Direct.Live, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemStdio } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-store")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        for i in 0..200 {
+            let layers: Vec<Layer> = [offer("c${i}", code("c${i}", 10)), offer("s${i}", code("s${i}", 10), "code")]
+            for l in layers {
+                std.sys.Fs.make_dir_all(std.path.parent(l.path(home))?)?
+                std.sys.Fs.write_atomic(l.path(home), Vec.filled(l.size, 0u8))?
+            }
+            list("mod-${i}", [release("0.0.1", layers), release("0.0.2", layers)])
+        }
+        let ask = wanted(["mod-${i}" for i in 0..200])
+        let _ = plan(home, ask, GAME)?
+        let lock = plan(home, ask, GAME)?.lock()
+        let online: u64 = 1_000_000
+        let offline: u64 = 1_000_000
+        let locked: u64 = 1_000_000
+        for _ in 0..30 {
+            Script.offline(false)
+            let a = std.sys.Clock.now()
+            let p = plan(home, ask, GAME)?
+            let b = std.sys.Clock.now()
+            // The bytes in these files are not even the right ones: nothing is hashed again.
+            assert p.left == 0 && p.mods.len() == 200 && !p.offline
+            Script.offline(true)
+            let c = std.sys.Clock.now()
+            assert plan(home, ask, GAME)?.left == 0
+            let d = std.sys.Clock.now()
+            assert plan_of(home, lock).left == 0
+            let e = std.sys.Clock.now()
+            online = std.num.min(online, (b - a) / 1_000)
+            offline = std.num.min(offline, (d - c) / 1_000)
+            locked = std.num.min(locked, (e - d) / 1_000)
+        }
+        std.sys.Stdio.eprintln("200 mods here: ${online} us asking, ${offline} us offline, ${locked} us from a lock")
+        assert online < 10_000 && offline < 10_000 && locked < 10_000
+    }
+}

@@ -1,0 +1,146 @@
+/// From Microsoft's token to a Minecraft one, as steps that do no I/O. Each step makes a request
+/// and reads its answer. The token a step used is wiped as soon as the next one arrives.
+namespace account
+
+@derive(Copy, Eq, Show)
+pub enum Stage { Xbox, Xsts, Minecraft, Owned, Named, Done }
+
+/// It ends in `finish` or `close`, and `close` wipes what is left.
+pub linear struct Chain {
+    priv at: Stage
+    /// What the next request proves itself with.
+    priv token: Vec<u8>
+    /// Xbox's number for the player, which goes beside its token.
+    priv hash: str
+    /// What Xbox wants before Microsoft's token.
+    priv mark: str
+    /// Seconds the Minecraft token lasts.
+    priv lasts: u64
+    priv profile: Profile
+}
+
+/// What the chain was for.
+pub linear struct Minted { priv token: Vec<u8>, priv lasts: u64, priv profile: Profile }
+
+const GAME: str = "https://api.minecraftservices.com"
+/// How long Minecraft's own tokens last, and the most we believe one does.
+const DAY_S: u64 = 86_400
+
+/// Names that mean this account may play Java Edition. The last two are Game Pass, where the
+/// player really does have the game for as long as they subscribe.
+const OWNS: [str; 4] = ["product_minecraft", "game_minecraft", "product_game_pass_pc", "product_game_pass_ultimate"]
+
+pub fn Chain.begin(client: Client, move access: Vec<u8>) -> Chain { Chain { at: .Xbox, token: access, hash: "", mark: if client.stands_in() { "t=" } else { "d=" }, lasts: 0, profile: Profile {} } }
+
+pub fn Chain.close(move c: Chain) {
+    let Chain { token, .. } = move c
+    wipe(mut token)
+}
+
+fn Chain.finish(move c: Chain) -> Minted {
+    let Chain { token, lasts, profile, .. } = move c
+    Minted { token, lasts, profile }
+}
+
+pub fn Minted.close(move m: Minted) {
+    let Minted { token, .. } = move m
+    wipe(mut token)
+}
+
+priv fn json_post(url: str, move body: Vec<u8>) -> net.Request {
+    net.Request {
+        url: url.clone()
+        method: "POST"
+        headers: [net.Header { name: "Content-Type", value: "application/json" }, net.Header { name: "Accept", value: "application/json" }]
+        body
+    }
+}
+
+/// A request to Minecraft as the player. The header is text, which cannot be wiped, so it lives
+/// only as long as the request does.
+priv fn as_player(method: str, path: str, token: [u8]) -> net.Request {
+    net.Request {
+        url: "${GAME}${path}"
+        method: method.clone()
+        headers: [net.Header { name: "Accept", value: "application/json" }, net.Header { name: "Authorization", value: "Bearer ${std.text.from_utf8_lossy(token)}" }]
+    }
+}
+
+/// The next request, or nothing once there is none to make.
+fn Chain.ask(c: Chain) -> Option<net.Request> {
+    match c.at {
+        .Xbox => .Some(json_post("https://user.auth.xboxlive.com/user/authenticate", wrap("{\"Properties\":{\"AuthMethod\":\"RPS\",\"SiteName\":\"user.auth.xboxlive.com\",\"RpsTicket\":\"${c.mark}", c.token, "\"},\"RelyingParty\":\"http://auth.xboxlive.com\",\"TokenType\":\"JWT\"}")))
+        .Xsts => .Some(json_post("https://xsts.auth.xboxlive.com/xsts/authorize", wrap("{\"Properties\":{\"SandboxId\":\"RETAIL\",\"UserTokens\":[\"", c.token, "\"]},\"RelyingParty\":\"rp://api.minecraftservices.com/\",\"TokenType\":\"JWT\"}")))
+        .Minecraft => .Some(json_post("${GAME}/authentication/login_with_xbox", wrap("{\"identityToken\":\"XBL3.0 x=${c.hash};", c.token, "\"}")))
+        .Owned => .Some(as_player("GET", "/entitlements/mcstore", c.token))
+        .Named => .Some(as_player("GET", "/minecraft/profile", c.token))
+        .Done => .None
+    }
+}
+
+/// Puts a new token in the place of the one that earned it.
+priv fn Chain.swap(mut c: Chain, move token: Vec<u8>) {
+    wipe(mut c.token)
+    c.token = token
+}
+
+priv fn hash_of(c: std.json.Cursor) -> str fails { std.json.Bad, Error } {
+    let hash = c.field("DisplayClaims")?.field("xui")?.index(0)?.field("uhs")?.as_str()?
+    if !is_plain(hash) || hash.contains(";") { fail Error.Unknown(0) }
+    move hash
+}
+
+priv fn owns(c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let items = c.field("items")?
+    while items.next_elem()? is .Some(item) {
+        let name = item.str_or("name", "")?
+        for want in OWNS { if name == want { return true } }
+    }
+    false
+}
+
+priv fn Chain.read(mut c: Chain, body: [u8]) fails { std.json.Bad, Error } {
+    let json = std.json.Cursor.new(body)
+    match c.at {
+        .Xbox | .Xsts => {
+            c.hash = hash_of(json)?
+            c.swap(read_token(json, "Token")?)
+            c.at = if c.at == .Xbox { .Xsts } else { .Minecraft }
+        }
+        .Minecraft => {
+            c.lasts = std.num.min(json.u64_or("expires_in", DAY_S)?, DAY_S)
+            c.swap(read_token(json, "access_token")?)
+            c.at = .Owned
+        }
+        .Owned => {
+            if !owns(json)? { fail Error.NotOwned }
+            c.at = .Named
+        }
+        .Named => {
+            c.profile = read_profile(json)?
+            c.at = .Done
+        }
+        .Done => {}
+    }
+}
+
+/// What a refusal means at this step.
+priv fn Chain.refusal(c: Chain, status: u64, body: [u8]) -> Error {
+    if c.at == .Xsts && status == 401 {
+        let code = std.json.Cursor.new(body).u64_or("XErr", 0) ?? 0
+        return if code == 0 { .Unknown(status) } else { Error.of_xbox(code) }
+    }
+    if c.at == .Minecraft && status == 403 { return .NotApproved }
+    if c.at == .Named && status == 404 { return .NoName }
+    Error.of_status(status)
+}
+
+/// Reads the answer to the last request, and wipes it.
+fn Chain.take(mut c: Chain, move r: net.Response) fails { Error } {
+    defer wipe(mut r.body)
+    if r.status != 200 { fail c.refusal(r.status, r.body) }
+    try { c.read(r.body)? } catch {
+        std.json.Bad { .. } => fail Error.Unknown(0)
+        e => fail e
+    }
+}

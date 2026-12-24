@@ -1,0 +1,26 @@
+/// Where a mod's files may come from. The digest already decides what they may be; this decides who
+/// gets to see that a player asked.
+namespace store
+
+/// Where the registry lets authors keep releases.
+const HOMES: [str; 3] = ["github.com", "codeberg.org", "gitlab.com"]
+
+/// Where GitHub sends whoever asks for a release: the first today, the second before that. Nothing
+/// may name them itself. Codeberg answers from its own address, and so does GitLab for files kept
+/// in its package registry. Its link to a file kept anywhere else is refused.
+const DEPOTS: [str; 2] = ["release-assets.githubusercontent.com", "objects.githubusercontent.com"]
+
+/// The host of a plain `https` address, or nothing if it is any other kind.
+priv fn host_of(url: str) -> Option<str> {
+    let u = std.url.parse(url) ?? return .None
+    if u.scheme != "https" || !u.userinfo.is_empty() || u.port is .Some(_) { return .None }
+    .Some(u.host.clone())
+}
+
+/// Whether a mod's file may be asked for at `url`. `sent` says that an allowed host sent us there.
+fn may_ask(url: str, sent: bool) -> bool {
+    let .Some(host) = host_of(url) else { return false }
+    for h in HOMES { if host == h { return true } }
+    if sent { for d in DEPOTS { if host == d { return true } } }
+    false
+}

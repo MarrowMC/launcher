@@ -1,0 +1,74 @@
+/// Unpacks a release into an empty folder. The archive is already known to be the signed one, and
+/// is held to these rules all the same, so that a mistake in making one cannot write anywhere else.
+namespace renew
+
+const FILES_MAX: u64 = 4_096
+const ONE_MAX: u64 = 268_435_456
+const ALL_MAX: u64 = 536_870_912
+const NAME_MAX: u64 = 240
+
+/// Names that Windows keeps for devices, whatever comes after a dot.
+const DEVICES: [str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"]
+
+priv fn is_device(part: str) -> bool {
+    let cut = part.find(".") ?? part.len()
+    let stem = std.text.ascii_lower_str(part[..cut].trim())
+    for d in DEVICES { if stem == d { return true } }
+    stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.byte(3) >= '0' && stem.byte(3) <= '9'
+}
+
+/// Whether a name stays in the folder on every system, and means one file there.
+pub fn is_safe(name: str) -> bool {
+    if name.is_empty() || name.len() > NAME_MAX { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < ' ' || c > '~' { return false }
+        for bad in std.bytes.of_str("\\:*?\"<>|") { if c == bad { return false } }
+    }
+    let parts = name.split("/")
+    for i in 0..parts.len() {
+        let part: view str = parts[i]
+        // A folder is written with a slash at its end.
+        if part.is_empty() && i > 0 && i + 1 == parts.len() { continue }
+        if part.is_empty() || part == "." || part == ".." || part.ends_with(".") || part.ends_with(" ") || is_device(part) { return false }
+    }
+    // Where this very archive is being unpacked.
+    std.text.ascii_lower_str(parts[0]) != WORK
+}
+
+/// Why a release is not used.
+@derive(Copy, Eq, Show) pub enum Flaw { Unreadable, Unsafe, Unwhole, Disk }
+
+/// Unpacks `archive` to `to`, which is made new. Nothing is left there when it fails.
+pub fn unpack(archive: str, to: str, wants: Vec<str>, program: str) needs { std.sys.Fs } fails { Flaw } {
+    let bytes = std.sys.Fs.read_regular_bounded(archive, ARCHIVE_MAX) ?? fail Flaw.Unreadable
+    let limits = zip.Options { max_entries: FILES_MAX, max_archive_bytes: ARCHIVE_MAX, max_entry_bytes: ONE_MAX, max_inflated_bytes: ALL_MAX, max_inflate_bytes: ONE_MAX }
+    let all = zip.Archive.from_bytes_with(bytes.view_of(), limits) ?? fail Flaw.Unreadable
+    // Every name is looked at before the first is written.
+    let seen: Set<str> = Set.new()
+    let names: Vec<str> = []
+    for e in all.entries() {
+        let link = ((e.external_attrs >> 16) & 0xf000) == 0xa000
+        if link || !is_safe(e.path) || !seen.insert(std.text.ascii_lower_str(e.path)) { fail Flaw.Unsafe }
+        names.push(e.path.clone())
+    }
+    for n in wants { if !names.contains(n) { fail Flaw.Unwhole } }
+    sweep(to)
+    errdefer sweep(to)
+    std.sys.Fs.make_dir_all(to) catch { std.sys.IoError { .. } => fail Flaw.Disk }
+    for i in 0..names.len() {
+        let path = "${to}/${names[i]}"
+        if path.ends_with("/") {
+            std.sys.Fs.make_dir_all(path[..path.len() - 1]) catch { std.sys.IoError { .. } => fail Flaw.Disk }
+            continue
+        }
+        let plain = all.bytes_at(i, limits) ?? fail Flaw.Unreadable
+        try {
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? to)?
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, if names[i] == program { 0o755u32 } else { 0o644u32 })?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, plain.view_of())?
+            std.sys.Fs.sync(fd, .Stable)?
+        } catch { std.sys.IoError { .. } => fail Flaw.Disk }
+    }
+}

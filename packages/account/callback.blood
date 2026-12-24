@@ -1,0 +1,126 @@
+/// The one request we wait for from the player's browser, read as if a stranger sent it. Anything
+/// on this computer can reach the port, so what is not exactly right is not ours.
+namespace account
+
+/// A browser sends every cookie it has for localhost, so a head can be long.
+const HEAD_MAX: u64 = 16_384
+const TARGET_MAX: u64 = 8_192
+
+/// Not an answer to a sign-in. The wait goes on.
+@derive(Copy, Eq, Show)
+pub struct NotOurs {}
+
+pub struct Callback {
+    priv state: Vec<u8>
+    /// Empty when Microsoft said no.
+    priv code: Vec<u8>
+}
+
+fn Callback.clear(mut c: Callback) {
+    wipe(mut c.state)
+    wipe(mut c.code)
+}
+
+priv fn is_whole(head: [u8]) -> bool { std.bytes.ends_with(head, "\r\n\r\n") }
+
+/// Where the line that starts at `from` ends.
+priv fn line_end(head: [u8], from: u64) -> u64 fails { NotOurs } {
+    let at = from
+    while at + 1 < head.len() {
+        if head[at] == '\r' && head[at + 1] == '\n' { return at }
+        if (head[at] < ' ' && head[at] != '\t') || head[at] == 127 { fail NotOurs {} }
+        at += 1
+    }
+    fail NotOurs {}
+}
+
+/// Exactly one Host, naming this port, and no body. A page elsewhere can make a browser call this
+/// port under a name of its own, and this is where that ends.
+priv fn check_headers(head: [u8], from: u64, port: u16) fails { NotOurs } {
+    let at = from
+    let hosts: u64 = 0
+    loop {
+        let end = line_end(head, at)?
+        if end == at { break }
+        let text = std.text.from_utf8_slice(head[at..end]) ?? fail NotOurs {}
+        let colon = text.find(":") ?? fail NotOurs {}
+        let name = text[..colon].clone()
+        let value = text[colon + 1..].trim()
+        if name.is_empty() || name.contains(" ") || name.contains("\t") { fail NotOurs {} }
+        if name.eq_ignore_ascii_case("transfer-encoding") { fail NotOurs {} }
+        if name.eq_ignore_ascii_case("content-length") && value != "0" { fail NotOurs {} }
+        if name.eq_ignore_ascii_case("host") {
+            if value != "localhost:${port}" { fail NotOurs {} }
+            hosts += 1
+        }
+        at = end + 2
+    }
+    if hosts != 1 || at + 2 != head.len() { fail NotOurs {} }
+}
+
+/// Decodes one value. Codes and states are plain, so an escape that is not is refused.
+priv fn value_of(raw: [u8]) -> Vec<u8> fails { NotOurs } {
+    let out = std.enc.percent_decode_bytes(raw) ?? fail NotOurs {}
+    if !is_plain(out) {
+        wipe(mut out)
+        fail NotOurs {}
+    }
+    move out
+}
+
+priv fn read_query(query: [u8], mut c: Callback) fails { NotOurs } {
+    let at: u64 = 0
+    let refused = false
+    while at < query.len() {
+        let end = std.bytes.find_byte(query, at, query.len(), '&')
+        let equal = std.bytes.find_byte(query, at, end, '=')
+        if equal == end { fail NotOurs {} }
+        let key = query[at..equal]
+        let value = query[equal + 1..end]
+        if std.bytes.eq(key, "state") {
+            if !c.state.is_empty() { fail NotOurs {} }
+            c.state = value_of(value)?
+        } else if std.bytes.eq(key, "code") {
+            if !c.code.is_empty() { fail NotOurs {} }
+            c.code = value_of(value)?
+        } else if std.bytes.eq(key, "error") {
+            refused = true
+        }
+        at = end + 1
+    }
+    if c.state.is_empty() || c.code.is_empty() != refused { fail NotOurs {} }
+}
+
+/// Reads one whole request head.
+priv fn read_callback(head: [u8], port: u16) -> Callback fails { NotOurs } {
+    if head.len() > HEAD_MAX || !is_whole(head) { fail NotOurs {} }
+    let end = line_end(head, 0)?
+    let first = head[0..end]
+    if !std.bytes.starts_with(first, "GET /?") || !std.bytes.ends_with(first, " HTTP/1.1") || end < 15 { fail NotOurs {} }
+    let target = first[6..end - 9]
+    if target.len() > TARGET_MAX { fail NotOurs {} }
+    for b in target { if b <= ' ' || b >= 127 || b == '#' { fail NotOurs {} } }
+    check_headers(head, end + 2, port)?
+    let c = Callback { state: [], code: [] }
+    let read: Result<(), NotOurs> = try read_query(target, mut c)
+    if read is .Err(e) {
+        c.clear()
+        fail e
+    }
+    move c
+}
+
+@derive(Copy, Eq)
+priv enum Page { Done, Failed, Lost }
+
+/// What the browser shows. It loads nothing, and nothing may keep it.
+priv fn page(p: Page) -> str {
+    let status = if p == .Lost { "404 Not Found" } else { "200 OK" }
+    let says = match p {
+        .Done => "You're signed in. Go back to Marrow."
+        .Failed => "Sign-in didn't work. Go back to Marrow and try again."
+        .Lost => "There's nothing here."
+    }
+    let body: str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Marrow</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0d0e;color:#ece2cd;font:18px system-ui,sans-serif}</style><p>${says}</p></html>"
+    "HTTP/1.1 ${status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n\r\n${body}"
+}

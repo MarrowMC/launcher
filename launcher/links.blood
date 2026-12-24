@@ -1,0 +1,70 @@
+/// Links to mods, packs and shaders: `marrow://install/...`, which the site's Install keys open, and the
+/// site's own pages, which work for people who have no launcher. A link only ever opens a page
+/// here. Adding what is on it is the player's own press.
+namespace launcher
+
+pub enum Link { Mod(str), Pack(str), Shader(str), Shared(Shared) }
+
+const HANDLED: str = "marrow://install/"
+const SITE: str = "https://marrowmc.com/"
+const LINK_MAX: u64 = 32_768
+
+/// The first link in a message, whatever is written around it.
+pub fn read_link(text: str) -> Option<Link> {
+    if text.len() > LINK_MAX { return .None }
+    let start = text.find(HANDLED) ?? text.find(SITE) ?? return .None
+    let end = start
+    loop {
+        if end >= text.len() || text.byte(end) <= 32u8 || text.byte(end) == '"' || text.byte(end) == '>' { break }
+        end += 1
+    }
+    let url = text[start..end]
+    let path = url[(if url.starts_with(HANDLED) { HANDLED.len() } else { SITE.len() })..].clone()
+    let ask = path.find("?") ?? path.len()
+    let query = if ask < path.len() { path[ask + 1..].clone() } else { "" }
+    let head = path[0..ask].clone()
+    let parts = [p.clone() for p in head.split("/") if !p.is_empty()]
+    if parts.is_empty() { return .None }
+    let shader = parts[0] == "shader" || parts[0] == "shaders"
+    // A shader somebody made up in a link is in no registry, so there is no page to open for it.
+    if shader && parts.len() == 2 && parts[1] == "shared" { return .None }
+    if parts[0] == "shared" || (parts.len() == 2 && parts[1] == "shared") { return shared_link(query) }
+    if parts.len() != 2 { return .None }
+    // A link may name a version. The page offers the one the pack should have either way.
+    let id = parts[1][0..parts[1].find("@") ?? parts[1].len()].clone()
+    if !is_id(id) { return .None }
+    match parts[0] {
+        "mod" | "mods" => .Some(Link.Mod(id))
+        "pack" | "packs" => .Some(Link.Pack(id))
+        "shader" | "shaders" => .Some(Link.Shader(id))
+        _ => .None
+    }
+}
+
+priv fn shared_link(query: str) -> Option<Link> {
+    let name = (std.url.query_param(query, "name") ?? "").trim().clone()
+    let list = std.url.query_param(query, "mods") ?? ""
+    let mods: Vec<SharedMod> = []
+    for id in list.split(",") {
+        if mods.len() == MODS_MAX { break }
+        if is_id(id) && !mods.any({ m => m.i == id }) { mods.push(SharedMod { i: "${id}", v: "" }) }
+    }
+    if mods.is_empty() { return .None }
+    let shader = std.url.query_param(query, "shader") ?? ""
+    let shaders: Vec<SharedMod> = if is_id(shader) { [SharedMod { i: "${shader}", v: "" }] } else { [] }
+    .Some(Link.Shared(Shared { name: if tidy(name, NAME_MAX) { name } else { "Shared pack" }, game: GAME_LATEST.clone(), mods, shaders }))
+}
+
+/// The pack as a page on Marrow's site. It names the mods that are on and the first shader, since
+/// the site reads one, and nothing else about it.
+pub fn Pack.link(p: Pack) -> str {
+    let named = ""
+    std.url.push_with_query(mut named, "${SITE}packs/shared/", "name", p.name)
+    let out = ""
+    std.url.push_with_query(mut out, named, "mods", std.text.join([m.id.clone() for m in p.items if m.on && !is_shader(m.id)], ","))
+    let shaders = [bare_id(m.id) for m in p.items if m.on && is_shader(m.id)]
+    if shaders.is_empty() { return move out }
+    let whole = ""
+    std.url.push_with_query(mut whole, out, "shader", shaders[0])
+    move whole
+}

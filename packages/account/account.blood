@@ -1,0 +1,48 @@
+/// Who is playing. A player signs in with Microsoft, Xbox vouches for them, and Minecraft says
+/// whether they own the game. Nobody plays without that last answer.
+///
+/// Secrets stay in the system's own keychain. `accounts.json` holds only what a window shows.
+namespace account
+
+/// Marrow's own registration with Microsoft. It is public, and empty until there is one.
+pub struct Client { pub id: str }
+
+/// One player, as the launcher shows them. `uuid` is 32 lowercase hex digits.
+@derive(std.Json, Eq)
+pub struct Account {
+    pub uuid: str
+    pub name: str
+    /// Where the skin's picture is, or nothing.
+    pub skin: str = ""
+    pub slim: bool = false
+}
+
+/// Bytes any answer here may have. Real ones are a few thousand.
+const ANSWER_MAX: u64 = 1_048_576
+
+/// A client ID is a GUID, so anything else is a mistake in the build.
+pub fn Client.check(c: Client) fails { Error } {
+    if c.stands_in() { return }
+    if c.id.len() != 36 { fail .NoClient }
+    for i in 0..c.id.len() {
+        let b = c.id.byte(i)
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (b == '-') { fail .NoClient }
+        if !dash && std.enc.hex_nibble(b) is .None { fail .NoClient }
+    }
+}
+
+priv fn wipe(mut bytes: Vec<u8>) { std.crypto.Wipe.wipe_in_place(mut bytes) }
+
+/// Unix seconds.
+priv fn clock() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000_000 }
+
+/// Sends one request and wipes what it carried. Every status comes back as an answer.
+priv fn ask(move req: net.Request) -> net.Response needs { net.Net } fails { Error } {
+    let sent: Result<net.Response, net.Fault> = try net.send(req, ANSWER_MAX)
+    wipe(mut req.body)
+    match move sent {
+        .Ok(r) => r
+        .Err(f) => fail Error.of_fault(f)
+    }
+}

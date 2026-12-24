@@ -1,0 +1,231 @@
+/// Microsoft's half: an authorization code with PKCE from the player's browser, or a short code
+/// typed on any device. Either ends in one token for Xbox and one to come back with.
+namespace account
+
+const AUTHORITY: str = "https://login.microsoftonline.com/consumers/oauth2/v2.0"
+const SCOPE: str = "XboxLive.signin offline_access"
+const FORM: str = "application/x-www-form-urlencoded"
+/// Random bytes in a state and in a verifier. Either is 43 letters.
+const SECRET_LEN: u64 = 32
+
+/// One trip through the browser. It ends in `close`, which wipes it.
+pub linear struct Attempt {
+    priv client: str
+    priv port: u16
+    priv state: Vec<u8>
+    priv verifier: Vec<u8>
+}
+
+/// What Microsoft gave: `access` is for Xbox, and `refresh` brings the player back later.
+pub linear struct Grant { priv access: Vec<u8>, priv refresh: Vec<u8> }
+
+pub fn Grant.close(move g: Grant) {
+    let Grant { access, refresh } = move g
+    wipe(mut access)
+    wipe(mut refresh)
+}
+
+/// A code to type at `url`. `device` is ours alone.
+pub linear struct Ticket {
+    priv device: Vec<u8>
+    pub code: str
+    pub url: str
+    /// Seconds until the code is worthless, and between polls.
+    pub lasts: u64
+    pub every: u64
+}
+
+pub fn Ticket.close(move t: Ticket) {
+    let Ticket { device, .. } = move t
+    wipe(mut device)
+}
+
+/// Bytes as unpadded base64url.
+priv fn letters(bytes: [u8]) -> Vec<u8> {
+    let out = [0u8 for _ in 0..std.enc.base64_encoded_len(bytes.len(), .UrlNoPad)]
+    let _ = std.enc.base64_encode_into(bytes, .UrlNoPad, mut out)
+    move out
+}
+
+priv fn secret() -> Vec<u8> needs { std.sys.Random } fails { Error } {
+    let raw = std.sys.Random.bytes(SECRET_LEN) ?? fail Error.Unknown(1)
+    let out = letters(raw)
+    wipe(mut raw)
+    move out
+}
+
+/// RFC 7636's S256.
+priv fn challenge(verifier: [u8]) -> str {
+    let sum = std.crypto.sha256(verifier)
+    std.enc.base64_str(sum, .UrlNoPad)
+}
+
+pub fn Attempt.begin(client: Client, port: u16) -> Attempt needs { std.sys.Random } fails { Error } {
+    client.check()?
+    let state = secret()?
+    let verifier = secret()?
+    Attempt { client: client.id.clone(), port, state, verifier }
+}
+
+pub fn Attempt.close(move a: Attempt) {
+    let Attempt { state, verifier, .. } = move a
+    wipe(mut state)
+    wipe(mut verifier)
+}
+
+priv fn redirect(port: u16) -> str { "http://localhost:${port}/" }
+
+priv fn param(mut url: str, key: str, value: str) {
+    url.push("&${key}=")
+    std.enc.push_percent(mut url, value, .Component)
+}
+
+/// The address for the player's browser. It holds the state, so it goes nowhere else.
+pub fn Attempt.url(a: Attempt) -> str {
+    let url: str = "${AUTHORITY}/authorize?response_type=code"
+    param(mut url, "client_id", a.client)
+    param(mut url, "redirect_uri", redirect(a.port))
+    param(mut url, "response_mode", "query")
+    param(mut url, "scope", SCOPE)
+    param(mut url, "state", std.text.from_utf8_lossy(a.state))
+    param(mut url, "code_challenge", challenge(a.verifier))
+    param(mut url, "code_challenge_method", "S256")
+    param(mut url, "prompt", "select_account")
+    move url
+}
+
+/// Whether a callback answers this attempt. The time it takes says nothing about the state.
+fn Attempt.owns(a: Attempt, state: [u8]) -> bool { std.crypto.ct_eq(a.state, state) }
+
+/// Adds a field, with everything that is not a letter, a digit or `-._` escaped.
+priv fn field(mut form: Vec<u8>, key: str, value: [u8]) {
+    if !form.is_empty() { form.push('&') }
+    form.push_bytes(key)
+    form.push('=')
+    for b in value {
+        let kept = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_'
+        if kept { form.push(b) } else {
+            form.push('%')
+            form.push(std.enc.hex_digit_upper((b >> 4u8).to_u64()))
+            form.push(std.enc.hex_digit_upper((b & 15u8).to_u64()))
+        }
+    }
+}
+
+/// Room for a form that never has to grow, so no unwiped copy of a token is left behind.
+priv fn form_for(token: [u8]) -> Vec<u8> { Vec.with_capacity(1_024 + 3 * token.len()) }
+
+priv fn post(path: str, move body: Vec<u8>) -> net.Request {
+    net.Request {
+        url: "${AUTHORITY}/${path}"
+        method: "POST"
+        headers: [net.Header { name: "Content-Type", value: FORM }, net.Header { name: "Accept", value: "application/json" }]
+        body
+    }
+}
+
+fn Attempt.redeem(a: Attempt, code: [u8]) -> net.Request {
+    let body = form_for(code)
+    field(mut body, "client_id", a.client)
+    field(mut body, "grant_type", "authorization_code")
+    field(mut body, "code", code)
+    field(mut body, "redirect_uri", redirect(a.port))
+    field(mut body, "code_verifier", a.verifier)
+    field(mut body, "scope", SCOPE)
+    post("token", move body)
+}
+
+priv fn renew(client: Client, refresh: [u8]) -> net.Request {
+    if client.stands_in() { return live_renew(refresh) }
+    let body = form_for(refresh)
+    field(mut body, "client_id", client.id)
+    field(mut body, "grant_type", "refresh_token")
+    field(mut body, "refresh_token", refresh)
+    field(mut body, "scope", SCOPE)
+    post("token", move body)
+}
+
+priv fn ask_ticket(client: Client) -> net.Request {
+    if client.stands_in() { return live_ticket() }
+    let body: Vec<u8> = []
+    field(mut body, "client_id", client.id)
+    field(mut body, "scope", SCOPE)
+    post("devicecode", move body)
+}
+
+fn Ticket.poll(t: Ticket, client: Client) -> net.Request {
+    let body = form_for(t.device)
+    field(mut body, "client_id", client.id)
+    field(mut body, "grant_type", "urn:ietf:params:oauth:grant-type:device_code")
+    field(mut body, "device_code", t.device)
+    if client.stands_in() { live_post("oauth20_token.srf", move body) } else { post("token", move body) }
+}
+
+/// How Microsoft answered a request for tokens.
+pub linear enum Answer {
+    Granted { grant: Grant }
+    /// Nobody has typed the code yet.
+    Waiting
+    /// The same, and we asked too often.
+    Slower
+}
+
+/// Microsoft's `error` word, or its AADSTS number when the word says too little.
+priv fn refusal(status: u64, body: [u8]) -> Error fails { std.json.Bad } {
+    let c = std.json.Cursor.new(body)
+    let number = status
+    if c.opt_field("error_codes")? is .Some(codes) { number = codes.index(0)?.as_u64()? }
+    let word = c.str_or("error", "")?
+    match word {
+        "invalid_grant" | "interaction_required" | "consent_required" | "login_required" => .SignInAgain
+        "authorization_declined" | "access_denied" => .Refused
+        "expired_token" => .Expired
+        "temporarily_unavailable" | "server_error" => .Busy
+        _ => .Unknown(number)
+    }
+}
+
+priv fn grant_of(body: [u8]) -> Grant fails { std.json.Bad, Error } {
+    let c = std.json.Cursor.new(body)
+    // Without a refresh token the player would be signing in every day.
+    let refresh = read_token(c, "refresh_token")?
+    let access = read_token(c, "access_token")?
+    Grant { access, refresh }
+}
+
+/// Reads an answer from the token address, and wipes it.
+priv fn read_answer(move r: net.Response) -> Answer fails { Error } {
+    defer wipe(mut r.body)
+    if r.status == 200 {
+        let grant = grant_of(r.body) ?? fail Error.Unknown(0)
+        return .Granted { grant }
+    }
+    if r.status == 429 || r.status >= 500 { fail .Busy }
+    let word = std.json.Cursor.new(r.body).str_or("error", "") ?? ""
+    if word == "authorization_pending" { return .Waiting }
+    if word == "slow_down" { return .Slower }
+    fail refusal(r.status, r.body) ?? Error.Unknown(r.status)
+}
+
+/// Seconds between polls when Microsoft names none, and the most it may ask for.
+const POLL_S: u64 = 5
+const POLL_MAX_S: u64 = 60
+const TICKET_MAX_S: u64 = 1_800
+
+priv fn ticket_of(body: [u8]) -> Ticket fails { std.json.Bad, Error } {
+    let c = std.json.Cursor.new(body)
+    let code = c.field("user_code")?.as_str()?
+    let url = c.field("verification_uri")?.as_str()?
+    if !is_shown(code, 32) || !is_shown(url, 256) || !url.starts_with("https://") { fail Error.Unknown(0) }
+    let lasts = std.num.min(c.u64_or("expires_in", 900)?, TICKET_MAX_S)
+    let every = std.num.clamp(c.u64_or("interval", POLL_S)?, 1, POLL_MAX_S)
+    let device = read_token(c, "device_code")?
+    Ticket { device, code, url, lasts, every }
+}
+
+priv fn read_ticket(move r: net.Response) -> Ticket fails { Error } {
+    defer wipe(mut r.body)
+    if r.status == 429 || r.status >= 500 { fail .Busy }
+    if r.status != 200 { fail refusal(r.status, r.body) ?? Error.Unknown(r.status) }
+    ticket_of(r.body) ?? fail Error.Unknown(0)
+}

@@ -1,0 +1,73 @@
+/// Who is playing, and the way in. One page, one thing to do at a time, however far a sign-in has
+/// got.
+namespace launcher
+
+/// Microsoft's page for typing a code, as it is shown.
+priv fn plain(url: str) -> str { url.replace("https://", "").replace("www.", "") }
+
+priv fn entering(mut v: ui.View<Msg>, s: State, e: Entering, k: Kit) {
+    match e.step {
+        .None => words(mut v, "One moment.", "Asking Microsoft to let you in.", k) { mut v =>
+            hero(mut v, "stop", "Cancel", false, k.quiet, .StayOut)
+        }
+        .Some(.Browser { url }) => words(mut v, "Finish in your browser.", "Sign in there, and this page moves on by itself.", k) { mut v =>
+            hero(mut v, "again", "Open it again", false, k.quiet, .Visit(url.clone()))
+            hero(mut v, "code", "Use a code instead", false, k.quiet, .SignIn(.Code))
+            hero(mut v, "stop", "Cancel", false, k.quiet, .StayOut)
+        }
+        .Some(.Code { code, url }) => words(mut v, code, "Type this at ${plain(url)}, on this computer or your phone.", k) { mut v =>
+            hero(mut v, "take", "Copy and open", true, k.bone, .TakeKey)
+            hero(mut v, "stop", "Cancel", false, k.quiet, .StayOut)
+        }
+        .Some(.Xbox) => words(mut v, "Almost there.", "Xbox is checking your account.", k) { mut v => hero(mut v, "stop", "Cancel", false, k.quiet, .StayOut) }
+        .Some(.Minecraft) => words(mut v, "Almost there.", "Minecraft is looking you up.", k) { mut v => hero(mut v, "stop", "Cancel", false, k.quiet, .StayOut) }
+    }
+}
+
+/// Everyone who has signed in, along the foot of the page, as packs are on Play.
+priv fn others_in(mut v: ui.View<Msg>, s: State, me: u64, k: Kit) {
+    v.col("others", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: TOP } }) { mut v =>
+        v.row("line", ui.Box { gap: 12.0 }) { mut v =>
+            for i in 0..std.num.min(s.book.accounts.len(), OTHERS_MAX) {
+                let st = choice_st(mut v, "who", i, i == me, 0.45)
+                let lit = v.style(ui.Style { bg: if i == me { .Some(k.look.marrow) } else { .None } })
+                v.col_at("who", i, ui.Box { w: .Hug, gap: 8.0, style: st }) { mut v =>
+                    v.on_click(.PickAccount(i))
+                    v.image("face", ui.Size { w: ICON, h: ICON }, s.image(s.book.accounts[i].uuid, "@face"))
+                    v.rect("lit", ui.Box { w: .Fixed(ICON), h: .Fixed(2.0), style: lit })
+                }
+                heed(mut v, k.focus, v.id_at("who", i))
+            }
+        }
+    }
+}
+
+fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
+    v.stack("account", ui.Box { h: .Fill, style: k.clip }) { mut v =>
+        if s.entering is .Some(e) {
+            bone(mut v, s)
+            entering(mut v, s, e, k)
+            return
+        }
+        if s.me() is .Some(i) && s.turned is .None {
+            let a = s.book.accounts[i]
+            v.row("body", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+                v.image("head", HEAD_SIZE, s.image(a.uuid, "@head"))
+                v.decorative()
+            }
+            words(mut v, a.name, "This is who you play as.", k) { mut v =>
+                hero(mut v, "add", "Add an account", false, k.quiet, .SignIn(s.way), .Some(.Plus))
+                hero(mut v, "out", "Sign out", false, k.quiet, .SignOut)
+            }
+            if s.book.accounts.len() > 1 { others_in(mut v, s, i, k) }
+            return
+        }
+        bone(mut v, s)
+        let line = match s.turned { .Some(e) => account.words(e), .None => if s.way is .Code { "Use the Microsoft account you own Minecraft with. You get a short code for their page." } else { "Use the Microsoft account you own Minecraft with. It opens in your browser." } }
+        let help: Option<str> = match s.turned { .Some(e) => account.help(e), .None => .None }
+        words(mut v, "Sign in to play.", line, k) { mut v =>
+            hero(mut v, "sign", if s.turned is .Some(_) { "Try again" } else { "Sign in" }, true, k.bone, .SignIn(s.way))
+            if help is .Some(url) { hero(mut v, "help", "Fix this", false, k.quiet, .Visit(url.clone())) }
+        }
+    }
+}

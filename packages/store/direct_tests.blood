@@ -1,0 +1,26 @@
+namespace store
+
+/// Sends everybody who asks for the first address on to the second.
+priv layer Moves: net.Net {
+    fn open(req: net.Request) -> net.Reply fails { net.Fault } {
+        let away = req.url == "https://github.com/a"
+        net.Reply { id: 1, status: if away { 302 } else { 200 }, headers: if away { [net.Header { name: "Location", value: "https://b.example/" }] } else { [] } }
+    }
+    fn read(_id: u64, _max: u64) -> Vec<u8> fails { net.Fault } { [] }
+    fn close(_id: u64) {}
+}
+
+/// Bundles, as a program has them, written both ways round.
+priv bundle Bundled = { Moves, Direct.Live }
+priv bundle Turned = { Direct.Live, Moves }
+
+priv fn seen() -> (u64, u64) needs { Direct, net.Net } fails { net.Fault } {
+    let req = net.Request { url: "https://github.com/a" }
+    (Direct.ask(req)?.status, net.Net.open(req)?.status)
+}
+
+test "a redirect is shown to this package and followed for everyone else" {
+    provide { std.sys.Clock.Fixed, Bundled } { assert seen()? == (302, 200) }
+    provide { Turned, std.sys.Clock.Fixed } { assert seen()? == (302, 200) }
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Bundled } { assert seen()? == (302, 200) }
+}

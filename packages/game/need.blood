@@ -1,0 +1,56 @@
+/// One file the game needs: where it comes from, where it goes and how to know it is the right one.
+namespace game
+
+@derive(Eq, Show) pub enum Digest { Sha1(str), Sha256(str) }
+
+pub struct Need {
+    pub url: str
+    /// Inside the store, with forward slashes.
+    pub to: str
+    pub size: u64
+    pub digest: Digest
+}
+
+fn Digest.hex(d: Digest) -> str { match d { .Sha1(hex) => hex.clone(), .Sha256(hex) => hex.clone() } }
+
+fn Digest.matches(d: Digest, bytes: [u8]) -> bool {
+    match d {
+        .Sha1(hex) => std.enc.hex_str(std.crypto.sha1(bytes)) == hex
+        .Sha256(hex) => std.enc.hex_str(std.crypto.sha256(bytes)) == hex
+    }
+}
+
+/// Whether `text` is a digest of `len` lower-case hex digits, so it can be a file's name.
+fn is_hex(text: str, len: u64) -> bool {
+    if text.len() != len { return false }
+    for i in 0..len {
+        let b = text.byte(i)
+        if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') { return false }
+    }
+    true
+}
+
+/// Whether a path someone else wrote stays in the folder it is joined to, on every system.
+fn is_inside(path: str) -> bool {
+    if path.is_empty() || path.len() > 1_024 { return false }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b < 32u8 || b == 127u8 || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' { return false }
+    }
+    for part in path.split("/") {
+        // Windows drops a trailing dot or space, which would make two names one file.
+        if part.is_empty() || part.ends_with(".") || part.ends_with(" ") { return false }
+    }
+    true
+}
+
+fn folder_of(path: str) -> str { std.path.parent(path) ?? "" }
+
+/// Whether the file is there and is the one that was promised.
+fn Need.is_met(n: Need, store: str) -> bool needs { std.sys.Fs } {
+    let path = "${store}/${n.to}"
+    let size = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => return false }
+    if size != n.size { return false }
+    let bytes = std.sys.Fs.read(path) ?? return false
+    n.digest.matches(bytes.view_of())
+}

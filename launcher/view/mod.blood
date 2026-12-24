@@ -1,0 +1,346 @@
+/// A mod's own page, and its maker's. Both open from anywhere a name is shown, and Back returns to
+/// exactly where the player was. `page.blood` says what a page may hold.
+namespace launcher
+
+const SHOT_GAP: f32 = 8.0
+const SHOT_MAX_W: f32 = 112.0
+const COLUMN_GAP: f32 = 56.0
+
+/// Width of the page's main column.
+priv fn story_w(win: ui.WindowInfo) -> f32 {
+    let room = std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX)
+    if wide(win) { room - SIDE_W - COLUMN_GAP } else { room }
+}
+
+priv fn fact(mut v: ui.View<Msg>, key: str, label: str, value: str, k: Kit) {
+    v.row(key, ui.Box { align: .Center }) { mut v =>
+        v.text("label", label, k.small)
+        v.space()
+        v.text("value", value, k.body)
+    }
+}
+
+/// A word on a picture, dark enough behind to read on any of them.
+fn plate(mut v: ui.View<Msg>, key: str, words: str, k: Kit) {
+    let st = v.style(ui.Style { radius: R_KEY, bg: .Some(ui.Color.from_rgb(CANVAS, 0.72)) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: st }) { mut v => v.text("words", words, k.link_small) }
+}
+
+/// How far an arrow key moves the line.
+const NUDGE: f32 = 0.05
+
+/// The game without something to the left of a line, and with it to the right. The line follows the
+/// pointer anywhere on the picture, and the arrow keys once the keyboard is there.
+fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: str, names: (str, str), size: ui.Size, k: Kit) {
+    let at = s.split(s.catalogue.entries[entry].id)
+    let x = std.f32.floor(size.w * at)
+    let st = focal(mut v, v.scope_id().child("compare"), ui.Style { clip_children: true })
+    v.stack("compare", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: st }) { mut v =>
+        v.image("with", size, s.image(after, "@stage"))
+        v.col("cut", ui.Box { w: .Fixed(x), h: .Fill, style: k.clip }) { mut v => v.image("without", size, s.image(before, "@stage")) }
+        v.row("line", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.spacer("left", .Fixed(std.num.max(x - 2.0, 0.0)), .Fixed(1.0))
+            vessel(mut v, "vessel", k, size.h)
+        }
+        v.row("names", ui.Box { h: .Fill, align: .End, pad: ui.Insets.all(12.0) }) { mut v =>
+            // A name goes when the line reaches it.
+            if x > plate_room(names.0) { plate(mut v, "without", names.0, k) }
+            v.space()
+            if size.w - x > plate_room(names.1) { plate(mut v, "with", names.1, k) }
+        }
+    }
+    v.on_drag { e => .Some(.Split { entry, at: e.ratio_x() }) }
+    v.on_key(.Left, ui.Mods {}, .Split { entry, at: at - NUDGE })
+    v.on_key(.Right, ui.Mods {}, .Split { entry, at: at + NUDGE })
+    v.describe(0u8, "${(at * 100.0 + 0.5).to_u64()}%")
+    heed(mut v, k.focus, v.scope_id().child("compare"))
+}
+
+/// About as wide as a plate with these words, and the edge beside it.
+priv fn plate_room(words: str) -> f32 { 38.0 + 7.5 * words.len().to_f32() }
+
+/// The capture being looked at, large, and the others under it.
+priv fn stage(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
+    let w = story_w(s.win)
+    let size = ui.Size { w, h: std.f32.floor(w * 0.5625) }
+    let shot = e.shots[s.shot]
+    v.col("stage", ui.Box { gap: 10.0 }) { mut v =>
+        let before: Option<str> = if shot.same_spot { e.before.clone() } else { .None }
+        match before {
+            .Some(art) => compare(mut v, s, entry, art, shot.art, ("Without", "With"), size, k)
+            .None => v.image("whole", size, s.image(shot.art, "@stage"))
+        }
+        if e.shots.len() > 1 {
+            let n = e.shots.len().to_f32()
+            let tw = std.num.min(std.f32.floor((w - SHOT_GAP * (n - 1.0)) / n), SHOT_MAX_W)
+            v.row("shots", ui.Box { gap: SHOT_GAP }) { mut v =>
+                for i in 0..e.shots.len() {
+                    let on = i == s.shot
+                    let st = choice_st(mut v, "shot", i, on, 0.5)
+                    let lit = v.style(ui.Style { bg: if on { .Some(k.look.marrow) } else { .None } })
+                    v.col_at("shot", i, ui.Box { w: .Fixed(tw), gap: 6.0, style: st }) { mut v =>
+                        v.on_click(.Shot(i))
+                        v.image("card", ui.Size { w: tw, h: std.f32.floor(tw * 0.5625) }, s.image(e.shots[i].art, "@card"))
+                        v.rect("lit", ui.Box { w: .Fixed(16.0), h: .Fixed(2.0), style: lit })
+                    }
+                    heed(mut v, k.focus, v.id_at("shot", i))
+                }
+            }
+        }
+        if !shot.title.is_empty() { v.text("title", shot.title, k.small) }
+    }
+}
+
+priv fn does(mut v: ui.View<Msg>, e: Entry, k: Kit) {
+    let dot = v.style(ui.Style { bg: .Some(k.look.marrow) })
+    v.col("does", ui.Box { gap: 12.0, max_w: PROSE_W }) { mut v =>
+        v.text("label", "What it does", k.strong)
+        for i in 0..e.does.len() {
+            v.row_at("point", i, ui.Box { gap: 14.0 }) { mut v =>
+                v.row("room", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center }) { mut v => v.rect("dot", ui.Box { w: .Fixed(4.0), h: .Fixed(4.0), style: dot }) }
+                v.text("words", e.does[i], k.soft)
+            }
+        }
+    }
+}
+
+priv fn presses(mut v: ui.View<Msg>, e: Entry, k: Kit) {
+    let side = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.key_side) })
+    let top = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.key) })
+    v.col("presses", ui.Box { gap: 14.0 }) { mut v =>
+        v.text("label", "Keys", k.strong)
+        for i in 0..e.presses.len() {
+            v.row_at("press", i, ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+                v.row("room", ui.Box { w: .Fixed(44.0) }) { mut v =>
+                    v.col("cap", ui.Box { w: .Hug, h: .Fixed(28.0), style: side }) { mut v =>
+                        v.row("top", ui.Box { w: .Hug, h: .Fixed(25.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: top }) { mut v => v.text("key", e.presses[i].key, k.link_small) }
+                    }
+                }
+                v.text("does", e.presses[i].does, k.soft)
+            }
+        }
+    }
+}
+
+priv fn releases(mut v: ui.View<Msg>, e: Entry, k: Kit) {
+    v.col("releases", ui.Box { gap: 14.0, max_w: PROSE_W }) { mut v =>
+        v.text("label", "Versions", k.strong)
+        for i in 0..e.releases.len() {
+            v.row_at("release", i, ui.Box { gap: 20.0 }) { mut v =>
+                v.text_box("version", e.releases[i].version, .Fixed(56.0), .Hug, k.strong)
+                v.text("notes", e.releases[i].notes, k.soft)
+            }
+        }
+    }
+}
+
+/// Some entries as short rows, each opening its page.
+priv fn short_list(mut v: ui.View<Msg>, s: State, key: str, label: str, all: Vec<u64>, k: Kit) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", label, k.strong)
+        for at in all {
+            let e = s.catalogue.entries[at]
+            let ground = row_st(mut v, "entry", at, k)
+            v.row_at("entry", at, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, style: ground }) { mut v =>
+                v.on_click(.OpenMod(at))
+                icon(mut v, "block", s, e, ICON, k)
+                v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
+                    v.text("name", e.name, k.strong)
+                    v.text_box("about", e.summary, .Fill, .Fixed(20.0), k.soft)
+                }
+                if e.pack { v.text("count", count_of(e.count, "mod", "mods"), k.small) }
+            }
+            heed(mut v, k.focus, v.id_at("entry", at))
+        }
+    }
+}
+
+/// The page's main column: how it looks, what it is, and what goes with it.
+priv fn story(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
+    v.col("story", ui.Box { gap: 34.0 }) { mut v =>
+        if !e.shots.is_empty() { stage(mut v, s, entry, e, k) }
+        if e.pack { contents(mut v, s, e, k) }
+        if !e.about.is_empty() {
+            v.col("about", ui.Box { gap: 14.0, max_w: PROSE_W }) { mut v =>
+                for i in 0..e.about.len() {
+                    v.row_at("part", i, ui.Box {}) { mut v => v.text("words", e.about[i], if i == 0 { k.body } else { k.soft }) }
+                }
+            }
+        }
+
+        if !e.does.is_empty() { does(mut v, e, k) }
+        if !e.presses.is_empty() { presses(mut v, e, k) }
+        if !e.releases.is_empty() { releases(mut v, e, k) }
+        if !e.pack {
+            let packs = s.catalogue.holding(e.id)
+            if !packs.is_empty() { short_list(mut v, s, "holding", "Included in", packs, k) }
+        }
+    }
+}
+
+/// What it may do. Whether any of that is outside the game comes first.
+priv fn powers(mut v: ui.View<Msg>, e: Entry, k: Kit) {
+    v.col("powers", ui.Box { gap: 9.0 }) { mut v =>
+        v.text("label", "Permissions", k.small)
+        v.text("where", if e.reaches_out { "Can reach outside Minecraft" } else { "Stays inside Minecraft" }, k.strong)
+        for i in 0..e.asks.len() { v.row_at("ask", i, ui.Box {}) { mut v => v.text("words", e.asks[i], k.soft) } }
+    }
+}
+
+/// Everything in a published pack.
+priv fn contents(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    v.col("contents", ui.Box { gap: 4.0 }) { mut v =>
+        v.row("label", ui.Box { h: .Fixed(24.0) }) { mut v => v.text("words", count_of(e.count, "mod", "mods"), k.small) }
+        for i in 0..e.mods.len() {
+            if s.catalogue.find(e.mods[i].id) is .Some(at) {
+                let ground = row_st(mut v, "mod", i, k)
+                v.row_at("mod", i, ui.Box { h: .Fixed(PLAY_H), align: .Center, gap: 12.0, style: ground }) { mut v =>
+                    v.on_click(.OpenMod(at))
+                    icon(mut v, "block", s, s.catalogue.entries[at], 32.0, k)
+                    v.text("name", s.catalogue.entries[at].name, k.link)
+                }
+                heed(mut v, k.focus, v.id_at("mod", i))
+            }
+        }
+    }
+}
+
+/// The page's narrow column: what it may do, facts, what comes along, and which packs hold it.
+priv fn side(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    v.col("side", ui.Box { w: .Fixed(SIDE_W), gap: 28.0 }) { mut v =>
+        if !e.pack { powers(mut v, e, k) }
+        v.col("facts", ui.Box { gap: 11.0 }) { mut v =>
+            fact(mut v, "game", "Minecraft", e.games[0], k)
+            if !e.pack { fact(mut v, "side", "Needed by", match e.side { .Yours => "Only you", .Server => "The server", .Everyone => "Everyone playing" }, k) }
+            if !e.license.is_empty() { fact(mut v, "license", "License", e.license, k) }
+            if e.upstream is .Some(u) { fact(mut v, "original", "Original", u.name, k) }
+        }
+        if !e.needs.is_empty() { needs(mut v, s, e, k) }
+        if s.catalogue.find(e.suggests) is .Some(at) {
+            v.col("suggests", ui.Box { gap: 10.0 }) { mut v =>
+                v.text("label", "Suggested shader", k.small)
+                v.row("shader", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    icon(mut v, "block", s, s.catalogue.entries[at], 24.0, k)
+                    link(mut v, k, "name", s.catalogue.entries[at].name, k.link, .OpenMod(at))
+                }
+            }
+        }
+        v.col("links", ui.Box { gap: 10.0 }) { mut v =>
+            if !e.source.is_empty() { link(mut v, k, "source", "Read its source", k.link, .Visit(e.source.clone())) }
+            if e.upstream is .Some(u) && !u.url.is_empty() { link(mut v, k, "original", "See the original mod", k.link, .Visit(u.url.clone())) }
+        }
+        // Last, so that adding it moves nothing.
+        if !e.pack { in_your_packs(mut v, s, e, k) }
+    }
+}
+
+fn in_your_packs(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    let holding = [i for i in 0..s.packs.len() if s.packs[i].has(e.id)]
+    if holding.is_empty() { return }
+    v.col("packs", ui.Box { gap: 10.0 }) { mut v =>
+        v.text("label", "In your packs", k.small)
+        for i in holding {
+            v.row_at("pack", i, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                block(mut v, "block", s, s.packs[i].art, 24.0)
+                link(mut v, k, "name", s.packs[i].name, k.link, .OpenPack(i))
+            }
+        }
+    }
+}
+
+/// What it is and who made it, before anything else. `keyed` puts its key at the end.
+priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k: Kit) {
+    v.col("who", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: 28.0, right: EDGE, bottom: 32.0 } }) { mut v =>
+        back(mut v, k)
+        v.row("line", ui.Box { align: .Center, gap: 24.0 }) { mut v =>
+            icon(mut v, "block", s, e, WHO_H, k)
+            v.col("words", ui.Box { gap: 6.0, style: k.clip }) { mut v =>
+                v.text("name", e.name, k.head)
+                v.text_box("summary", e.summary, .Fill, .Fixed(20.0), k.soft)
+                v.row("facts", ui.Box { gap: 20.0, align: .Center }) { mut v =>
+                    link(mut v, k, "maker", "By ${e.author}", k.link_small, .OpenMaker(entry))
+                    if e.upstream is .Some(_) { v.text("port", "Unofficial port", k.small) }
+                    v.text("version", if e.version().is_empty() { "Not released yet" } else { "Version ${e.version()}" }, k.small)
+                }
+            }
+            if keyed { add_key(mut v, s, entry, .Hug, PLAY_H, k) } else { v.spacer("room", .Fixed(SIDE_W + COLUMN_GAP - 24.0), .Fixed(1.0)) }
+        }
+    }
+}
+
+const WHO_H: f32 = 96.0
+/// From the top of the page to the key beside the name.
+const BESIDE_TOP: f32 = 28.0 + KEY_H + 24.0 + (WHO_H - PLAY_H) / 2.0
+
+/// About how tall the narrow column is, never less than it turns out.
+priv fn side_h(s: State, e: Entry) -> f32 {
+    let holding = [i for i in 0..s.packs.len() if s.packs[i].has(e.id)].len()
+    let lines = 8 + e.asks.len() + e.needs.len() + holding + (if e.suggests.is_empty() { 0u64 } else { 2u64 })
+    PLAY_H + 6.0 * 28.0 + 34.0 * lines.to_f32()
+}
+
+/// The key and the narrow column. They stay where they are while the rest of the page rolls by, so
+/// the key is always at hand.
+priv fn stays(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
+    v.row("stays", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * EDGE, justify: .End, pad: ui.Insets { left: EDGE, top: BESIDE_TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
+        v.col("column", ui.Box { w: .Fixed(SIDE_W), h: .Fill, gap: 28.0 }) { mut v =>
+            add_key(mut v, s, entry, .Fill, PLAY_H, k)
+            if side_h(s, e) <= s.win.h - BESIDE_TOP { side(mut v, s, e, k) }
+            else { v.scroll("rest", ui.Box { h: .Fill }) { mut v => v.col("all", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: EDGE } }) { mut v => side(mut v, s, e, k) } } }
+        }
+    }
+}
+
+fn mod_page(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
+    let e = s.catalogue.entries[entry]
+    let pad = ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: EDGE }
+    if wide(s.win) {
+        v.stack("about", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("mod", ui.Box { h: .Fill }) { mut v =>
+                who(mut v, s, entry, e, false, k)
+                v.row("body", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: COLUMN_GAP, pad }) { mut v =>
+                    story(mut v, s, entry, e, k)
+                    v.spacer("room", .Fixed(SIDE_W), .Fixed(1.0))
+                }
+            }
+            stays(mut v, s, entry, e, k)
+        }
+    } else {
+        who(mut v, s, entry, e, true, k)
+        v.scroll("mod", ui.Box { h: .Fill }) { mut v =>
+            v.col("body", ui.Box { gap: 40.0, pad }) { mut v =>
+                story(mut v, s, entry, e, k)
+                side(mut v, s, e, k)
+            }
+        }
+    }
+}
+/// Everything one person or group has made.
+fn maker_page(mut v: ui.View<Msg>, s: State, one: u64, k: Kit) {
+    let name = s.catalogue.entries[one].author
+    let all = s.catalogue.by(name)
+    v.scroll("maker", ui.Box { h: .Fill }) { mut v =>
+        v.col("all", ui.Box { gap: 24.0, pad: ui.Insets { left: EDGE, top: 28.0, right: EDGE, bottom: 16.0 } }) { mut v =>
+            back(mut v, k)
+            v.text("name", name, k.head)
+        }
+        v.col("works", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: FOOT } }) { mut v =>
+            for i in 0..all.len() { v.row_at("at", i, ui.Box {}) { mut v => entry_row(mut v, s, all[i], false, k, true) } }
+        }
+    }
+}
+
+/// What a mod brings with it.
+fn needs(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    v.col("needs", ui.Box { gap: 10.0 }) { mut v =>
+        v.text("label", "Comes with", k.small)
+        for i in 0..e.needs.len() {
+            if s.catalogue.find(e.needs[i]) is .Some(n) {
+                v.row_at("need", i, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    icon(mut v, "block", s, s.catalogue.entries[n], 24.0, k)
+                    link(mut v, k, "name", s.catalogue.entries[n].name, k.link, .OpenMod(n))
+                }
+            }
+        }
+    }
+}

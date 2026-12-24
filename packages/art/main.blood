@@ -1,0 +1,62 @@
+/// Bakes the launcher's own art into `launcher/art`, so a player's machine only ever loads it.
+/// Run it from the project folder after changing the bone or a capture: `out\art.exe`.
+namespace art
+
+const ICON: u32 = 128
+/// Texels each corner of an icon loses.
+const NOTCH: u64 = 8
+/// The bone is kept at one texel a dot, and the launcher prints each dot as whole pixels.
+const BONE_W: u64 = 400
+const BONE_H: u64 = 380
+const CAPTURE_MAX: u64 = 8_388_608
+
+/// A capture, and the square of it that reads best small: its middle across and down, then its
+/// side, all as shares of the capture's height.
+struct Crop { name: str, x: f32, y: f32, side: f32 }
+
+priv fn crops() -> Vec<Crop> {
+    [Crop { name: name.clone(), x: 0.89, y: 0.54, side: 0.62 } for name in [
+        "dusk", "violet", "coast", "amber", "factory", "ender-io", "laserio", "mekanism", "refined-storage", "jei"
+        "bsl", "ember", "rift", "chandelier", "circuit", "shrine", "brazier", "vein", "vault", "portal", "nether-gate"
+    ]]
+}
+
+priv fn icon(c: Crop) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read_regular_bounded("launcher/art/${c.name}.webp", CAPTURE_MAX)?
+    let whole = image.decode(bytes.view_of(), image.Caps {})?
+    let h = whole.h.to_f32()
+    let side = (h * c.side).to_u64()
+    let left = ((c.x - c.side * 0.5) * h).to_u64()
+    let top = ((c.y - c.side * 0.5) * h).to_u64()
+    let cut = [0u8 for _ in 0..side * side * 4]
+    for y in 0..side { cut.copy_from_slice(y * side * 4, whole.pixels.view_of(), ((top + y) * whole.w.to_u64() + left) * 4, side * 4) }
+    let out = image.resize(image.Image { w: side.to_u32(), h: side.to_u32(), pixels: cut }, ICON, ICON)?
+    let last = ICON.to_u64() - 1
+    for y in 0..NOTCH {
+        for x in 0..NOTCH - y {
+            for row in [y, last - y] {
+                out.pixels[(row * (last + 1) + x) * 4 + 3] = 0u8
+                out.pixels[(row * (last + 1) + last - x) * 4 + 3] = 0u8
+            }
+        }
+    }
+    move out
+}
+
+priv fn keep(name: str, i: image.Image) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    std.sys.Fs.write("launcher/art/${name}.png", image.png_encode(i)?)?
+}
+
+priv fn bake() needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    for c in crops() { keep("${c.name}-icon", icon(c)?)? }
+    keep("bone", image.Image { w: BONE_W.to_u32(), h: BONE_H.to_u32(), pixels: bone_art(BONE_W, BONE_H) })?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { bake()?; 0 } catch { _ => {
+            std.sys.Stdio.eprintln("Could not write launcher/art. Run this from the project folder.")
+            1
+        } }
+    }
+}

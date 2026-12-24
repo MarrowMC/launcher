@@ -1,0 +1,127 @@
+/// The few things about this machine that `std` cannot say quickly enough. On Windows a folder's
+/// listing already holds every file's size and time, so asking for the listing is ten times faster
+/// than asking for each file.
+namespace game
+
+/// A file as its folder lists it. `at` only means something next to another from the same machine.
+pub struct Seen { pub name: str, pub size: u64, pub at: i64 }
+
+pub shareable service Machine default Machine.Live {
+    /// Bytes of memory, or 0 when the system will not say.
+    fn memory() -> u64
+    /// The files directly in a folder. A folder that is not there holds none.
+    fn files(dir: str) -> Vec<Seen>
+    /// Lets a file be run as a program. Windows needs nothing.
+    fn allow_run(path: str)
+}
+
+/// The system's own functions behind `Machine.Live`. Whoever provides that provides this too.
+pub shareable extern service Kernel {
+    priv fn find_first(@ptr path: [u16], level: i32, @ptr mut data: [u8], op: i32, filter: Option<std.ffi.Ptr<u8>>, flags: u32) -> u64 = "FindFirstFileExW"
+    priv fn find_next(handle: u64, @ptr mut data: [u8]) -> i32 = "FindNextFileW"
+    priv fn find_close(handle: u64) -> i32 = "FindClose"
+    priv fn memory_status(@ptr mut status: [u8]) -> i32 = "GlobalMemoryStatusEx"
+    priv fn sysctl(name: std.ffi.CStr, @ptr mut out: [u8], @ptr mut len: [u64], new: Option<std.ffi.Ptr<u8>>, new_len: std.ffi.CSize) -> i32 = "sysctlbyname"
+    priv fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
+}
+
+// WIN32_FIND_DATAW.
+const FIND_BYTES: u64 = 592
+const FIND_TIME: u64 = 20
+const FIND_SIZE_HIGH: u64 = 28
+const FIND_SIZE_LOW: u64 = 32
+const FIND_NAME: u64 = 44
+const FIND_NAME_UNITS: u64 = 260
+const IS_FOLDER: u32 = 16u32
+const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
+const BASIC_INFO: i32 = 1
+const LARGE_FETCH: u32 = 2u32
+/// Windows needs the long form of a path from about here.
+const LONG_PATH: u64 = 240
+
+priv fn read_found(data: [u8]) -> Option<Seen> {
+    if std.bytes.load_u32_le(data, 0) & IS_FOLDER != 0u32 { return .None }
+    let units: Vec<u16> = []
+    for i in 0..FIND_NAME_UNITS {
+        let u = std.bytes.load_u16_le(data, FIND_NAME + i * 2)
+        if u == 0u16 { break }
+        units.push(u)
+    }
+    let name = std.utf16.utf16_to_utf8_strict(units.view_of()) ?? return .None
+    let size = (std.bytes.load_u32_le(data, FIND_SIZE_HIGH).to_u64() << 32) | std.bytes.load_u32_le(data, FIND_SIZE_LOW).to_u64()
+    .Some(Seen { name, size, at: std.bytes.load_u64_le(data, FIND_TIME).to_i64() })
+}
+
+priv fn list_windows(dir: str) -> Vec<Seen> needs { Kernel } {
+    let plain = "${dir.replace("/", "\\")}\\*"
+    let path = if plain.len() >= LONG_PATH && plain.len() > 2 && plain.byte(1) == ':' { "\\\\?\\${plain}" } else { move plain }
+    let wide = std.utf16.utf8_to_utf16(path)
+    wide.push(0u16)
+    let data = [0u8 for _ in 0..FIND_BYTES]
+    let out: Vec<Seen> = []
+    let handle = Kernel.find_first(wide.view_of(), BASIC_INFO, mut data, 0, .None, LARGE_FETCH)
+    if handle == NO_HANDLE { return move out }
+    loop {
+        if read_found(data.view_of()) is .Some(f) { out.push(Seen { name: f.name.clone(), size: f.size, at: f.at }) }
+        if Kernel.find_next(handle, mut data) == 0 { break }
+    }
+    let _ = Kernel.find_close(handle)
+    move out
+}
+
+priv fn list_plain(dir: str) -> Vec<Seen> needs { std.sys.Fs } {
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    let out: Vec<Seen> = []
+    for e in all {
+        if e.kind is .Dir { continue }
+        let st = std.sys.Fs.stat("${dir}/${e.name}") ?? continue
+        out.push(Seen { name: e.name.clone(), size: st.len, at: st.modified.ns })
+    }
+    move out
+}
+
+priv fn memory_linux() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/meminfo") ?? return 0
+    for line in text.lines() {
+        if !line.starts_with("MemTotal:") { continue }
+        let kb = line.replace("MemTotal:", "").replace("kB", "")
+        return (std.num.parse_u64(kb.trim()) ?? 0) * 1_024
+    }
+    0
+}
+
+pub layer Machine.Live: Machine needs { std.sys.Fs, Kernel } {
+    fn memory() -> u64 {
+        if std.os.target() is .Windows {
+            let status = [0u8 for _ in 0..64]
+            status[0] = 64u8
+            if Kernel.memory_status(mut status) == 0 { return 0 }
+            return std.bytes.load_u64_le(status.view_of(), 8)
+        }
+        if std.os.target() is .MacOs {
+            let out = [0u8 for _ in 0..8]
+            let len: Vec<u64> = [8]
+            if Kernel.sysctl(c"hw.memsize", mut out, mut len, .None, std.ffi.CSize.from_u64(0)) != 0 { return 0 }
+            return std.bytes.load_u64_le(out.view_of(), 0)
+        }
+        memory_linux()
+    }
+    fn files(dir: str) -> Vec<Seen> {
+        if std.os.target() is .Windows { return list_windows(dir) }
+        list_plain(dir)
+    }
+    fn allow_run(path: str) {
+        if std.os.target() is .Windows { return }
+        provide { std.mem.Arena } {
+            let name = std.ffi.CStr.from_str(path) ?? return
+            let _ = Kernel.chmod(name, 0x1edu32)
+        }
+    }
+}
+
+/// Reads through `std.sys.Fs` alone, for tests that keep their files in memory.
+pub layer Machine.Plain: Machine needs { std.sys.Fs } {
+    fn memory() -> u64 { 17_179_869_184 }
+    fn files(dir: str) -> Vec<Seen> { list_plain(dir) }
+    fn allow_run(_path: str) {}
+}

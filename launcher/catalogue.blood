@@ -1,0 +1,160 @@
+/// What can be added to a pack, who made it, and the search over it. Entries come from Marrow's
+/// registry by way of `feed.blood`. Nothing here touches the network or the disk.
+namespace launcher
+
+/// What a mod is mostly for, as the registry sorts them.
+@derive(Copy, Eq, Show) pub enum Kind { Tech, Visuals, Utility, Library }
+
+pub const KINDS: [Kind; 4] = [.Tech, .Visuals, .Utility, .Library]
+
+pub fn Kind.place(k: Kind) -> u64 { match k { .Tech => 0, .Visuals => 1, .Utility => 2, .Library => 3 } }
+
+pub fn Kind.name(k: Kind) -> str { match k { .Tech => "Tech", .Visuals => "Visuals", .Utility => "Utility", .Library => "Library" } }
+
+/// What Browse lists, one at a time.
+@derive(Copy, Eq, Show) pub enum Sort { Mods, Packs, Shaders }
+
+pub fn Sort.place(s: Sort) -> u64 { match s { .Mods => 0, .Packs => 1, .Shaders => 2 } }
+
+/// A mod, a pack someone published, or a shader.
+pub struct Entry {
+    id: str
+    name: str
+    kind: Kind
+    author: str
+    /// Made or looked after by the people behind Marrow.
+    official: bool = false
+    summary: str
+    about: Vec<str> = []
+    /// Newest first. Empty until its maker puts one out.
+    releases: Vec<Release> = []
+    latest: str = ""
+    /// The capture that stands for it, a name in `art/`, or empty when it has none.
+    art: str = ""
+    shots: Vec<Shot> = []
+    /// The game without the mod, taken from the same spot as some of its shots.
+    before: Option<str> = .None
+    does: Vec<str> = []
+    presses: Vec<Press> = []
+    /// What it asks Marrow for, and whether any of that is outside the game.
+    asks: Vec<str> = []
+    reaches_out: bool = false
+    needs: Vec<str> = []
+    /// Whether this is a pack, what it holds, and how many that is before its list has arrived.
+    pack: bool = false
+    mods: Vec<PartOf> = []
+    count: u64 = 0
+    /// The shader its maker would play a pack with.
+    suggests: str = ""
+    /// Minecraft versions it runs on, newest first.
+    games: Vec<str> = []
+    side: Side = .Everyone
+    license: str = ""
+    /// Where its code is, over https.
+    source: str = ""
+    /// The mod this is a port of.
+    upstream: Option<Upstream> = .None
+}
+
+pub fn Entry.runs_on(e: Entry, game: str) -> bool { e.games.contains(game) }
+
+pub fn Entry.sort(e: Entry) -> Sort { if e.pack { .Packs } else if is_shader(e.id) { .Shaders } else { .Mods } }
+
+/// The index may know of a newer one than the entry's own page did when it was last read.
+pub fn Entry.version(e: Entry) -> str { if e.releases.is_empty() || newer(e.latest, e.releases[0].version) { e.latest.clone() } else { e.releases[0].version.clone() } }
+
+/// Entries, each with the lower-case line its search reads, so a keystroke allocates nothing per
+/// entry.
+pub struct Catalogue {
+    entries: Vec<Entry> = []
+    lines: Vec<str> = []
+    ids: Map<str, u64> = Map.new()
+}
+
+/// Lower-cases ASCII and keeps every other byte, which is all matching needs.
+pub fn fold(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
+/// Packs and mods share one list, so a pack's id is kept apart from a mod's.
+priv fn id_of(id: str, pack: bool) -> str { if pack { "pack/${id}" } else { id.clone() } }
+
+pub fn Catalogue.from(move entries: Vec<Entry>) -> Catalogue {
+    let c = Catalogue {}
+    for i in 0..entries.len() {
+        let e = entries[i]
+        c.lines.push(fold("${e.name}\n${e.author} ${e.summary}"))
+        c.ids.insert(id_of(e.id, e.pack), i)
+    }
+    c.entries = move entries
+    move c
+}
+
+/// The catalogue once `fresh` has arrived, keeping what was known that it does not say.
+pub fn Catalogue.renewed(c: Catalogue, fresh: Vec<Entry>) -> Catalogue {
+    Catalogue.from([match c.find(e.id, e.pack) { .Some(at) => e.over(c.entries[at]), .None => e.clone() } for e in fresh])
+}
+
+/// Puts what an entry's own page says in its place.
+pub fn Catalogue.tell(mut c: Catalogue, e: Entry) {
+    let .Some(at) = c.find(e.id, e.pack) else { return }
+    c.entries[at] = e.over(c.entries[at])
+}
+
+pub fn Catalogue.find(c: Catalogue, id: str, pack: bool = false) -> Option<u64> { c.ids.lookup(id_of(id, pack)) }
+
+/// Everything one person or group has published.
+pub fn Catalogue.by(c: Catalogue, author: str) -> Vec<u64> { [i for i in 0..c.entries.len() if c.entries[i].author == author] }
+
+/// Published packs that hold a mod, or that a shader is suggested for.
+pub fn Catalogue.holding(c: Catalogue, id: str) -> Vec<u64> { [i for i in 0..c.entries.len() if c.entries[i].suggests == id || c.entries[i].mods.any({ m => m.id == id })] }
+
+/// Ready-made packs offered to somebody who has none.
+const READY_SHOWN: u64 = 5
+
+pub fn Catalogue.ready(c: Catalogue) -> Vec<u64> {
+    let out = [i for i in 0..c.entries.len() if c.entries[i].pack]
+    out.truncate(READY_SHOWN)
+    move out
+}
+
+/// How well one line answers the terms: 0 starts the name, 1 starts a word of the name, 2 is
+/// inside the name, 3 is in the maker or summary. `None` when any term is missing.
+priv fn rank(line: str, terms: Vec<str>) -> Option<u64> {
+    let best: u64 = 0
+    let name_end = line.find("\n") ?? line.len()
+    for i in 0..terms.len() {
+        let at = line.find(terms[i]) ?? std.u64.MAX
+        if at == std.u64.MAX { return .None }
+        if i > 0 { continue }
+        best = if at == 0 { 0 } else if at < name_end {
+            if line.byte(at - 1) == ' ' { 1 } else { 2 }
+        } else { 3 }
+    }
+    .Some(best)
+}
+
+/// Fills `out` with matching entry indices, best first. Ties keep the catalogue's order.
+pub fn Catalogue.search(c: Catalogue, query: str, mut out: Vec<u64>) {
+    out.clear()
+    let folded = fold(query)
+    let terms = [t.clone() for t in folded.split(" ") if !t.is_empty()]
+    if terms.is_empty() {
+        for i in 0..c.entries.len() { out.push(i) }
+        return
+    }
+    let later: [Vec<u64>; 3] = [[], [], []]
+    for i in 0..c.lines.len() {
+        match rank(c.lines[i], terms) {
+            .Some(0) => out.push(i)
+            .Some(r) => later[r - 1].push(i)
+            .None => {}
+        }
+    }
+    for bucket in later { for i in bucket { out.push(i) } }
+}

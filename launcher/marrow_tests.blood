@@ -1,0 +1,29 @@
+namespace launcher
+
+test "a pack keeps its Marrow until the player takes a newer one, and can go back" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.at = .Some(0)
+    s.newest.insert(GAME_LATEST.clone(), "0.3.3")
+    assert runs_on(s, s.packs[0]) == "Minecraft 26.4.1 with Marrow 0.3.3" && s.marrow_next(s.packs[0]).is_empty()
+    s.hear(.With { id: "p1", marrow: "0.3.3" })
+    assert s.packs[0].marrow == "0.3.3" && s.packs[0].marrow_was.is_empty() && s.unsaved.contains("p1")
+    s.newest.insert(GAME_LATEST.clone(), "0.3.10")
+    assert s.marrow_of(s.packs[0]) == "0.3.3" && s.marrow_next(s.packs[0]) == "0.3.10"
+    send(mut s, .MarrowTo("0.3.10"))
+    assert s.packs[0].marrow == "0.3.10" && s.packs[0].marrow_was == "0.3.3" && s.marrow_next(s.packs[0]).is_empty()
+    // It breaks for no reason the game gives, so the one before is a press away.
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Stuck { said: "Minecraft stopped.", todo: "", log: "x.log", fix: .Nothing })
+    let fix = match s.trouble { .Some(t) => t.fix.clone(), .None => Fix.Nothing }
+    assert s.cure(s.packs[0], fix) == "Play with Marrow 0.3.3"
+    let _ = s.mend(0, fix)
+    assert s.packs[0].marrow == "0.3.3" && s.marrow_next(s.packs[0]) == "0.3.10"
+}
+
+test "a saved version brings its Marrow back with it" {
+    let p = Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }], marrow: "0.3.3" }
+    assert p.save_version(10)
+    p.use_marrow("0.3.4")
+    p.items.push(Item { id: "jei", name: "JEI", version: "1.0.0" })
+    assert p.go_back(1, 20) && p.marrow == "0.3.3" && p.marrow_was == "0.3.4"
+}

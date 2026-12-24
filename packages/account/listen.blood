@@ -1,0 +1,98 @@
+/// The port the player's browser comes back to. It is on this computer only, open for one sign-in,
+/// and closed after five minutes whatever happens.
+namespace account
+
+const WAIT_NS: u64 = 300_000_000_000
+/// How long one connection may take to say what it wants.
+const HEAD_NS: u64 = 3_000_000_000
+/// Browsers open connections they never use, so several are heard at once.
+const CALLERS_MAX: u64 = 16
+const TICK_MS: i64 = 25
+
+linear struct Caller { fd: std.os.Fd, since: u64, head: std.bytes.Bytes }
+
+@derive(Eq)
+priv enum Heard {
+    Nothing
+    /// It said something else, or left.
+    Over
+    Refused
+    Code(Vec<u8>)
+}
+
+priv fn hang_up(move c: Caller) needs { std.sys.Net } {
+    let Caller { fd, head, .. } = move c
+    head.zeroize()
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn hang_up_all(move callers: Vec<Caller>) needs { std.sys.Net } { callers.drain_with { move c => hang_up(move c) } }
+
+/// Answers and ends. A browser that has already gone is not our trouble.
+priv fn show(fd: std.os.Fd, p: Page) needs { std.sys.Net } {
+    std.sys.Net.send(fd, page(p)) ?? return
+    std.sys.Net.shutdown_write(fd) ?? return
+}
+
+/// Reads what one connection has said so far, and answers it once it has said it all.
+priv fn hear(mut c: Caller, a: Attempt, now: u64) -> Heard needs { std.sys.Net } {
+    if now - c.since >= HEAD_NS { return .Over }
+    let got = try { std.sys.Net.recv_upto(c.fd, mut c.head, HEAD_MAX + 1 - c.head.len())? } catch {
+        std.sys.IoError { kind, .. } => return if kind is .WouldBlock { .Nothing } else { .Over }
+    }
+    if got == 0 || c.head.len() > HEAD_MAX { return .Over }
+    if !is_whole(c.head) { return .Nothing }
+    let said: Result<Callback, NotOurs> = try read_callback(c.head, a.port)
+    let .Ok(back) = move said else {
+        show(c.fd, .Lost)
+        return .Over
+    }
+    defer back.clear()
+    if !a.owns(back.state) {
+        show(c.fd, .Lost)
+        return .Over
+    }
+    if back.code.is_empty() {
+        show(c.fd, .Failed)
+        return .Refused
+    }
+    show(c.fd, .Done)
+    .Code(back.code.clone())
+}
+
+/// Opens a port the system picks. Nothing outside this computer can reach it.
+priv fn open_port() -> std.os.Fd needs { std.sys.Net } fails { Error } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { reuse_addr: false }) ?? fail Error.Unknown(3)
+    let set: Result<(), std.sys.IoError> = try std.sys.Net.set_nonblocking(fd, true)
+    if set is .Err(_) {
+        std.sys.Net.close_quiet(move fd)
+        fail .Unknown(3)
+    }
+    move fd
+}
+
+/// Waits for the browser to come back with a code.
+priv fn wait_for_code(port: std.os.Fd, a: Attempt, stopped: () -> bool) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let callers = Vec.new_linear<Caller>()
+    defer hang_up_all(move callers)
+    let began = std.sys.Clock.now()
+    loop {
+        if stopped() { fail .Cancelled }
+        let now = std.sys.Clock.now()
+        if now - began >= WAIT_NS { fail .Expired }
+        while callers.len_linear() < CALLERS_MAX {
+            let fd = std.sys.Net.accept_nonblocking(port) ?? break
+            callers.push_linear(Caller { fd: move fd, since: now, head: std.bytes.Bytes.with_capacity(HEAD_MAX + 1) })
+        }
+        let i: u64 = 0
+        while i < callers.len_linear() {
+            match hear(mut callers[i], a, now) {
+                .Nothing => i += 1
+                .Over => hang_up(callers.swap_remove(i) ?? break)
+                .Refused => fail .Refused
+                .Code(code) => return code
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(TICK_MS))
+    }
+}

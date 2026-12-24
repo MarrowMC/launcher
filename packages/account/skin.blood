@@ -1,0 +1,54 @@
+/// A skin is a picture folded around a body. This cuts the face out of it.
+namespace account
+
+const SIDE: u64 = 64
+/// Where the head's front starts, how wide it is, and where the hat over it starts.
+const FACE: u64 = 8
+const HAT: u64 = 40
+const SKIN_BYTES: u64 = 1_048_576
+/// The largest face anybody can ask for.
+pub const FACE_MAX: u64 = 1_024
+
+/// Checks a picture is a skin before anything is made of it or sent.
+priv fn read_skin(png: [u8]) -> image.Image fails { Error } {
+    if png.len() > SKIN_BYTES || !std.bytes.starts_with(png, b"\x89PNG\r\n\x1a\n") { fail .NotASkin }
+    let i = image.decode(png, image.Caps { max_pixels: SIDE * SIDE }) ?? fail Error.NotASkin
+    if i.w != SIDE || (i.h != SIDE && i.h != SIDE / 2) { fail .NotASkin }
+    move i
+}
+
+/// Short skins often fill the hat with one solid colour, which the game does not draw.
+priv fn has_hat(i: image.Image) -> bool {
+    if i.h == SIDE { return true }
+    for y in 0..SIDE / 2 { for x in SIDE / 2..SIDE { if i.pixels[(y * SIDE + x) * 4 + 3] < 128 { return true } } }
+    false
+}
+
+/// The player's face with the hat on, `size` texels a side, every texel as sharp as in the game.
+pub fn face(png: [u8], size: u64) -> image.Image fails { Error } {
+    let i = read_skin(png)?
+    let side = std.num.clamp(size, 1, FACE_MAX)
+    let hat = has_hat(i)
+    let out = [255u8 for _ in 0..side * side * 4]
+    for y in 0..side {
+        for x in 0..side {
+            let row = (FACE + y * FACE / side) * SIDE
+            let col = x * FACE / side
+            let skin = (row + FACE + col) * 4
+            let over = (row + HAT + col) * 4
+            let a = if hat { i.pixels[over + 3].to_u64() } else { 0 }
+            let at = (y * side + x) * 4
+            for c in 0..3 { out[at + c] = ((i.pixels[over + c].to_u64() * a + i.pixels[skin + c].to_u64() * (255 - a) + 127) / 255).to_u8() }
+        }
+    }
+    image.Image { w: side.to_u32(), h: side.to_u32(), pixels: out }
+}
+
+/// Fetches a skin or a cape. Only Minecraft's own pictures are ever asked for.
+pub fn fetch_texture(url: str) -> Vec<u8> needs { net.Net } fails { Error } {
+    let from = texture(url)
+    if from.is_empty() { fail .NotASkin }
+    let r = ask(net.Request { url: from })?
+    if r.status != 200 { fail Error.of_status(r.status) }
+    r.body
+}

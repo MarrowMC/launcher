@@ -1,0 +1,128 @@
+/// How the launcher replaces itself: it asks the release service what is newest, checks who
+/// signed the answer, fetches it beside the installed one, and changes places when the window is
+/// closed. Nothing here knows about windows or Minecraft; the launcher says when.
+///
+/// A release is an archive of the whole program, a statement of what it is and a signature over
+/// that statement. `feed.blood` says what each has to hold.
+namespace renew
+
+/// Whom this program believes. An empty `origin` or `key` turns all of this off.
+pub struct Trust {
+    /// `https://` and a host, with nothing behind it.
+    pub origin: str
+    /// 32 bytes of Ed25519 public key, as hex.
+    pub key: str
+    pub app: str
+}
+
+/// The program as it was built.
+pub struct Me {
+    pub version: str
+    /// The number of the build, which only ever grows. 0 is a build somebody made at home.
+    pub build: u64
+    /// The shape of the files it writes in the player's folder. Going back to a launcher that knows
+    /// only an older shape is refused.
+    pub files: u64
+}
+
+/// Where a copy of the program lives.
+pub struct Place {
+    /// The folder that is replaced, and the program in it.
+    pub root: str
+    pub program: str
+    /// Files without which a release is not whole, `program` among them.
+    pub needs: Vec<str>
+}
+
+@derive(Copy, Eq, Show) pub enum Channel { Stable, Nightly }
+
+pub fn Channel.name(c: Channel) -> str { match c { .Stable => "stable", .Nightly => "nightly" } }
+
+/// Anything but `nightly` is stable, so a damaged setting never moves anybody to nightlies.
+pub fn Channel.of(name: str) -> Channel { if name == "nightly" { .Nightly } else { .Stable } }
+
+/// What the window may show. None of it needs an answer.
+@derive(Eq, Show) pub enum Status {
+    /// Nothing has been asked yet.
+    Idle
+    Looking
+    Newest
+    Fetching { version: str, done: u64, total: u64 }
+    /// Lies ready, and goes in when the launcher closes.
+    Ready { version: str }
+    /// The channel's newest is older than this one. `can` says whether this one's files allow it.
+    Older { version: str, can: bool }
+    /// The folder belongs to somebody else: Program Files, or a package manager.
+    Locked
+    /// Another launcher has it in hand.
+    Elsewhere
+    NoRoom
+    /// The service did not answer, or not with anything to be believed.
+    Silent
+}
+
+pub enum Order {
+    /// Look now.
+    Look
+    Follow(Channel)
+    /// Take the older one after all.
+    GoBack
+    /// The player wants it in now. One last look, and then the window is told to close.
+    Install
+}
+
+pub enum Said {
+    Now(Status)
+    /// Close, and let the new one open.
+    Go
+}
+
+/// The first look waits this long after the first page. After that it looks once an hour, or every
+/// ten minutes for builds that come more often.
+pub const FIRST_NS: u64 = 10_000_000_000
+const STABLE_NS: u64 = 3_600_000_000_000
+const NIGHTLY_NS: u64 = 600_000_000_000
+
+/// How long to wait after `failed` looks in a row came to nothing.
+pub fn pause_ns(c: Channel, failed: u64) -> u64 {
+    let ns = match c { .Stable => STABLE_NS, .Nightly => NIGHTLY_NS }
+    for _ in 0..std.num.min(failed, 8) { ns = std.num.min(ns * 2, STABLE_NS) }
+    ns
+}
+
+pub const WORK: str = ".update"
+
+/// The folder everything happens in: inside the installed one, so that moving is only renaming. A
+/// Mac app is sealed, so there it stands beside it.
+pub fn Place.work(p: Place) -> str {
+    if !p.root.ends_with(".app") { return "${p.root}/${WORK}" }
+    "${std.path.parent(p.root) ?? "."}/.${std.path.file_name(p.root) ?? "app"}${WORK}"
+}
+
+fn Place.fresh(p: Place) -> str { "${p.work()}/new" }
+fn Place.kept(p: Place) -> str { "${p.work()}/old" }
+fn Place.exe(p: Place) -> str { "${p.root}/${p.program}" }
+
+/// The part of the program's path that is moved: itself, or the folder of a Mac app it is in.
+fn Place.core(p: Place) -> str {
+    let cut = p.program.find("/") ?? return p.program.clone()
+    p.program[..cut].clone()
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Removes a file or a folder, or leaves what cannot be removed for the next time.
+fn sweep(path: str) needs { std.sys.Fs } { if exists(path) { std.sys.Fs.remove_tree(path) ?? () } }
+
+fn read_note(path: str) -> str needs { std.sys.Fs } {
+    let b = std.sys.Fs.read_regular_bounded(path, NOTE_MAX) ?? return ""
+    let t = b.to_str() ?? return ""
+    "${t}"
+}
+
+const NOTE_MAX: u64 = 65_536
+
+/// Written whole and flushed, since it is what is read after a power cut.
+fn write_note(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.write_durable(path, std.bytes.of_str(text), .Stable)?; true } catch { std.sys.IoError { .. } => false }
+}

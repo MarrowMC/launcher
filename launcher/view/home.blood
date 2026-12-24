@@ -1,0 +1,230 @@
+/// The pack ready to play: its name, its world and Play. Before there is a pack, and on the account
+/// page, the bone stands where the world would.
+namespace launcher
+
+/// Words in the dark at the left of a page, halfway down it.
+priv fn words(mut v: ui.View<Msg>, title: str, line: str, k: Kit, keys: |mut ui.View<Msg>| -> ()) {
+    v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+        v.text("title", title, k.title)
+        v.text("line", line, k.soft)
+        v.spacer("air", .Fixed(1.0), .Fixed(16.0))
+        v.row("keys", ui.Box { gap: 12.0 }) { mut v => keys(mut v) }
+    }
+}
+
+priv fn bone(mut v: ui.View<Msg>, s: State) { stand(mut v, "bone", s.image("marrow", "@bone"), BONE_SIZE) }
+
+/// The other packs, a press away, along the foot of the page.
+priv fn others(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
+    v.col("others", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: TOP } }) { mut v =>
+        v.row("line", ui.Box { gap: 12.0 }) { mut v =>
+            let order = s.recent()
+            order.truncate(OTHERS_MAX)
+            // The open one is always among them.
+            if !order.contains(ix) { order[OTHERS_MAX - 1] = ix }
+            for i in order {
+                let st = choice_st(mut v, "pack", i, i == ix, 0.45)
+                let lit = v.style(ui.Style { bg: if i == ix { .Some(k.look.marrow) } else { .None } })
+                v.col_at("pack", i, ui.Box { w: .Hug, gap: 8.0, style: st }) { mut v =>
+                    v.on_click(.OpenPack(i))
+                    block(mut v, "block", s, s.packs[i].art, ICON)
+                    v.rect("lit", ui.Box { w: .Fixed(ICON), h: .Fixed(2.0), style: lit })
+                }
+                heed(mut v, k.focus, v.id_at("pack", i))
+            }
+        }
+    }
+}
+
+const OTHERS_MAX: u64 = 9
+
+/// What a pack is, in one line that fits beside the print.
+fn about(s: State, p: Pack) -> str {
+    let mods = if p.items.is_empty() { "No mods yet" } else { count_in(p.items) }
+    "${mods}, ${if p.played == 0 { "never played" } else { "played ${ago(s.now, p.played)}" }}."
+}
+
+/// What a pack that is on its way is doing, in one line.
+fn doing(s: State, p: Playing) -> str {
+    if p.stopping { return if p.at is .Running { "Closing. The game is saving your world." } else { "Stopping. What has arrived is kept." } }
+    match p.at {
+        .Checking => "One moment."
+        .Starting => "Starting Minecraft."
+        .Running => { let m = (s.now - std.num.min(p.since, s.now)) / 60; if m == 0 { "Playing now." } else { "Playing for ${count_of(m, "minute", "minutes")}." } }
+        .Bringing => if p.got.step is .Waiting { "Waiting for another download." } else { "Getting mods. ${p.got.done / MB} of ${p.got.total / MB} MB." }
+        .Getting => match p.got.step {
+            .Downloading => "Getting Minecraft. ${p.got.done / MB} of ${p.got.total / MB} MB${if p.got.speed >= MB { ", ${p.got.speed / MB} MB/s" } else { "" }}."
+            .Unpacking => "Unpacking Minecraft."
+            .Waiting => "Waiting for another download."
+            .Looking | .Ready => "Looking at what is already here."
+        }
+    }
+}
+
+const MB: u64 = 1_048_576
+const CHANNEL_W: f32 = 320.0
+
+/// What the pack runs on, and whether there is something newer. It leads to where that is changed.
+priv fn made_with(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
+    let next = s.marrow_next(p)
+    v.row("made", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, gap: 8.0, style: focal(mut v, v.scope_id().child("made"), ui.Style { radius: 4.0, hover_opacity: .Some(1.0), opacity: 0.85 }) }) { mut v =>
+        v.on_click(.PackSetup)
+        v.text("on", runs_on(s, p), k.small)
+        if !next.is_empty() { v.text("next", "${next} is out", k.small_lit) }
+    }
+    heed(mut v, k.focus, v.scope_id().child("made"))
+}
+
+/// How far along it is: a channel that fills with marrow.
+priv fn channel(mut v: ui.View<Msg>, p: Playing, k: Kit) {
+    let wall = v.style(ui.Style { bg: .Some(k.look.raised_edge) })
+    let core = v.style(ui.Style { bg: .Some(k.look.marrow) })
+    v.stack("channel", ui.Box { w: .Fixed(CHANNEL_W), h: .Fixed(2.0), style: wall }) { mut v =>
+        v.rect("marrow", ui.Box { w: .Fixed(std.f32.floor(CHANNEL_W * p.got.share())), h: .Fill, style: core })
+    }
+    v.decorative()
+}
+
+/// What stands on Play without its worlds, with three of them, and the row of packs at its foot.
+const READY_H: f32 = 208.0
+const READY_WORLDS_H: f32 = 400.0
+const OTHERS_H: f32 = 116.0
+
+/// Where the pack's name stands. Only the window decides it, so that nothing under the pointer moves
+/// when a pack starts, stops, or turns out to have worlds.
+priv fn ready_top(win: ui.WindowInfo) -> f32 {
+    let half = (win.h - READY_H) / 2.0
+    std.f32.floor(if win.h >= WORLDS_FROM { std.num.min(half, win.h - OTHERS_H - READY_WORLDS_H) } else { half })
+}
+
+/// The page is tall enough for worlds as well as for the other packs.
+const WORLDS_FROM: f32 = 680.0
+
+/// Worlds to go straight back into.
+priv fn worlds(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
+    v.col("worlds", ui.Box { max_w: ASIDE_W + 2.0 * REACH, gap: 2.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let near = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+        for i in 0..s.worlds.len() {
+            let w = s.worlds[i]
+            let face = s.image(w.art(p.id), "@icon")
+            let ground = row_st(mut v, "world", i, k)
+            v.row_at("world", i, ui.Box { h: .Fixed(LINE_H - 8.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
+                v.on_click(.Enter(i))
+                if face == ui.ImageId.none() { block(mut v, "block", s, p.art, 32.0) } else { v.image("face", ui.Size { w: 32.0, h: 32.0 }, face); v.decorative() }
+                v.text_box("name", w.name, .Fill, .Fixed(20.0), k.strong)
+                v.row("go", ui.Box { w: .Hug, style: near }) { mut v => mark(mut v, "mark", .Play, k.look.marrow_hover) }
+                v.text("at", if w.server.is_empty() { ago(s.now, w.at) } else { "Server" }, k.small)
+            }
+            heed(mut v, k.focus, v.id_at("world", i))
+        }
+    }
+}
+
+/// The open pack's name and its one large key, which plays it, stops it, or says why it did not play.
+priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
+    let p = s.packs[ix]
+    let trouble: Option<Trouble> = match s.trouble { .Some(t) if t.id == p.id => .Some(Trouble { id: t.id.clone(), said: t.said.clone(), todo: t.todo.clone(), log: t.log.clone(), fix: t.fix.clone() }), _ => .None }
+    let now: Option<Playing> = match s.playing { .Some(q) if q.id == p.id => .Some(Playing { id: q.id.clone(), at: q.at, got: q.got, since: q.since, stopping: q.stopping }), _ => .None }
+    let cure = match trouble { .Some(t) => s.cure(p, t.fix), .None => "" }
+    let line = match now { .Some(q) => doing(s, q), .None => match trouble { .Some(t) => t.said.clone(), .None => about(s, p) } }
+    v.col("words", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: EDGE - REACH, top: ready_top(s.win), right: EDGE - REACH, bottom: 0.0 } }) { mut v =>
+        v.col("top", ui.Box { gap: 12.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+            v.text("title", p.name, k.title)
+            v.col("say", ui.Box { gap: 8.0, max_w: ASIDE_W }) { mut v =>
+                // Only trouble may take more than the one line.
+                if now is .None && trouble is .Some(_) { v.text("line", line, k.body) } else { v.text_box("line", line, .Fill, .Fixed(20.0), k.soft) }
+                if now is .None && trouble is .Some(t) { v.text("todo", t.todo, k.soft) }
+            }
+            v.col("room", ui.Box { h: .Fixed(18.0), justify: .Center }) { mut v =>
+                if now is .Some(q) && (q.at is .Getting || q.at is .Bringing) && q.got.step is .Downloading { channel(mut v, q, k) } else { made_with(mut v, s, p, k) }
+            }
+            v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
+                if now is .Some(q) {
+                    hero(mut v, "stop", if q.at is .Running { "Close game" } else { "Stop" }, true, k.quiet, .Stop)
+                } else if !cure.is_empty() { hero(mut v, "mend", cure, true, k.play, .Mend)
+                } else { hero(mut v, "play", if trouble is .Some(_) { "Try again" } else { "Play" }, true, k.play, .Play, .Some(.Play)) }
+                hero(mut v, "edit", "Edit pack", false, k.quiet, .EditPack)
+                if now is .None && trouble is .Some(t) && !t.log.is_empty() { hero(mut v, "log", "Open the log", false, k.quiet, .ReadLog) }
+            }
+        }
+        if now is .None && trouble is .None && !s.worlds.is_empty() && s.win.h >= WORLDS_FROM { worlds(mut v, s, p, k) }
+    }
+}
+
+fn home_page(mut v: ui.View<Msg>, s: State, k: Kit) {
+    v.stack("home", ui.Box { h: .Fill, style: k.clip }) { mut v =>
+        if s.at is .Some(ix) {
+            let p = s.packs[ix]
+            stand(mut v, p.art, s.printed(p.art), print_size(s.win))
+            ready(mut v, s, ix, k)
+            if s.packs.len() > 1 { others(mut v, s, ix, k) }
+        } else {
+            bone(mut v, s)
+            words(mut v, "Build a pack.", "Pick mods and press Play. Marrow does the rest.", k) { mut v =>
+                hero(mut v, "new", "New pack", true, k.bone, .NewPack, .Some(.Plus))
+                hero(mut v, "browse", "Browse mods", false, k.quiet, .Browse)
+                hero(mut v, "open", "Open a shared pack", false, k.quiet, .OpenShared)
+            }
+        }
+    }
+}
+
+/// A pack as a row: open it, change it or play it.
+priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
+    let p = s.packs[i]
+    let ground = row_st(mut v, "pack", i, k)
+    v.row_at("pack", i, ui.Box { h: .Fixed(ENTRY_H), align: .Center, gap: 12.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
+        v.on_click(.OpenPack(i))
+        v.row("what", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+            block(mut v, "block", s, p.art, ENTRY_ICON)
+            v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
+                v.text("name", p.name, k.strong)
+                v.text_box("about", "${if p.items.is_empty() { "No mods yet" } else { count_in(p.items) }} on Minecraft ${p.game}", .Fill, .Fixed(20.0), k.soft)
+                v.text("played", if p.played == 0 { "Never played" } else { "Played ${ago(s.now, p.played)}" }, k.small)
+            }
+        }
+        if wide(s.win) {
+            brought(mut v, s, [m.id.clone() for m in p.items if m.on], k)
+            v.spacer("air", .Fixed(4.0), .Fixed(1.0))
+        }
+        press(mut v, "edit", "Edit", .Hug, KEY_H, k.quiet, .EditAt(i))
+        press(mut v, "play", "Play", .Fixed(96.0), KEY_H, k.quiet_play, .PlayAt(i), .Some(.Play))
+    }
+    heed(mut v, k.focus, v.id_at("pack", i))
+}
+
+/// This many packs no longer fit in one look.
+const SOUGHT_FROM: u64 = 8
+
+/// Every pack, and the ways to get another.
+fn packs_page(mut v: ui.View<Msg>, s: State, k: Kit) {
+    v.row("head", ui.Box { h: .Fixed(TOP + PLAY_H), max_w: PAGE_MAX + 2.0 * EDGE, align: .Center, gap: 12.0, pad: ui.Insets { left: EDGE, top: TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
+        v.text("title", "Packs", k.head)
+        v.space()
+        if s.packs.len() >= SOUGHT_FROM {
+            v.row("sought", ui.Box { w: .Fixed(220.0) }) { mut v => finder(mut v, "well", "find", "Find a pack", s.sought, .Fill, PLAY_H, k) { move c => .Sought(move c) } }
+        }
+        press(mut v, "open", "Open a shared pack", .Hug, PLAY_H, k.quiet, .OpenShared)
+        press(mut v, "new", "New pack", .Hug, PLAY_H, k.bone, .NewPack, .Some(.Plus))
+    }
+    v.col("packs", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * EDGE, pad: ui.Insets { left: 0.0, top: SHELF_AIR, right: 0.0, bottom: 0.0 }, style: k.clip }) { mut v =>
+        if s.packs.is_empty() {
+            v.col("ready", ui.Box { pad: ui.Insets.xy(EDGE - REACH, 0.0) }) { mut v =>
+                v.row("none", ui.Box { pad: ui.Insets { left: REACH, top: 8.0, right: REACH, bottom: 16.0 } }) { mut v => v.text("words", "Nothing here yet. Make a pack, or start from one of these.", k.soft) }
+                for i in s.catalogue.ready() { v.row_at("ready", i, ui.Box {}) { mut v => entry_row(mut v, s, i, false, k) } }
+            }
+        } else if s.shelf.is_empty() {
+            v.row("none", ui.Box { pad: ui.Insets.xy(EDGE, 8.0) }) { mut v => v.text("words", "No pack by that name.", k.soft) }
+        } else {
+            let at = s.racks.shown()
+            v.list("list", ui.Box { h: .Fill }, at) { mut v =>
+                for row in at.first..std.num.min(at.end, s.shelf.len()) {
+                    let i = s.shelf[row]
+                    if i >= s.packs.len() { continue }
+                    v.row_ix(row, ui.Box { h: .Fixed(ENTRY_H + (if row + 1 == s.shelf.len() { FOOT } else { 0.0 })), pad: ui.Insets.xy(EDGE - REACH, 0.0) }) { mut v => pack_row(mut v, s, i, k) }
+                }
+            }
+        }
+    }
+    wheel(mut v)
+}

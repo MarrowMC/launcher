@@ -1,0 +1,44 @@
+/// Names, versions and digests come from strangers and become file names here, so each has to look
+/// exactly like one before it is used.
+namespace store
+
+const NAME_MAX: u64 = 63
+const VERSION_MAX: u64 = 64
+
+/// Names Windows gives to devices, whatever folder they are in.
+const DEVICES: [str; 4] = ["con", "prn", "aux", "nul"]
+
+priv fn is_letter(b: u8) -> bool { b >= 'a' && b <= 'z' }
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_device(name: str) -> bool {
+    for d in DEVICES { if name == d { return true } }
+    name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) && is_digit(name.byte(3)) && name.byte(3) != '0'
+}
+
+/// Whether `id` can be a mod's id: two to 63 small letters, digits and dashes, a letter first.
+pub fn is_id(id: str) -> bool {
+    if id.len() < 2 || id.len() > NAME_MAX || !is_letter(id.byte(0)) { return false }
+    for i in 1..id.len() {
+        let b = id.byte(i)
+        if !is_letter(b) && !is_digit(b) && b != '-' { return false }
+    }
+    !is_device(id)
+}
+
+/// Whether `version` can be a mod's version. It starts with a digit, so it is never a device, a
+/// hidden file or a way out of a folder.
+pub fn is_version(version: str) -> bool {
+    if version.is_empty() || version.len() > VERSION_MAX || !is_digit(version.byte(0)) { return false }
+    for i in 0..version.len() {
+        let b = version.byte(i)
+        let plain = is_letter(b) || is_digit(b) || (b >= 'A' && b <= 'Z') || b == '.' || b == '-' || b == '+'
+        if !plain { return false }
+    }
+    // Windows drops a last dot, which would make two names one file.
+    !version.ends_with(".")
+}
+
+/// Whether `sum` is a BLAKE3-256 digest as the registry writes it.
+fn is_sum(sum: str) -> bool { sum.len() == 64 && std.enc.is_lower_hex(sum) }

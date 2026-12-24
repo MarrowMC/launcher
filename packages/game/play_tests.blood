@@ -1,0 +1,100 @@
+/// These start a real program, though never the game.
+namespace game
+
+priv fn shell(name: str, line: str) -> Command needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = temp(name)
+    std.sys.Fs.remove_tree(dir)?
+    std.sys.Fs.make_dir_all(dir)?
+    if std.os.windows() { Command { program: "C:\\Windows\\System32\\cmd.exe", args: ["/c", line.clone()], dir, secret: "hush" } }
+    else { Command { program: "/bin/sh", args: ["-c", line.replace("ping -n", "ping -c")], dir, secret: "hush" } }
+}
+
+/// Plays with `first` already ordered, and gives how it ended, every line and its number.
+priv fn watch(c: Command, move first: Option<Order>) -> (End, Vec<str>, u32) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let orders = std.sync.Channel.new<Order>(1)
+    defer std.sync.Channel.release(move orders)
+    let news = std.sync.Channel.new<News>(256)
+    defer std.sync.Channel.release(move news)
+    let tell = news.sink()
+    defer std.sync.Sink.release(move tell)
+    match move first { .Some(o) => { let _ = orders.try_send(move o) }, .None => {} }
+    let end = play(c, orders, tell)?
+    let lines: Vec<str> = []
+    let pid = 0u32
+    loop {
+        let .Ok(n) = news.try_recv() else { break }
+        if n is .Started { pid: p } { pid = p }
+        if n is .Lines(more) { for l in more { lines.push(l.trim().clone()) } }
+    }
+    (end, move lines, pid)
+}
+
+test "a game that ends well was closed, and its lines never show the token" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let c = shell("well", "echo token hush")?
+        defer std.sys.Fs.remove_tree(c.dir)?
+        let (end, lines, _) = watch(c, .None)?
+        assert end == .Closed && lines == ["token <token>"]
+    }
+}
+
+test "a game that ends badly crashed, with its code" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let c = shell("badly", "exit 3")?
+        defer std.sys.Fs.remove_tree(c.dir)?
+        assert watch(c, .None)?.0 == .Crashed { code: 3 }
+    }
+}
+
+/// A game that would run for a minute. Started without a shell, which would outlive it.
+priv fn patient(name: str) -> Command needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let c = shell(name, "")?
+    c.program = if std.os.windows() { "C:\\Windows\\System32\\PING.EXE" } else { "/bin/sleep" }
+    c.args = if std.os.windows() { ["-n", "60", "127.0.0.1"] } else { ["60"] }
+    move c
+}
+
+/// Ends a process, and says whether there was one.
+priv fn end_it(pid: u32) -> bool needs { std.sys.Process } {
+    if !std.os.windows() { return try { std.sys.Process.kill(pid.to_u64(), 9)?; true } catch { std.os.Errno { .. } => false } }
+    let out = std.sys.Process.run_status(std.sys.argv_command(["taskkill.exe", "/F", "/PID", "${pid}"])) ?? return false
+    out.status is .Code { code: 0 }
+}
+
+test "leaving lets the game run on" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let (end, _, pid) = watch(patient("leave")?, .Some(.Leave))?
+        assert end == .Left && end_it(pid)
+    }
+}
+
+test "a game that will not close is made to, and counts as closed" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let c = patient("stop")?
+        let (end, _, pid) = watch(c, .Some(.Stop))?
+        assert end == .Closed && !end_it(pid)
+        std.sys.Fs.remove_tree(c.dir)?
+    }
+}
+test "Java that is not there is said to be" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let c = shell("none", "")?
+        defer std.sys.Fs.remove_tree(c.dir)?
+        c.program = "${c.dir}/no-java"
+        assert (try watch(c, .None)) is .Err(.NoStart { .. })
+    }
+}
+
+test "a runtime is used only when it is whole and says it runs this version" {
+    provide { std.sys.MemFs } {
+        let r = Runtime { dir: "m" }
+        let on = Platform { os: .Windows, cpu: .X64 }
+        std.sys.Fs.make_dir_all("m")?
+        assert (try r.check("26.4.1", on)) is .Err(.NoMarrow)
+        for name in ["marrow-agent-core.jar", "marrow-bridge-core.jar", "marrow.dll"] { std.sys.Fs.write("m/${name}", [1u8])? }
+        assert (try r.check("26.4.1", on)) is .Err(.MarrowCannot { .. })
+        std.sys.Fs.write("m/runtime.json", std.bytes.of_str("{\"games\":[\"26.4.1\"]}"))?
+        assert r.check("26.4.1", on)?.library == "m/marrow.dll"
+        assert (try r.check("1.12.2", on)) is .Err(.MarrowCannot { .. })
+    }
+}

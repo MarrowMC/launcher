@@ -1,0 +1,112 @@
+/// Opens the archives the game needs opened. Every name is checked before anything is written, so
+/// an archive either stays in its folder or is refused whole.
+namespace game
+
+/// More than any Java holds, and far less than a disk.
+const UNPACKED_MAX: u64 = 1_073_741_824
+
+/// `path` without its first `strip` folders, or nothing when that is all of it.
+priv fn stripped(path: str, strip: u64) -> str {
+    let rest = path.clone()
+    for _ in 0..strip {
+        let at = rest.find("/") ?? return ""
+        rest = rest[at + 1..].clone()
+    }
+    if rest.ends_with("/") { rest[0..rest.len() - 1].clone() } else { move rest }
+}
+
+priv fn put(into: str, name: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Error } {
+    let path = "${into}/${name}"
+    std.sys.Fs.make_dir_all(folder_of(path)) ?? fail .Disk { path }
+    std.sys.Fs.write_atomic(path, bytes.view_of()) ?? fail .Disk { path }
+}
+
+const UNIX_KIND: u32 = 0xf000u32
+const UNIX_LINK: u32 = 0xa000u32
+
+/// Unpacks a zip into `into`, leaving out anything that starts with one of `leave`, and returns
+/// what it wrote.
+fn unpack_zip(bytes: [u8], into: str, leave: Vec<str>, strip: u64) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let most = zip.Options { max_archive_bytes: UNPACKED_MAX, max_entry_bytes: UNPACKED_MAX, max_inflated_bytes: UNPACKED_MAX, max_inflate_bytes: UNPACKED_MAX }
+    let a = zip.Archive.from_bytes_with(bytes, most) ?? fail .Bad { what: "An archive" }
+    let all = a.entries()
+    let take: Vec<(u64, str)> = []
+    for i in 0..all.len() {
+        let path = all[i].path.clone()
+        let folder = path.ends_with("/")
+        let whole = if folder { path[0..path.len() - 1].clone() } else { path.clone() }
+        if !is_inside(whole) || (all[i].external_attrs >> 16u32) & UNIX_KIND == UNIX_LINK { fail .Bad { what: "An archive" } }
+        let left = false
+        for start in leave { if path.starts_with(start) { left = true } }
+        let name = stripped(path, strip)
+        if !folder && !left && !name.is_empty() { take.push((i, name)) }
+    }
+    let out: Vec<str> = []
+    for (i, name) in take {
+        let plain = a.bytes_at(i, most) ?? fail .Bad { what: "An archive" }
+        put(into, name, plain)?
+        out.push(name.clone())
+    }
+    move out
+}
+
+/// Where a link inside an archive would lead, or nothing when that is outside it.
+fn link_target(link: str, target: str) -> Option<str> {
+    if target.is_empty() || target.starts_with("/") || target.contains("\\") || target.contains(":") { return .None }
+    let parts = [p.clone() for p in folder_of(link).split("/") if !p.is_empty()]
+    for p in target.split("/") {
+        if p == "." { continue }
+        if p != ".." { parts.push(p.clone()); continue }
+        if parts.is_empty() { return .None }
+        parts.truncate(parts.len() - 1)
+    }
+    let path = std.text.join(parts, "/")
+    if is_inside(path) { .Some(path) } else { .None }
+}
+
+struct TarEntry { name: str, link: str = "", run: bool = false, bytes: Vec<u8> = [] }
+
+priv fn read_tar(plain: [u8]) -> Vec<TarEntry> fails { tar.Error } {
+    let r = tar.Reader.with_options(tar.Options.extract())
+    r.push(plain)
+    r.finish()
+    let out: Vec<TarEntry> = []
+    let keep = false
+    loop {
+        match r.next()? {
+            .Entry { header } => {
+                keep = header.kind is .Regular || header.kind is .Symlink
+                if keep { out.push(TarEntry { name: header.path.clone(), link: if header.kind is .Symlink { header.link.clone() } else { "" }, run: header.mode & 0x49u32 != 0u32 }) }
+            }
+            .Data { at, len } => if keep { out[out.len() - 1].bytes.push_bytes(r.buffer()[at..at + len]) }
+            .EntryEnd => keep = false
+            .End => break
+            .NeedMore => fail .Truncated { at: r.offset() }
+        }
+    }
+    move out
+}
+
+/// Unpacks a `.tar.gz`, which is how Java comes for systems with links and run permissions.
+fn unpack_tar(bytes: [u8], into: str, strip: u64) needs { std.sys.Fs, Machine } fails { Error } {
+    let plain = std.compress.gzip.decompress(bytes, UNPACKED_MAX) ?? fail .Bad { what: "An archive" }
+    let all = read_tar(plain.view_of()) ?? fail .Bad { what: "An archive" }
+    for e in all {
+        if !is_inside(e.name) || (!e.link.is_empty() && link_target(stripped(e.name, strip), e.link) is .None) { fail .Bad { what: "An archive" } }
+    }
+    for e in all {
+        let name = stripped(e.name, strip)
+        if name.is_empty() { continue }
+        if e.link.is_empty() {
+            put(into, name, e.bytes)?
+            if e.run { Machine.allow_run("${into}/${name}") }
+        } else { put_link(into, name, e.link)? }
+    }
+}
+
+fn put_link(into: str, name: str, target: str) needs { std.sys.Fs } fails { Error } {
+    let path = "${into}/${name}"
+    if std.sys.Fs.exists(path) ?? false { return }
+    std.sys.Fs.make_dir_all(folder_of(path)) ?? fail .Disk { path }
+    std.sys.Fs.symlink(target, path) ?? fail .Disk { path }
+}

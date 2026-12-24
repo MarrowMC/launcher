@@ -1,0 +1,146 @@
+/// Bringing everything a plan lacks into the shared store, several files at once.
+namespace store
+
+/// Files at once. Mods are a few big files on a few hosts, not thousands of small ones.
+const WORKERS: u64 = 8
+const TICK_NS: u64 = 50_000_000
+const LOCK_WAIT_MS: i64 = 100
+
+@derive(Copy, Eq, Show)
+pub enum Step {
+    /// Another pack is using the store. This one goes next, and has less to do.
+    Waiting
+    Downloading
+}
+
+/// Bytes here out of all this pack lacked, about twenty times a second.
+@derive(Copy, Eq, Show)
+pub struct Progress { pub step: Step, pub done: u64 = 0, pub total: u64 = 0 }
+
+/// A layer to bring, and the mod to name if it cannot be.
+priv struct Job { layer: Layer, id: str }
+
+priv struct Tally {
+    priv done: std.sync.Atomic<u64>
+    priv stop: std.sync.Atomic<bool>
+    priv failed: std.sync.Mutex<Option<Error>>
+    priv over: std.sync.WaitFlag
+    priv live: Live
+}
+
+/// Holds the store while it is being changed. The system lets go of it if the launcher dies. The
+/// `marrow` command knows nothing of this and need not: its files have other names until they are
+/// whole.
+fn hold(home: str, waiting: () -> () from { waiting }) -> std.os.Fd needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let path = "${store_folder(home)}/lock"
+    std.sys.Fs.make_dir_all(store_folder(home)) ?? fail .Disk { path }
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) ?? fail .Disk { path }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    loop {
+        let got = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch {
+            std.sys.IoError { kind, .. } => if kind is .WouldBlock { false } else { fail .Disk { path } }
+        }
+        if got { break }
+        waiting()
+        std.tasks.sleep(std.time.millis(LOCK_WAIT_MS)) ?? fail .Stopped
+    }
+    fd
+}
+
+/// What is missing now, each file once and the biggest first, so that none is left to run alone at
+/// the end. Files that are here are marked as used today, so that nobody tidies them away before
+/// the pack has its lock.
+priv fn jobs_of(home: str, plan: Plan) -> Vec<Job> needs { std.sys.Fs } fails { Error } {
+    let sizes: Map<str, u64> = Map.new()
+    let jobs: Vec<Job> = []
+    for f in plan.mods {
+        for l in f.mod.layers {
+            // Whatever made the plan, only a digest may become a path.
+            if !l.is_sound() { fail .Wrong { id: f.mod.id.clone() } }
+            if sizes.get_view(l.blake3) is .Some(size) {
+                // One digest cannot be of two sizes, so somebody is wrong.
+                if size != l.size { fail .Wrong { id: f.mod.id.clone() } }
+                continue
+            }
+            sizes.insert(l.blake3.clone(), l.size)
+            if l.is_here(home) { std.sys.Fs.set_times(layer_path(home, l.blake3), .Omit, .Now) ?? () }
+            else { jobs.push(Job { layer: l.clone(), id: f.mod.id.clone() }) }
+        }
+    }
+    jobs.sort_by { (a: Job, b: Job) -> Ordering => b.layer.size.cmp(a.layer.size) }
+    move jobs
+}
+
+priv fn error_of(m: Miss, home: str, id: str) -> Error {
+    match m {
+        .Stopped => .Stopped
+        .Disk => .Disk { path: store_folder(home) }
+        .Passing { fault, .. } | .Net(fault) => .Net(fault)
+        .Gone => .Gone { id: id.clone() }
+        .Wrong => .Wrong { id: id.clone() }
+        .Elsewhere => .Elsewhere { id: id.clone() }
+        .NotAMod => .NotAMod { id: id.clone() }
+    }
+}
+
+priv fn take_turn(home: str, job: Job, t: Tally) needs { Direct, std.sys.Clock, std.sys.Fs } {
+    if t.stop.load(.Relaxed) { return }
+    let counted: u64 = 0
+    try {
+        bring(home, job.layer, t.live) { got =>
+            // A file that begins again takes its bytes back.
+            if got >= counted { let _ = t.done.fetch_add(got - counted, .Relaxed) }
+            else { let _ = t.done.fetch_sub(counted - got, .Relaxed) }
+            counted = got
+            !t.stop.load(.Relaxed)
+        }?
+        // One that was left whole by an earlier try never said so.
+        let _ = t.done.fetch_add(job.layer.size - counted, .Relaxed)
+    } catch {
+        m => {
+            // The others stop because of this one, so only the first has anything to say.
+            t.failed.with { mut f => if f is .None { f = .Some(error_of(m, home, job.id)) } }
+            t.stop.store(true, .Relaxed)
+        }
+    }
+}
+
+priv fn work(home: str, jobs: Vec<Job>, t: Tally) needs { Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    std.tasks.for_n_unordered(jobs.len(), WORKERS) { i => take_turn(home, jobs[i], t) }
+    t.over.notify_all()
+}
+
+/// Downloads what `plan` lacks. Afterwards every layer of `plan.mods` is in the store, checked.
+/// Blocks until it is done, so it belongs on a worker. Cancelling its task stops it within a moment,
+/// and the next call carries on from there. The first file that cannot be had stops the rest.
+pub fn fetch(home: str, plan: Plan, tell: std.sync.Sink<Progress>) needs { Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let lock = hold(home, { => let _ = tell.try_send(Progress { step: .Waiting }) })?
+    defer std.sys.Fs.close_quiet(move lock)
+    let jobs = jobs_of(home, plan)?
+    if std.tasks.scope_cancelled() { fail .Stopped }
+    if jobs.is_empty() { return }
+    let total: u64 = 0
+    for j in jobs { total += j.layer.size }
+    let t = Tally {
+        done: std.sync.Atomic.new(0)
+        stop: std.sync.Atomic.new(false)
+        failed: std.sync.Mutex.new(.None)
+        over: std.sync.WaitFlag.new()
+        live: Live { ids: std.sync.Mutex.new([]) }
+    }
+    scope {
+        let crew = fork { work(home, jobs, t) }
+        while !t.over.wait_timeout(TICK_NS) {
+            let _ = tell.try_send(Progress { step: .Downloading, done: t.done.load(.Relaxed), total })
+            if std.tasks.scope_cancelled() { t.stop.store(true, .Relaxed) }
+            if t.stop.load(.Relaxed) { t.live.hang_up() }
+        }
+        std.tasks.Task.join_ok(move crew)
+    }
+    let _ = tell.try_send(Progress { step: .Downloading, done: t.done.load(.Relaxed), total })
+    let Tally { failed, live, .. } = move t
+    let Live { ids } = move live
+    let _ = std.sync.Mutex.into_inner(move ids)
+    if std.sync.Mutex.into_inner(move failed) is .Some(e) { fail e }
+    if std.tasks.scope_cancelled() { fail .Stopped }
+}

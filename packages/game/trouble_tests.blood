@@ -1,0 +1,45 @@
+namespace game
+
+priv fn said(text: str) -> str { match read_trouble(text) { .Some(a) => a.advice.said.clone(), .None => "" } }
+
+test "the usual reasons are recognised" {
+    for (text, want) in [
+        ("Exception in thread \"main\" java.lang.OutOfMemoryError: Java heap space", "Minecraft ran out of memory.")
+        ("Error occurred during initialization of VM\nCould not reserve enough space for 8388608KB object heap", "This computer ran out of memory.")
+        ("java.lang.UnsupportedClassVersionError: a has been compiled by a more recent version of the Java Runtime", "Part of the game needs another Java.")
+        ("Unrecognized VM option 'Foo'\nError: Could not create the Java Virtual Machine.", "Java did not accept this pack's Java arguments.")
+        ("GLFW error 65542: WGL: The driver does not appear to support OpenGL", "The graphics driver stopped the game.")
+        ("# Problematic frame:\n# C  [nvoglv64.dll+0x9f1a2]", "The graphics driver stopped the game.")
+        ("Error: Could not find or load main class net.minecraft.client.main.Main", "A file of the game is missing or damaged.")
+        ("# Problematic frame:\n# C  [ember.bmod.dll+0x1a2b]\n#", "The mod ember crashed the game.")
+    ] { assert said(text) == want }
+}
+
+test "what the launcher can set right itself is told apart" {
+    assert read_trouble("java.lang.OutOfMemoryError: Java heap space") is .Some(r) && r.cure is .MoreMemory
+    assert read_trouble("# Problematic frame:\n# C  [ember.bmod.dll+0x1a2b]\n#") is .Some(m) && m.cure == .Without { id: "ember" }
+    assert read_trouble("No space left on device") is .Some(d) && d.cure is .Unknown
+}
+
+test "Marrow's own failure to start is told apart from the game's" {
+    let log = "HostCoreAgent.premain failed: java.lang.LinkageError: loader 'bootstrap' attempted duplicate class definition"
+    assert read_trouble(log) is .Some(r) && r.advice.said == "Marrow could not attach to Minecraft."
+}
+
+test "an ordinary log blames nobody" {
+    assert said("[Render thread/INFO]: Loaded ember.bmod.dll\n[Render thread/WARN]: Missing sound") == ""
+}
+
+test "a crash is explained from the newest report, and only one from this game" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("p/logs")?
+        std.sys.Fs.make_dir_all("p/crash-reports")?
+        std.sys.Fs.write("p/logs/launcher.log", std.bytes.of_str("nothing to see"))?
+        std.sys.Fs.write("p/crash-reports/crash-1-client.txt", std.bytes.of_str("java.lang.OutOfMemoryError: Java heap space"))?
+        let made = std.sys.Fs.stat("p/crash-reports/crash-1-client.txt")?.modified.ns / 1_000_000_000
+        let now = explain("p", made.to_u64())
+        assert now.known && now.log == "p/crash-reports/crash-1-client.txt"
+        let later = explain("p", made.to_u64() + 5)
+        assert !later.known && later.log == "p/logs/launcher.log" && later.advice.said == "The game stopped, and we could not tell why."
+    }
+}

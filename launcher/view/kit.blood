@@ -1,0 +1,308 @@
+/// Styles interned once per frame and handed to every view, and the few parts every page shares.
+/// A `StyleId` dies with its frame, so this is rebuilt by `frame.blood` and never stored.
+namespace launcher
+
+/// What a key is made of: the side that shows below it, its top while it is up and while it is
+/// held down, and its two inks.
+@derive(Copy)
+pub struct Face { side: ui.Color, focus: ui.Id, top: ui.StyleId, sunk: ui.StyleId, up: ui.StyleId, down: ui.StyleId, words: ui.StyleId, ink: ui.Color, mark: ui.Color }
+
+@derive(Copy)
+pub struct Kit {
+    look: Look
+    title: ui.StyleId
+    head: ui.StyleId
+    body: ui.StyleId
+    strong: ui.StyleId
+    soft: ui.StyleId
+    /// Small words beside others.
+    small: ui.StyleId
+    /// The same, for something new.
+    small_lit: ui.StyleId
+    /// Words that open something.
+    link: ui.StyleId
+    link_small: ui.StyleId
+    clip: ui.StyleId
+    hair: ui.StyleId
+    quiet: Face
+    /// A quiet key that starts the game.
+    quiet_play: Face
+    bone: Face
+    /// The key that starts the game.
+    play: Face
+    /// What the keyboard is on.
+    focus: ui.Id
+}
+
+priv fn face(mut v: ui.View<Msg>, focus: ui.Id, top: ui.Color, hover: ui.Color, press: ui.Color, side: ui.Color, words: ui.Color, mark: ui.Color) -> Face {
+    Face {
+        side, focus
+        top: v.style(ui.Style { radius: R_KEY, bg: .Some(top), hover_bg: .Some(hover), inherit_hover: true })
+        sunk: v.style(ui.Style { radius: R_KEY, bg: .Some(press) })
+        up: v.style(ui.Style { pressed_opacity: .Some(0.0), inherit_hover: true })
+        down: v.style(ui.Style { opacity: 0.0, pressed_opacity: .Some(1.0), inherit_hover: true })
+        words: v.style(type_st(FACE_STRONG, PT_BODY, words)), ink: words
+        mark
+    }
+}
+
+/// `st` for the thing called `id`, which shows a ring around it when the keyboard is there.
+fn focal(mut v: ui.View<Msg>, id: ui.Id, st: ui.Style) -> ui.StyleId { v.style(ui.Style { focus_for: id, ..st }) }
+
+/// Called right after something that can be pressed. Blood draws its ring only around buttons and
+/// things that take input, so what the keyboard is on takes input too, and passes all of it on.
+fn heed(mut v: ui.View<Msg>, focus: ui.Id, id: ui.Id) {
+    if !focus.is_none() && id == focus { v.on_input { move _ => .Pass } }
+}
+
+/// A row that can be pressed, one of several called `name`.
+fn row_st(mut v: ui.View<Msg>, name: str, i: u64, k: Kit) -> ui.StyleId {
+    focal(mut v, v.id_at(name, i), ui.Style { radius: R_KEY, hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on), clip_children: true })
+}
+
+/// What floats over the page. It comes in one soft move, all of it together.
+fn floating(k: Kit, from: f32) -> ui.Style {
+    ui.Style {
+        overlay: true, radius: R_KEY + 2.0, bg: .Some(k.look.raised), border_w: 1.0, border: .Some(k.look.raised_edge)
+        shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.32
+        fade_enter: true, enter_dy: from, transition: .Curve(ui.motion.SWIFT.enter)
+    }
+}
+
+/// A picture to pick, one of several called `name`. All but the chosen one stand back.
+fn choice_st(mut v: ui.View<Msg>, name: str, i: u64, on: bool, back: f32) -> ui.StyleId {
+    focal(mut v, v.id_at(name, i), ui.Style { radius: R_KEY, opacity: if on { 1.0 } else { back }, hover_opacity: .Some(1.0) })
+}
+
+fn type_st(face: u8, pt: f32, ink: ui.Color) -> ui.Style {
+    ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink) }
+}
+
+pub fn Kit.new(mut v: ui.View<Msg>, l: Look, focus: ui.Id) -> Kit {
+    let link = ui.Style { hover_color: .Some(l.bone_hover), inherit_hover: true, ..type_st(FACE_STRONG, PT_BODY, l.text) }
+    let link_small = ui.Style { hover_color: .Some(l.bone_hover), inherit_hover: true, ..type_st(FACE_TEXT, PT_SMALL, l.soft) }
+    Kit {
+        look: l
+        focus
+        title: v.style(type_st(FACE_STRONG, PT_TITLE, l.bone))
+        head: v.style(type_st(FACE_STRONG, PT_HEAD, l.bone))
+        body: v.style(type_st(FACE_TEXT, PT_BODY, l.text))
+        strong: v.style(type_st(FACE_STRONG, PT_BODY, l.text))
+        soft: v.style(type_st(FACE_TEXT, PT_BODY, l.soft))
+        small: v.style(type_st(FACE_TEXT, PT_SMALL, l.faint))
+        small_lit: v.style(type_st(FACE_TEXT, PT_SMALL, l.bone))
+        link: v.style(link)
+        link_small: v.style(link_small)
+        clip: v.style(ui.Style { clip_children: true })
+        hair: v.style(ui.Style { bg: .Some(l.hair) })
+        quiet: face(mut v, focus, l.key, l.key_hover, l.key_press, l.key_side, l.text, l.soft)
+        quiet_play: face(mut v, focus, l.key, l.key_hover, l.key_press, l.key_side, l.text, l.marrow_hover)
+        bone: face(mut v, focus, l.bone, l.bone_hover, l.bone_press, l.bone_side, l.ink, l.marrow)
+        play: face(mut v, focus, l.marrow, l.marrow_hover, l.marrow_press, l.marrow_side, l.bone_hover, l.bone_hover)
+    }
+}
+
+fn hair_h(mut v: ui.View<Msg>, key: str, k: Kit) {
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: k.hair })
+    v.decorative()
+}
+
+/// Takes a mouse wheel's notches for what was just drawn, which come back as many small steps. A
+/// touchpad already sends those.
+fn glide(mut v: ui.View<Msg>) {
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dy, precise, .. } if !precise => .Send(.Glide(dy))
+            _ => .Pass
+        }
+    }
+}
+
+/// Lets those steps move the page's list from anywhere over what was just drawn.
+fn wheel(mut v: ui.View<Msg>) {
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dy, precise, .. } => .Send(if precise { .Scroll(dy) } else { .Glide(dy) })
+            _ => .Pass
+        }
+    }
+}
+
+/// An entry's picture, or its first letter on a plain ground when it has none.
+fn icon(mut v: ui.View<Msg>, key: str, s: State, e: Entry, side: f32, k: Kit) {
+    if !e.art.is_empty() {
+        block(mut v, key, s, e.art, side)
+        return
+    }
+    let ground = v.style(ui.Style { bg: .Some(k.look.raised) })
+    let ink = v.style(type_st(FACE_STRONG, if side >= ENTRY_ICON { PT_HEAD } else if side >= ICON { 20.0 } else { PT_SMALL }, k.look.faint))
+    v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: ground }) { mut v => v.text("letter", e.name[0..1], ink) }
+    v.decorative()
+}
+
+/// The square picture for `art`, or its place until it is ready.
+fn block(mut v: ui.View<Msg>, key: str, s: State, art: str, side: f32) {
+    let id = s.image(art, "@icon")
+    if id == ui.ImageId.none() {
+        let place = v.style(ui.Style { bg: .Some(s.look.row_on) })
+        v.rect(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: place })
+    } else { v.image(key, ui.Size { w: side, h: side }, id) }
+    v.decorative()
+}
+
+/// A key on a page that is about one thing. The main one is wide, with larger words.
+fn hero(mut v: ui.View<Msg>, key: str, words: str, main: bool, face: Face, move msg: Msg, icon: Option<Mark> = .None) {
+    let large = v.style(type_st(FACE_STRONG, PT_HERO, face.ink))
+    // The main one is always as wide, unless its words are longer than that.
+    let fixed = main && words.len() <= HERO_WORDS
+    cap(mut v, key, if fixed { .Fixed(HERO_W) } else { .Hug }, HERO_H, .Center, if fixed { 0.0 } else if main { 24.0 } else { 18.0 }, face, move msg) { mut v =>
+        if icon is .Some(m) { mark(mut v, "mark", m, face.mark) }
+        v.text("words", words, if main { large } else { face.words })
+    }
+}
+
+fn press(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, h: f32, face: Face, move msg: Msg, icon: Option<Mark> = .None) {
+    cap(mut v, key, w, h, .Center, if w is .Hug { 15.0 } else { 0.0 }, face, move msg) { mut v =>
+        if icon is .Some(m) { mark(mut v, "mark", m, face.mark) }
+        v.text("words", words, face.words)
+    }
+}
+
+/// A key that stands above the page and goes down under a press. Both are always there and only
+/// one is painted, so a press moves nothing else on the page.
+fn cap(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, justify: ui.Justify, side: f32, face: Face, move msg: Msg, words: |mut ui.View<Msg>| -> ()) {
+    let across = if w is .Hug { ui.Sizing.Hug } else { ui.Sizing.Fill }
+    let top = ui.Box { w: across, h: .Fixed(h - LIP), align: .Center, justify, gap: 9.0, pad: ui.Insets.xy(side, 0.0), style: face.top }
+    let id = v.scope_id().child(key)
+    // Blood paints what the keyboard is on as pressed, but a key only looks down while it is.
+    let sunk = if id == face.focus { face.side } else { clear() }
+    let side_st = focal(mut v, id, ui.Style { radius: R_KEY, bg: .Some(face.side), pressed_bg: .Some(sunk) })
+    v.stack(key, ui.Box { w, h: .Fixed(h), style: side_st }) { mut v =>
+        v.on_click(move msg)
+        v.col("up", ui.Box { w: across, h: .Fill, style: face.up }) { mut v => v.row("top", top) { mut v => words(mut v) } }
+        v.col("down", ui.Box { w: across, h: .Fill, justify: .End, style: face.down }) { mut v => v.row("top", ui.Box { style: face.sunk, ..top }) { mut v => words(mut v) } }
+        v.decorative()
+    }
+    heed(mut v, face.focus, v.scope_id().child(key))
+}
+
+/// Something cut into the page: its upper edge throws a shadow on its floor.
+fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside: |mut ui.View<Msg>| -> ()) {
+    let shade = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.shade) })
+    let floor = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.floor) })
+    v.col(key, ui.Box { w, h: .Fixed(h), justify: .End, style: shade }) { mut v =>
+        v.row("floor", ui.Box { h: .Fixed(h - LIP), align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0, 0.0), style: floor }) { mut v => inside(mut v) }
+    }
+}
+
+/// How the text in a well is drawn. An empty one shows its hint, quietly.
+fn field(mut v: ui.View<Msg>, f: ui.TextField, k: Kit) -> ui.StyleId {
+    let ink = if f.value.is_empty() { k.look.faint } else { k.look.text }
+    v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(k.look.floor), caret_ink: .Some(k.look.marrow_hover), ..type_st(FACE_TEXT, PT_BODY, ink) })
+}
+
+/// One of a line of places. The current one is lit from below.
+fn tab(mut v: ui.View<Msg>, key: str, words: str, on: bool, k: Kit, move msg: Msg) {
+    let ink = v.style(ui.Style { hover_color: .Some(k.look.bone_hover), inherit_hover: true, ..type_st(FACE_STRONG, PT_BODY, if on { k.look.bone } else { k.look.faint }) })
+    let lit = v.style(ui.Style { bg: if on { .Some(k.look.marrow) } else { .None } })
+    let st = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY })
+    v.col(key, ui.Box { w: .Hug, h: .Fill, align: .Start, justify: .End, gap: 6.0, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.text("words", words, ink)
+        v.rect("lit", ui.Box { w: .Fixed(16.0), h: .Fixed(2.0), style: lit })
+    }
+    heed(mut v, k.focus, v.scope_id().child(key))
+}
+
+/// Words that open something, with no ground of their own.
+fn link(mut v: ui.View<Msg>, k: Kit, key: str, words: str, style: ui.StyleId, move msg: Msg) {
+    let st = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY })
+    v.row(key, ui.Box { w: .Hug, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.text("words", words, style)
+    }
+    heed(mut v, k.focus, v.scope_id().child(key))
+}
+
+/// Size at which a picture shaped `of` covers `w` by `h`.
+fn cover(of: ui.Size, w: f32, h: f32) -> ui.Size {
+    let scale = std.num.max(w / of.w, h / of.h)
+    ui.Size { w: of.w * scale, h: of.h * scale }
+}
+
+/// The print on the right of a page, and the words that stand in its dark.
+fn stand(mut v: ui.View<Msg>, art: str, id: ui.ImageId, size: ui.Size) {
+    if id == ui.ImageId.none() { return }
+    let arrive = v.style(ui.Style { fade_enter: true })
+    v.row("art", ui.Box { h: .Fill, align: .End, justify: .End }) { mut v =>
+        v.row(art, ui.Box { w: .Hug, style: arrive }) { mut v =>
+            v.image("print", size, id)
+            v.decorative()
+        }
+    }
+}
+/// Back to the page before, at the top of a page opened from another.
+/// Over a picture it stands on a ground of its own.
+fn back(mut v: ui.View<Msg>, k: Kit, over: bool = false) {
+    let st = focal(mut v, v.scope_id().child("back"), if over { ui.Style { radius: R_KEY, bg: .Some(ui.Color.from_rgb(CANVAS, 0.72)), hover_bg: .Some(k.look.canvas) } } else { ui.Style { radius: R_KEY } })
+    let side = if over { 11.0 } else { 0.0 }
+    v.row("back", ui.Box { w: .Hug, h: .Fixed(KEY_H), align: .Center, gap: 8.0, pad: ui.Insets.xy(side, 0.0), style: st }) { mut v =>
+        v.on_click(.Back)
+        mark(mut v, "mark", .Back, k.look.soft)
+        v.text("words", "Back", k.link)
+    }
+    heed(mut v, k.focus, v.scope_id().child("back"))
+}
+
+/// The quiet word that the pack has a mod. Under the pointer it offers to take it out again, but
+/// not to a pointer that has only just put it in: that one has to leave first.
+fn held(mut v: ui.View<Msg>, s: State, entry: u64, words: str, w: ui.Sizing, h: f32, k: Kit) {
+    let just = s.just == s.catalogue.entries[entry].id
+    let ground = focal(mut v, v.scope_id().child("held"), ui.Style { radius: R_KEY, fade_enter: true, hover_bg: if just { .None } else { .Some(k.look.key) } })
+    let there = v.style(ui.Style { hover_opacity: if just { .None } else { .Some(0.0) }, inherit_hover: true })
+    let gone = v.style(ui.Style { opacity: 0.0, hover_opacity: if just { .None } else { .Some(1.0) }, inherit_hover: true })
+    let across = if w is .Hug { ui.Sizing.Hug } else { ui.Sizing.Fill }
+    let line = ui.Box { w: across, h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(if w is .Hug { 15.0 } else { 0.0 }, 0.0) }
+    v.stack("held", ui.Box { w, h: .Fixed(h), style: ground }) { mut v =>
+        v.on_click(if just { .Kept } else { .LeaveOut(entry) })
+        v.row("there", ui.Box { style: there, ..line }) { mut v =>
+            mark(mut v, "mark", .Check, k.look.soft)
+            v.text("words", words, k.soft)
+        }
+        v.row("gone", ui.Box { w: .Fill, style: gone, ..line }) { mut v => v.text("words", "Remove", k.strong) }
+    }
+    if just { v.on_input { move e => match e.kind { .Leave => .Send(.Rested), _ => .Pass } }; return }
+    heed(mut v, k.focus, v.scope_id().child("held"))
+}
+
+/// Letters of a pack's name that fit on a key.
+const SHORT_MAX: u64 = 18
+
+/// A name cut to fit on a key, never through a letter.
+fn short(name: str) -> str {
+    if name.len() <= SHORT_MAX { return name.clone() }
+    let at = SHORT_MAX - 1
+    while at > 0 && name.byte(at) >= 128 && name.byte(at) < 192 { at -= 1 }
+    "${name[0..at].trim()}..."
+}
+
+/// Add, or the quiet word that it is already there.
+fn add_key(mut v: ui.View<Msg>, s: State, entry: u64, w: ui.Sizing, h: f32, k: Kit) {
+    if !s.fits(entry) {
+        // Nothing to press: the pack is on a Minecraft this mod does not run on yet.
+        v.row("wrong", ui.Box { w, h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
+            v.text("words", "Runs on Minecraft ${s.catalogue.entries[entry].games[0]}, not ${s.game()} yet", k.soft)
+        }
+        return
+    }
+    if s.holds(s.catalogue.entries[entry].id) {
+        held(mut v, s, entry, match s.at { .Some(ix) => "In ${short(s.packs[ix].name)}", .None => "" }, w, h, k)
+        return
+    }
+    if s.catalogue.entries[entry].pack {
+        press(mut v, "add", "Get this pack", w, h, k.bone, .AddEntry(entry), .Some(.Plus))
+        return
+    }
+    let to = match s.at { .Some(ix) => "Add to ${short(s.packs[ix].name)}", .None => "Add to a new pack" }
+    press(mut v, "add", to, w, h, k.bone, .AddEntry(entry), .Some(.Plus))
+}

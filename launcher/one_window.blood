@@ -1,0 +1,145 @@
+/// One window for each home. A launcher that is opened while another is running, by a link on
+/// Marrow's site or by its icon, hands over what it was opened with and leaves.
+///
+/// The two meet at a port on this computer. Its number is in `<home>/launcher.port` beside a word
+/// only this player's programs can read, so nothing else can send the window anywhere. What
+/// arrives is read as any link is: it opens a page, and never more.
+namespace launcher
+
+/// A word in letters and digits, and how a window answers to it.
+const WORD_BYTES: u64 = 16
+const ANSWER: str = "marrow"
+/// Nothing on this computer takes longer than this to answer, unless it is not a launcher.
+const MEET_NS: u64 = 400_000_000
+const NAP_MS: i64 = 5
+
+priv fn port_path(home: str) -> str { "${home}/launcher.port" }
+
+/// Reads until the other side is done, for a moment at most.
+priv fn hear_all(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } {
+    std.sys.Net.set_nonblocking(fd, true) ?? return ""
+    let said = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + MEET_NS
+    while std.sys.Clock.now() < until && said.len() <= LINK_MAX {
+        let got = try { std.sys.Net.recv_upto(fd, mut said, 4_096)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .WouldBlock) { break }
+                std.sys.Clock.sleep(std.time.millis(NAP_MS))
+                continue
+            }
+        }
+        if got == 0 { break }
+    }
+    let text = said.to_str() ?? return ""
+    "${text}"
+}
+
+/// Tells the window that is already open about `link`, and says whether there was one.
+pub fn hand_over(home: str, link: str) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Fs, Front } {
+    let note = std.sys.Fs.read_text(port_path(home)) ?? return false
+    let cut = note.find(" ") ?? return false
+    let port = std.num.parse_u64(note[0..cut]) ?? return false
+    if port == 0 || port > 65_535 { return false }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .Some(std.os.Timespec { sec: 0, nsec: MEET_NS.to_i64() })) ?? return false
+    defer std.sys.Net.close_quiet(move fd)
+    // Windows only lets the program in front choose who comes next.
+    if std.os.windows() { let _ = Front.allow(0xffff_ffffu32) }
+    std.sys.Net.send(fd, std.bytes.of_str("${note[cut + 1..]} ${link}")) ?? return false
+    std.sys.Net.shutdown_write(fd) ?? return false
+    hear_all(fd) == ANSWER
+}
+
+/// Opens the port and writes down where it is. Without one, a second launcher opens a window of
+/// its own, which is no worse than it was.
+priv fn open_door(home: str, word: str) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Fs } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { reuse_addr: false }) ?? return .None
+    let noted = try {
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.write_atomic(port_path(home), "${std.sys.Net.local_port(fd)?} ${word}")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if noted { return .Some(move fd) }
+    std.sys.Net.close_quiet(move fd)
+    .None
+}
+
+/// Takes what later launchers hand over, until one says goodbye: this one, when its window closes.
+pub fn keep_one(home: str, hosts: std.sync.Channel<u64>, tell: std.sync.Sink<Word>)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks, Bell } {
+    let raw = std.sys.Random.bytes(WORD_BYTES) ?? return
+    let word = std.enc.hex_str(raw)
+    let .Some(port) = open_door(home, word) else { return }
+    defer std.sys.Net.close_quiet(move port)
+    defer std.sys.Fs.remove(port_path(home)) ?? ()
+    let host = try { hosts.recv()? } catch { std.sync.ChannelClosed {} => return }
+    loop {
+        let fd = std.sys.Net.accept(port) ?? return
+        let said = hear_all(fd)
+        let ours = said.starts_with("${word} ")
+        if ours { let _ = try std.sys.Net.send(fd, std.bytes.of_str(ANSWER)) }
+        std.sys.Net.close_quiet(move fd)
+        if !ours { continue }
+        let link = said[word.len() + 1..]
+        if link == GOODBYE { return }
+        if tell.send(.Called("${link}")) is .Err(_) { return }
+        ring(host)
+    }
+}
+
+const GOODBYE: str = "goodbye"
+
+/// Windows' own way to bring a window to the front.
+pub shareable extern service Front {
+    fn allow(pid: u32) -> i32 = "AllowSetForegroundWindow"
+    priv fn next(parent: u64, after: u64, @ptr class: [u16], title: Option<std.ffi.Ptr<u8>>) -> u64 = "FindWindowExW"
+    priv fn owner(window: u64, @ptr mut pid: [u32]) -> u32 = "GetWindowThreadProcessId"
+    priv fn me() -> u32 = "GetCurrentProcessId"
+    priv fn is_small(window: u64) -> i32 = "IsIconic"
+    priv fn show(window: u64, how: i32) -> i32 = "ShowWindow"
+    priv fn raise(window: u64) -> i32 = "SetForegroundWindow"
+    priv fn load(from: u64, @ptr name: [u16], kind: u32, w: i32, h: i32, how: u32) -> u64 = "LoadImageW"
+    priv fn send(window: u64, msg: u32, w: u64, l: u64) -> u64 = "SendMessageW"
+}
+
+const ICON_BY_FILE: u32 = 16u32
+const SET_ICON: u32 = 0x80u32
+
+/// Gives the window Marrow's own mark, small for its title and large for the taskbar.
+pub fn dress(ico: str) needs { Front } {
+    if !std.os.windows() { return }
+    let window = own_window()
+    if window == 0 { return }
+    let path = std.utf16.utf8_to_utf16(ico.replace("/", "\\"))
+    path.push(0u16)
+    for (which, side) in [(0u64, 32i32), (1u64, 64i32)] {
+        let mark = Front.load(0, path, 1u32, side, side, ICON_BY_FILE)
+        if mark != 0 { let _ = Front.send(window, SET_ICON, which, mark) }
+    }
+}
+
+/// The class Blood gives its windows.
+const CLASS: str = "BloodUiWindowClass"
+const RESTORE: i32 = 9
+
+/// This program's window, or 0.
+priv fn own_window() -> u64 needs { Front } {
+    let class = std.utf16.utf8_to_utf16(CLASS)
+    class.push(0u16)
+    let window: u64 = 0
+    let pid = [0u32]
+    loop {
+        window = Front.next(0, window, class, .None)
+        if window == 0 { return 0 }
+        let _ = Front.owner(window, mut pid)
+        if pid[0] == Front.me() { return window }
+    }
+}
+
+/// Puts this program's window in front of the others.
+pub fn come_forward() needs { Front } {
+    if !std.os.windows() { return }
+    let window = own_window()
+    if window == 0 { return }
+    if Front.is_small(window) != 0 { let _ = Front.show(window, RESTORE) }
+    let _ = Front.raise(window)
+}

@@ -1,0 +1,107 @@
+/// The choice of pack that mods are added to. It floats over the page and moves nothing on it.
+namespace launcher
+
+const CHOICE_H: f32 = 32.0
+/// More packs than this scroll.
+const CHOICES_MAX: f32 = 8.0
+const CHOICE_PAD: f32 = 4.0
+/// Where it hangs: close under its key, as wide, so the two read as one thing.
+const CHOICES_TOP: f32 = TOP + PLAY_H + TABS_H + 4.0
+/// From a side to the picture and from there to the name, in the key and in every row under it.
+const CHOICE_SIDE: f32 = 9.0
+const CHOICE_ICON: f32 = 20.0
+/// Under the packs: a line and the way to a new one.
+const CHOICES_FOOT: f32 = 9.0 + CHOICE_H
+
+/// Room for the packs: as many as there are, or as fit. When some are out of sight, one is cut in
+/// half, so that it shows.
+fn choices_height(count: u64, win: ui.WindowInfo) -> f32 {
+    let all = count.to_f32() * CHOICE_H
+    let most = std.num.min(win.h - CHOICES_TOP - 2.0 * CHOICE_PAD - CHOICES_FOOT - 24.0, (CHOICES_MAX + 0.5) * CHOICE_H)
+    if all <= most { return all }
+    (std.num.max(std.f32.floor(most / CHOICE_H - 0.5), 1.0) + 0.5) * CHOICE_H
+}
+/// Opens the choice on the pack that is chosen, with the ones played last first.
+pub fn State.open_choices(mut s: State) {
+    let .Some(ix) = s.at else { return }
+    s.into = true
+    s.stepped = false
+    s.choices = s.recent()
+    let count = s.choices.len()
+    s.menu = ui.VList.from(count, 0, [ui.engine.units(CHOICE_H) for _ in 0..count], [false for _ in 0..count], choices_height(count, s.win), CHOICE_H)
+    s.choice = 0
+    for i in 0..count { if s.choices[i] == ix { s.choice = i } }
+    s.step_choice(0)
+    s.want_choices()
+}
+
+pub fn State.want_choices(mut s: State) {
+    let at = s.menu.shown()
+    for row in at.first..std.num.min(at.end, s.choices.len()) {
+        let art = s.packs[s.choices[row]].art.clone()
+        s.want("${art}@icon")
+    }
+}
+
+/// Moves the cursor. Past the last pack stands the way to a new one.
+pub fn State.step_choice(mut s: State, by: i64) {
+    let count = s.choices.len()
+    s.choice = std.num.clamp(s.choice.to_i64() + by, 0, count.to_i64()).to_u64()
+    if s.choice >= count { return }
+    let top = s.menu.rows.top(s.choice)
+    let end = top + s.menu.rows.height(s.choice)
+    if top < s.menu.offset() { let _ = s.menu.scroll_to(top) }
+    if end > s.menu.offset() + s.menu.view { let _ = s.menu.scroll_to(end - s.menu.view) }
+    s.want_choices()
+}
+
+priv fn choice_ground(mut v: ui.View<Msg>, id: ui.Id, on: bool, k: Kit) -> ui.StyleId {
+    focal(mut v, id, ui.Style { radius: R_KEY, bg: if on { .Some(k.look.key_press) } else { .None }, hover_bg: .Some(k.look.key_press), clip_children: true })
+}
+
+/// Everything under it waits: a press anywhere else only closes it.
+fn choices(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
+    let over = v.style(ui.Style { overlay: true })
+    v.stack("choices", ui.Box { h: .Fill, style: over }) { mut v =>
+        v.key(.Down, ui.Mods {}, .StepChoice(1))
+        v.key(.Up, ui.Mods {}, .StepChoice(-1))
+        v.key(.Enter, ui.Mods {}, .TakeChoice)
+        v.key(.Escape, ui.Mods {}, .Into)
+        v.col("away", ui.Box { h: .Fill }) { mut v => v.on_click(.Into) }
+        v.col("place", ui.Box { h: .Fill, pad: ui.Insets { left: RAIL_W + std.num.min(page_w(s.win), PAGE_MAX + 2.0 * EDGE) - EDGE - INTO_W, top: CHOICES_TOP, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let ground = v.style(floating(k, -4.0))
+            v.col("panel", ui.Box { w: .Fixed(INTO_W), pad: ui.Insets.all(CHOICE_PAD), style: ground }) { mut v =>
+                let at = s.menu.shown()
+                v.list("packs", ui.Box { h: .Fixed(s.menu.view.to_f32() / ui.engine.units(1.0).to_f32()) }, at) { mut v =>
+                    for row in at.first..std.num.min(at.end, s.choices.len()) {
+                        let i = s.choices[row]
+                        if i >= s.packs.len() { continue }
+                        v.row_ix(row, ui.Box { h: .Fixed(CHOICE_H) }) { mut v => choice(mut v, s, row, i, i == ix, k) }
+                    }
+                }
+                wheel(mut v)
+                let line = v.style(ui.Style { bg: .Some(k.look.raised_edge) })
+                v.row("line", ui.Box { h: .Fixed(9.0), align: .Center }) { mut v => v.rect("hair", ui.Box { h: .Fixed(1.0), style: line }) }
+                let ground = choice_ground(mut v, v.scope_id().child("new"), s.stepped && s.choice == s.choices.len(), k)
+                v.row("new", ui.Box { h: .Fixed(CHOICE_H), align: .Center, gap: CHOICE_SIDE, pad: ui.Insets.xy(CHOICE_SIDE - CHOICE_PAD, 0.0), style: ground }) { mut v =>
+                    v.on_click(.IntoNew)
+                    v.row("sign", ui.Box { w: .Fixed(CHOICE_ICON), justify: .Center }) { mut v => mark(mut v, "mark", .Plus, k.look.faint) }
+                    v.text_box("words", "New pack", .Fill, .Fixed(20.0), k.soft)
+                }
+                heed(mut v, k.focus, v.scope_id().child("new"))
+            }
+        }
+    }
+}
+
+priv fn choice(mut v: ui.View<Msg>, s: State, row: u64, i: u64, on: bool, k: Kit) {
+    let p = s.packs[i]
+    let ground = choice_ground(mut v, v.id_at("pack", i), s.stepped && row == s.choice, k)
+    v.row_at("pack", i, ui.Box { h: .Fixed(CHOICE_H), align: .Center, gap: CHOICE_SIDE, pad: ui.Insets.xy(CHOICE_SIDE - CHOICE_PAD, 0.0), style: ground }) { mut v =>
+        v.on_click(.AddTo(i))
+        block(mut v, "block", s, p.art, CHOICE_ICON)
+        v.text_box("name", p.name, .Fill, .Fixed(20.0), if on { k.strong } else { k.soft })
+        if on { mark(mut v, "on", .Check, k.look.bone) }
+    }
+    heed(mut v, k.focus, v.id_at("pack", i))
+}

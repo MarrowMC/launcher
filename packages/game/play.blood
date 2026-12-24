@@ -1,0 +1,134 @@
+/// Starts the game and stays with it. The game does not need the launcher: it prints to a file and
+/// not to us, and it keeps running when we leave.
+namespace game
+
+@derive(Copy, Eq, Show) pub enum Order {
+    /// Ask the game to close, and make it if it will not.
+    Stop
+    /// The launcher is closing. The game goes on alone.
+    Leave
+}
+
+pub enum News {
+    Started { pid: u32 }
+    /// The game has begun to print, so Java works and is loading it.
+    Speaking
+    Lines(Vec<str>)
+}
+
+@derive(Copy, Eq, Show) pub enum End {
+    /// The player closed it, here or in the game.
+    Closed
+    Crashed { code: u8 }
+    Left
+}
+
+const LOOK_NS: u64 = 200_000_000
+/// How long a game may take to save its worlds after being asked to close.
+const POLITE_MS: u64 = 15_000
+const LOG_MAX: u64 = 16_777_216
+const READ_MAX: u64 = 1_048_576
+
+/// Settings that would change a Java we chose, from other programs on this machine.
+const FOREIGN: [str; 5] = ["_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_OPTIONS", "CLASSPATH"]
+
+/// Where a pack's printed output goes. The game keeps its own, tidier log beside it.
+pub fn output_path(dir: str) -> str { "${dir}/logs/launcher.log" }
+
+priv fn clean_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        let foreign = false
+        for f in FOREIGN { if name.eq_ignore_ascii_case(f) { foreign = true } }
+        if !foreign { out.push("${name}=${value}") }
+    }
+    move out
+}
+
+priv fn start(c: Command) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
+    let log = output_path(c.dir)
+    std.sys.Fs.make_dir_all("${c.dir}/logs") ?? fail .Disk { path: log }
+    std.sys.Fs.write_atomic(log, "") ?? fail .Disk { path: log }
+    let cmd = std.sys.command(c.program)
+    for a in c.args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, c.dir)
+    cmd.env = .Some(clean_env())
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log, append: true }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: true }
+    std.sys.spawn_io(cmd, how) ?? fail .NoStart { path: c.program.clone() }
+}
+
+/// Reads on from `at`, and empties the file once it is too long. The game adds to its end
+/// wherever that is.
+priv fn read_on(path: str, mut at: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadWrite) ?? return []
+    let bytes = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd, at, READ_MAX, mut bytes) ?? 0
+    at += n
+    if n < READ_MAX && at > LOG_MAX {
+        let emptied = try { std.sys.Fs.truncate(fd, 0)?; true } catch { std.sys.IoError { .. } => false }
+        if emptied { at = 0 }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+/// Asks nicely: a window is told to close on Windows, and Java is told to finish elsewhere. Both
+/// let the game save.
+priv fn ask_to_close(pid: u32) needs { std.sys.Process } {
+    if std.os.windows() {
+        let _ = std.sys.Process.run_status(std.sys.argv_command(["taskkill.exe", "/PID", "${pid}"])) ?? return
+    } else { std.sys.Process.kill(pid.to_u64(), 15) ?? return }
+}
+
+/// Starts the game and blocks until it ends or is left. News is dropped when nobody takes it, and
+/// the file has everything.
+pub fn play(c: Command, orders: std.sync.Channel<Order>, tell: std.sync.Sink<News>) -> End
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
+    let child = start(c)?
+    let pid = child.pid()
+    let _ = tell.try_send(.Started { pid })
+    let played = begin_play(c.dir, wall_seconds())
+    let log = output_path(c.dir)
+    let r = Reader {}
+    let at: u64 = 0
+    let asked: Option<u64> = .None
+    let spoke = false
+    let exit: Option<std.sys.Exit> = .None
+    loop {
+        exit = child.wait_within(LOOK_NS) ?? .Some(.Unknown)
+        let lines = [hide(l, c.secret) for l in r.read(read_on(log, mut at).view_of())]
+        if !lines.is_empty() {
+            if !spoke { let _ = tell.try_send(.Speaking) }
+            spoke = true
+            let _ = tell.try_send(.Lines(move lines))
+        }
+        if exit is .Some(_) { break }
+        played.beat(c.dir, wall_seconds())
+        let now = std.sys.Clock.now() / 1_000_000
+        if asked is .Some(since) && now > since + POLITE_MS { break }
+        let order = orders.try_recv()
+        if order is .Ok(.Leave) || std.tasks.scope_cancelled() {
+            match child.detach() {
+                .Ok(_) => {}
+                .Err(e) => {
+                    let std.sys.IoDetachError { child: kept, .. } = move e
+                    kept.abort()
+                }
+            }
+            return .Left
+        }
+        if order is .Ok(.Stop) && asked is .None {
+            ask_to_close(pid)
+            asked = .Some(now)
+        }
+    }
+    played.end(c.dir, wall_seconds())
+    child.abort()
+    if asked is .Some(_) { return .Closed }
+    match exit {
+        .Some(.Code { code: 0 }) => .Closed
+        .Some(.Code { code }) => .Crashed { code }
+        .Some(.Signal { number }) => .Crashed { code: number }
+        .Some(.Unknown) | .None => .Crashed { code: 255 }
+    }
+}

@@ -1,0 +1,57 @@
+namespace account
+
+const RED: [u8; 4] = [200, 0, 0, 255]
+const BLUE: [u8; 4] = [0, 0, 200, 255]
+
+/// A skin that is red all over, with `hat` drawn over the left half of the face.
+priv fn skin(h: u64, hat: [u8; 4], rest: u8) -> Vec<u8> fails { image.Error } {
+    let i = image.Image { w: 64, h: h.to_u32(), pixels: [0u8 for _ in 0..64 * h * 4] }
+    for y in 0..h {
+        for x in 0..64 {
+            let over = y < 16 && x >= 32
+            let c = if over { if x >= 40 && x < 44 && y >= 8 { hat } else { [0u8, 0, 0, rest] } } else { RED }
+            for k in 0..4 { i.pixels[(y * 64 + x) * 4 + k] = c[k] }
+        }
+    }
+    image.png_encode(i)?
+}
+
+priv fn texel(i: image.Image, x: u64, y: u64) -> [u8; 4] {
+    let at = (y * i.w.to_u64() + x) * 4
+    [i.pixels[at], i.pixels[at + 1], i.pixels[at + 2], i.pixels[at + 3]]
+}
+
+test "a face is the head with the hat over it, sharp at any size" {
+    for size in [8u64, 20, 64] {
+        let i = face(skin(64, BLUE, 0)?, size)?
+        assert i.w == size && i.h == size
+        assert texel(i, 0, 0) == BLUE && texel(i, size / 2 - 1, size - 1) == BLUE
+        assert texel(i, size / 2, 0) == RED && texel(i, size - 1, size - 1) == RED
+    }
+}
+
+test "an old skin with a solid hat has no hat" {
+    let png = skin(32, [0, 0, 0, 255], 255)?
+    // The rows under the hat are red, which is just as solid.
+    assert texel(face(png, 8)?, 0, 0) == RED
+    assert texel(face(skin(32, BLUE, 0)?, 8)?, 0, 0) == BLUE
+}
+
+test "only a skin is a skin" {
+    let clear = [0u8 for _ in 0u64..65 * 64 * 4]
+    let wide = image.png_encode(image.Image { w: 65, h: 64, pixels: clear })?
+    for bad in [wide, std.bytes.of_str("GIF89a"), []] {
+        let r: Result<image.Image, Error> = try face(bad, 8)
+        assert r is .Err(.NotASkin)
+    }
+}
+
+test "a skin is sent whole, inside an edge it does not hold" {
+    let png = skin(64, BLUE, 0)?
+    let req = skin_request("mc-0", png, true)
+    let last = req.headers[req.headers.len() - 1].value.clone()
+    let edge = last[last.find("=")? + 1..]
+    assert req.method == "POST" && std.bytes.rfind(png, edge) is .None
+    assert std.bytes.starts_with(req.body, "--${edge}\r\nContent-Disposition: form-data; name=\"variant\"\r\n\r\nslim\r\n")
+    assert std.bytes.rfind(req.body, png) is .Some(_) && std.bytes.ends_with(req.body, "\r\n--${edge}--\r\n")
+}

@@ -1,0 +1,87 @@
+/// The worlds and servers in a pack, so that a player can go straight back into one. The game keeps each world in a
+/// folder of its own under `saves`, with what it is called in `level.dat` and a small picture.
+namespace launcher
+
+/// Somewhere to play: a world by its folder and when it was last played, or a server by its address.
+@derive(Eq, Show)
+pub struct World { folder: str = "", name: str, at: u64 = 0, server: str = "" }
+
+/// Where a game begins.
+@derive(Eq, Show)
+pub enum Into { Menu, World(str), Server(str) }
+
+pub fn World.way(w: World) -> Into { if w.server.is_empty() { .World(w.folder.clone()) } else { .Server(w.server.clone()) } }
+
+/// Worlds and servers offered on the Play page.
+pub const WORLDS_SHOWN: u64 = 3
+const LEVEL_MAX: u64 = 4_194_304
+const LEVEL_OUT_MAX: u64 = 16_777_216
+/// What a world's own picture is named by: `world/<pack>/<its folder, in base64>`.
+pub const PLACE: str = "world/"
+
+pub fn World.art(w: World, pack: str) -> str { "${PLACE}${pack}/${std.enc.base64_str(std.bytes.of_str(w.folder).view_of(), .UrlNoPad)}" }
+
+/// The file behind a world's picture. Its folder is one name, whatever the key says.
+fn world_path(home: str, art: str) -> Option<str> {
+    if !art.starts_with(PLACE) { return .None }
+    let parts = [p.clone() for p in art.split("/")]
+    if parts.len() != 3 || !is_id(parts[1]) { return .None }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(parts[2]).view_of(), .UrlNoPad) ?? return .None
+    let folder = std.text.from_utf8_slice(bytes.view_of()) ?? return .None
+    if folder.is_empty() || folder.contains("/") || folder.contains("\\") || folder == "." || folder == ".." { return .None }
+    .Some("${home}/instances/${parts[1]}/saves/${folder}/icon.png")
+}
+
+/// What a world is called, out of its `level.dat`: a text tag named `LevelName`. The rest of the
+/// file is not read, so nothing newer versions add to it can matter.
+fn level_name(raw: [u8]) -> Option<str> {
+    let d = std.compress.gzip.Decoder.new()
+    let out: Vec<u8> = []
+    try {
+        let _ = d.push_bounded(raw, LEVEL_OUT_MAX, mut out)?
+        let _ = d.finish_bounded(LEVEL_OUT_MAX, mut out)?
+    } catch { _ => return .None }
+    let tag = std.bytes.of_str("LevelName")
+    // Before the name stand its kind, 8 for text, and its length, 0 and 9.
+    for i in 3..out.len() {
+        if out[i] != 'L' || i + tag.len() + 2 > out.len() || out[i - 3] != 8u8 || out[i - 1] != 9u8 { continue }
+        let same = true
+        for j in 0..tag.len() { if out[i + j] != tag[j] { same = false; break } }
+        if !same { continue }
+        let at = i + tag.len()
+        let len = out[at].to_u64() * 256 + out[at + 1].to_u64()
+        if at + 2 + len > out.len() { return .None }
+        let name = std.text.from_utf8_slice(out[at + 2..at + 2 + len]) ?? return .None
+        return if name.trim().is_empty() { .None } else { .Some("${name}") }
+    }
+    .None
+}
+
+/// Where the pack was played last: its worlds, newest first, then its servers. When there are too
+/// many of both, the first server takes the last place.
+pub fn find_places(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } {
+    let out = find_worlds(home, pack)
+    let servers = find_servers(home, pack)
+    if !servers.is_empty() { out.truncate(WORLDS_SHOWN - 1) }
+    for s in servers { if out.len() < WORLDS_SHOWN { out.push(s.clone()) } }
+    move out
+}
+
+/// The worlds played last, newest first.
+fn find_worlds(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } {
+    let saves = "${home}/instances/${pack}/saves"
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(saves) ?? []
+    let found: Vec<World> = []
+    for d in all {
+        if d.kind is .File { continue }
+        let about = std.sys.Fs.stat("${saves}/${d.name}/level.dat") ?? continue
+        found.push(World { folder: d.name.clone(), name: d.name.clone(), at: (std.num.max(about.modified.ns, 0) / 1_000_000_000).to_u64() })
+    }
+    found.sort_by { (a: World, b: World) -> std.Ordering => b.at.cmp(a.at) }
+    found.truncate(WORLDS_SHOWN)
+    for i in 0..found.len() {
+        let raw = std.sys.Fs.read_regular_bounded("${saves}/${found[i].folder}/level.dat", LEVEL_MAX) ?? continue
+        if level_name(raw.view_of()) is .Some(name) { found[i].name = name.clone() }
+    }
+    move found
+}

@@ -1,0 +1,148 @@
+/// A pack: a game version, the mods in it and how it has been played. Plain data that knows how
+/// to change itself; `shelf.blood` keeps it on disk.
+namespace launcher
+
+/// The Minecraft version new packs are made for.
+pub const GAME_LATEST: str = "26.4.1"
+
+@derive(std.Json)
+pub struct Item {
+    id: str
+    name: str
+    version: str
+    on: bool = true
+}
+
+@derive(std.Json)
+pub struct Pack {
+    id: str
+    name: str
+    game: str
+    /// The capture behind its name.
+    art: str = "dusk"
+    items: Vec<Item> = []
+    /// Unix seconds when it was last played, or 0.
+    played: u64 = 0
+    /// Oldest first.
+    versions: Vec<Version> = []
+    /// The version its mods came from, or 0.
+    base: u64 = 0
+    /// Mods the player lets reach outside Minecraft.
+    trusted: Vec<str> = []
+    /// Memory for this pack alone, or 0 for as much as the others get.
+    memory_mb: u64 = 0
+    /// The Marrow it plays with, which changes only when the player says so. Empty until it is
+    /// first played. The other is what it had before the last change, to go back to.
+    marrow: str = ""
+    marrow_was: str = ""
+}
+
+/// Whether version `a` comes after `b`. Whatever follows a number, such as `-beta`, is left out.
+pub fn newer(a: str, b: str) -> bool {
+    let (x, y) = (numbers(a), numbers(b))
+    for i in 0..std.num.max(x.len(), y.len()) {
+        let (l, r) = (x.get(i) ?? 0, y.get(i) ?? 0)
+        if l != r { return l > r }
+    }
+    false
+}
+
+priv fn numbers(version: str) -> Vec<u64> {
+    let core = version[0..version.find("-") ?? version.len()].clone()
+    [std.num.parse_u64(part) ?? 0 for part in core.split(".")]
+}
+
+/// The newer version of an item that the catalogue has, if any.
+pub fn Item.update(i: Item, c: Catalogue, game: str) -> Option<str> {
+    let at = c.find(i.id)?
+    let version = c.entries[at].version()
+    if i.version.is_empty() || !c.entries[at].runs_on(game) || !newer(version, i.version) { return .None }
+    .Some(move version)
+}
+
+/// Writes down the versions a pack turned out to be made of, also in the saved version it is at,
+/// so that both play the same from now on.
+pub fn Pack.pin(mut p: Pack, had: Map<str, str>) {
+    for i in 0..p.items.len() { if p.items[i].version.is_empty() { p.items[i].version = had.lookup(p.items[i].id) ?? "" } }
+    let .Some(at) = p.version(p.base) else { return }
+    for i in 0..p.versions[at].items.len() {
+        if p.versions[at].items[i].version.is_empty() { p.versions[at].items[i].version = had.lookup(p.versions[at].items[i].id) ?? "" }
+    }
+}
+
+pub fn Pack.index(p: Pack, id: str) -> Option<u64> {
+    for i in 0..p.items.len() { if p.items[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Pack.has(p: Pack, id: str) -> bool { p.index(id) is .Some(_) }
+
+/// Adds an entry and everything it needs, and returns the ids that were new, the entry last.
+pub fn Pack.add(mut p: Pack, c: Catalogue, entry: u64) -> Vec<str> {
+    let added: Vec<str> = []
+    let open: Vec<u64> = [entry]
+    let seen: Set<u64> = Set.new()
+    loop {
+        let at = open.pop() ?? std.u64.MAX
+        if at == std.u64.MAX { break }
+        if !seen.insert(at) { continue }
+        let e = c.entries[at]
+        if !e.runs_on(p.game) { continue }
+        for need in e.needs { if c.find(need) is .Some(n) { open.push(n) } }
+        if !p.has(e.id) {
+            p.items.push(Item { id: e.id.clone(), name: e.name.clone(), version: e.version() })
+            added.push(e.id.clone())
+        }
+    }
+    move added
+}
+
+pub fn Pack.remove(mut p: Pack, id: str) {
+    p.items = [i.clone() for i in p.items if i.id != id]
+}
+
+/// Which enabled items need `id`, so removing or disabling it can say what would break.
+pub fn Pack.users(p: Pack, c: Catalogue, id: str) -> u64 {
+    let n: u64 = 0
+    for item in p.items {
+        if !item.on || item.id == id { continue }
+        if c.find(item.id) is .Some(at) && c.entries[at].needs.contains(id) { n += 1 }
+    }
+    n
+}
+
+/// Worlds a new pack can open on, taken in turn.
+pub const WORLDS: [str; 5] = ["dusk", "violet", "coast", "amber", "factory"]
+
+/// `base`, then `base 2`, never a name already taken.
+pub fn fresh_name(packs: Vec<Pack>, base: str) -> str {
+    let n: u64 = 1
+    loop {
+        let name = if n == 1 { base.clone() } else { "${base} ${n}" }
+        let taken = false
+        for p in packs { if p.name == name { taken = true } }
+        if !taken { return move name }
+        n += 1
+    }
+}
+
+/// Coarse on purpose: a glance, not a log.
+pub fn ago(now: u64, then: u64) -> str {
+    let s = if now > then { now - then } else { 0 }
+    if s < 60 { return "just now" }
+    if s < 3_600 { return "${s / 60} min ago" }
+    if s < 86_400 { return "${s / 3_600} h ago" }
+    if s < 172_800 { return "yesterday" }
+    "${s / 86_400} days ago"
+}
+
+/// `340 MB`, or `1.2 GB`.
+pub fn size_of(bytes: u64) -> str {
+    let mb = (bytes + 524_288) / 1_048_576
+    if mb < 1_024 { return "${std.num.max(mb, 1)} MB" }
+    "${mb / 1_024}.${mb % 1_024 * 10 / 1_024} GB"
+}
+
+pub fn count_of(n: u64, one: str, many: str) -> str {
+    if n == 1 { "1 ${one}" } else { "${n} ${many}" }
+}

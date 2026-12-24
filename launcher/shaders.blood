@@ -1,0 +1,202 @@
+/// Shaders. The registry calls them looks: settings for Bloodstream, with nothing in them that runs.
+/// They are written out in the registry's own answer, so there is no file to fetch. A pack holds one
+/// like it holds a mod, and before the game starts its shaders are put where Bloodstream looks.
+namespace launcher
+
+/// What a shader's id starts with here. No mod's id can hold a slash, so the two never mix.
+pub const SHADER: str = "shader/"
+
+pub fn is_shader(id: str) -> bool { id.starts_with(SHADER) }
+
+/// The id the registry knows a shader by.
+priv fn bare_id(id: str) -> str { if is_shader(id) { id[SHADER.len()..].clone() } else { id.clone() } }
+
+/// `3 mods`, `1 shader`, or `3 mods and 1 shader`.
+pub fn mods_and_shaders(mods: u64, shaders: u64) -> str {
+    if shaders == 0 { return count_of(mods, "mod", "mods") }
+    let some = count_of(shaders, "shader", "shaders")
+    if mods == 0 { some } else { "${count_of(mods, "mod", "mods")} and ${some}" }
+}
+
+pub fn count_in(items: Vec<Item>) -> str {
+    let n: u64 = 0
+    for i in items { if is_shader(i.id) { n += 1 } }
+    mods_and_shaders(items.len() - n, n)
+}
+
+/// What a shader sets. Bloodstream has a usual value for each one left out, and limits for all.
+@derive(std.Json)
+pub struct Tuning {
+    warmth: Option<f64> = .None
+    exposure: Option<f64> = .None
+    bloom: Option<f64> = .None
+    contrast: Option<f64> = .None
+    saturation: Option<f64> = .None
+    fog: Option<f64> = .None
+    vignette: Option<f64> = .None
+    tonemap: Option<str> = .None
+}
+
+/// Further than any setting goes. A number past it is not one.
+const TUNING_MAX: f64 = 4.0
+
+priv fn sane(n: Option<f64>) -> Option<f64> { match n { .Some(x) if x >= -TUNING_MAX && x <= TUNING_MAX => .Some(x), _ => .None } }
+
+fn Tuning.held(t: Tuning) -> Tuning {
+    Tuning {
+        warmth: sane(t.warmth), exposure: sane(t.exposure), bloom: sane(t.bloom), contrast: sane(t.contrast)
+        saturation: sane(t.saturation), fog: sane(t.fog), vignette: sane(t.vignette)
+        tonemap: match t.tonemap { .Some(m) if m == "aces" || m == "agx" || m == "neutral" => .Some(m.clone()), _ => .None }
+    }
+}
+
+@derive(std.Json)
+pub struct ListedTuning { version: str, mc: str = "", released: str = "", notes: str = "", yanked: bool = false, params: Option<Tuning> = .None }
+
+/// A shader as the registry has it, in its index and in `shaders/<id>.json`.
+@derive(std.Json)
+pub struct ListedShader {
+    id: str
+    name: str
+    summary: str = ""
+    kind: str = ""
+    author: str = ""
+    official: bool = false
+    license: str = ""
+    r#requires: str = ""
+    /// The game without it and with it, from the same spot.
+    before: Option<str> = .None
+    after: Option<str> = .None
+    latest: Option<str> = .None
+    versions: Vec<ListedTuning> = []
+}
+
+/// The only kind Bloodstream can read so far. Any other is left out.
+const LOOK: str = "look"
+
+/// A shader as an entry, or nothing when it is not one this launcher could put in a pack.
+fn ListedShader.entry(l: ListedShader, mc: str) -> Option<Entry> {
+    if l.kind != LOOK || !is_id(l.id) || !tidy(l.name, NAME_MAX) { return .None }
+    let releases: Vec<Release> = []
+    for i in 0..l.versions.len() {
+        // The registry keeps the newest last.
+        let v = l.versions[l.versions.len() - 1 - i]
+        if v.yanked || v.params is .None { continue }
+        releases.push(Release { version: line(v.version, 32), notes: line(v.notes, PART_MAX), at: line(v.released, 10), game: v.mc.clone() })
+    }
+    let art = art_of(l.after ?? "")
+    let before = art_of(l.before ?? "")
+    let game = if !releases.is_empty() && !releases[0].game.is_empty() { releases[0].game.clone() } else { mc.clone() }
+    .Some(Entry {
+        id: "${SHADER}${l.id}", name: l.name.clone(), kind: .Visuals, author: line(if l.author.is_empty() { "Unknown" } else { l.author }, NAME_MAX), official: l.official
+        summary: line(l.summary, SUMMARY_MAX), releases, latest: line(l.latest ?? "", 32), art: art.clone()
+        shots: if art.is_empty() { [] } else { [Shot { art, same_spot: true }] }
+        before: if before.is_empty() { .None } else { .Some(before) }
+        needs: if is_id(l.r#requires) { [l.r#requires.clone()] } else { [] }
+        games: [game], side: .Yours, license: line(l.license, 32)
+    })
+}
+
+fn read_shader(text: str) -> Option<Entry> {
+    let l = std.json.decode<ListedShader>(text) ?? return .None
+    l.entry("")
+}
+
+// Putting them in place.
+
+/// One shader for Bloodstream to read: the version the pack has, and nothing else that came with it.
+@derive(std.Json) struct LookFile { schema: u64, id: str, name: str, kind: str, versions: Vec<LookVersion> }
+@derive(std.Json) struct LookVersion { version: str, params: Tuning }
+
+/// Bloodstream reads no larger ones.
+const LOOK_FILE_MAX: u64 = 65_536
+
+/// Bloodstream shows every shader in the `shaders/looks` of Marrow's folder, in every pack. So a
+/// pack that has shaders of its own is started with a Marrow folder of its own to look in.
+fn shader_home(home: str, id: str) -> str { "${pack_dir(home, id)}/bloodstream" }
+priv fn looks_dir(marrow: str) -> str { "${marrow}/shaders/looks" }
+
+/// The version of a shader that a pack has, and that version written the way Bloodstream reads it.
+/// The newest, if the pack does not say.
+fn look_file(text: str, id: str, version: str) -> (str, str) fails { store.Why } {
+    let l = std.json.decode<ListedShader>(text) ?? fail store.Why.Damaged
+    if l.id != id || l.kind != LOOK { fail store.Why.Damaged }
+    let i = l.versions.len()
+    while i > 0 {
+        i -= 1
+        let v = l.versions[i]
+        if !version.is_empty() && v.version != version { continue }
+        if v.yanked { if version.is_empty() { continue } else { fail store.Why.Yanked } }
+        let .Some(params) = v.params else { fail store.Why.Damaged }
+        return (v.version.clone(), std.json.encode(LookFile { schema: 1, id: id.clone(), name: line(l.name, NAME_MAX), kind: LOOK.clone(), versions: [LookVersion { version: v.version.clone(), params: params.held() }] }))
+    }
+    if version.is_empty() { fail store.Why.NoRelease }
+    fail store.Why.NoVersion
+}
+
+/// A version never changes once it is out, so one that was seen before needs nobody asked, and the
+/// pack also plays without a network.
+priv fn get_look(home: str, it: Item) -> (str, str) needs { net.Net, std.sys.Fs } fails { store.Why } {
+    let id = bare_id(it.id)
+    if !is_id(id) { fail store.Why.BadName }
+    let name = "shaders/${id}.json"
+    let last = last_answer(home, name)
+    if last is .Some(text) && !it.version.is_empty() {
+        let known: Option<(str, str)> = try look_file(text, id, it.version)
+        if known is .Some(file) { return file.clone() }
+    }
+    let told = match ask_registry(home, name) { .Fresh(text) => text.clone(), _ => last ?? fail store.Why.Unseen }
+    look_file(told, id, it.version)?
+}
+
+/// Shaders the player added to every pack with the `marrow` command, which this pack does not hold
+/// itself. They stay where they are.
+priv fn shared_looks(home: str, mine: Vec<Item>) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(looks_dir(home)) ?? []
+    for f in all {
+        if !f.name.ends_with(".json") { continue }
+        let id = f.name[0..f.name.len() - 5].clone()
+        if !is_id(id) || mine.any({ i => bare_id(i.id) == id }) { continue }
+        let bytes = std.sys.Fs.read_regular_bounded("${looks_dir(home)}/${f.name}", LOOK_FILE_MAX) ?? continue
+        out.push((id, bytes.to_str() ?? continue))
+    }
+    move out
+}
+
+/// Makes the pack's folder of shaders hold the ones that are on and no others.
+priv fn write_looks(dir: str, files: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    for f in std.sys.Fs.list(dir)? {
+        if f.name.ends_with(".json") && !files.any({ w => "${w.0}.json" == f.name }) { std.sys.Fs.remove("${dir}/${f.name}")? }
+    }
+    for (id, text) in files { std.sys.Fs.write_atomic("${dir}/${id}.json", text)? }
+}
+
+/// Puts a pack's shaders where Bloodstream looks, or says what is in the way. Like a mod, one never
+/// goes missing without a word.
+fn put_shaders(home: str, s: Start, tell: std.sync.Sink<Word>) -> Option<Word> needs { net.Net, std.sys.Fs } {
+    if s.shaders.is_empty() { return .None }
+    let pins: Vec<(str, str)> = []
+    let files = shared_looks(home, s.shaders)
+    for it in s.shaders {
+        if !it.on { continue }
+        let file: Result<(str, str), store.Why> = try get_look(home, it)
+        match file {
+            .Ok(got) => {
+                files.push((bare_id(it.id), got.1.clone()))
+                if it.version.is_empty() { pins.push((it.id.clone(), got.0.clone())) }
+            }
+            .Err(why) => return .Some(stuck(why.advice(it.name), match why {
+                .NoVersion | .Yanked => .Newest([it.id.clone()])
+                .Unseen => .Nothing
+                _ => .Without([it.id.clone()])
+            }))
+        }
+    }
+    let dir = looks_dir(shader_home(home, s.id))
+    let wrote = try { write_looks(dir, files)?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote { return .Some(stuck((store.Error.Disk { path: dir }).advice())) }
+    if !pins.is_empty() { let _ = tell.send(.Pinned { id: s.id.clone(), mods: pins }) }
+    .None
+}

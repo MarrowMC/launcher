@@ -1,0 +1,75 @@
+/// The archive, brought in the background. What has arrived stays when the launcher closes or the
+/// line drops, and the rest is asked for next time. It only gets its name once every byte of it is
+/// the promised one.
+namespace renew
+
+const CHUNK: u64 = 65_536
+const STALL_MS: u64 = 15_000
+
+@derive(Copy, Eq, Show) pub enum Miss {
+    /// Worth another try later. What arrived is kept.
+    Cut
+    /// Not the promised bytes. What arrived is gone.
+    Wrong
+    Disk
+    Stopped
+}
+
+/// Where a part that was granted starts, out of `bytes 100-199/200`, when it runs to the end of
+/// `size` bytes.
+fn starts_at(range: str, size: u64) -> Option<u64> {
+    if !range.starts_with("bytes ") || !range.ends_with("-${size - 1}/${size}") { return .None }
+    let dash = range.find("-") ?? return .None
+    let at = std.num.parse_u64(range[6..dash]) ?? return .None
+    .Some(at)
+}
+
+priv fn length(path: str) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 } }
+
+/// Brings `o` to `to`. `tell` hears how much has arrived and stops it by answering `false`.
+pub fn fetch(o: Offer, to: str, tell: u64 -> bool from { tell }) needs { net.Net, std.sys.Fs } fails { Miss } {
+    let whole = net.File { url: o.url.clone(), to: to.clone(), size: .Some(o.size), digest: .Some(.Sha256(o.sha256.clone())) }
+    if net.present(whole) { return }
+    let part = "${to}.part"
+    let have = length(part)
+    if have > o.size {
+        sweep(part)
+        have = 0
+    }
+    if have < o.size { have = pour(o, part, have, tell)? }
+    if have < o.size { fail Miss.Cut }
+    if have > o.size || !net.present(net.File { url: "", to: part.clone(), size: .Some(o.size), digest: .Some(.Sha256(o.sha256.clone())) }) {
+        sweep(part)
+        fail Miss.Wrong
+    }
+    std.sys.Fs.rename(part, to) catch { std.sys.IoError { .. } => fail Miss.Disk }
+}
+
+/// Adds what is missing after the first `have` bytes, and says how many there are then.
+priv fn pour(o: Offer, part: str, have: u64, tell: u64 -> bool from { tell }) -> u64 needs { net.Net, std.sys.Fs } fails { Miss } {
+    let headers: Vec<net.Header> = [net.Header { name: "Accept-Encoding", value: "identity" }]
+    if have > 0 { headers.push(net.Header { name: "Range", value: "bytes=${have}-" }) }
+    let head = net.Net.open(net.Request { url: o.url.clone(), headers, timeout_ms: STALL_MS }) catch { _ => fail Miss.Cut }
+    defer net.Net.close(head.id)
+    let at = have
+    let fits = starts_at(net.header(head.headers, "content-range") ?? "", o.size) == .Some(have)
+    match head.status {
+        // A server that sends all of it again is taken at its word.
+        200 => at = 0
+        206 if fits => {}
+        206 | 416 => {
+            sweep(part)
+            fail Miss.Cut
+        }
+        _ => fail Miss.Cut
+    }
+    let fd = std.sys.Fs.open(part, if at > 0 { .Append } else { .Truncate }) catch { std.sys.IoError { .. } => fail Miss.Disk }
+    defer std.sys.Fs.close_quiet(move fd)
+    loop {
+        if !tell(at) { fail Miss.Stopped }
+        let bytes = net.Net.read(head.id, CHUNK) catch { _ => fail Miss.Cut }
+        if bytes.is_empty() || at > o.size { return at }
+        at += bytes.len()
+        std.sys.Fs.write_all(fd, bytes) catch { std.sys.IoError { .. } => fail Miss.Disk }
+    }
+}

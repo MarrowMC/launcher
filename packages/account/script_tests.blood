@@ -1,0 +1,107 @@
+/// What the tests put in place of the network and the keychain.
+namespace account
+
+struct Line { at: str, status: u64, body: str }
+
+struct Play {
+    /// Answers still to give, each to the next request whose address has `at` in it.
+    lines: Vec<Line> = []
+    /// Every request, as text.
+    heard: Vec<str> = []
+    open: Vec<Vec<u8>> = []
+}
+
+shareable service Script {
+    fn say(at: str, status: u64, body: str)
+    fn heard() -> Vec<str>
+}
+
+priv fn Play.open_one(mut p: Play, req: net.Request) -> net.Reply fails { net.Fault } {
+    let text: str = "${req.method} ${req.url}\n"
+    for h in req.headers { text.push("${h.name}: ${h.value}\n") }
+    text.push(std.text.from_utf8_lossy(req.body))
+    p.heard.push(text)
+    let found = p.lines.find_index { l => req.url.contains(l.at) }
+    let .Some(i) = found else { fail .Offline }
+    let l = p.lines.remove(i) ?? fail net.Fault.Offline
+    p.open.push(std.bytes.of_str(l.body))
+    net.Reply { id: p.open.len(), status: l.status, headers: [] }
+}
+
+layer Play.Live: net.Net, Script needs { std.sys.Clock } {
+    let play: Shared<Mutex<Play>> = Shared.new_mutex<Play>(Play {})
+    fn open(req: net.Request) -> net.Reply fails { net.Fault } {
+        std.sys.Clock.sleep(std.time.millis(5))
+        play.with_mutex { mut p => p.open_one(req)? }
+    }
+    fn read(id: u64, _max: u64) -> Vec<u8> fails { net.Fault } {
+        play.with_mutex { mut p => std.mem.take(mut p.open[id - 1]) }
+    }
+    fn close(_id: u64) {}
+    fn say(at: str, status: u64, body: str) {
+        play.with_mutex { mut p => p.lines.push(Line { at: at.clone(), status, body: body.clone() }) }
+    }
+    fn heard() -> Vec<str> { play.with_mutex { mut p => p.heard.clone() } }
+}
+
+layer Secrets.Memory: Secrets {
+    let items: Shared<Mutex<Map<str, Vec<u8>>>> = Shared.new_mutex<Map<str, Vec<u8>>>(Map.new())
+    fn read(name: str) -> Option<Vec<u8>> fails { Secrets.Fault } { items.with_mutex { mut m => m.lookup(name) } }
+    fn write(name: str, value: [u8]) fails { Secrets.Fault } {
+        items.with_mutex { mut m => m.insert(name.clone(), value.to_vec()) }
+    }
+    fn delete(name: str) fails { Secrets.Fault } {
+        items.with_mutex { mut m => { let _ = m.remove(name) } }
+    }
+}
+
+layer Secrets.Locked: Secrets {
+    fn read(_name: str) -> Option<Vec<u8>> fails { Secrets.Fault } { fail .Refused }
+    fn write(_name: str, _value: [u8]) fails { Secrets.Fault } { fail .Refused }
+    fn delete(_name: str) fails { Secrets.Fault } { fail .Refused }
+}
+
+/// Nobody's client ID.
+const NOBODY: str = "00000000-0000-4000-8000-000000000000"
+const ALEX: str = "0123456789abcdef0123456789abcdef"
+const HOME: str = "/marrow"
+const TEXTURE: str = "http://textures.minecraft.net/texture/1a4af718455d4aab"
+
+priv fn nobody() -> Client { Client { id: NOBODY } }
+
+priv fn tokens(n: u64) -> str { "{\"token_type\":\"Bearer\",\"expires_in\":3600,\"access_token\":\"ms-access-${n}\",\"refresh_token\":\"ms-refresh-${n}\"}" }
+
+priv fn xbox(token: str) -> str { "{\"Token\":\"${token}\",\"DisplayClaims\":{\"xui\":[{\"uhs\":\"4242\"}]}}" }
+
+const PROFILE: str = "{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Alex\",\"skins\":[{\"id\":\"a\",\"state\":\"INACTIVE\",\"url\":\"http://textures.minecraft.net/texture/00\",\"variant\":\"CLASSIC\"},{\"id\":\"b\",\"state\":\"ACTIVE\",\"url\":\"http://textures.minecraft.net/texture/1a4af718455d4aab\",\"variant\":\"SLIM\"}],\"capes\":[{\"id\":\"5af20372-79e0-4e1f-80f8-6bd8e3135995\",\"state\":\"ACTIVE\",\"url\":\"http://textures.minecraft.net/texture/2340c0e0\",\"alias\":\"Migrator\"}]}"
+const OWNED: str = "{\"items\":[{\"name\":\"product_minecraft\",\"signature\":\"x\"},{\"name\":\"game_minecraft\",\"signature\":\"x\"}]}"
+
+/// Everything after Microsoft goes well.
+priv fn say_rest(n: u64) needs { Script } {
+    Script.say("user.auth.xboxlive.com", 200, xbox("xbl-${n}"))
+    Script.say("xsts.auth.xboxlive.com", 200, xbox("xsts-${n}"))
+    Script.say("login_with_xbox", 200, "{\"access_token\":\"mc-${n}\",\"expires_in\":86400}")
+    Script.say("entitlements", 200, OWNED)
+    Script.say("minecraft/profile", 200, PROFILE)
+}
+
+/// A player who signed in earlier, whose token has `left` seconds.
+priv fn keep(left: u64) needs { Secrets, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let r = Record { client: NOBODY, refresh: std.bytes.of_str("ms-refresh-0"), token: std.bytes.of_str("mc-0"), until: clock() + left }
+    defer r.close()
+    write_record(ALEX, r)?
+    write_book(HOME, Book { chosen: ALEX, accounts: [Account { uuid: ALEX, name: "Old" }] })?
+}
+
+/// A token as text, for a test to look at.
+priv fn seen(move s: std.crypto.Secret<Vec<u8>>) -> str {
+    let text = s.with_bytes { b => std.text.from_utf8_lossy(b) }
+    s.wipe()
+    move text
+}
+
+/// What the keychain holds for Alex, as text.
+priv fn kept() -> str needs { Secrets } fails { Secrets.Fault } {
+    let bytes: Vec<u8> = Secrets.read(ALEX)? ?? []
+    std.text.from_utf8_lossy(bytes)
+}

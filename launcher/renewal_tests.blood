@@ -1,0 +1,99 @@
+/// What the window says and does about the launcher's own versions.
+namespace launcher
+
+priv fn at_rest(status: renew.Status) -> State {
+    let s = State.open(sample(), [], 1_000_000)
+    s.renewal.can = .Yes
+    s.renewal.status = status.clone()
+    s.enter(.Settings)
+    s.errands.clear()
+    move s
+}
+
+priv fn every() -> Vec<renew.Status> {
+    let v = "0.2.0"
+    [.Idle, .Looking, .Newest, .Fetching { version: v.clone(), done: 12_000_000, total: 31_000_000 }, .Ready { version: v.clone() }, .Older { version: v.clone(), can: true }, .Older { version: v.clone(), can: false }, .Locked, .Elsewhere, .NoRoom, .Silent]
+}
+
+test "this source is a development build that never looks for anything" {
+    assert myself().build == 0 && !whom().is_live()
+    provide { std.sys.Env.Empty } { assert can_renew() is .HomeMade }
+    let s = State.open(sample(), [], 1_000_000)
+    s.renew_now()
+    assert s.renewal.wishes.is_empty() && s.renewal_key().is_empty()
+}
+
+test "no row moves whatever a new version is doing" {
+    let sh = ui.FakeShell {}
+    let page = page_id()
+    let was: Vec<Option<ui.Rect>> = []
+    for status in every() {
+        let s = at_rest(status)
+        let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        let rail = ui.key("root").child("body").child("rail")
+        let all = page.child("settings").child("all")
+        let now: Vec<Option<ui.Rect>> = [w.rect_of(rail.child("settings")), w.rect_of(rail.child("account")), w.rect_of(all.child("folder")), w.rect_of(all.child("self")), w.rect_of(all.child("channel"))]
+        if was.is_empty() { was = now.clone() }
+        for r in now { assert r is .Some(_) }
+        assert now == was
+    }
+}
+
+test "any page can say which launcher this is and what waits" {
+    let s = at_rest(.Newest)
+    assert s.version() == VERSION && s.channel() is .Stable && s.update_ready() is .None
+    s.hear(.Renewed(.Now(.Ready { version: "0.2.0" })))
+    assert s.update_ready() == .Some("0.2.0")
+}
+
+test "the one key does what it says" {
+    for (status, wants) in [(renew.Status.Newest, "Look"), (renew.Status.Ready { version: "0.2.0" }, "Install"), (renew.Status.Older { version: "0.1.0", can: true }, "GoBack"), (renew.Status.Older { version: "0.1.0", can: false }, ""), (renew.Status.Locked, ""), (renew.Status.Looking, "")] {
+        let s = at_rest(status)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Renew, mut cmds)
+        let did = if s.renewal.wishes.is_empty() { "" } else { match s.renewal.wishes[0] { .Look => "Look", .Install => "Install", .GoBack => "GoBack", .Follow(_) => "Follow" } }
+        assert did == wants
+    }
+}
+
+test "nothing goes in while a game is under way" {
+    let s = at_rest(.Ready { version: "0.2.0" })
+    s.playing = .Some(Playing { id: "p1" })
+    s.renew_now()
+    assert s.renewal.wishes.is_empty() && s.renewal_key().is_empty()
+    // It started while the last look was out.
+    s.hear(.Renewed(.Go))
+    assert !s.renewal.left
+    s.playing = .None
+    s.renew_now()
+    assert s.renewal.leaving
+    s.hear(.Renewed(.Go))
+    assert s.renewal.left
+}
+
+test "the choice of channel is kept, and an unreadable one is stable" {
+    let s = at_rest(.Newest)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Channel(.Nightly), mut cmds)
+    assert s.settings.channel == "nightly" && s.settings.follows() is .Nightly && s.renewal.wishes.len() == 1
+    provide { std.sys.MemFs } {
+        assert write_settings("/kept", s.settings)
+        assert read_settings("/kept").follows() is .Nightly
+        std.sys.write_text("/kept/launcher.json", "{\"memory_mb\":4096,\"channel\":\"weekly\"}")?
+        assert read_settings("/kept").follows() is .Stable && read_settings("/kept").memory_mb == 4_096
+        // As a launcher from before there were channels wrote it.
+        std.sys.write_text("/kept/launcher.json", "{\"memory_mb\":4096}")?
+        assert read_settings("/kept").follows() is .Stable
+    }
+    // Pressing it again asks for nothing.
+    update(mut s, .Channel(.Nightly), mut cmds)
+    assert s.renewal.wishes.len() == 1
+}
+
+test "a copy is found by its program, and in a Mac app two folders up" {
+    let p = place_of("C:\\Games\\Marrow\\Marrow.exe")
+    assert p.root == "C:/Games/Marrow" && p.program == "Marrow.exe" && p.needs.contains("catalogue.json") && p.needs.contains("Marrow.exe")
+    let m = place_of("/Applications/Marrow.app/Contents/MacOS/Marrow")
+    assert m.root == "/Applications/Marrow.app" && m.program == "Contents/MacOS/Marrow" && m.work() == "/Applications/.Marrow.app.update"
+}

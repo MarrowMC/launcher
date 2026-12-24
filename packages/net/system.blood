@@ -1,0 +1,181 @@
+/// `Net` over the operating system's own HTTP client: WinHTTP, NSURLSession or libcurl.
+///
+/// `provide { net.Host }` is the whole of it. The certificate check cannot be turned off from here.
+namespace net
+
+/// The C side, in `native/`. Only `wait` blocks, and one thread at a time is in it: a thread that
+/// blocks in C keeps its turn in the task pool, so sixteen of them would leave none for anyone else.
+pub shareable extern service Native {
+    fn start(url: [u8], method: [u8], headers: [u8], body: [u8], timeout_ms: u64, options: u32, mut fault: u32) -> u64 = "marrow_net_start"
+    fn arm(id: u64, body: u32, mut left_ms: u64, mut fault: u32) -> u32 = "marrow_net_arm"
+    fn wait(left_ms: u64, mut slots: [u32]) -> u64 = "marrow_net_wait"
+    fn heir() -> u64 = "marrow_net_heir"
+    fn head(id: u64, mut out: [u8], mut status: u32) -> u64 = "marrow_net_head"
+    fn read(id: u64, mut out: [u8]) -> u64 = "marrow_net_read"
+    fn close(id: u64) = "marrow_net_close"
+    /// Wakes everyone who is waiting with `Cancelled`, for when the window closes.
+    fn cancel_all() = "marrow_net_cancel_all"
+}
+/// What a program provides to reach the network.
+pub bundle Host = { Native, Net.System, Net.Redirects }
+
+const LOOPBACK: u32 = 1
+const VERBATIM: u32 = 2
+/// `NetSlots` in `net_wire.h`.
+const SLOTS: u64 = 512
+const READ_MAX: u64 = 65_536
+const HEAD_FIRST: u64 = 4_096
+const HEAD_MAX: u64 = 262_144
+
+/// The numbers of `net_wire.h`.
+priv fn fault_of(code: u32) -> Fault {
+    match code {
+        1 => .Invalid
+        2 => .Offline
+        3 => .Timeout
+        4 => .Untrusted
+        6 => .Cancelled
+        _ => .Broken
+    }
+}
+
+/// Headers the system's client writes itself. A second opinion about any of them is a bug or an
+/// attack, and the user agent is the same for everyone.
+const OWN: [str; 9] = ["connection", "content-length", "expect", "host", "te", "trailer", "transfer-encoding", "upgrade", "user-agent"]
+
+priv fn name_ok(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !plain { return false }
+    }
+    for own in OWN { if name.eq_ignore_ascii_case(own) { return false } }
+    true
+}
+
+/// No line break may pass, or a value could write headers of its own.
+priv fn value_ok(value: str) -> bool {
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < ' ' || c > '~' { return false }
+    }
+    true
+}
+
+priv fn method_ok(method: str) -> bool {
+    for i in 0..method.len() { if method.byte(i) < 'A' || method.byte(i) > 'Z' { return false } }
+    !method.is_empty()
+}
+
+/// The address as it is sent, in one canonical spelling and without its fragment.
+priv fn address(url: str, loopback: bool) -> str fails { Fault } {
+    let u = std.url.parse(url) catch { std.Malformed { .. } => fail .Invalid }
+    let local = loopback && u.scheme == "http" && u.host == "127.0.0.1"
+    if (u.scheme != "https" && !local) || u.host.is_empty() || !u.userinfo.is_empty() { fail .Invalid }
+    let end = u.text.find("#") ?? u.text.len()
+    u.text[..end].clone()
+}
+
+priv fn parse_head(head: str) -> Vec<Header> {
+    let out: Vec<Header> = []
+    let lines = head.lines()
+    for i in 1..lines.len() {
+        let line: view str = lines[i]
+        let at = line.find(":") ?? continue
+        out.push(Header { name: line[..at].clone(), value: line[at + 1..].trim() })
+    }
+    move out
+}
+
+/// Where threads sleep until the network has something for them. The one that holds `lead` waits in
+/// C for all of them and rings the others.
+priv struct Bells { priv lead: std.sync.Semaphore, priv each: Vec<std.sync.Semaphore> }
+
+priv fn new_bells() -> Bells {
+    Bells { lead: std.sync.Semaphore.new(1), each: [std.sync.Semaphore.new(0) for _ in 0..SLOTS] }
+}
+
+/// Collects for everyone until `id` has something itself.
+priv fn collect(bells: Bells, id: u64, body: u32, first_ms: u64) -> u32 needs { Native } {
+    let left = first_ms
+    let code: u32 = 0
+    let slots: [u32; 64] = [0; 64]
+    loop {
+        let n = Native.wait(left, mut slots)
+        for i in 0..n { if slots[i] != id % SLOTS { bells.each[slots[i].to_u64()].release(1) } }
+        if Native.arm(id, body, mut left, mut code) == 1 { return code }
+    }
+}
+
+/// Sleeps until the head of `id`, or with `body` its next bytes, can be had without waiting.
+priv fn settle(bells: Bells, id: u64, body: u32) needs { Native } fails { Fault } {
+    let left: u64 = 0
+    let code: u32 = 0
+    let slept = false
+    while Native.arm(id, body, mut left, mut code) == 0 {
+        slept = true
+        if bells.lead.try_acquire_one() {
+            code = collect(bells, id, body, left)
+            bells.lead.release(1)
+            break
+        }
+        let _ = bells.each[id % SLOTS].acquire_timeout(1, std.time.millis(left.to_i64()))
+    }
+    // Whoever wakes may have been the one asked to lead next, so it asks another before it leaves.
+    if slept && bells.lead.available_permits() > 0 {
+        let heir = Native.heir()
+        if heir < SLOTS { bells.each[heir].release(1) }
+    }
+    if code != 0 { fail fault_of(code) }
+}
+
+priv fn open_native(bells: Bells, req: Request, loopback: bool) -> Reply needs { Native } fails { Fault } {
+    let url = address(req.url, loopback)?
+    if !method_ok(req.method) { fail .Invalid }
+    let options: u32 = if loopback { LOOPBACK } else { 0 }
+    let lines: str = ""
+    for h in req.headers {
+        if !name_ok(h.name) || !value_ok(h.value) { fail .Invalid }
+        // Whoever names an encoding wants a file, as it was sent.
+        if h.name.eq_ignore_ascii_case("accept-encoding") { options |= VERBATIM }
+        lines.push("${h.name}: ${h.value}\r\n")
+    }
+    let code: u32 = 0
+    let id = Native.start(url, req.method, lines, req.body, req.timeout_ms, options, mut code)
+    if id == 0 { fail fault_of(code) }
+    errdefer Native.close(id)
+    settle(bells, id, 0)?
+    let status: u32 = 0
+    let head: Vec<u8> = Vec.filled(HEAD_FIRST, 0)
+    let n = Native.head(id, mut head, mut status)
+    if n > HEAD_MAX { fail .TooLarge }
+    if n > HEAD_FIRST {
+        head = Vec.filled(n, 0)
+        let _ = Native.head(id, mut head, mut status)
+    }
+    Reply { id, status: status.to_u64(), headers: parse_head(std.text.from_utf8_lossy(head[..n])) }
+}
+
+priv fn read_native(bells: Bells, id: u64, max: u64) -> Vec<u8> needs { Native } fails { Fault } {
+    settle(bells, id, 1)?
+    let out: Vec<u8> = Vec.filled(std.num.min(max, READ_MAX), 0)
+    out.truncate(Native.read(id, mut out))
+    move out
+}
+
+/// One request, one answer: a redirect comes back as it is. Use it through `Host`.
+pub layer Net.System: Net needs { Native } {
+    let bells: Bells = new_bells()
+    fn open(req: Request) -> Reply fails { Fault } { open_native(bells, req, false)? }
+    fn read(id: u64, max: u64) -> Vec<u8> fails { Fault } { read_native(bells, id, max)? }
+    fn close(id: u64) { Native.close(id) }
+}
+
+/// Also speaks plain http to 127.0.0.1, for this package's own tests against a real socket.
+priv layer Loopback: Net needs { Native } {
+    let bells: Bells = new_bells()
+    fn open(req: Request) -> Reply fails { Fault } { open_native(bells, req, true)? }
+    fn read(id: u64, max: u64) -> Vec<u8> fails { Fault } { read_native(bells, id, max)? }
+    fn close(id: u64) { Native.close(id) }
+}

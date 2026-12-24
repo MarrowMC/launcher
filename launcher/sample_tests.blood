@@ -1,0 +1,46 @@
+/// Invented mods to test the launcher against, since the registry's own come and go.
+namespace launcher
+
+priv fn made(author: str, id: str, name: str, kind: Kind, summary: str, move needs: Vec<str> = []) -> Entry {
+    Entry {
+        id: id.clone(), name: name.clone(), kind, author: author.clone(), summary: summary.clone(), art: "dusk", shots: [Shot { art: "dusk" }], needs
+        games: [GAME_LATEST.clone()], releases: [Release { version: "0.2.0", notes: "Faster." }, Release { version: "0.1.0", notes: "First release." }]
+    }
+}
+
+priv fn published(id: str, name: str, mods: Vec<str>) -> Entry {
+    Entry {
+        id: id.clone(), name: name.clone(), kind: .Utility, author: "Lowlight", summary: "A pack to test with.", art: "coast", pack: true, games: [GAME_LATEST.clone()]
+        mods: [PartOf { id: m.clone(), version: "0.2.0" } for m in mods], count: mods.len(), releases: [Release { version: "1.0.0", notes: "First release." }]
+    }
+}
+
+/// `total` past the named entries repeats them under numbered names, to test the size of a real
+/// registry.
+priv fn sample(total: u64 = 0) -> Catalogue {
+    let set: Vec<Entry> = [
+        made("Marrow", "bloodstream", "Bloodstream", .Visuals, "Shaders and colour you can change without leaving your world.")
+        made("Marrow", "refined-storage", "Refined Storage 2", .Utility, "Everything you own, in one searchable grid.")
+        made("Marrow", "jei", "JEI", .Utility, "Every item and every recipe, beside your inventory.")
+        made("Tinder", "ember", "Ember", .Tech, "Forges that burn hot and tanks that hold what they make.")
+        made("Lowlight", "rift", "Rift", .Utility, "A violet dimension on the far side of a broken gate.", ["ember"])
+        made("Lowlight", "chandelier", "Chandelier", .Visuals, "Hanging light for halls that deserve it.")
+        made("Lowlight", "shrine", "Shrine", .Utility, "Small ruins, placed where a path would lead.")
+        made("Tinder", "vein", "Vein", .Tech, "Ore that glows a little before you reach it.", ["ember"])
+        made("Tinder", "vault", "Vault", .Utility, "A storage block as large as you care to build.")
+        made("Lowlight", "portal", "Gatekeeper", .Utility, "Doors between places you have already been.", ["rift", "ember"])
+        made("Lowlight", "brazier", "Brazier", .Visuals, "A fire to gather around.")
+        published("starter", "Starter", ["rift", "jei"])
+        published("late", "Late Game", ["vault", "vein", "portal"])
+    ]
+    set[0].games = ["26.1.2", "1.21.1"]
+    set[0].before = .Some("vanilla")
+    set[0].shots = [Shot { art: "dusk", same_spot: true }, Shot { art: "amber", same_spot: true }, Shot { art: "violet", same_spot: true }]
+    let base = set.len()
+    for i in base..total {
+        let e = set[i % base].clone()
+        let n = i / base + 1
+        set.push(Entry { id: "${e.id}-${n}", name: "${e.name} ${n}", ..e })
+    }
+    Catalogue.from(move set)
+}

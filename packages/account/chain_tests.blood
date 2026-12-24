@@ -1,0 +1,94 @@
+namespace account
+
+/// Walks the chain up to `at` with answers that go well.
+priv fn walked(at: Stage) -> Chain fails { Error } {
+    let c = Chain.begin(nobody(), std.bytes.of_str("ms-access-1"))
+    let ran: Result<(), Error> = try {
+        while c.at != at {
+            let body = match c.at {
+                .Xbox => xbox("xbl-1")
+                .Xsts => xbox("xsts-1")
+                .Minecraft => "{\"access_token\":\"mc-1\",\"expires_in\":86400}"
+                .Owned => OWNED
+                .Named | .Done => PROFILE
+            }
+            c.take(answer(200, body))?
+        }
+    }
+    if ran is .Err(e) {
+        c.close()
+        fail e
+    }
+    move c
+}
+
+/// What the chain says when the step at `at` is answered like this.
+priv fn stops(at: Stage, status: u64, body: str) -> Option<Error> fails { Error } {
+    let c = walked(at)?
+    defer c.close()
+    let r: Result<(), Error> = try c.take(answer(status, body))
+    match r {
+        .Ok(_) => .None
+        .Err(e) => .Some(e)
+    }
+}
+
+priv fn body_at(at: Stage) -> str fails { Error } {
+    let c = walked(at)?
+    defer c.close()
+    match c.ask() {
+        .Some(req) => std.text.from_utf8_lossy(req.body)
+        .None => ""
+    }
+}
+
+test "each step spends the token the one before it earned" {
+    assert body_at(.Xbox)?.contains("\"RpsTicket\":\"d=ms-access-1\"")
+    assert body_at(.Xsts)?.contains("\"UserTokens\":[\"xbl-1\"]") && body_at(.Xsts)?.contains("rp://api.minecraftservices.com/")
+    assert body_at(.Minecraft)? == "{\"identityToken\":\"XBL3.0 x=4242;xsts-1\"}"
+    let c = walked(.Done)?
+    assert c.ask() is .None
+    let m = c.finish()
+    assert std.text.from_utf8_lossy(m.token) == "mc-1" && m.lasts == 86_400 && m.profile.name == "Alex"
+    m.close()
+}
+
+test "each Xbox refusal has its own words" {
+    let cases: [(u64, Error); 9] = [(2_148_916_222, .AgeCheck), (2_148_916_227, .Banned), (2_148_916_229, .Guardian), (2_148_916_233, .NoXbox), (2_148_916_234, .Terms), (2_148_916_235, .Country), (2_148_916_236, .AgeCheck), (2_148_916_237, .AgeCheck), (2_148_916_238, .Child)]
+    for (code, want) in cases { assert stops(.Xsts, 401, "{\"XErr\":${code},\"Message\":\"m\",\"Redirect\":\"https://evil.example\"}")? == .Some(want) }
+    assert stops(.Xsts, 401, "{\"XErr\":2148916262}")? == .Some(.Unknown(2_148_916_262))
+    assert stops(.Xsts, 401, "")? == .Some(.Unknown(401))
+}
+
+test "Minecraft says 403 until it has approved Marrow" {
+    assert stops(.Minecraft, 403, "{\"errorMessage\":\"Invalid app registration\"}")? == .Some(.NotApproved)
+    assert stops(.Minecraft, 429, "")? == .Some(.Busy)
+}
+
+test "only an account that owns Java Edition gets through" {
+    assert stops(.Owned, 200, "{\"items\":[]}")? == .Some(.NotOwned)
+    assert stops(.Owned, 200, "{\"items\":[{\"name\":\"product_minecraft_bedrock\"},{\"name\":\"game_minecraft_bedrock\"},{\"name\":\"product_dungeons\"}]}")? == .Some(.NotOwned)
+    assert stops(.Owned, 200, "{}")? == .Some(.Unknown(0))
+    assert stops(.Owned, 403, "")? == .Some(.Unknown(403))
+    for name in OWNS { assert stops(.Owned, 200, "{\"items\":[{\"name\":\"${name}\"}]}")? == .None }
+}
+
+test "an owner without a player name is told to pick one" {
+    assert stops(.Named, 404, "{\"error\":\"NOT_FOUND\"}")? == .Some(.NoName)
+    assert stops(.Named, 200, "{\"id\":\"../../x\",\"name\":\"Alex\"}")? == .Some(.Unknown(0))
+}
+
+test "a profile keeps what is worn and only Minecraft's own pictures" {
+    let p = read_profile(std.json.Cursor.new(PROFILE))?
+    assert p.uuid == ALEX && p.skin == .Some(Skin { url: "https://textures.minecraft.net/texture/1a4af718455d4aab", slim: true })
+    assert p.capes.len() == 1 && p.capes[0].name == "Migrator" && p.capes[0].worn
+    for url in ["http://evil.example/texture/00", "http://textures.minecraft.net/texture/../x", "http://textures.minecraft.net/texture/", "file://textures.minecraft.net/texture/00"] { assert texture(url) == "" }
+}
+
+test "every error has a sentence, and help is always a safe address" {
+    for e in [Error.NoClient, .NotApproved, .NoXbox, .Terms, .Child, .Guardian, .Country, .AgeCheck, .Banned, .NotOwned, .NoName, .SignInAgain, .Refused, .Expired, .Busy, .Offline, .Untrusted, .Keychain, .List, .NotASkin, .Cancelled, .Unknown(7)] {
+        assert words(e).ends_with(".")
+        if help(e) is .Some(url) { assert url.starts_with("https://") }
+    }
+    assert words(.Unknown(7)).contains("(7)")
+}

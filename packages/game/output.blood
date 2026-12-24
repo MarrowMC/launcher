@@ -1,0 +1,65 @@
+/// What the game prints. Mojang has it print events as XML, which nobody should have to read, so
+/// they become the lines the game's own log has.
+namespace game
+
+/// The last lines, for a window to show. Older ones fall off.
+pub struct Ring { priv lines: Vec<str> = [], priv first: u64 = 0 }
+
+pub const RING_MAX: u64 = 2_000
+
+pub fn Ring.push(mut r: Ring, move line: str) {
+    if r.lines.len() < RING_MAX { r.lines.push(line); return }
+    r.lines[r.first] = line
+    r.first = (r.first + 1) % RING_MAX
+}
+
+pub fn Ring.len(r: Ring) -> u64 { r.lines.len() }
+
+/// Line `i`, the oldest being 0.
+pub fn Ring.line(r: Ring, i: u64) -> view str from { r } { r.lines[(r.first + i) % r.lines.len()] }
+
+/// Turns printed bytes into whole lines, however they were cut up on the way.
+struct Reader { priv rest: str = "", priv level: str = "", priv thread: str = "", priv inside: bool = false }
+
+/// A program that never ends its line is cut here.
+const LINE_MAX: u64 = 65_536
+
+priv fn between(text: str, start: str, end: str) -> str {
+    let from = (text.find(start) ?? return "") + start.len()
+    let to = text.find_from(end, from) ?? text.len()
+    text[from..to]
+}
+
+/// One printed line, or nothing when it is only the event's wrapping.
+priv fn Reader.read_line(mut r: Reader, move line: str) -> Option<str> {
+    let start = line.trim()
+    if start.starts_with("<log4j:Event ") {
+        r.level = between(start, "level=\"", "\"").clone()
+        r.thread = between(start, "thread=\"", "\"").clone()
+        return .None
+    }
+    if start == "</log4j:Event>" { return .None }
+    let message = start.starts_with("<log4j:Message>")
+    let opens = message || start.starts_with("<log4j:Throwable>")
+    if !opens && !r.inside { return if start.is_empty() { .None } else { .Some(line.clone()) } }
+    let from = if opens { (line.find("<![CDATA[") ?? 0) + 9 } else { 0 }
+    let end = line.find_from("]]>", from) ?? line.len()
+    r.inside = end == line.len()
+    let text: str = line[from..end]
+    .Some(if message { "[${r.thread}/${r.level}]: ${text}" } else { text.clone() })
+}
+/// Adds what was printed and gives back the lines it completed.
+fn Reader.read(mut r: Reader, bytes: [u8]) -> Vec<str> {
+    let all = std.mem.take(mut r.rest)
+    all.push(std.text.from_utf8_lossy(bytes))
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let end = all.find_from("\n", at) ?? break
+        let stop = if end > at && all.byte(end - 1) == '\r' { end - 1 } else { end }
+        if r.read_line(all[at..stop].clone()) is .Some(text) { out.push(text.clone()) }
+        at = end + 1
+    }
+    if all.len() - at <= LINE_MAX { r.rest = all[at..].clone() }
+    move out
+}

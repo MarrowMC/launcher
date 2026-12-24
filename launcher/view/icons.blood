@@ -1,0 +1,127 @@
+/// Line icons on a 16-point grid, drawn, so every system shows the same shapes, and the vessel
+/// that marks what is open.
+namespace launcher
+
+@derive(Copy, Eq) pub enum Mark { Find, Plus, Close, Play, Check, Browse, Packs, Account, Back, Share, Open, Down, Up, Next, Settings, Less }
+
+priv const TURN: f32 = 6.283186
+
+priv fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+priv fn tray(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    c.line(at(2.5, 9.5), at(2.5, 13.5), st)
+    c.line(at(2.5, 13.5), at(13.5, 13.5), st)
+    c.line(at(13.5, 13.5), at(13.5, 9.5), st)
+}
+
+priv fn box(mut c: ui.canvas.Ctx, x: f32, y: f32, side: f32, st: ui.canvas.StrokeStyle) {
+    c.line(at(x, y), at(x + side, y), st)
+    c.line(at(x + side, y), at(x + side, y + side), st)
+    c.line(at(x + side, y + side), at(x, y + side), st)
+    c.line(at(x, y + side), at(x, y), st)
+}
+
+fn mark(mut v: ui.View<Msg>, key: str, m: Mark, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink }
+        match m {
+            .Find => {
+                c.arc(at(7.0, 7.0), 4.5, 0.0, TURN, st)
+                c.line(at(10.4, 10.4), at(13.5, 13.5), st)
+            }
+            .Plus => {
+                c.line(at(8.0, 3.5), at(8.0, 12.5), st)
+                c.line(at(3.5, 8.0), at(12.5, 8.0), st)
+            }
+            .Close => {
+                c.line(at(4.5, 4.5), at(11.5, 11.5), st)
+                c.line(at(11.5, 4.5), at(4.5, 11.5), st)
+            }
+            .Play => c.tri_solid(at(4.0, 2.5), at(13.5, 8.0), at(4.0, 13.5), ink, 0u32)
+            .Check => {
+                c.line(at(3.25, 8.5), at(6.5, 11.5), st)
+                c.line(at(6.5, 11.5), at(12.75, 4.75), st)
+            }
+            // The emblem's hexagon, seen as the block it is.
+            .Browse => {
+                let (top, right, low_right, foot, low_left, left) = (at(8.0, 1.5), at(13.6, 4.75), at(13.6, 11.25), at(8.0, 14.5), at(2.4, 11.25), at(2.4, 4.75))
+                c.line(top, right, st)
+                c.line(right, low_right, st)
+                c.line(low_right, foot, st)
+                c.line(foot, low_left, st)
+                c.line(low_left, left, st)
+                c.line(left, top, st)
+                c.line(left, at(8.0, 8.0), st)
+                c.line(right, at(8.0, 8.0), st)
+                c.line(foot, at(8.0, 8.0), st)
+            }
+            .Packs => {
+                box(mut c, 2.25, 2.25, 4.5, st)
+                box(mut c, 9.25, 2.25, 4.5, st)
+                box(mut c, 2.25, 9.25, 4.5, st)
+                box(mut c, 9.25, 9.25, 4.5, st)
+            }
+            .Account => {
+                box(mut c, 5.0, 2.0, 6.0, st)
+                c.line(at(2.5, 14.0), at(2.5, 11.5), st)
+                c.line(at(2.5, 11.5), at(13.5, 11.5), st)
+                c.line(at(13.5, 11.5), at(13.5, 14.0), st)
+            }
+            // Something leaving a tray, and something arriving in one.
+            .Share => {
+                c.line(at(8.0, 10.0), at(8.0, 2.5), st)
+                c.line(at(5.0, 5.5), at(8.0, 2.5), st)
+                c.line(at(8.0, 2.5), at(11.0, 5.5), st)
+                tray(mut c, st)
+            }
+            .Open => {
+                c.line(at(8.0, 2.5), at(8.0, 10.0), st)
+                c.line(at(5.0, 7.0), at(8.0, 10.0), st)
+                c.line(at(8.0, 10.0), at(11.0, 7.0), st)
+                tray(mut c, st)
+            }
+            .Down => {
+                c.line(at(4.0, 6.0), at(8.0, 10.0), st)
+                c.line(at(8.0, 10.0), at(12.0, 6.0), st)
+            }
+            .Up => {
+                c.line(at(4.0, 10.0), at(8.0, 6.0), st)
+                c.line(at(8.0, 6.0), at(12.0, 10.0), st)
+            }
+            .Next => {
+                c.line(at(6.0, 4.0), at(10.0, 8.0), st)
+                c.line(at(10.0, 8.0), at(6.0, 12.0), st)
+            }
+            .Less => c.line(at(3.5, 8.0), at(12.5, 8.0), st)
+            // Two slides in their channels, like the switches they lead to.
+            .Settings => {
+                c.line(at(2.0, 5.0), at(8.0, 5.0), st)
+                c.line(at(12.0, 5.0), at(14.0, 5.0), st)
+                box(mut c, 8.25, 3.25, 3.5, st)
+                c.line(at(2.0, 11.0), at(4.0, 11.0), st)
+                c.line(at(8.0, 11.0), at(14.0, 11.0), st)
+                box(mut c, 4.25, 9.25, 3.5, st)
+            }
+            .Back => {
+                c.line(at(10.0, 3.5), at(5.5, 8.0), st)
+                c.line(at(5.5, 8.0), at(10.0, 12.5), st)
+            }
+        }
+    }
+    v.decorative()
+}
+
+const VESSEL_W: f32 = 4.0
+const VESSEL_H: f32 = 24.0
+
+/// The bone in section, a wall beside lit marrow: it marks what is open, and where two pictures
+/// of one place meet.
+fn vessel(mut v: ui.View<Msg>, key: str, k: Kit, h: f32 = VESSEL_H) {
+    let wall = v.style(ui.Style { bg: .Some(k.look.bone) })
+    let core = v.style(ui.Style { bg: .Some(k.look.marrow) })
+    v.row(key, ui.Box { w: .Fixed(VESSEL_W), h: .Fixed(h) }) { mut v =>
+        v.rect("core", ui.Box { w: .Fixed(2.0), h: .Fill, style: core })
+        v.rect("wall", ui.Box { w: .Fixed(2.0), h: .Fill, style: wall })
+    }
+    v.decorative()
+}

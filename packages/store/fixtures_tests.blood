@@ -1,0 +1,157 @@
+/// A registry and the places authors keep files, all scripted, and mods to put in them.
+namespace store
+
+struct Page {
+    status: u64 = 200
+    headers: Vec<net.Header> = []
+    body: Vec<u8> = []
+    /// Answers `304` to whoever sends this back.
+    tag: str = ""
+    /// How many answers break off, and after how many bytes.
+    cuts: u64 = 0
+    cut_at: u64 = 0
+    /// Says nothing more after `cut_at`, until somebody hangs up.
+    stuck: bool = false
+    /// Whether it can start in the middle.
+    ranges: bool = true
+}
+
+struct Playing { body: Vec<u8>, at: u64, end: u64, stuck: bool, closed: bool = false }
+
+struct Site { pages: Map<str, Page> = Map.new(), asked: Vec<net.Request> = [], open: Vec<Playing> = [], offline: bool = false, quiet: bool = false }
+
+shareable service Script {
+    fn put(url: str, page: Page)
+    fn offline(yes: bool)
+    /// Everything asked for since the last time this was called.
+    fn asked() -> Vec<net.Request>
+    /// Whether a body that is stuck has said all it will.
+    fn quiet() -> bool
+    /// How many bodies nobody closed.
+    fn left_open() -> u64
+}
+
+priv fn number_after(text: str, mark: str) -> u64 {
+    let from = (text.find(mark) ?? return 0) + mark.len()
+    let end = text.find_from("-", from) ?? text.len()
+    std.num.parse_u64(text[from..end]) ?? 0
+}
+
+priv fn answer(mut s: Site, req: net.Request) -> net.Reply fails { net.Fault } {
+    s.asked.push(req.clone())
+    if s.offline { fail .Offline }
+    let page: Page = s.pages.lookup(req.url) ?? Page { status: 404 }
+    let from: u64 = 0
+    for h in req.headers {
+        if h.name == "If-None-Match" && !page.tag.is_empty() && h.value == page.tag { page = Page { status: 304 } }
+        if h.name == "Range" && page.ranges { from = number_after(h.value, "bytes=") }
+    }
+    let end = page.body.len()
+    if page.cuts > 0 || page.stuck { end = std.num.max(page.cut_at, from) }
+    if page.cuts > 0 {
+        let less = page.clone()
+        less.cuts -= 1
+        s.pages.insert(req.url.clone(), move less)
+    }
+    let headers = page.headers.clone()
+    if !page.tag.is_empty() { headers.push(net.Header { name: "ETag", value: page.tag.clone() }) }
+    if from > 0 && page.status == 200 {
+        page.status = 206
+        headers.push(net.Header { name: "Content-Range", value: "bytes ${from}-${page.body.len() - 1}/${page.body.len()}" })
+    }
+    s.open.push(Playing { body: page.body.clone(), at: from, end, stuck: page.stuck })
+    net.Reply { id: s.open.len(), status: page.status, headers }
+}
+
+/// A hundred bytes at a time, or nothing yet.
+priv fn piece(mut s: Site, id: u64) -> Option<Vec<u8>> fails { net.Fault } {
+    let i = id - 1
+    if s.open[i].closed { fail .Cancelled }
+    let from = s.open[i].at
+    let to = std.num.min(from + 100, s.open[i].end)
+    if from == to && s.open[i].stuck {
+        s.quiet = true
+        return .None
+    }
+    if from == to && to < s.open[i].body.len() { fail .Broken }
+    s.open[i].at = to
+    .Some(s.open[i].body.slice(from, to))
+}
+
+fn a_moment() { let _ = std.sync.WaitFlag.new().wait_timeout(1_000_000) }
+
+layer Site.Live: net.Net, Script {
+    let site: Shared<Mutex<Site>> = Shared.new_mutex<Site>(Site {})
+    fn open(req: net.Request) -> net.Reply fails { net.Fault } {
+        let got: Result<net.Reply, net.Fault> = site.with_mutex { mut s => try answer(mut s, req) }
+        match move got { .Ok(r) => r, .Err(f) => fail f }
+    }
+    fn read(id: u64, _max: u64) -> Vec<u8> fails { net.Fault } {
+        loop {
+            let got: Result<Option<Vec<u8>>, net.Fault> = site.with_mutex { mut s => try piece(mut s, id) }
+            match move got {
+                .Ok(p) => match move p { .Some(bytes) => return bytes, .None => a_moment() }
+                .Err(f) => fail f
+            }
+        }
+    }
+    fn close(id: u64) { site.with_mutex { mut s => s.open[id - 1].closed = true } }
+    fn put(url: str, page: Page) { site.with_mutex { mut s => s.pages.insert(url.clone(), page.clone()) } }
+    fn offline(yes: bool) { site.with_mutex { mut s => s.offline = yes } }
+    fn asked() -> Vec<net.Request> { site.with_mutex { mut s => std.mem.take(mut s.asked) } }
+    fn quiet() -> bool { site.with_mutex { mut s => s.quiet } }
+    fn left_open() -> u64 {
+        site.with_mutex { mut s =>
+            let n: u64 = 0
+            for p in s.open { if !p.closed { n += 1 } }
+            n
+        }
+    }
+}
+
+const GAME: str = "26.4.1"
+
+fn sum_of(bytes: [u8]) -> str { std.enc.hex_32(std.hash.blake3(bytes)) }
+
+/// A mod as it is built, about `size` bytes of it.
+fn code(id: str, size: u64) -> Vec<u8> { std.bytes.of_str("${CLOT_MARK}${id}${std.text.repeat("x", size)}") }
+
+fn home_of(name: str) -> str { "https://github.com/author/${name}" }
+
+/// Describes `bytes` as a layer kept at `home_of(name)`.
+fn layer_of(name: str, bytes: Vec<u8>, kind: str = built_kind()) -> Layer {
+    Layer { kind: kind.clone(), blake3: sum_of(bytes), size: bytes.len(), urls: [home_of(name)] }
+}
+
+/// The same, and puts the bytes there.
+fn offer(name: str, bytes: Vec<u8>, kind: str = built_kind()) -> Layer needs { Script } {
+    Script.put(home_of(name), Page { body: bytes.clone() })
+    layer_of(name, bytes, kind)
+}
+
+fn release(version: str, layers: Vec<Layer>) -> Release { Release { version: version.clone(), layers: layers.clone() } }
+
+fn registry_url(id: str) -> str { "${REGISTRY}/mods/${id}.json" }
+
+fn list(id: str, versions: Vec<Release>, reaches_out: bool = false) needs { Script } {
+    let e = Entry { schema: 1, id: id.clone(), needs_pc_access: reaches_out, versions: versions.clone() }
+    let text = std.json.encode(e)
+    Script.put(registry_url(id), Page { body: std.bytes.of_str(text), tag: "\"${sum_of(text)[0..16]}\"" })
+}
+
+fn wanted(ids: Vec<str>) -> Vec<Wanted> { [Wanted { id: i.clone() } for i in ids] }
+
+/// Fetches, and says how that ended and what was heard on the way.
+fn fetched(home: str, p: Plan) -> (Option<Error>, Vec<Progress>) needs { Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let steps = std.sync.Channel.new<Progress>(10_000)
+    defer std.sync.Channel.release(move steps)
+    let tell = steps.sink()
+    defer std.sync.Sink.release(move tell)
+    let got: Result<(), Error> = try fetch(home, p, tell)
+    let heard: Vec<Progress> = []
+    loop { heard.push(steps.try_recv().ok() ?? break) }
+    ((move got).err(), move heard)
+}
+
+/// A clock that never makes a test wait.
+bundle Stage = { Site.Live, Direct.Live, std.sys.Clock.Test, std.tasks.PoolTasks }

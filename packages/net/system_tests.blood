@@ -1,0 +1,228 @@
+/// The native layer against a real socket on this machine.
+namespace net
+
+const PACKED: str = "1f8b080000000000000acb48cdc9c957c8402701e3513d8d17000000"
+const OK: str = "HTTP/1.1 200 OK\r\nConnection: close\r\n"
+
+priv fn listener() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+}
+
+/// Reads one request, up to the end of its head.
+priv fn hear(peer: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let heard = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(heard).contains("\r\n\r\n") {
+        if std.sys.Net.recv(peer, mut heard)? == 0 { break }
+    }
+    std.text.from_utf8_lossy(heard)
+}
+
+/// Answers one connection with `answer`, hangs up after `linger_ms`, and returns what it was asked.
+priv fn answer_one(on: std.os.Fd, answer: [u8], linger_ms: i64 = 0) -> str needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let peer = std.sys.Net.accept(on)?
+        defer std.sys.Net.close(move peer) ?? ()
+        let heard = hear(peer)?
+        std.sys.Net.send(peer, answer)?
+        std.sys.Clock.sleep(std.time.millis(linger_ms))
+        move heard
+    } catch { std.sys.IoError { .. } => "the server failed" }
+}
+
+/// Takes `n` requests before it answers any of them.
+priv fn answer_together(on: std.os.Fd, n: u64) needs { std.sys.Net } {
+    let peers: Vec<std.os.Fd> = Vec.new_linear()
+    for _ in 0..n {
+        try {
+            let peer = std.sys.Net.accept(on)?
+            peers.push_linear(move peer)
+        } catch { std.sys.IoError { .. } => break }
+    }
+    for peer in peers {
+        try {
+            let _ = hear(peer)?
+            std.sys.Net.send(peer, "${OK}Content-Length: 2\r\n\r\nhi")?
+        } catch { std.sys.IoError { .. } => continue }
+    }
+    peers.drain_with { move peer => std.sys.Net.close(move peer) ?? () }
+}
+
+priv fn here(on: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    "http://127.0.0.1:${std.sys.Net.local_port(on)?}/a%20b?q=1"
+}
+
+/// A request can run out of time before it has connected, and its server would wait for ever.
+priv fn knock(on: std.os.Fd) needs { std.sys.Net } {
+    try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(on)?), .None)?
+        std.sys.Net.close(move fd)?
+    } catch { std.sys.IoError { .. } => return }
+}
+
+priv bundle Bench = { std.sys.Clock.Live, std.sys.Net.Live, std.tasks.PoolTasks, Native, Loopback }
+
+/// One exchange over a real socket: what came back and what the server was asked.
+priv fn exchange(req: Request, answer: Vec<u8>, linger_ms: i64 = 0) -> (Result<Response, Fault>, str) needs { Net, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let on = listener()?
+    defer std.sys.Net.close(move on) ?? ()
+    let to = Request { url: here(on)?, ..req.clone() }
+    scope {
+        let server = fork { answer_one(on, answer, linger_ms) }
+        let got: Result<Response, Fault> = try send(to)
+        knock(on)
+        (move got, std.tasks.Task.join_ok(move server))
+    }
+}
+test "a request carries what the caller gave it, one name for the launcher and nothing about the player" {
+    provide { Bench } {
+        let req = Request { url: "", method: "POST", headers: [Header { name: "Authorization", value: "Bearer t" }], body: std.bytes.of_str("abc") }
+        let (got, asked) = exchange(req, std.bytes.of_str("${OK}Content-Length: 2\r\nX-One: a:b\r\n\r\nhi"))?
+        let .Ok(r) = got else { fail Fault.Broken }
+        assert r.status == 200
+        assert r.body == std.bytes.of_str("hi")
+        assert header(r.headers, "x-one") == .Some("a:b")
+        assert asked.starts_with("POST /a%20b?q=1 HTTP/1.1\r\n")
+        assert asked.contains("\r\nAuthorization: Bearer t\r\n")
+        assert asked.contains("\r\nUser-Agent: MarrowLauncher/0.1\r\n")
+        for name in ["Cookie", "Referer", "Accept-Language", "From"] { assert !asked.contains("\r\n$name:") }
+    }
+}
+
+test "a packed answer is unpacked, unless the request names an encoding" {
+    provide { Bench } {
+        let answer = std.bytes.of_str("${OK}Content-Encoding: gzip\r\nContent-Length: ${PACKED.len() / 2}\r\n\r\n")
+        answer.push_bytes(std.enc.hex_decode_vec(PACKED)?)
+        let (open, _) = exchange(Request { url: "" }, answer)?
+        let .Ok(plain) = open else { fail Fault.Broken }
+        assert plain.body == std.bytes.of_str("hello hello hello hello")
+        let (shut, _) = exchange(Request { url: "", headers: [Header { name: "Accept-Encoding", value: "identity" }] }, answer)?
+        let .Ok(packed) = shut else { fail Fault.Broken }
+        assert std.enc.hex_str(packed.body) == PACKED
+    }
+}
+
+test "a body that ends early is broken, not short" {
+    provide { Bench } {
+        let (got, _) = exchange(Request { url: "" }, std.bytes.of_str("${OK}Content-Length: 100\r\n\r\nonly this"))?
+        assert got.err() == .Some(.Broken)
+        let (chunked, _) = exchange(Request { url: "" }, std.bytes.of_str("${OK}Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"))?
+        assert chunked.err() == .Some(.Broken)
+    }
+}
+
+test "a packed body that ends early is broken too" {
+    provide { Bench } {
+        let answer = std.bytes.of_str("${OK}Content-Encoding: gzip\r\nContent-Length: ${PACKED.len() / 2}\r\n\r\n")
+        answer.push_bytes(std.enc.hex_decode_vec(PACKED[..36])?)
+        let (got, _) = exchange(Request { url: "" }, answer)?
+        assert got.err() == .Some(.Broken)
+    }
+}
+
+test "an answer to HEAD has a length and no body" {
+    provide { Bench } {
+        let (got, _) = exchange(Request { url: "", method: "HEAD" }, std.bytes.of_str("${OK}Content-Length: 100\r\n\r\n"))?
+        let .Ok(r) = got else { fail Fault.Broken }
+        assert r.body.is_empty()
+    }
+}
+
+test "a server that says nothing, or stops halfway, times out" {
+    provide { Bench } {
+        let (silent, _) = exchange(Request { url: "", timeout_ms: 200 }, [], 600)?
+        assert silent.err() == .Some(.Timeout)
+        let (stuck, _) = exchange(Request { url: "", timeout_ms: 200 }, std.bytes.of_str("${OK}Content-Length: 100\r\n\r\nonly this"), 600)?
+        assert stuck.err() == .Some(.Timeout)
+    }
+}
+
+test "a redirect is an answer here" {
+    provide { Bench } {
+        let (got, _) = exchange(Request { url: "" }, std.bytes.of_str("HTTP/1.1 302 Found\r\nLocation: https://a.example/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))?
+        let .Ok(r) = got else { fail Fault.Broken }
+        assert r.status == 302
+    }
+}
+
+test "more requests can wait at once than there are threads" {
+    provide { Bench } {
+        let on = listener()?
+        defer std.sys.Net.close(move on) ?? ()
+        let req = Request { url: here(on)? }
+        let good = std.sync.Atomic.new(0u64)
+        scope {
+            let server = fork { answer_together(on, 48) }
+            std.tasks.for_n_unordered(48, 48) { _ => count_good(req, good) }
+            std.tasks.Task.join_ok(move server)
+        }
+        assert good.load(.Relaxed) == 48
+    }
+}
+
+priv fn count_good(req: Request, good: std.sync.Atomic<u64>) needs { Net } {
+    if (try send(req)) is .Ok(_) { let _ = good.fetch_add(1, .Relaxed) }
+}
+
+/// Cancels everything once two requests have been sent, neither of which it answers.
+priv fn cancel_both(on: std.os.Fd) needs { Native, std.sys.Net } {
+    try {
+        let one = std.sys.Net.accept(on)?
+        defer std.sys.Net.close(move one) ?? ()
+        let two = std.sys.Net.accept(on)?
+        defer std.sys.Net.close(move two) ?? ()
+        let _ = hear(one)?
+        let _ = hear(two)?
+        Native.cancel_all()
+    } catch { std.sys.IoError { .. } => return }
+}
+
+test "cancelling everything wakes whoever waits" {
+    provide { Bench } {
+        let on = listener()?
+        defer std.sys.Net.close(move on) ?? ()
+        let req = Request { url: here(on)? }
+        scope {
+            let server = fork { cancel_both(on) }
+            let one = fork { try send(req) }
+            let second: Result<Response, Fault> = try send(req)
+            let first: Result<Response, Fault> = std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move server)
+            assert first.err() == .Some(.Cancelled)
+            assert second.err() == .Some(.Cancelled)
+        }
+    }
+}
+test "only https leaves this machine" {
+    provide { Native, Net.System } {
+        for url in ["http://127.0.0.1/", "http://a.example/", "ftp://a.example/", "a.example", "", "https://", "https://user:word@a.example/"] {
+            assert (try Net.open(Request { url: url.clone() })).err() == .Some(.Invalid)
+        }
+    }
+}
+
+test "even the tests' own layer speaks http to this machine alone" {
+    provide { Native, Loopback } {
+        for url in ["http://a.example/", "http://localhost/", "http://127.0.0.1.a.example/"] {
+            assert (try Net.open(Request { url: url.clone() })).err() == .Some(.Invalid)
+        }
+    }
+}
+
+test "a header cannot smuggle in another, nor speak for the system" {
+    provide { Native, Net.System } {
+        let bad: Vec<(str, str)> = [("X", "a\r\nY: b"), ("X\r\nY", "a"), ("", "a"), ("X Y", "a"), ("X", "é"), ("Host", "b.example"), ("user-agent", "me"), ("Content-Length", "1")]
+        for (name, value) in bad {
+            let req = Request { url: "https://a.example/", headers: [Header { name: name.clone(), value: value.clone() }] }
+            assert (try Net.open(req)).err() == .Some(.Invalid)
+        }
+        assert (try Net.open(Request { url: "https://a.example/", method: "GET /x" })).err() == .Some(.Invalid)
+    }
+}
+
+test "a number nobody was given is refused and may be closed" {
+    provide { Native, Net.System } {
+        assert (try Net.read(0, 10)).err() == .Some(.Invalid)
+        Net.close(0)
+        Net.close(std.u64.MAX)
+    }
+}

@@ -1,0 +1,341 @@
+/// The window without a window: the real `draw` and `update` stepped through a headless scene.
+namespace launcher
+
+priv fn paint(s: State, mut v: ui.View<Msg>) { draw(.Main, s, mut v) }
+
+priv fn react(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut cmds)
+    move cmds
+}
+
+priv fn entry_id(i: u64) -> ui.Id { page_id().child("body").child("room").child("results").child("list").index(i).child("entry") }
+
+test "the wheel scrolls the catalogue, Add fills the pack, and a click opens the mod" {
+    let s = State.open(sample(200), [], 1_000_000)
+    s.show_browse()
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Wheel { x: 500.0, y: 400.0, dy: 540.0, precise: true }, paint, react)
+    assert s.list.offset() == ui.engine.units(540.0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    // Two rows down from the first it draws, which may be above the page's edge.
+    let at = s.list.shown().first + 2
+    let entry = s.found[at]
+    let id = entry_id(at)
+    w.input_with(mut s, .Activate { id: id.child("way").child("add") }, paint, react)
+    assert s.packs.len() == 1 && s.packs[0].has(s.catalogue.entries[entry].id) && s.page is .Browse
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Activate { id }, paint, react)
+    assert s.page == .Mod(entry)
+}
+
+test "the side goes everywhere, and a pack opens ready to play" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let rail = ui.key("root").child("body").child("rail")
+    for (key, page) in [("browse", Page.Browse), ("packs", Page.Packs), ("account", Page.Account), ("play", Page.Home)] {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        w.input_with(mut s, .Activate { id: rail.child(key) }, paint, react)
+        assert s.page == page
+    }
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Activate { id: page_id().child("home").child("others").child("line").child("pack").index(1) }, paint, react)
+    assert s.at == .Some(1) && s.page is .Home
+}
+
+test "the wheel scrolls the packs, and a click opens the one under it" {
+    let s = State.open(sample(), [Pack { id: "p${1_000 + i}", name: "Pack ${i}", game: GAME_LATEST } for i in 0..100], 1_000_000)
+    s.enter(.Packs)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Wheel { x: 600.0, y: 400.0, dy: 900.0, precise: true }, paint, react)
+    assert s.racks.shown().first > 3
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    // A mouse wheel is not taken at its word. The loop rolls the page the rest of the way.
+    w.input_with(mut s, .Wheel { x: 600.0, y: 400.0, dy: 24.0, precise: false }, paint, react)
+    assert s.roll == 100.0
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let row = s.racks.shown().first + 2
+    w.input_with(mut s, .Activate { id: page_id().child("packs").child("list").index(row).child("pack").index(s.shelf[row]) }, paint, react)
+    assert s.at == .Some(s.shelf[row])
+}
+
+test "the choice of pack floats, and closes without doing anything else" {
+    let s = State.open(sample(), [Pack { id: "p${1_000 + i}", name: "Pack ${i}", game: GAME_LATEST } for i in 0..100], 1_000_000)
+    s.show_browse()
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let key = page_id().child("head").child("tabs").child("into").child("line").child("in").child("open")
+    let kinds = page_id().child("body").child("picks").child("all")
+    let was = w.rect_of(kinds)
+    w.input_with(mut s, .Activate { id: key }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert s.into && w.rect_of(kinds) == was
+    // On top of a mod's own key, which must not hear the press that closes it.
+    let had = s.packs.len()
+    w.input_with(mut s, .Down { x: 1_060.0, y: 592.0 }, paint, react)
+    w.input_with(mut s, .Up { x: 1_060.0, y: 592.0 }, paint, react)
+    assert !s.into && s.page is .Browse && s.packs.len() == had && s.packs[s.at ?? 0].items.is_empty()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Activate { id: key }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    for _ in 0..2 { w.input_with(mut s, .Key { key: .Down }, paint, react) }
+    assert s.choice == 2 && !s.moved
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert !s.into && s.page is .Browse && s.at == .Some(s.recent()[2])
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Activate { id: key }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Key { key: .Escape }, paint, react)
+    assert !s.into && s.page is .Browse
+}
+
+test "nothing on Play moves when a pack starts, runs, or has worlds" {
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, played: 9 }], 40_000_000)
+    let keys = page_id().child("home").child("words").child("top").child("keys")
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let was = w.rect_of(keys)
+    assert was is .Some(_)
+    s.worlds = [World { folder: "a", name: "A" }, World { folder: "b", name: "B" }]
+    let steps: Vec<Playing> = [Playing { id: "p1" }]
+    steps.push(Playing { id: "p1", at: .Getting, got: game.Progress { step: .Downloading, done: 187 * MB, total: 5_120 * MB, speed: 124 * MB } })
+    steps.push(Playing { id: "p1", at: .Bringing, got: game.Progress { step: .Downloading, done: 187 * MB, total: 512 * MB } })
+    steps.push(Playing { id: "p1", at: .Running, since: 100 })
+    steps.push(Playing { id: "p1", at: .Running, stopping: true })
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert w.rect_of(keys) == was
+    for q in steps {
+        s.playing = .Some(Playing { id: q.id.clone(), at: q.at, got: q.got, since: q.since, stopping: q.stopping })
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        let now = w.rect_of(keys)
+        assert now is .Some(a) && was is .Some(b) && a.y == b.y && a.x == b.x
+    }
+}
+
+test "Enter plays, and Ctrl+Z takes back what was just done" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Key { key: .Char { ch: '3' }, mods: ui.Mods { cmd: true } }, paint, react)
+    assert s.page is .Packs
+    s.show_pack(0)
+    update(mut s, .DeletePack, mut ui.Cmds.new<Msg>())
+    assert s.packs.is_empty()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }, paint, react)
+    assert s.packs.len() == 1
+    s.enter(.Home)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    // Nobody has signed in, so playing begins there.
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert s.page is .Account && s.bound == .Some(0)
+}
+
+test "arrows and Enter work while the search holds the keyboard" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.show_browse()
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Focus { id: search_id() }, paint, react)
+    w.input_with(mut s, .Key { key: .Char { ch: 'v' } }, paint, react)
+    assert s.search.value == "v"
+    w.input_with(mut s, .Key { key: .Down }, paint, react)
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert s.cursor == 1 && s.packs.len() == 1
+    assert s.packs[0].has(s.catalogue.entries[s.found[1]].id)
+}
+
+/// One scrolled frame of a ten-thousand-mod catalogue, and one search over all of it. The limits
+/// are loose on purpose: they catch a change of kind, not a slow machine.
+test "ten thousand mods scroll and search within a frame" {
+    provide { std.sys.Host } {
+        let s = State.open(sample(10_000), [], 1_000_000)
+        s.show_browse()
+        let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+        let sh = ui.FakeShell {}
+        for _ in 0..8 {
+            w.input_with(mut s, .Wheel { x: 500.0, y: 400.0, dy: 97.0, precise: true }, paint, react)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        }
+        let frames: Vec<u64> = []
+        for _ in 0..200 {
+            let t = std.sys.Clock.now()
+            w.input_with(mut s, .Wheel { x: 500.0, y: 400.0, dy: 97.0, precise: true }, paint, react)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+            frames.push(std.sys.Clock.now() - t)
+        }
+        frames.sort()
+        // The best of a few, since one pause by another program is not the search's doing.
+        let find = std.u64.MAX
+        for text in ["refined sto", "ember", "glows vein", "s"] {
+            let t = std.sys.Clock.now()
+            s.search.set(text)
+            s.refind()
+            let took = std.sys.Clock.now() - t
+            find = std.num.min(find, took)
+            std.sys.Stdio.eprintln("search \"${text}\" ${took / 1_000} us, ${s.found.len()} found")
+        }
+        std.sys.Stdio.eprintln("scroll p50 ${frames[100] / 1_000} us, p99 ${frames[198] / 1_000} us, search ${find / 1_000} us")
+        assert frames[100] < 8_000_000 && find < 16_000_000
+    }
+}
+test "dragging across a mod's capture moves the line between without and with" {
+    let s = State.open(sample(), [], 1_000_000)
+    // The page is laid out for a short window in a tall one, so the capture is on screen.
+    s.win.h = 700.0
+    s.go(.Mod(s.catalogue.find("bloodstream") ?? 99))
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, 1200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let left = RAIL_W + EDGE
+    let wide = story_w(s.win)
+    w.input_with(mut s, .Move { x: left + wide * 0.4, y: 400.0 }, paint, react)
+    assert pointer_for(w.hovered()) is .ResizeEW
+    w.input_with(mut s, .Down { x: left + wide * 0.4, y: 400.0 }, paint, react)
+    w.input_with(mut s, .Move { x: left + wide * 0.75, y: 400.0 }, paint, react)
+    w.input_with(mut s, .Up { x: left + wide * 0.75, y: 400.0 }, paint, react)
+    assert std.f32.abs(s.split("bloodstream") - 0.75) < 0.01
+    send_shot(mut s, 2)
+    assert s.shot == 2
+}
+
+priv fn send_shot(mut s: State, i: u64) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Shot(i), mut cmds)
+}
+test "Tab shows where it is on every page, and Enter presses it" {
+    provide { std.sys.Host } {
+        let mods: Vec<Item> = [Item { id: "echo", name: "Echo", version: "1.0.0" }]
+        let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: move mods }], 1_000_000)
+        let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+        let sh = ui.FakeShell {}
+        for page in [Page.Home, Page.Browse, Page.Packs, Page.Pack, Page.Mod(0), Page.Account, Page.Settings, Page.Share] {
+            s.go(page)
+            let rings: u64 = 0
+            for _ in 0..12 {
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+                w.input_with(mut s, .Key { key: .Tab }, paint, react)
+                s.focus = w.focused()
+                w.invalidate()
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+                assert !s.focus.is_none()
+                if w.slab.shown.focus_anchor != ui.NO_NODE { rings += 1 }
+            }
+            // Fields show a caret instead, and a list or a picture to drag takes the keyboard without one.
+            assert rings >= 9
+        }
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        s.focus = ui.key("root").child("body").child("rail").child("packs")
+        w.input_with(mut s, .Focus { id: s.focus }, paint, react)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        w.input_with(mut s, .Key { key: .Enter }, paint, react)
+        assert s.page is .Packs
+    }
+}
+
+test "a mod's key and facts stay in place while its page rolls by, even under the wheel" {
+    let s = State.open(sample(30), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.at = .Some(0)
+    let at: u64 = 0
+    for i in 0..s.catalogue.entries.len() { if s.fits(i) && !s.catalogue.entries[i].pack && !is_shader(s.catalogue.entries[i].id) { at = i } }
+    // Long enough to roll.
+    s.catalogue.entries[at].about = ["Words about it, one part after another." for _ in 0..60]
+    s.go(.Mod(at))
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let about = page_id().child("about")
+    let key = about.child("stays").child("column").child("add")
+    let was = w.rect_of(key) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert was.w == SIDE_W
+    // Once over the story and once over the facts.
+    for x in [400.0f32, was.x + 60.0] {
+        let before = w.scroll_of(about.child("mod"))
+        w.input_with(mut s, .Wheel { x, y: 400.0, dy: 200.0, precise: true }, paint, react)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        assert w.scroll_of(about.child("mod")) > before
+        assert w.rect_of(key) == .Some(was)
+    }
+    w.input_with(mut s, .Activate { id: key }, paint, react)
+    assert s.packs[0].has(s.catalogue.entries[at].id)
+}
+
+/// Notes that something was asked for, and does nothing about it.
+priv fn count_asks(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Glide(_) | .Scroll(_) | .Rested => {}, _ => s.serial += 1 }
+    move cmds
+}
+
+test "the pointer is a hand wherever a press does something, and nowhere else" {
+    provide { std.sys.Host } {
+        let mods: Vec<Item> = [Item { id: "echo", name: "Echo", version: "1.0.0" }]
+        let s = State.open(sample(30), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: move mods }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+        s.play_pack(0)
+        let sh = ui.FakeShell {}
+        let fields: u64 = 0
+        for (page, tab, open) in [(Page.Home, Tab.Mods, false), (Page.Browse, Tab.Mods, false), (Page.Browse, Tab.Mods, true), (Page.Packs, Tab.Mods, false), (Page.Pack, Tab.Mods, false), (Page.Pack, Tab.Versions, false), (Page.Pack, Tab.Setup, false), (Page.Mod(0), Tab.Mods, false), (Page.Account, Tab.Mods, false), (Page.Settings, Tab.Mods, false), (Page.Share, Tab.Mods, false), (Page.Open, Tab.Mods, false)] {
+            s.page = page
+            s.tab = tab
+            s.enter(page)
+            s.into = open
+            if open { s.open_choices() }
+            let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+            let y: f32 = 7.0
+            while y < WINDOW_H {
+                let x: f32 = 7.0
+                while x < WINDOW_W {
+                    w.input_with(mut s, .Move { x, y }, paint, count_asks)
+                    let shape = pointer_for(w.hovered())
+                    let was = s.serial
+                    w.input_with(mut s, .Down { x, y }, paint, count_asks)
+                    w.input_with(mut s, .Up { x, y }, paint, count_asks)
+                    // A press beside an open choice only puts it away, which is nothing to point out.
+                    assert if open { !(shape is .Pointer) || s.serial > was } else { (shape is .Pointer | .ResizeEW) == (s.serial > was) }
+                    if shape is .Text { fields += 1 }
+                    x += 31.0
+                }
+                y += 19.0
+            }
+        }
+        assert fields > 0
+    }
+}
+
+test "a second press on Add does not take it out again until the pointer has left" {
+    let s = State.open(sample(30), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.show_browse()
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    // Nothing fades in, so what is there can be pointed at.
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let id = s.catalogue.entries[s.found[0]].id.clone()
+    let way = entry_id(0).child("way")
+    w.input_with(mut s, .Activate { id: way.child("add") }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert s.packs[0].has(id) && s.just == id
+    w.input_with(mut s, .Activate { id: way.child("held") }, paint, react)
+    assert s.packs[0].has(id)
+    let r = w.rect_of(way.child("held")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    w.input_with(mut s, .Move { x: r.x + 5.0, y: r.y + 5.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Move { x: r.x - 200.0, y: r.y + 5.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert s.just.is_empty()
+    w.input_with(mut s, .Activate { id: way.child("held") }, paint, react)
+    assert !s.packs[0].has(id)
+}

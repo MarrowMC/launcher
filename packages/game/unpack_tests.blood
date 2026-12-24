@@ -1,0 +1,61 @@
+namespace game
+
+priv fn zipped(files: Vec<(str, str)>) -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    for (path, text) in files { a.put(path, text, .Deflated)? }
+    a.to_bytes()
+}
+
+priv fn tarred(entries: Vec<(tar.Header, str)>) -> Vec<u8> fails { tar.Error } {
+    let w = tar.Writer.new()
+    let out: Vec<u8> = []
+    for (h, text) in entries { w.write_entry(h, text, mut out)? }
+    tar.Writer.finish(move w, mut out)?
+    std.compress.gzip.compress(out)
+}
+
+test "native code is unpacked without what the version leaves out" {
+    provide { std.sys.MemFs } {
+        let names = unpack_zip(zipped([("lwjgl64.dll", "code"), ("META-INF/MANIFEST.MF", "no"), ("a/b.dll", "more")])?, "n", ["META-INF/"], 0)?
+        assert names == ["lwjgl64.dll", "a/b.dll"] && std.sys.Fs.read_text("n/a/b.dll")? == "more" && !(std.sys.Fs.exists("n/META-INF")?)
+    }
+}
+
+test "an archive that would write outside its folder is refused before it writes" {
+    provide { std.sys.MemFs, Machine.Plain } {
+        // The zip package will not make such a name, so a harmless one is changed to it.
+        let bytes = zipped([("good.dll", "code"), ("xx/evil.dll", "code")])?
+        for i in 0..bytes.len() - 1 { if bytes[i] == 'x' && bytes[i + 1] == 'x' { bytes[i] = '.'; bytes[i + 1] = '.' } }
+        assert (try unpack_zip(bytes, "n", [], 0)) is .Err(.Bad { .. }) && !(std.sys.Fs.exists("n/good.dll")?)
+        let link: Result<Vec<u8>, tar.Error> = try tarred([(tar.Header.file("j/ok", 2), "ok"), (tar.Header.symlink("j/evil", "../../etc"), "")])
+        match move link {
+            .Ok(all) => { assert (try unpack_tar(all, "t", 1)) is .Err(.Bad { .. }) && !(std.sys.Fs.exists("t/ok")?) }
+            .Err(_) => assert link_target("evil", "../../etc") is .None
+        }
+    }
+}
+
+test "an archived Java loses its outer folder" {
+    provide { std.sys.MemFs, Machine.Plain } {
+        let all = tarred([(tar.Header.dir("jdk-25/"), ""), (tar.Header.file("jdk-25/bin/java", 4), "java"), (tar.Header.file("jdk-25/release", 2), "25")])?
+        unpack_tar(all, "t", 1)?
+        assert std.sys.Fs.read_text("t/bin/java")? == "java" && std.sys.Fs.read_text("t/release")? == "25"
+    }
+}
+
+test "a Temurin archive lands whole, and is found again" {
+    provide { std.sys.MemFs, Machine.Plain } {
+        let bytes = zipped([("jdk/bin/javaw.exe", "java"), ("jdk/lib/modules", "many")])?
+        std.sys.Fs.make_dir_all("s/java")?
+        std.sys.Fs.write("s/java/t.zip", bytes)?
+        let need = Need { url: "", to: "java/t.zip", size: 1, digest: .Sha256("") }
+        let (exe, files) = place_archive("s", "java/t", need, .Windows)?
+        assert exe == "java/t/bin/javaw.exe" && files.len() == 2 && !(std.sys.Fs.exists("s/java/t.zip")?) && !(std.sys.Fs.exists("s/java/t.part")?)
+        assert found_archive("s", "java/t", .Windows)?.0 == exe
+    }
+}
+
+test "a link may lead anywhere inside its archive and nowhere else" {
+    assert link_target("legal/a/LICENSE", "../b/LICENSE") == .Some("legal/b/LICENSE")
+    for bad in ["../../x", "/etc/passwd", "C:/x", "", "..\\x"] { assert link_target("a/b", bad) is .None }
+}
