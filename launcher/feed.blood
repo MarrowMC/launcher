@@ -168,12 +168,15 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
     } else if releases.is_empty() { "" } else { releases[0].version.clone() }
     let count = if mods.is_empty() { l.mod_count } else { mods.len() }
     let game = if !l.mc.is_empty() { l.mc.clone() } else if !releases.is_empty() && !releases[0].game.is_empty() { releases[0].game.clone() } else { mc.clone() }
+    let asks = if !pack && !latest_caps.is_empty() { asks_from_caps(latest_caps.view_of()) } else { [line(p, 48) for p in l.permissions] }
+    // The registry marks these. A page never says otherwise than its own list, marked or not.
+    let reaches_out = l.needs_pc_access || ["Fs", "NetRaw", "Process"].any({ c => asks.contains(cap_label(c)) })
     .Some(Entry {
         id: l.id.clone(), name: l.name.clone(), kind: kind_of(l.category), author: line(if l.author.is_empty() { "Unknown" } else { l.author }, NAME_MAX), official: l.official
-        summary: line(l.summary, SUMMARY_MAX), about: [line(p, PART_MAX) for p in l.about], releases, art, shots
+        summary: line(l.summary, SUMMARY_MAX), about: [line(p, PART_MAX) for p in l.about if p.trim() != l.summary.trim()], releases, art, shots
         before: if is_id(l.before) { .Some(l.before.clone()) } else { .None }
         does: [line(d, POINT_MAX) for d in l.does], presses: [Press { key: line(p.key, 8), does: line(p.does, POINT_MAX) } for p in l.presses]
-        asks: if !pack && !latest_caps.is_empty() { asks_from_caps(latest_caps.view_of()) } else { [line(p, 48) for p in l.permissions] }, reaches_out: l.needs_pc_access
+        asks, reaches_out
         ready: l.ready(), schemas: l.schemas(), pack, mods, count, games: [game], latest
         suggests: match l.recommended_shader { .Some(id) if pack && is_id(id) => "${SHADER}${id}", _ => "" }
         side: match l.side { "client" => .Yours, "server" => .Server, _ => .Everyone }
