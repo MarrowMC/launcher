@@ -251,7 +251,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         if std.mem.replace(mut s.forward, false) { come_forward() }
         // Somebody who was away from the library may have been making something.
         let front = if a.shot.is_empty() { is_in_front() } else { true }
-        if front && !was_front && s.page is .Library { s.seek_made() }
+        let returned = front && !was_front
+        if returned && s.page is .Library { s.seek_made() }
         was_front = front
         if std.mem.replace(mut s.settled, false) && a.shot.is_empty() { fit(mut r, mut s) }
         for key in s.wanted { if asks.send(Ask { key: key.clone(), dot: dots(s.scale()), host }) is .Ok(_) { s.waiting += 1 } }
@@ -374,7 +375,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             else if !n.sticky && std.sys.Clock.now() - noticed_at > NOTICE_NS { s.notice = .None; r.invalidate(.Main) }
         }
         if a.shot.is_empty() {
-            s.ask_again(s.now)
+            s.ask_again(s.now, front, returned)
             let fading = s.notice is .Some(n) && !n.sticky
             r.set_idle_wait_ms(if fading { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }

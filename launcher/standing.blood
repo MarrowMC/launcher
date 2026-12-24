@@ -137,6 +137,7 @@ pub fn State.answered(mut s: State, reached: bool, now: u64) {
         return
     }
     s.silences = 0
+    s.ask_at = now + NEWS_REST_S
     if !back { return }
     s.asked.clear()
     s.newer = Map.new()
@@ -145,10 +146,15 @@ pub fn State.answered(mut s: State, reached: bool, now: u64) {
 }
 
 priv const ASK_REST_S: u64 = 120
+/// A launcher that stays open asks for news this often. Mostly the answer is that there is none.
+priv const NEWS_REST_S: u64 = 900
 
-/// Asks the registry again when it is time to.
-pub fn State.ask_again(mut s: State, now: u64) {
-    if s.reached || now < s.ask_at { return }
+/// Asks the registry again when it is time to: after a silence, or for news. News waits until the
+/// player is in the window, and until they have `returned` to it if they are looking through the
+/// catalogue, so that its rows never move under the pointer.
+pub fn State.ask_again(mut s: State, now: u64, front: bool = true, returned: bool = false) {
+    if now < s.ask_at || s.refreshing { return }
+    if s.reached && (!front || (s.page is .Browse && !returned)) { return }
     // Until the answer is here, which says when the next time is.
     s.ask_at = now + ASK_REST_S
     s.queue_refresh()
@@ -181,6 +187,16 @@ pub fn State.look_newer(mut s: State, ix: u64) {
     if older.is_empty() { return }
     s.tickets += 1
     s.gets.push(Get { n: s.tickets, game: p.game.clone(), marrow: p.marrow.clone(), look: true, older })
+}
+
+/// Forgets what may be otherwise now that the registry has something new: what could not be played
+/// may have become ready, and what is known of an entry may be old.
+pub fn State.doubt(mut s: State) {
+    s.asked.clear()
+    let known: Map<str, str> = Map.new()
+    for key in s.newer.keys() { if s.newer.lookup(key) is .Some(to) && !to.is_empty() { known.insert(key.clone(), to) } }
+    s.newer = move known
+    for id in s.later.keys() { let _ = s.looked.remove(id) }
 }
 
 /// Finds out, once for each Marrow, which mods of a pack there are. Downloads nothing.

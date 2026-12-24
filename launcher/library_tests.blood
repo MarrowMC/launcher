@@ -256,6 +256,47 @@ test "a registry that does not answer is asked again, and what was missed is mad
     assert s.gets.len() == n + 1
 }
 
+test "a launcher that stays open asks for news now and then, and never moves the catalogue under the pointer" {
+    let s = one_pack()
+    s.answered(true, 1_000)
+    s.errands.clear()
+    s.ask_again(1_899)
+    s.ask_again(1_900, false)
+    assert s.errands.is_empty()
+    s.show_browse()
+    s.errands.clear()
+    s.ask_again(1_901)
+    assert s.errands.is_empty()
+    s.ask_again(1_902, true, true)
+    assert s.errands.len() == 1 && s.errands[0] is .Refresh
+    s.answered(true, 1_903)
+    s.catch_up(true)
+    s.enter(.Library)
+    s.errands.clear()
+    s.ask_again(2_000)
+    assert s.errands.is_empty()
+    s.ask_again(2_803)
+    assert s.errands.len() == 1
+}
+
+test "a mod that becomes ready while the launcher is open is looked up again" {
+    let s = one_pack()
+    s.packs[0].items = [Item { id: "rift", name: "Rift", version: "1.0.0" }, Item { id: "ember", name: "Ember", version: "1.0.0" }]
+    s.show_pack(0)
+    s.hear(.Fetched { n: s.tickets, ids: ["ember"], missed: [Missed { id: "rift", why: .NoBuild }], said: "" })
+    assert s.unready(s.packs[0]) == ["Rift"]
+    let n = s.gets.len()
+    s.look_over(0)
+    assert s.gets.len() == n
+    s.page = .Pack
+    s.renew(s.catalogue.entries.clone())
+    assert s.gets.len() == n + 1 && s.gets[n].look && [m.id.clone() for m in s.gets[n].mods] == ["rift"]
+    // Until the answer is here it still counts as not ready.
+    assert s.unready(s.packs[0]) == ["Rift"]
+    s.hear(.Fetched { n: s.tickets, ids: ["rift"], missed: [], said: "" })
+    assert s.unready(s.packs[0]).is_empty()
+}
+
 test "a pack is looked over once for each Marrow, and nothing is downloaded for that" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], 1_000_000)
     assert s.gets.len() == 1 && s.gets[0].look && s.coming.is_empty()
