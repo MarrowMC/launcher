@@ -35,6 +35,18 @@ test "an archive that would write outside its folder is refused before it writes
     }
 }
 
+test "an archive that lies about a size, or names a device, is refused" {
+    provide { std.sys.MemFs } {
+        for (name, size) in [("a.dll", 3u64), ("a.dll", 5), ("sub/NUL.dll", 4), ("com1", 4)] {
+            let honest = zip.Archive.from_bytes(zipped([("a.dll", "code")])?)?
+            let e: view zip.Entry = honest.entries()[0]
+            let a = zip.Archive.new()
+            a.put_entry(zip.Entry { path: name.clone(), method: e.method, crc32: e.crc32, uncompressed_size: size, raw_compressed: e.raw_compressed.clone() })?
+            assert (try unpack_zip(a.to_bytes(), "n", [], 0)) is .Err(.Bad { .. }) && !(std.sys.Fs.exists("n")?)
+        }
+    }
+}
+
 test "an archived Java loses its outer folder" {
     provide { std.sys.MemFs, Machine.Plain } {
         let all = tarred([(tar.Header.dir("jdk-25/"), ""), (tar.Header.file("jdk-25/bin/java", 4), "java"), (tar.Header.file("jdk-25/release", 2), "25")])?
