@@ -158,7 +158,11 @@ priv const NEWS_SOON_S: u64 = 2
 /// Asks the registry again when it is time to: after a silence, or for news. News waits until the
 /// player is in the window, and is looked for at once when they have `returned` to it.
 pub fn State.ask_again(mut s: State, now: u64, front: bool = true, returned: bool = false) {
-    if s.reached && returned { s.freshen(now) }
+    if s.reached && returned {
+        s.freshen(now)
+        // Nobody has read the list yet, as when the page was just opened.
+        s.entered_at = now
+    }
     if now < s.ask_at || s.refreshing { return }
     if s.reached && !front { return }
     // Until the answer is here, which says when the next time is.
@@ -208,6 +212,8 @@ pub fn State.show_news(mut s: State) {
     s.kind = .None
     s.search.set("")
     s.refind()
+    // The notice may still stand on the page of a mod.
+    if !(s.page is .Browse) { s.go(.Browse) }
 }
 
 priv fn newer_key(p: Pack, i: Item, newest: str) -> str { "${p.game}/${p.marrow}/${i.id}@${i.version}/${newest}" }
