@@ -46,6 +46,8 @@ pub enum Word {
     /// How far a download is, and how it ended. `ids` are the mods that were asked for.
     Fetching { n: u64, done: u64, total: u64 }
     Fetched { n: u64, ids: Vec<str>, missed: Vec<Missed>, said: str }
+    /// The newest version a pack can play of each mod it was asked about, or nothing.
+    Newer(Vec<(str, str)>)
     /// Everything that is on this computer now.
     Stocked(Vec<store.Stock>)
     /// Mods the pack is being played without, because nobody has built them yet.
@@ -254,6 +256,10 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Built { dir, said, todo } => if said.is_empty() { let _ = s.broken.remove(dir) } else { s.broken.insert(dir.clone(), "${said} ${todo}") }
         .Tried { dir, said } => s.tried(dir, said)
         .Gained(more) => s.note(s.gains_words(more), true)
+        .Newer(all) => {
+            s.out_getting = if s.out_getting > 0 { s.out_getting - 1 } else { 0 }
+            for (key, to) in all { s.newer.insert(key.clone(), to.clone()) }
+        }
         .Pinned { id, mods } => {
             let _ = s.approved.remove(id)
             let had: Map<str, str> = Map.new()

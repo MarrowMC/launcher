@@ -449,7 +449,21 @@ test "playing a pack settles its versions, and an update is offered and can be u
     assert newer("1.10.0", "1.9.3") && !newer("1.0", "1.0.0") && !newer("1.0.0", "1.0.1")
     let at = s.catalogue.find("ember") ?? 99
     s.catalogue.entries[at].releases = []
-    s.catalogue.entries[at].latest = "0.0.2"
+    s.catalogue.entries[at].latest = "0.0.3"
+    // The newest may be for a later Marrow than the pack has, so it is looked at first, and once.
+    s.gets = []
+    s.show_pack(0)
+    s.show_pack(0)
+    let asks = [g.clone() for g in s.gets if !g.older.is_empty()]
+    assert asks.len() == 1 && asks[0].older[0].id == "ember" && asks[0].older[0].version == "0.0.1"
+    send(mut s, .Update)
+    assert s.packs[0].items[0].version == "0.0.1" && s.update_of(s.packs[0], s.packs[0].items[0]) is .None
+    s.packs[0].marrow = "0.3.3"
+    s.newest.insert(GAME_LATEST.clone(), "0.3.5")
+    assert about_marrow(s, s.packs[0]).ends_with(" Newer versions of ember may need it.")
+    s.packs[0].marrow = ""
+    s.hear(.Newer([(asks[0].older[0].key.clone(), "0.0.2")]))
+    assert s.update_of(s.packs[0], s.packs[0].items[0]) == .Some("0.0.2")
     send(mut s, .Update)
     assert s.packs[0].items[0].version == "0.0.2" && s.packs[0].draft() == "Updated ember."
     send(mut s, .Undo)

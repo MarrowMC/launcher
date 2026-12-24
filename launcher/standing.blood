@@ -139,6 +139,7 @@ pub fn State.answered(mut s: State, reached: bool, now: u64) {
     s.silences = 0
     if !back { return }
     s.asked.clear()
+    s.newer = Map.new()
     if s.page is .Mod(entry) { s.want_mod(entry) }
     if s.at is .Some(ix) { s.look_over(ix) }
 }
@@ -153,8 +154,38 @@ pub fn State.ask_again(mut s: State, now: u64) {
     s.queue_refresh()
 }
 
+priv fn newer_key(p: Pack, i: Item, newest: str) -> str { "${p.game}/${p.marrow}/${i.id}@${i.version}/${newest}" }
+
+/// The newer version of a mod that its pack can play. A pack keeps its Marrow, and the newest
+/// version may be for a later one, so nothing is offered before somebody looked.
+pub fn State.update_of(s: State, p: Pack, i: Item) -> Option<str> {
+    let newest = i.update(s.catalogue, p.game)?
+    if is_shader(i.id) { return .Some(newest) }
+    let to = s.newer.lookup(newer_key(p, i, newest))?
+    if to.is_empty() { .None } else { .Some(to.clone()) }
+}
+
+/// Finds out which newer versions a pack can play, once for each there is.
+pub fn State.look_newer(mut s: State, ix: u64) {
+    let p = s.packs[ix].clone()
+    let older: Vec<Older> = []
+    for i in p.items {
+        if is_shader(i.id) { continue }
+        let .Some(newest) = i.update(s.catalogue, p.game) else { continue }
+        let key = newer_key(p, i, newest)
+        if s.newer.lookup(key) is .Some(_) { continue }
+        // Until the answer is here there is nothing to offer, and nobody asks twice.
+        s.newer.insert(key.clone(), "")
+        older.push(Older { key, id: i.id.clone(), version: i.version.clone() })
+    }
+    if older.is_empty() { return }
+    s.tickets += 1
+    s.gets.push(Get { n: s.tickets, game: p.game.clone(), marrow: p.marrow.clone(), look: true, older })
+}
+
 /// Finds out, once for each Marrow, which mods of a pack there are. Downloads nothing.
 pub fn State.look_over(mut s: State, ix: u64) {
+    s.look_newer(ix)
     let marrow = s.marrow_of(s.packs[ix])
     if marrow != s.later_for {
         s.later_for = marrow
