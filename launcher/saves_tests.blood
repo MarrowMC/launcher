@@ -1,0 +1,286 @@
+namespace launcher
+
+/// A world by its folder, with some files in it as the game leaves them.
+priv fn lay_world(saves: str, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${saves}/${folder}/region")?
+    std.sys.write_text("${saves}/${folder}/level.dat", "level of ${folder}")?
+    std.sys.write_text("${saves}/${folder}/region/r.0.0.mca", "blocks")?
+    std.sys.write_text("${saves}/${folder}/session.lock", "x")?
+}
+
+priv fn lay_pack(root: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(pack_dir(root, id))?
+    std.sys.write_text("${pack_dir(root, id)}/pack.json", "{}")?
+}
+
+priv fn repeat_a(n: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(n)
+    for _ in 0..n { out.push_byte('a') }
+    out.to_str() ?? ""
+}
+
+test "worlds are found in the other packs and in ordinary Minecraft, and copied without touching them" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("marrow-worlds")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path().replace("\\", "/")
+        let ordinary = "${root}/ordinary"
+        for id in ["p1", "p2"] { lay_pack(root, id)? }
+        lay_world(saves_dir(root, ordinary, "p1"), "Mine")?
+        lay_world(saves_dir(root, ordinary, "p2"), "Base")?
+        lay_world(saves_dir(root, ordinary, ORDINARY), "Old Home")?
+        // Hidden Marrow metadata travels with a copied world so missing-mod checks still run.
+        std.sys.Fs.make_dir_all("${ordinary}/saves/Old Home/.marrow")?
+        std.sys.write_text("${ordinary}/saves/Old Home/.marrow/pack.lock.json", "{\"clots\":[]}")?
+        // No world without a level.
+        std.sys.Fs.make_dir_all("${ordinary}/saves/Empty")?
+        let found = find_elsewhere(root, ordinary, "p1")
+        let keys = [e.key() for e in found]
+        assert keys.len() == 2 && keys.contains("p2/Base") && keys.contains("-/Old Home")
+        assert find_elsewhere(root, "", "p1").len() == 1
+        let old = Elsewhere { pack: ORDINARY, world: World { folder: "Old Home", name: "Old Home" } }
+        assert bring_world(root, ordinary, old, "p1", 1) == .Ok("Old Home")
+        assert bring_world(root, ordinary, old, "p1", 2) == .Ok("Old Home (2)")
+        let here = saves_dir(root, ordinary, "p1")
+        assert std.sys.Fs.read_text("${here}/Old Home (2)/region/r.0.0.mca")? == "blocks"
+        assert std.sys.Fs.read_text("${here}/Old Home/.marrow/pack.lock.json")? == "{\"clots\":[]}"
+        assert !std.sys.Fs.exists("${here}/Old Home/session.lock")? && !std.sys.Fs.exists("${pack_dir(root, "p1")}/incoming")?
+        assert std.sys.Fs.read_text("${ordinary}/saves/Old Home/session.lock")? == "x" && worlds_in(here, 9).len() == 3
+        // A world without session.lock does not get one created in the source.
+        std.sys.Fs.remove("${ordinary}/saves/Old Home/session.lock")?
+        assert !is_open("${ordinary}/saves/Old Home")
+        assert !std.sys.Fs.exists("${ordinary}/saves/Old Home/session.lock")?
+        std.sys.write_text("${ordinary}/saves/Old Home/session.lock", "x")?
+        // Opening or saving a world shows, so a copy made meanwhile is not kept.
+        for name in ["session.lock", "level.dat"] {
+            let was = last_written("${ordinary}/saves/Old Home")
+            assert last_written("${ordinary}/saves/Old Home") == was
+            std.sys.Fs.set_times("${ordinary}/saves/Old Home/${name}", .Omit, .At { value: std.time.Timestamp { ns: 1_700_000_000_000_000_000 } })?
+            assert last_written("${ordinary}/saves/Old Home") != was
+        }
+        // Non-ASCII UTF-8 world folder names copy and list without slicing traps.
+        for fancy in ["Caf\u{e9}", "\u{65e5}\u{672c}\u{8a9e}", "World \u{1f389}"] {
+            lay_world(saves_dir(root, ordinary, ORDINARY), fancy)?
+            let item = Elsewhere { pack: ORDINARY, world: World { folder: fancy.clone(), name: fancy.clone() } }
+            assert bring_world(root, ordinary, item, "p1", 7) == .Ok(fancy.clone())
+            assert std.sys.Fs.read_text("${here}/${fancy}/region/r.0.0.mca")? == "blocks"
+            assert world_path(root, item.world.art(ORDINARY), ordinary) == .Some("${ordinary}/saves/${fancy}/icon.png")
+        }
+        // Nothing that is not a world, and never out of the folders worlds are in.
+        for bad in ["Empty", "Gone", ".", "..", "...", "../saves/Old Home", "a/b", "a\\b", "c:x", "a:stream", "", "a.", "a ", "a\0b", "a\nb", "a\rb", "a\u{7f}b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "con", "CON", "prn", "aux", "nul", "conin$", "conout$", "com0", "com1", "com9", "com\u{b9}", "lpt0", "lpt1", "lpt9", "CON.txt", "nul.world", "com0.1", "lpt9.dat", "con .txt"] {
+            assert bring_world(root, ordinary, Elsewhere { pack: ORDINARY, world: World { folder: bad.clone(), name: bad.clone() } }, "p1", 3) is .Err(_)
+            if bad != "Empty" && bad != "Gone" {
+                assert !is_save(bad)
+                let w = World { folder: bad.clone(), name: "" }
+                assert world_path(root, w.art(ORDINARY), ordinary) is .None
+            }
+        }
+        assert is_save("console") && is_save("lpt10") && is_save(".marrow") && is_save("r.-1.-2.mca") && !is_save(repeat_a(256))
+        assert bring_world(root, ordinary, Elsewhere { pack: "../ordinary", world: World { folder: "Old Home", name: "x" } }, "p1", 4) is .Err(_)
+        assert bring_world(root, ordinary, Elsewhere { pack: "com0", world: World { folder: "Old Home", name: "x" } }, "p1", 4) is .Err(_)
+        assert bring_world(root, ordinary, Elsewhere { pack: "p1", world: World { folder: "Mine", name: "Mine" } }, "p1", 4) is .Err(_)
+        assert bring_world(root, ordinary, old, "../p1", 5) is .Err(_) && bring_world(root, ordinary, old, "lpt0", 5) is .Err(_)
+        assert bring_world(root, "", old, "p1", 6) is .Err(_)
+        assert find_own_saves(root, ORDINARY, 9).is_empty() && find_own_saves(root, "com0", 9).is_empty()
+        assert worlds_in(here, 9).len() == 6
+        assert world_path(root, old.world.art(ORDINARY), ordinary) == .Some("${ordinary}/saves/Old Home/icon.png") && world_path(root, old.world.art(ORDINARY)) is .None
+        assert world_path(root, old.world.art("com0"), ordinary) is .None
+    }
+}
+
+test "world discovery and copying refuse symlinks, preserve sibling staging, and enforce limits" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let root = "/m"
+        let ordinary = "/ord"
+        let outside = "/outside"
+        std.sys.Fs.make_dir_all("${outside}/saves/Secret")?
+        std.sys.write_text("${outside}/keep.txt", "precious")?
+        std.sys.write_text("${outside}/saves/Secret/level.dat", "secret")?
+        let png = image.png_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })?
+        std.sys.Fs.write("${outside}/icon.png", png)?
+        for id in ["p1", "p2", "p3"] { lay_pack(root, id)? }
+        lay_world(saves_dir(root, ordinary, "p2"), "Good")?
+        std.sys.write_text("${root}/instances/p2/saves/Good/SESSION.LOCK", "upper")?
+        // Links inside a world are skipped without following or copying.
+        std.sys.Fs.symlink("${outside}/keep.txt", "${root}/instances/p2/saves/Good/link.txt")?
+        std.sys.Fs.symlink(outside, "${root}/instances/p2/saves/Good/linkdir")?
+        std.sys.Fs.symlink("${outside}/icon.png", "${root}/instances/p2/saves/Good/icon.png")?
+        // Symlinked world, symlinked level.dat, symlinked saves, symlinked pack, symlinked pack.json, and symlinked ordinary.
+        std.sys.Fs.symlink("${outside}/saves/Secret", "${root}/instances/p2/saves/LinkedWorld")?
+        std.sys.Fs.make_dir_all("${root}/instances/p2/saves/LinkedLevel")?
+        std.sys.Fs.symlink("${outside}/keep.txt", "${root}/instances/p2/saves/LinkedLevel/level.dat")?
+        std.sys.Fs.symlink("${outside}/saves", "${root}/instances/p3/saves")?
+        std.sys.Fs.symlink(outside, "${root}/instances/p4")?
+        std.sys.Fs.make_dir_all("${root}/instances/p5")?
+        std.sys.Fs.symlink("${outside}/keep.txt", "${root}/instances/p5/pack.json")?
+        lay_world("${root}/instances/p5/saves", "Hidden")?
+        std.sys.Fs.symlink(outside, ordinary)?
+
+        let found = [e.key() for e in find_elsewhere(root, ordinary, "p1")]
+        assert found == ["p2/Good"]
+        assert find_own_saves(root, "p3", 9).is_empty() && find_own_saves(root, "p4", 9).is_empty()
+        for (pack, folder) in [("p2", "LinkedWorld"), ("p2", "LinkedLevel"), ("p3", "Secret"), ("p4", "Secret"), (ORDINARY, "Secret")] {
+            assert bring_world(root, ordinary, Elsewhere { pack: pack.clone(), world: World { folder: folder.clone(), name: folder.clone() } }, "p1", 1) is .Err(_)
+        }
+        // Symlinked icon.png is never loaded.
+        let good = Elsewhere { pack: "p2", world: World { folder: "Good", name: "Good" } }
+        let dirs = Dirs { art: "/a", kept: "/k", home: root.clone(), ordinary: ordinary.clone() }
+        assert real_world_icon(root, good.world.art("p2"), ordinary) is .None
+        assert picture_or_world(dirs, Ask { key: "${good.world.art("p2")}@icon", dot: 1, host: 0 }) is .None
+        let linked = World { folder: "LinkedWorld", name: "LinkedWorld" }
+        assert real_world_icon(root, linked.art("p2"), ordinary) is .None
+
+        // Symlinked session.lock fails closed without touching the target.
+        lay_world("${root}/instances/p2/saves", "LockedLink")?
+        std.sys.Fs.remove("${root}/instances/p2/saves/LockedLink/session.lock")?
+        std.sys.Fs.symlink("${outside}/keep.txt", "${root}/instances/p2/saves/LockedLink/session.lock")?
+        assert is_open("${root}/instances/p2/saves/LockedLink")
+        assert bring_world(root, ordinary, Elsewhere { pack: "p2", world: World { folder: "LockedLink", name: "LockedLink" } }, "p1", 1) is .Err(_)
+
+        // Symlinked destination incoming, saves, pack_dir, and instances are refused and never wiped or unlinked.
+        let p1 = pack_dir(root, "p1")
+        std.sys.Fs.symlink(outside, "${p1}/incoming")?
+        assert bring_world(root, ordinary, good, "p1", 1) is .Err(_)
+        assert std.sys.Fs.lstat("${p1}/incoming")?.kind is .Symlink && std.sys.Fs.read_text("${outside}/keep.txt")? == "precious"
+        clean_stage("${root}/instances", p1, "${p1}/incoming", "${p1}/incoming/1")
+        assert std.sys.Fs.lstat("${p1}/incoming")?.kind is .Symlink && std.sys.Fs.read_text("${outside}/keep.txt")? == "precious"
+        std.sys.Fs.remove("${p1}/incoming")?
+
+        std.sys.Fs.symlink(outside, "${p1}/saves")?
+        assert bring_world(root, ordinary, good, "p1", 1) is .Err(_)
+        assert std.sys.Fs.lstat("${p1}/saves")?.kind is .Symlink && !std.sys.Fs.exists("${outside}/Good")?
+        assert !std.sys.Fs.exists("${p1}/incoming")?
+        std.sys.Fs.remove("${p1}/saves")?
+
+        std.sys.Fs.symlink(outside, "${root}/instances/psym")?
+        assert bring_world(root, ordinary, good, "psym", 1) is .Err(_)
+        assert std.sys.Fs.lstat("${root}/instances/psym")?.kind is .Symlink && !std.sys.Fs.exists("${outside}/incoming")?
+
+        std.sys.Fs.make_dir_all("/badhome")?
+        std.sys.Fs.symlink(outside, "/badhome/instances")?
+        assert bring_world("/badhome", "", good, "p1", 1) is .Err(_)
+        assert std.sys.Fs.lstat("/badhome/instances")?.kind is .Symlink
+
+        // A dangling symlink at saves/Good is never overwritten; the copy takes Good (2).
+        std.sys.Fs.make_dir_all("${p1}/saves")?
+        std.sys.Fs.symlink("/nowhere/target", "${p1}/saves/Good")?
+        // A sibling staging folder (including the exact deterministic first name for turn 1) is never clobbered.
+        std.sys.Fs.make_dir_all("${p1}/incoming/1-0-0")?
+        std.sys.write_text("${p1}/incoming/1-0-0/in_flight.txt", "busy")?
+        std.sys.Fs.symlink(outside, "${p1}/incoming/1-0-1")?
+        assert bring_world(root, ordinary, good, "p1", 1) == .Ok("Good (2)")
+        assert std.sys.Fs.lstat("${p1}/saves/Good")?.kind is .Symlink
+        assert std.sys.Fs.read_text("${p1}/saves/Good (2)/region/r.0.0.mca")? == "blocks"
+        assert !std.sys.Fs.exists("${p1}/saves/Good (2)/link.txt")? && !std.sys.Fs.exists("${p1}/saves/Good (2)/linkdir")?
+        assert !std.sys.Fs.exists("${p1}/saves/Good (2)/session.lock")? && !std.sys.Fs.exists("${p1}/saves/Good (2)/SESSION.LOCK")?
+        assert std.sys.Fs.read_text("${p1}/incoming/1-0-0/in_flight.txt")? == "busy"
+        assert std.sys.Fs.lstat("${p1}/incoming/1-0-1")?.kind is .Symlink
+        // clean_stage refuses a symlinked staging folder too.
+        clean_stage("${root}/instances", p1, "${p1}/incoming", "${p1}/incoming/1-0-1")
+        assert std.sys.Fs.lstat("${p1}/incoming/1-0-1")?.kind is .Symlink && std.sys.Fs.read_text("${outside}/keep.txt")? == "precious"
+        std.sys.Fs.remove("${p1}/incoming/1-0-1")?
+        clean_stage("${root}/instances", p1, "${p1}/incoming", "${p1}/incoming/1-0-0")
+        assert !std.sys.Fs.exists("${p1}/incoming")?
+
+        // Depth 12 succeeds; depth 13 fails and leaves nothing behind in saves or incoming.
+        lay_world("${root}/instances/p2/saves", "Deep")?
+        let cur = "${root}/instances/p2/saves/Deep"
+        for d in 0..WORLD_DEEP { cur = "${cur}/d${d}" }
+        std.sys.Fs.make_dir_all(cur)?
+        std.sys.write_text("${cur}/ok.txt", "ok")?
+        let deep = Elsewhere { pack: "p2", world: World { folder: "Deep", name: "Deep" } }
+        assert bring_world(root, ordinary, deep, "p1", 2) == .Ok("Deep")
+        std.sys.Fs.make_dir_all("${cur}/too_deep")?
+        assert bring_world(root, ordinary, deep, "p1", 3) is .Err(_)
+        assert !std.sys.Fs.exists("${p1}/saves/Deep (2)")? && !std.sys.Fs.exists("${p1}/incoming")?
+
+        // A 254-byte folder name cannot overflow 255 bytes on collision.
+        let long_name = repeat_a(254)
+        lay_world("${root}/instances/p2/saves", long_name)?
+        let long_world = Elsewhere { pack: "p2", world: World { folder: long_name.clone(), name: "Long" } }
+        assert bring_world(root, ordinary, long_world, "p1", 4) == .Ok(long_name.clone())
+        assert bring_world(root, ordinary, long_world, "p1", 5) is .Err(_)
+        assert !std.sys.Fs.exists("${p1}/incoming")?
+
+        // last_written notices creation, deletion, and size changes even without an mtime bump.
+        let before = last_written("${root}/instances/p2/saves/Good")
+        std.sys.write_text("${root}/instances/p2/saves/Good/level.dat", "longer level data")?
+        let resized = last_written("${root}/instances/p2/saves/Good")
+        assert resized != before
+        std.sys.Fs.remove("${root}/instances/p2/saves/Good/session.lock")?
+        assert last_written("${root}/instances/p2/saves/Good") != resized
+        // A regular directory at ordinary/saves that is a symlink is refused too.
+        std.sys.Fs.remove(ordinary)?
+        std.sys.Fs.make_dir_all(ordinary)?
+        std.sys.Fs.symlink("${outside}/saves", "${ordinary}/saves")?
+        assert find_elsewhere(root, ordinary, "p1").all({ e => e.pack != ORDINARY })
+        assert bring_world(root, ordinary, Elsewhere { pack: ORDINARY, world: World { folder: "Secret", name: "Secret" } }, "p1", 6) is .Err(_)
+        assert std.sys.Fs.read_text("${outside}/keep.txt")? == "precious"
+    }
+}
+
+test "a copied world can be played from where it was pressed, and nothing else on the page moves" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }, Pack { id: "p3", name: "C", game: GAME_LATEST }], 1_000_000)
+    s.show_pack(0)
+    tell_it(mut s, .Show(.Worlds))
+    assert s.errands.any({ e => e is .Saves(id) && id == "p1" })
+    let others: Vec<Elsewhere> = [Elsewhere { pack: "p2", world: World { folder: "Base", name: "Base", at: 999_000 } }, Elsewhere { pack: ORDINARY, world: World { folder: "Old", name: "Old" } }]
+    // Those of a pack that is no longer open are not shown.
+    s.take_saves("p2", [], others)
+    assert s.others.is_empty()
+    s.take_saves("p1", [World { folder: "Mine", name: "Mine", at: 999_990 }], others)
+    assert s.where_words(others[0]) == "In B, played 16 min ago" && s.where_words(others[1]).starts_with("In Minecraft, ")
+    // A stale or out-of-range CopyWorld after switching packs is ignored.
+    s.show_pack(1)
+    tell_it(mut s, .CopyWorld(0))
+    tell_it(mut s, .CopyWorld(99))
+    assert s.copying.is_empty() && [1u64 for e in s.errands if e is .BringWorld { .. }].is_empty()
+    s.show_pack(0)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let all = page_id().child(turn_key("saves", s.turn)).child("all")
+    let row = all.child("other").index(0)
+    let was = (w.rect_of(all.child("world").index(0)), w.rect_of(row), w.rect_of(all.child("other").index(1)))
+    assert was.1 is .Some(_)
+    w.input_with(mut s, .Activate { id: row.child("way").child("copy") }, paint, react)
+    w.input_with(mut s, .Activate { id: all.child("other").index(1).child("way").child("copy") }, paint, react)
+    assert s.copying == "p2/Base" && s.copying_into == "p1" && [1u64 for e in s.errands if e is .BringWorld { .. }].len() == 1
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert w.rect_of(row) == was.1 && w.rect_of(row.child("way").child("busy")) is .Some(_)
+    // Another pack does not show Copying for a copy going into p1.
+    s.show_pack(2)
+    s.take_saves("p3", [], others)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert w.rect_of(row.child("way").child("busy")) is .None
+    s.show_pack(0)
+    s.take_saves("p1", [World { folder: "Mine", name: "Mine", at: 999_990 }], others)
+    s.copied_world(others[0], "p1", "Base (2)", "")
+    assert s.copying.is_empty() && s.copying_into.is_empty()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert (w.rect_of(all.child("world").index(0)), w.rect_of(row), w.rect_of(all.child("other").index(1))) == was
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Tester" }] }
+    // Unsafe folder names never start a game.
+    tell_it(mut s, .EnterWorld("../Mine"))
+    assert s.starts.is_empty() && s.page is .Pack
+    // While a game runs, a world of any pack waits for it, and the launcher stays on the tab.
+    for id in ["p1", "p2"] {
+        s.playing = .Some(Playing { id: id.clone(), since: s.now })
+        tell_it(mut s, .EnterWorld("Mine"))
+        assert s.starts.is_empty() && s.playing is .Some(p) && p.id == id && s.notice is .Some(_) && s.page is .Pack
+        s.notice = .None
+    }
+    s.playing = .None
+    // Playing a world opens the Play page so progress and any missing-mods prompt are shown.
+    w.input_with(mut s, .Activate { id: row.child("way").child("play") }, paint, react)
+    assert s.starts.len() == 1 && s.starts[0].id == "p1" && s.starts[0].into == .World("Base (2)") && s.page is .Home
+    s.hear(.Missed { worlds: ["Base"], mods: [Absent { id: "ember" }], keys: ["ember@Base (2)"], into: .World("Base (2)") })
+    assert s.playing is .None && s.trouble is .Some(t) && t.id == "p1" && t.fix is .Back { .. }
+    // One that failed says so and can be tried again.
+    s.copying = "-/Old"
+    s.copying_into = "p1"
+    s.copied_world(others[1], "p1", "", "Old is open in Minecraft.")
+    assert s.copying.is_empty() && s.copying_into.is_empty() && s.copied.lookup("-/Old") is .None
+}

@@ -272,6 +272,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         for errand in move errands {
             let is_refresh = errand is .Refresh
             let is_choose = errand is .Choose | .ChoosePack
+            let is_bring = errand is .BringWorld { .. }
             if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek { .. } || is_refresh) {
                 if is_refresh { s.refreshing = false }
                 continue
@@ -285,6 +286,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             else {
                 if is_refresh { s.refreshing = false }
                 if is_choose { s.choosing = false }
+                if is_bring { s.copying = ""; s.copying_into = "" }
             }
         }
         if news.try_recv() is .Ok(n) {
@@ -318,6 +320,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     s.worlds = worlds.clone()
                     for w in worlds { if w.server.is_empty() { s.want("${w.art(id)}@icon") } }
                 }
+                .Saved { id, own, others } => s.take_saves(id, own, others)
+                .CopiedWorld { from, into, folder, why } => s.copied_world(from, into, folder, why)
                 .Took { id, shots } => if s.at is .Some(ix) && s.packs[ix].id == id {
                     s.took = shots.clone()
                     for art in shots { s.want("${art}@card") }
@@ -445,6 +449,7 @@ pub fn main() -> u8 {
         }
         match a.tab {
             "versions" => { s.go(.Pack); s.tab = .Versions }
+            "worlds" => { s.tab = .Worlds; if s.at is .Some(ix) { s.show_pack(ix) } }
             "setup" => { s.tab = .Setup; if s.at is .Some(ix) { s.show_pack(ix) } }
             _ => {}
         }
@@ -475,7 +480,7 @@ pub fn main() -> u8 {
         let ready = std.sync.Channel.new<Picture>(0)
         let asks_tx = asks.sink()
         let ready_tx = ready.sink()
-        let dirs = Dirs { art: art_dir(), kept: "${root}/registry/v1/media", home: root.clone() }
+        let dirs = Dirs { art: art_dir(), kept: "${root}/registry/v1/media", home: root.clone(), ordinary: ordinary_game() }
         let far = std.sync.Channel.new<Ask>(0)
         let far_tx = far.sink()
         let saves = downloads()

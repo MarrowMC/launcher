@@ -279,14 +279,15 @@ priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
     say(mut s, mut cmds, text, .Some(move gone))
 }
 
-priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>) {
+priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>, move into: Into = .Menu) {
     if s.playing is .Some(p) {
         let name = ""
         for q in s.packs { if q.id == p.id { name = q.name.clone() } }
-        if s.at is .Some(ix) && !s.runs(ix) { say(mut s, mut cmds, "${name} is being played. Close it first.") }
+        // The key of a pack that is being played says so itself, but those of its worlds do not.
+        if s.at is .Some(ix) && (!s.runs(ix) || !(into is .Menu)) { say(mut s, mut cmds, "${name} is being played. Close it first.") }
         return
     }
-    begin(mut s, .Menu, mut cmds)
+    begin(mut s, move into, mut cmds)
 }
 
 /// Starts the open pack. For a moment after, a press on Stop is not meant.
@@ -759,6 +760,13 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if current { s.notice = .None }
         }
         .Play => play(mut s, mut cmds)
+        .EnterWorld(folder) => if is_save(folder) {
+            let idle = s.playing is .None
+            play(mut s, mut cmds, .World(folder))
+            // Show the Play page so launch progress, Stop, and any missing-mods prompt are visible.
+            if idle && s.playing is .Some(_) && !(s.page is .Home) { s.go(.Home) }
+        }
+        .CopyWorld(i) => s.copy_world(i)
         .Enter(i) => if i < s.worlds.len() && s.playing is .None { begin(mut s, s.worlds[i].way(), mut cmds) }
     }
 }
