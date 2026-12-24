@@ -95,6 +95,25 @@ pub fn plan(home: str, mods: Vec<Wanted>, game: str, schema: Schema) -> Plan nee
     move p
 }
 
+/// Gives back to `p` what it lost although the pack has it: the very version in its `last` lock,
+/// when its files are all here and load in a Marrow that has `schema`. An author who takes a
+/// version back, or a registry that forgot it, keeps it from new players and not from a pack that
+/// was played with it. Nothing is downloaded that the registry no longer offers.
+pub fn Plan.keep_had(mut p: Plan, home: str, last: Lock, schema: Schema) needs { std.sys.Fs } {
+    if p.lost.is_empty() || !schema.is_known() { return }
+    let lost: Vec<Lost> = []
+    for l in p.lost {
+        let at = last.mods.find_index({ m => m.id == l.id && m.version == l.version && m.loads(schema) })
+        let kept: Option<Found> = match at { .Some(i) => .Some(find(home, last.mods[i])), .None => .None }
+        match kept {
+            .Some(f) if f.left() == 0 => p.mods.push(f.clone())
+            _ => lost.push(Lost { id: l.id.clone(), version: l.version.clone(), why: l.why.clone() })
+        }
+    }
+    p.lost = move lost
+    p.mods.sort_by { (a: Found, b: Found) -> Ordering => a.mod.id.cmp(b.mod.id) }
+}
+
 /// The plan for a pack that has a lock: the very same files again, whatever the registry says now.
 /// Asks nobody, so a pack that is all here can be played offline.
 pub fn plan_of(home: str, lock: Lock) -> Plan needs { std.sys.Fs, std.tasks.Tasks } {

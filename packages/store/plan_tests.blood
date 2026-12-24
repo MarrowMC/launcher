@@ -44,6 +44,31 @@ test "the version is the one asked for, or the newest that fits and was not take
     }
 }
 
+test "a version that was taken back stays with whoever has it, and goes to nobody else" {
+    provide { Stage, std.sys.MemFs } {
+        let l = offer("l", code("l", 1))
+        let n = offer("n", code("n", 1))
+        list("m1", [release("0.0.1", [l.clone()])])
+        list("m2", [release("0.0.1", [n.clone()])])
+        let had = plan("m", wanted(["m1"]), GAME, schema())?.lock()
+        list("m1", [Release { yanked: true, ..release("0.0.1", [l.clone()]) }, release("0.0.2", [n.clone()])])
+        let ask: Vec<Wanted> = [Wanted { id: "m2", version: "0.0.1" }, Wanted { id: "m1", version: "0.0.1" }]
+        // Its file is not here, so it is not fetched any more.
+        let p = plan("m", ask, GAME, schema())?
+        p.keep_had("m", had, schema())
+        assert whys(p) == [("m1", .Yanked)] && p.mods.len() == 1
+        std.sys.Fs.make_dir_all(std.path.parent(l.path("m"))?)?
+        std.sys.Fs.write(l.path("m"), code("l", 1))?
+        p.keep_had("m", Lock { mods: [] }, schema())
+        assert p.lost.len() == 1
+        p.keep_had("m", had, Schema { hash: "0x00000000000000AB" })
+        assert p.lost.len() == 1
+        let left = p.left
+        p.keep_had("m", had, schema())
+        assert p.lost.is_empty() && [f.mod.id.clone() for f in p.mods] == ["m1", "m2"] && p.mods[0].mod == had.mods[0] && p.left == left
+    }
+}
+
 test "a mod nobody has built for this computer is told apart, and an older one that is built will do" {
     provide { Stage, std.sys.MemFs } {
         let source = offer("s", code("s", 1), "code")
