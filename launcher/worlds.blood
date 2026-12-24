@@ -21,16 +21,35 @@ pub const PLACE: str = "world/"
 
 pub fn World.art(w: World, pack: str) -> str { "${PLACE}${pack}/${std.enc.base64_str(std.bytes.of_str(w.folder).view_of(), .UrlNoPad)}" }
 
+/// Splits a `world/<pack>/<base64>` key into `(pack, folder)` when both are safe single names.
+priv fn world_key(art: str, ordinary: str) -> Option<(str, str)> {
+    if !art.starts_with(PLACE) { return .None }
+    let parts = [p.clone() for p in art.split("/")]
+    if parts.len() != 3 || !(is_pack_id(parts[1]) || (parts[1] == ORDINARY && !ordinary.is_empty())) { return .None }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(parts[2]).view_of(), .UrlNoPad) ?? return .None
+    let folder = std.text.from_utf8_slice(bytes.view_of()) ?? return .None
+    if !is_save(folder) { return .None }
+    .Some((parts[1].clone(), folder))
+}
+
 /// The file behind a world's picture. Its folder is one name, whatever the key says. `ordinary` is
 /// where the player's own Minecraft is.
 priv fn world_path(home: str, art: str, ordinary: str = "") -> Option<str> {
-    if !art.starts_with(PLACE) { return .None }
-    let parts = [p.clone() for p in art.split("/")]
-    if parts.len() != 3 || !(is_id(parts[1]) || (parts[1] == ORDINARY && !ordinary.is_empty())) { return .None }
-    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(parts[2]).view_of(), .UrlNoPad) ?? return .None
-    let folder = std.text.from_utf8_slice(bytes.view_of()) ?? return .None
-    if folder.is_empty() || folder.contains("/") || folder.contains("\\") || folder == "." || folder == ".." { return .None }
-    .Some("${saves_dir(home, ordinary, parts[1])}/${folder}/icon.png")
+    let (pack, folder) = world_key(art, ordinary)?
+    .Some("${saves_dir(home, ordinary, pack)}/${folder}/icon.png")
+}
+
+/// `world_path`, only when its `saves` and world folders are real directories and `icon.png` is a
+/// regular file, never a symlink or junction.
+priv fn real_world_icon(home: str, art: str, ordinary: str = "") -> Option<str> needs { std.sys.Fs } {
+    let (pack, folder) = world_key(art, ordinary)?
+    if !has_real_saves(home, ordinary, pack) { return .None }
+    let dir = "${saves_dir(home, ordinary, pack)}/${folder}"
+    if !is_real_dir(dir) { return .None }
+    let icon = "${dir}/icon.png"
+    let st = std.sys.Fs.lstat(icon) ?? return .None
+    if !(st.kind is .File) { return .None }
+    .Some(icon)
 }
 
 /// What a world is called, out of its `level.dat`: a text tag named `LevelName`. The rest of the
@@ -81,15 +100,19 @@ pub fn find_places(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } {
 }
 
 /// The worlds played last, newest first.
-priv fn find_worlds(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } { worlds_in("${home}/instances/${pack}/saves", WORLDS_SHOWN) }
+priv fn find_worlds(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } { find_own_saves(home, pack, WORLDS_SHOWN) }
 
 /// The worlds of one `saves` folder, the last played first, and no more than `most`.
 priv fn worlds_in(saves: str, most: u64) -> Vec<World> needs { std.sys.Fs } {
+    if !is_real_dir(saves) { return [] }
     let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(saves) ?? []
     let found: Vec<World> = []
     for d in all {
-        if d.kind is .File { continue }
-        let about = std.sys.Fs.stat("${saves}/${d.name}/level.dat") ?? continue
+        if !is_save(d.name) { continue }
+        let dir = "${saves}/${d.name}"
+        if !is_real_dir(dir) { continue }
+        let about = std.sys.Fs.lstat("${dir}/level.dat") ?? continue
+        if !(about.kind is .File) { continue }
         found.push(World { folder: d.name.clone(), name: d.name.clone(), at: (std.num.max(about.modified.ns, 0) / 1_000_000_000).to_u64() })
     }
     found.sort_by { (a: World, b: World) -> std.Ordering => b.at.cmp(a.at) }

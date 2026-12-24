@@ -49,6 +49,7 @@ pub enum News {
     Handed(Shared)
     Found(Vec<Shared>)
     Lives { id: str, worlds: Vec<World> }
+    /// All worlds in a pack, and those found elsewhere on this computer.
     Saved { id: str, own: Vec<World>, others: Vec<Elsewhere> }
     /// A world was copied and is in this `folder` now, or was not, and `why`.
     CopiedWorld { from: Elsewhere, into: str, folder: str, why: str }
@@ -357,7 +358,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 }
             }
             .Worlds(id) => .Lives { id: id.clone(), worlds: find_places(home, id) }
-            .Saves(id) => .Saved { id: id.clone(), own: worlds_in(saves_dir(home, "", id), SAVES_MAX), others: find_elsewhere(home, ordinary_game(), id) }
+            .Saves(id) => .Saved { id: id.clone(), own: find_own_saves(home, id, SAVES_MAX), others: find_elsewhere(home, ordinary_game(), id) }
             .BringWorld { from, into, turn } => match bring_world(home, ordinary_game(), from, into, turn) {
                 .Ok(folder) => .CopiedWorld { from: from.clone(), into: into.clone(), folder: folder.clone(), why: "" }
                 .Err(why) => .CopiedWorld { from: from.clone(), into: into.clone(), folder: "", why: why.clone() }
