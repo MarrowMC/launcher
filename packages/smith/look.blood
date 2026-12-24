@@ -1,0 +1,172 @@
+/// The mods somebody is making, as their folders say it. Nothing here writes, and nothing here
+/// minds a folder that makes no sense.
+namespace smith
+
+const MANIFEST: str = "marrow.blood"
+const README_MAX: u64 = 65_536
+/// More folders than anybody keeps mods in side by side.
+const INSIDE_MAX: u64 = 512
+const EDITED_MAX: u64 = 4_096
+
+/// What a mod asks for that reaches outside Minecraft.
+const OUTSIDE: [str; 3] = ["Fs", "NetRaw", "Process"]
+
+/// A mod somebody has the sources of.
+@derive(Eq, Show) pub struct Made {
+    pub dir: str
+    pub id: str
+    /// Its id when it has no name yet.
+    pub name: str
+    pub version: str
+    /// The first sentences of its README, or nothing.
+    pub about: str
+    /// The versions of Minecraft it says it is for. Ranges such as `^26.4` are left as they are.
+    pub games: Vec<str>
+    pub kind: Kind
+    /// Everything it asks the game for, without the dots: `Render`, `WorldWrite`, `Fs`.
+    pub caps: Vec<str> = []
+    /// When a source of it was last saved, in nanoseconds since 1970. 0 when nobody can tell.
+    pub edited: i64 = 0
+    /// Other folders with a mod of this id, the last edited first. Only `find` fills it.
+    pub also: Vec<str> = []
+}
+
+/// Whether it says it is for this version of Minecraft.
+pub fn Made.runs_on(m: Made, game: str) -> bool {
+    for g in m.games {
+        if g == game { return true }
+        if !is_range(g) { continue }
+        let want = semver.VersionReq.parse(g) ?? continue
+        let have = semver.Version.parse(game) ?? continue
+        if want.matches(have) { return true }
+    }
+    false
+}
+
+priv fn is_range(text: str) -> bool {
+    for i in 0..text.len() { if "*xX^~=><,|".contains(text[i..i + 1]) { return true } }
+    false
+}
+
+/// What it asks for that reaches outside Minecraft: files, the network or other programs. The page
+/// has to ask before it builds a mod with any.
+pub fn Made.outside(m: Made) -> Vec<str> { [c.clone() for c in m.caps if is_any(c, OUTSIDE)] }
+
+/// The folder `marrow` is given.
+priv fn source_of(m: Made) -> str { if m.kind == .Several { "${m.dir}/mods" } else { m.dir.clone() } }
+
+/// One kind of slash, and none at the end.
+priv fn plain(dir: str) -> str {
+    let out = if std.os.windows() { dir.replace("\\", "/") } else { dir.clone() }
+    while out.len() > 1 && out.ends_with("/") && !out.ends_with(":/") { out = out[0..out.len() - 1].clone() }
+    move out
+}
+
+priv fn join(dir: str, name: str) -> str { if dir.ends_with("/") { "${dir}${name}" } else { "${dir}/${name}" } }
+
+priv fn name_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// `[words](address)` as its words.
+priv fn without_links(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let open = text.find_from("[", at) ?? break
+        let shut = text.find_from("](", open) ?? break
+        let end = text.find_from(")", shut) ?? break
+        out.push(text[at..open])
+        out.push(text[open + 1..shut])
+        at = end + 1
+    }
+    out.push(text[at..])
+    move out
+}
+
+/// The first plain paragraph of a README: no title, picture, badge, list or code.
+priv fn first_words(text: str) -> str {
+    let out = ""
+    let code = false
+    for line in text.lines() {
+        let l = line.trim()
+        if l.starts_with("```") { code = !code; continue }
+        let odd = l.is_empty()
+        for start in ["#", "!", "[!", "<", "|", "-", "*", ">", "="] { if l.starts_with(start) && !l.starts_with("**") { odd = true } }
+        if code || odd {
+            if out.is_empty() { continue }
+            break
+        }
+        if !out.is_empty() { out.push(" ") }
+        out.push(l)
+    }
+    tidy(without_links(out).replace("**", "").replace("`", ""))
+}
+
+priv fn read_small(path: str, most: u64) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, most) ?? return ""
+    bytes.to_str() ?? ""
+}
+
+priv fn list(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(dir) ?? [] }
+
+priv fn has(all: Vec<std.sys.DirEntry>, name: str, kind: std.sys.FileKind) -> bool {
+    for e in all { if e.name == name && e.kind == kind { return true } }
+    false
+}
+
+/// The newest time of the sources in `dir`, given what it holds, and one folder further in. That is
+/// where people work, and going deeper would cost more than it tells.
+priv fn last_edit(dir: str, all: Vec<std.sys.DirEntry>, deeper: bool, mut left: u64) -> i64 needs { std.sys.Fs } {
+    let newest: i64 = 0
+    for e in all {
+        if left == 0 { break }
+        let path = join(dir, e.name)
+        if e.kind is .File && e.name.ends_with(".blood") {
+            left -= 1
+            newest = std.num.max(newest, (std.sys.Fs.stat(path) ?? continue).modified.ns)
+        } else if deeper && e.kind is .Dir && !is_left_out(e) { newest = std.num.max(newest, last_edit(path, list(path), false, mut left)) }
+    }
+    newest
+}
+
+/// The mod in `dir`, which holds `all`.
+priv fn read_made(dir: str, all: Vec<std.sys.DirEntry>, m: Manifest) -> Made needs { std.sys.Fs } {
+    let kind = kind_of(m)
+    if kind == .Mod && !has(all, "package.blood", .File) && has(all, "mods", .Dir) { kind = .Several }
+    let about = ""
+    for e in all { if e.kind is .File && e.name.eq_ignore_ascii_case("readme.md") { about = first_words(read_small(join(dir, e.name), README_MAX)) } }
+    let left = EDITED_MAX
+    let edited = last_edit(dir, all, true, mut left)
+    if kind == .Several { edited = std.num.max(edited, last_edit("${dir}/mods", list("${dir}/mods"), true, mut left)) }
+    Made { dir: dir.clone(), id: m.id.clone(), name: if m.name.is_empty() { m.id.clone() } else { m.name.clone() }, version: m.version.clone(), about, games: m.games.clone(), kind, caps: m.caps.clone(), edited }
+}
+
+/// The manifest of the folder `dir`, which holds `all`.
+priv fn manifest_in(dir: str, all: Vec<std.sys.DirEntry>) -> Option<Manifest> needs { std.sys.Fs } {
+    if !has(all, MANIFEST, .File) { return .None }
+    read_manifest(read_small(join(dir, MANIFEST), MANIFEST_MAX))
+}
+
+/// The mods in a folder: the folder itself, or the ones directly inside it or its `mods`. It reads a
+/// few small files, so it is cheap enough for every time the window comes back to the front.
+pub fn look(dir: str) -> Vec<Made> needs { std.sys.Fs } {
+    let top = plain(dir)
+    let all = list(top)
+    if manifest_in(top, all) is .Some(m) { return [read_made(top, all, m)] }
+    let out: Vec<Made> = []
+    for place in [top.clone(), join(top, "mods")] {
+                let seen: u64 = 0
+        for e in list(place) {
+            if !(e.kind is .Dir) || e.hidden || e.name.starts_with(".") { continue }
+            if seen == INSIDE_MAX { break }
+            seen += 1
+            let at = join(place, e.name)
+            let held = list(at)
+            if manifest_in(at, held) is .Some(m) { out.push(read_made(at, held, m)) }
+        }
+    }
+    out.sort_by { (a: Made, b: Made) -> Ordering => a.dir.cmp(b.dir) }
+    move out
+}
