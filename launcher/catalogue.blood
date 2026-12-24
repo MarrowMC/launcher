@@ -162,4 +162,44 @@ pub fn Catalogue.search(c: Catalogue, query: str, mut out: Vec<u64>) {
         }
     }
     for bucket in later { for i in bucket { out.push(i) } }
+    if out.is_empty() { c.search_near(terms, mut out) }
+}
+
+/// How many letters may be wrong in a word this long.
+priv fn slips(len: u64) -> u64 { if len < 4 { 0 } else if len < 8 { 1 } else { 2 } }
+
+/// Whether `word` begins like `term` with at most `most` letters missing, too many or wrong. Two
+/// that changed places count as one.
+priv fn is_near(term: str, word: str, most: u64) -> bool {
+    let (n, m) = (term.len(), std.num.min(word.len(), term.len() + most))
+    if m + most < n { return false }
+    // One row of the table for each letter of the term, and the one before the last.
+    let before: Vec<u64> = []
+    let last: Vec<u64> = [j for j in 0..m + 1]
+    for i in 1..n + 1 {
+        let row: Vec<u64> = [i]
+        for j in 1..m + 1 {
+            let same: u64 = if term.byte(i - 1) == word.byte(j - 1) { 0 } else { 1 }
+            let best = std.num.min(std.num.min(last[j] + 1, row[j - 1] + 1), last[j - 1] + same)
+            if i > 1 && j > 1 && term.byte(i - 1) == word.byte(j - 2) && term.byte(i - 2) == word.byte(j - 1) { best = std.num.min(best, before[j - 2] + 1) }
+            row.push(best)
+        }
+        before = move last
+        last = move row
+    }
+    for d in last { if d <= most { return true } }
+    false
+}
+
+/// What was most likely meant when nothing is spelled that way. Only names are looked at.
+priv fn Catalogue.search_near(c: Catalogue, terms: Vec<str>, mut out: Vec<u64>) {
+    for i in 0..c.lines.len() {
+        let name = c.lines[i][0..c.lines[i].find("\n") ?? c.lines[i].len()].clone()
+        let words: Vec<str> = [w.clone() for w in name.split(" ")]
+        // `enderio` is a way to write `Ender IO` as well.
+        words.push(name.replace(" ", ""))
+        let all = true
+        for t in terms { if !words.any({ w => is_near(t, w, slips(t.len())) }) { all = false; break } }
+        if all { out.push(i) }
+    }
 }

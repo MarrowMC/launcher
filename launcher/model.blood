@@ -185,6 +185,11 @@ pub struct State {
     page: Page = .Home
     /// The pages Back goes through, the nearest last.
     trail: Vec<Page> = []
+    /// Every page that is opened has a number, so that it begins at its top, and going back to one
+    /// finds it as it was left. `turns` are those of the trail.
+    turn: u64 = 0
+    opened: u64 = 0
+    turns: Vec<u64> = []
     packs: Vec<Pack> = []
     /// The pack on the rail that is open, and that Browse adds to.
     at: Option<u64> = .None
@@ -426,14 +431,32 @@ pub fn State.holds(s: State, id: str) -> bool {
 /// Opens a page and remembers the one it was opened from.
 pub fn State.go(mut s: State, to: Page) {
     if s.page == to { return }
-    if s.trail.len() >= TRAIL_MAX { s.trail = [p for p in s.trail[1..]] }
+    s.turns.truncate(s.trail.len())
+    if s.trail.len() >= TRAIL_MAX {
+        s.trail = [p for p in s.trail[1..]]
+        s.turns = [n for n in s.turns[std.num.min(1u64, s.turns.len())..]]
+    }
     s.trail.push(s.page)
+    s.turns.push(s.turn)
     s.enter(to)
 }
+
+/// The page before this one, as it was left, or the pack to play when there is none.
+pub fn State.back(mut s: State) {
+    let to = s.trail.pop() ?? .Home
+    let turn = s.turns.get_cloned(s.trail.len())
+    s.enter(to)
+    if turn is .Some(n) { s.turn = n }
+}
+
+/// What a part of a page that scrolls is called, on the page opened as number `turn`.
+pub fn turn_key(name: str, turn: u64) -> str { "${name}${turn}" }
 
 /// Shows a page and asks for its pictures.
 pub fn State.enter(mut s: State, to: Page) {
     s.page = to
+    s.opened += 1
+    s.turn = s.opened
     s.roll = 0.0
     s.into = false
     match to {

@@ -202,7 +202,7 @@ test "dragging across a mod's capture moves the line between without and with" {
     let left = RAIL_W + EDGE
     let wide = story_w(s.win)
     w.input_with(mut s, .Move { x: left + wide * 0.4, y: 400.0 }, paint, react)
-    assert pointer_for(w.hovered()) is .ResizeEW
+    assert pointer_for(w.hovered(), s.turn) is .ResizeEW
     w.input_with(mut s, .Down { x: left + wide * 0.4, y: 400.0 }, paint, react)
     w.input_with(mut s, .Move { x: left + wide * 0.75, y: 400.0 }, paint, react)
     w.input_with(mut s, .Up { x: left + wide * 0.75, y: 400.0 }, paint, react)
@@ -262,10 +262,11 @@ test "a mod's key and facts stay in place while its page rolls by, even under th
     assert was.w == SIDE_W
     // Once over the story and once over the facts.
     for x in [400.0f32, was.x + 60.0] {
-        let before = w.scroll_of(about.child("mod"))
+        let mod = turn_key("mod", s.turn)
+        let before = w.scroll_of(about.child(mod))
         w.input_with(mut s, .Wheel { x, y: 400.0, dy: 200.0, precise: true }, paint, react)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
-        assert w.scroll_of(about.child("mod")) > before
+        assert w.scroll_of(about.child(mod)) > before
         assert w.rect_of(key) == .Some(was)
     }
     w.input_with(mut s, .Activate { id: key }, paint, react)
@@ -301,7 +302,7 @@ test "the pointer is a hand wherever a press does something, and nowhere else" {
                 let x: f32 = 7.0
                 while x < WINDOW_W {
                     w.input_with(mut s, .Move { x, y }, paint, count_asks)
-                    let shape = pointer_for(w.hovered())
+                    let shape = pointer_for(w.hovered(), s.turn)
                     let was = s.serial
                     w.input_with(mut s, .Down { x, y }, paint, count_asks)
                     w.input_with(mut s, .Up { x, y }, paint, count_asks)

@@ -134,6 +134,35 @@ test "servers are read from the game's own list, and one opens straight away" {
     assert s.starts[0].into == .Server("play.example.org:25566")
 }
 
+test "a name with a letter wrong is still found, and only when nothing is spelled that way" {
+    let s = opened([])
+    s.show_browse()
+    for typed in ["rfit", "ritf", "rif"] {
+        s.search.set(typed)
+        s.refind()
+        assert s.found.len() > 0 && s.catalogue.entries[s.found[0]].id == "rift"
+    }
+    s.search.set("zzqqxx")
+    s.refind()
+    assert s.found.is_empty()
+}
+
+test "a page that is opened is a new one, and going back finds the old one" {
+    let s = opened([])
+    s.show_browse()
+    let browse = s.turn
+    s.go(.Mod(0))
+    let first = s.turn
+    s.go(.Mod(1))
+    assert s.turn != first && first != browse
+    s.back()
+    assert s.turn == first
+    s.back()
+    assert s.turn == browse && s.page is .Browse
+    s.back()
+    assert s.page is .Home
+}
+
 test "packs come newest first, and can be searched" {
     let packs = [Pack { id: "p${1_000 + i}", name: "Pack ${i}", game: GAME_LATEST, art: "art-${i}" } for i in 0..100]
     packs[3].played = 5_000

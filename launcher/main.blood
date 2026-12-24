@@ -167,12 +167,12 @@ priv fn focus_of(mut r: ui.app.Runner<Win, Msg>) -> ui.Id {
 }
 
 /// Gives the pointer the shape of what it is over.
-priv fn point(mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+priv fn point(mut r: ui.app.Runner<Win, Msg>, turn: u64) needs { ui.WindowHost } {
     let .Some(ix) = r.find_slot(.Main) else { return }
     let .Some(slot) = r.take_slot(ix) else { return }
     let on = slot.session.scene.hovered()
     r.restore_slot(ix, move slot)
-    let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(pointer_for(on)) } }
+    let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(pointer_for(on, turn)) } }
 }
 
 /// Lets the oldest pictures of a kind go until at most `most` are left.
@@ -238,7 +238,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         rolled = roll(mut r, mut s, rolled)
         let on = focus_of(mut r)
         if on != s.focus { s.focus = on; r.invalidate(.Main) }
-        point(mut r)
+        point(mut r, s.turn)
         let host = r.window_handle(.Main)
         if turns == 1 {
             let _ = long.hosts.try_send(host)
