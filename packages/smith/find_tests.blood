@@ -1,7 +1,7 @@
 namespace smith
 
 test "mods are found up to four folders from a root, the last edited first" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
         save("dev/near/marrow.blood", mod_text("near"), 10)?
         save("dev/1/2/3/4/mine/marrow.blood", mod_text("mine"), 30)?
         save("dev/1/2/3/4/5/far/marrow.blood", mod_text("far"), 40)?
@@ -13,7 +13,7 @@ test "mods are found up to four folders from a root, the last edited first" {
 }
 
 test "copies of a mod are one, the last edited" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
         for (at, when) in [("dev/a", 10i64), ("dev/trees/b", 30i64), ("dev/c", 20i64)] {
             save("${at}/marrow.blood", mod_text("vein"), 1)?
             save("${at}/src/lib.blood", "", when)?
@@ -26,7 +26,7 @@ test "copies of a mod are one, the last edited" {
 }
 
 test "the copy in a folder somebody chose is the one, whatever was edited since" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
         save("dev/a/marrow.blood", mod_text("vein"), 30)?
         save("desk/mine/marrow.blood", mod_text("vein"), 10)?
         save("dev/other/marrow.blood", mod_text("other"), 20)?
@@ -39,7 +39,7 @@ test "the copy in a folder somebody chose is the one, whatever was edited since"
 }
 
 test "folders that are not for looking in are left alone" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
         for name in LEFT_OUT { save("dev/${name}/m/marrow.blood", mod_text("not-this"), 1)? }
         for name in [".git", ".blood", ".worktrees", "Build"] { save("dev/${name}/m/marrow.blood", mod_text("nor-this"), 1)? }
         save("away/m/marrow.blood", mod_text("linked"), 1)?
@@ -57,7 +57,7 @@ test "folders that are not for looking in are left alone" {
 }
 
 test "the mods inside a mod are its own" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
         save("dev/vessel/marrow.blood", mod_text("vessel"), 1)?
         save("dev/vessel/mods/one/marrow.blood", mod_text("one"), 1)?
         save("dev/loose/mods/two/marrow.blood", mod_text("two"), 1)?
@@ -66,7 +66,7 @@ test "the mods inside a mod are its own" {
 }
 
 test "a cancelled search returns none, distinct from an empty folder" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
         save("dev/a/marrow.blood", mod_text("a"), 1)?
         let got = scope {
             std.tasks.scope_token().cancel()
@@ -78,9 +78,25 @@ test "a cancelled search returns none, distinct from an empty folder" {
     }
 }
 
+/// A machine where whatever is called `cloud` is not here.
+priv layer Cloudy: game.Machine {
+    fn memory() -> u64 { 0 }
+    fn files(_dir: str) -> Vec<game.Seen> { [] }
+    fn is_away(path: str) -> bool { path.contains("cloud") }
+    fn allow_run(_path: str) {}
+}
+
+test "what is only in the cloud is left there" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, Cloudy } {
+        save("dev/cloud/a/marrow.blood", mod_text("a"), 1)?
+        save("dev/b/marrow.blood", mod_text("b"), 1)?
+        assert find(["dev"]) == find(["dev/b"]) && find(["dev"]) != find(["nowhere"])
+    }
+}
+
 /// Needs `SMITH_ROOTS`, folders with `;` between them. Without it there is nothing to measure.
 test "real folders are searched" {
-    provide { std.sys.Env.Snapshot, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.tasks.PoolTasks } {
+    provide { std.sys.Env.Snapshot, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.tasks.PoolTasks, game.Machine.Live, game.Kernel } {
         let roots = (std.sys.Env.var_non_empty("SMITH_ROOTS") ?? return).split(";")
         for _ in 0..3 {
             let began = std.sys.Clock.now()
