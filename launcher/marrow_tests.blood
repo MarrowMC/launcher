@@ -20,6 +20,17 @@ test "a pack keeps its Marrow until the player takes a newer one, and can go bac
     assert s.packs[0].marrow == "0.3.3" && s.marrow_next(s.packs[0]) == "0.3.10"
 }
 
+test "a pack that was played before plays on without a network, with the builds in its lock" {
+    let clot = "clot-${if std.os.windows() { "windows" } else if std.os.macos() { "macos" } else { "linux" }}-${if std.os.host_cpu() is .X86_64 { "x86_64" } else { "arm64" }}"
+    let file = store.Layer { kind: clot, blake3: std.text.repeat("a", 64), size: 9, sdk_schema_hash: "0xAA", urls: ["https://github.com/a"] }
+    let lock = store.Lock { mc: GAME_LATEST, mods: [store.Mod { id: "ember", version: "1.0.0", layers: [file.clone()] }] }
+    let s = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "", memory_mb: 0, mods: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }
+    // Nobody may be there to say what this Marrow has.
+    assert same_mods(lock, s, "") && same_mods(lock, s, "0xaa") && !same_mods(lock, s, "0xBB")
+    lock.mods[0].layers[0].sdk_schema_hash = ""
+    assert !same_mods(lock, s, "") && !same_mods(lock, s, "0xAA")
+}
+
 test "a saved version brings its Marrow back with it" {
     let p = Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }], marrow: "0.3.3" }
     assert p.save_version(10)
