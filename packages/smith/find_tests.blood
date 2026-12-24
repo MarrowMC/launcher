@@ -86,11 +86,13 @@ priv layer Cloudy: game.Machine {
     fn allow_run(_path: str) {}
 }
 
-test "what is only in the cloud is left there" {
+test "what is only in the cloud is left there, unless the player picked its folder" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, Cloudy } {
         save("dev/cloud/a/marrow.blood", mod_text("a"), 1)?
         save("dev/b/marrow.blood", mod_text("b"), 1)?
         assert find(["dev"]) == find(["dev/b"]) && find(["dev"]) != find(["nowhere"])
+        assert find([], ["dev/cloud"]) is .Some(got) && got.len() == 1 && got[0].id == "a"
+        assert find(["dev"], ["dev/cloud/a"]) is .Some(both) && both.len() == 2
     }
 }
 
