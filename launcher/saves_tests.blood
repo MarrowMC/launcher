@@ -36,6 +36,13 @@ test "worlds are found in the other packs and in ordinary Minecraft, and copied 
         assert std.sys.Fs.read_text("${here}/Old Home (2)/region/r.0.0.mca")? == "blocks"
         assert !std.sys.Fs.exists("${here}/Old Home/session.lock")? && !std.sys.Fs.exists("${pack_dir(root, "p1")}/incoming")?
         assert std.sys.Fs.read_text("${ordinary}/saves/Old Home/session.lock")? == "x" && worlds_in(here, 9).len() == 3
+        // Opening or saving a world shows, so a copy made meanwhile is not kept.
+        for name in ["session.lock", "level.dat"] {
+            let was = last_written("${ordinary}/saves/Old Home")
+            assert last_written("${ordinary}/saves/Old Home") == was
+            std.sys.Fs.set_times("${ordinary}/saves/Old Home/${name}", .Omit, .At { value: std.time.Timestamp { ns: 1_700_000_000_000_000_000 } })?
+            assert last_written("${ordinary}/saves/Old Home") != was
+        }
         // Nothing that is not a world, and never out of the folders worlds are in.
         for bad in ["Empty", "Gone", "..", "../saves/Old Home", "a/b", "c:x", ""] {
             assert bring_world(root, ordinary, Elsewhere { pack: ORDINARY, world: World { folder: bad.clone(), name: bad.clone() } }, "p1", 3) is .Err(_)
@@ -77,6 +84,14 @@ test "a copied world can be played from where it was pressed, and nothing else o
     s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Tester" }] }
     w.input_with(mut s, .Activate { id: row.child("way").child("play") }, paint, react)
     assert s.starts.len() == 1 && s.starts[0].id == "p1" && s.starts[0].into == .World("Base (2)")
+    // While a game runs, a world of any pack waits for it, and the launcher does not lose sight of it.
+    for id in ["p1", "p2"] {
+        s.playing = .Some(Playing { id: id.clone(), since: s.now })
+        tell_it(mut s, .EnterWorld("Mine"))
+        assert s.starts.len() == 1 && s.playing is .Some(p) && p.id == id && s.notice is .Some(_)
+        s.notice = .None
+    }
+    s.playing = .None
     // One that failed says so and can be tried again.
     s.copying = "-/Old"
     s.copied_world(others[1], "p1", "", "Old is open in Minecraft.")

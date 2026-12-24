@@ -63,6 +63,14 @@ priv fn is_open(world: str) -> bool needs { std.sys.Fs } {
     read is .None
 }
 
+priv fn written_at(path: str) -> i64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) ?? return 0
+    st.modified.ns
+}
+
+/// When the files were written that a game writes as it opens a world and as it saves it.
+priv fn last_written(world: str) -> (i64, i64) needs { std.sys.Fs } { (written_at("${world}/session.lock"), written_at("${world}/level.dat")) }
+
 /// Copies a world into a pack, whole or not at all, and returns the folder it has there. `turn` tells
 /// copies made at the same time apart.
 priv fn bring_world(home: str, ordinary: str, from: Elsewhere, into: str, turn: u64) -> Result<str, str> needs { std.sys.Fs } {
@@ -75,10 +83,15 @@ priv fn bring_world(home: str, ordinary: str, from: Elsewhere, into: str, turn: 
     let half = "${pack_dir(home, into)}/incoming/${turn}"
     let saves = saves_dir(home, ordinary, into)
     let to = folder.clone()
+    let was = last_written(src)
+    let opened = false
     let done = try {
         std.sys.Fs.remove_tree(half)?
         let files: u64 = 0
         copy_folder(src, half, 0, mut files)?
+        // One that was opened or saved meanwhile may be half old and half new.
+        opened = is_open(src) || last_written(src) != was
+        if opened { fail std.sys.IoError { kind: .Invalid, path: src.clone() } }
         std.sys.Fs.make_dir_all(saves)?
         let n: u64 = 1
         while std.sys.Fs.exists("${saves}/${to}")? { n += 1; to = "${folder} (${n})" }
@@ -86,6 +99,7 @@ priv fn bring_world(home: str, ordinary: str, from: Elsewhere, into: str, turn: 
         true
     } catch { std.sys.IoError { .. } => false }
     std.sys.Fs.remove_tree("${pack_dir(home, into)}/incoming") ?? ()
+    if opened { return .Err("${from.world.name} was opened in Minecraft while it was being copied. Close it, and copy it again.") }
     if done { .Ok(move to) } else { .Err("Could not copy ${from.world.name}. Check free disk space, and that it is not being played.") }
 }
 
