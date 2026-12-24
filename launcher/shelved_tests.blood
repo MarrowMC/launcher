@@ -148,3 +148,18 @@ test "a search for a pack does not stay when its field goes" {
     s.enter(.Packs)
     assert s.sought.value.is_empty() && s.shelf.len() == SOUGHT_FROM - 1
 }
+
+test "a double click takes one mod out of a pack, and own mods have their picture there" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }, Item { id: "rift", name: "Rift", version: "1.0.0" }, Item { id: "mine", name: "Mine", version: "1.0.0", dir: "/me/dev/Mine" }] }], 1_000_000)
+    s.play_pack(0)
+    s.enter(.Pack)
+    let mine = in_making("Mine")
+    mine.icon = "/me/dev/Mine/icon.png"
+    s.take_made([mine])
+    assert s.own_art("/me/dev/Mine").starts_with(MADE) && s.own_art("/me/dev/Other").is_empty()
+    tell(mut s, .Remove(0))
+    tell(mut s, .Remove(0))
+    assert s.packs[0].items.len() == 2
+    tell(mut s, .Undo)
+    assert s.packs[0].items.len() == 3
+}

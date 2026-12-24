@@ -285,6 +285,7 @@ pub fn State.take_made(mut s: State, all: Vec<smith.Made>) {
         }
         if changed { s.touch(ix) }
     }
+    if s.page is .Pack { s.remod(true) }
     s.repile(true)
 }
 
@@ -379,6 +380,12 @@ pub fn State.packs_by_name(s: State, id: str) -> str {
     let all = [p.name.clone() for p in s.packs if p.items.any({ it => it.id == id && it.dir.is_empty() })]
     if all.len() < 2 { all.get_cloned(0) ?? "" } else { "${all[0]} and ${all.len() - 1} more" }
 }
+
+/// The player's own mod in this folder.
+pub fn State.made_at(s: State, dir: str) -> Option<u64> { s.made.find_index({ m => m.dir == dir }) }
+
+/// The picture that mod brings, or nothing.
+pub fn State.own_art(s: State, dir: str) -> str { match s.made_at(dir) { .Some(at) => made_art(s.made[at].icon), .None => "" } }
 
 /// Whether the pack that is open plays the mod in this very folder.
 pub fn State.plays_made(s: State, i: u64) -> bool {
