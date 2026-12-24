@@ -13,10 +13,26 @@ test "a lock the marrow command wrote is read, and written again to the same byt
             std.sys.Fs.write("p/marrow.lock.json", std.bytes.of_str(text))?
             let lock = read_lock("p")? ?? Lock { mc: "none", mods: [] }
             assert lock.mc == "26.4.1"
-            write_lock("q/new", plan_of("m", lock))?
+            write_lock("q/new", plan_of("m", lock), Core { marrow: "" })?
             assert std.sys.Fs.read_text("q/new/marrow.lock.json")? == text
         }
         assert read_lock("p")? is .Some(last) && last.mods.is_empty()
+    }
+}
+
+test "a lock names the Marrow it was played with, and keeps what is known of that one" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("p")?
+        std.sys.Fs.write("p/marrow.lock.json", std.bytes.of_str(THEIRS))?
+        let p = plan_of("m", read_lock("p")? ?? Lock { mods: [] })
+        write_lock("p", p, Core { marrow: "0.3.3", host: "26.4.1+1", blood: "0.0.22" })?
+        let ours = THEIRS.replace("\"mc\": \"26.4.1\",\n", "\"mc\": \"26.4.1\",\n  \"marrow\": \"0.3.3\",\n  \"host\": \"26.4.1+1\",\n  \"blood\": \"0.0.22\",\n")
+        assert std.sys.Fs.read_text("p/marrow.lock.json")? == ours
+        // The registry may have nothing to say about it the next time.
+        write_lock("p", p, Core { marrow: "0.3.3" })?
+        assert std.sys.Fs.read_text("p/marrow.lock.json")? == ours
+        write_lock("p", p, Core { marrow: "0.3.4" })?
+        assert read_lock("p")? is .Some(l) && l.marrow == "0.3.4" && l.host.is_empty() && l.blood.is_empty() && l.mods.len() == 2
     }
 }
 
