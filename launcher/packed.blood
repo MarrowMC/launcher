@@ -146,7 +146,13 @@ priv fn keep_packed(home: str, path: str) -> Result<str, str> needs { std.sys.Fs
     }
     if st.len > game.SHADER_PACK_MAX { return .Err("That file is too large to be a shader pack.") }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(clean, game.SHADER_PACK_MAX) ?? return .Err("Could not open that file.")
-    if !game.holds_shaders(bytes.view_of()) { return .Err("There are no shaders in that file. Choose the .zip as you downloaded it.") }
+    if !game.holds_shaders(bytes.view_of()) {
+        return .Err(match game.other_zip(bytes.view_of()) {
+            .ResourcePack => "That is a resource pack, not a shader. Add it in Minecraft: Options, Resource Packs, Open Pack Folder."
+            .OtherLauncher => "That is a pack from another launcher. Its mods do not run on Marrow."
+            .Unknown => "There are no shaders in that file. Choose the .zip as you downloaded it."
+        })
+    }
     let dir = packed_dir(home)
     let kept = "${dir}/${stem}.zip"
     let wrote = try {

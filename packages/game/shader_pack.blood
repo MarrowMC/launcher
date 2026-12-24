@@ -101,6 +101,31 @@ pub fn holds_shaders(bytes: [u8]) -> bool {
     found
 }
 
+/// What a `.zip` without shaders seems to be instead.
+@derive(Copy, Eq, Show)
+pub enum OtherZip {
+    /// Textures and sounds, which Minecraft itself takes in.
+    ResourcePack
+    /// A list of mods for another loader, as other launchers share them.
+    OtherLauncher
+    Unknown
+}
+
+/// Tells by the names in it alone, and only so that the player can be told.
+pub fn other_zip(bytes: [u8]) -> OtherZip {
+    let most = zip.Options { max_entries: SHADER_ENTRIES_MAX, max_archive_bytes: SHADER_PACK_MAX, max_entry_bytes: SHADER_PACK_MAX, max_inflated_bytes: SHADER_PACK_MAX, max_inflate_bytes: 0 }
+    let a = zip.Archive.from_bytes_with(bytes, most) ?? return .Unknown
+    let all = a.entries()
+    let (marked, dressed) = (false, false)
+    for e in all {
+        if e.path == "modrinth.index.json" || e.path == "manifest.json" { return .OtherLauncher }
+        if e.path == "pack.mcmeta" { marked = true }
+        if e.path.starts_with("assets/") { dressed = true }
+    }
+    // A data pack has the same file, and goes elsewhere.
+    if marked && dressed { .ResourcePack } else { .Unknown }
+}
+
 /// What Bloodstream writes at the start of a line, and what Minecraft writes when somebody enters a
 /// local world.
 priv const TAG: str = "[bloodstream-zip] "
