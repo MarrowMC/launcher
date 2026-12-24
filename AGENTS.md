@@ -16,7 +16,7 @@ Rules, hygiene standards, and ecosystem contracts for `MarrowMC/launcher`. Keep 
   - Send `Accept-Encoding: gzip, br` and `If-None-Match: <etag>` on every request (`304 Not Modified` returns an empty body). Fetch `index.json` once; fetch item JSON lazily on open.
   - Check `<MARROW_HOME>/store/v1/layers/<aa>/<blake3>` (and exact byte size) before downloading.
   - **Allowed download hosts (v1):** `github.com`, `codeberg.org`, and `gitlab.com` over **HTTPS only**.
-  - **Verify before use:** Verify exact byte size and BLAKE3-256 digest on every downloaded archive. Reject any mod archive containing `.dll`, `.so`, `.dylib`, `.exe`, `.class`, `.jar`, or `.wasm` (registry mods are source-only).
+  - **Verify before use:** Verify exact byte size and BLAKE3-256 digest on every downloaded archive. Reject any mod archive containing `.dll`, `.so`, `.dylib`, `.exe`, `.class`, `.jar`, or `.wasm` (registry mod `code` archives are source-only; prebuilt `clot-{windows-x86_64,linux-x86_64,macos-arm64}` layers are allowed strictly from `https://github.com/MarrowMC/registry/releases/download/` with matching `sdk_schema_hash`, exact size, and BLAKE3-256).
   - **Surface capabilities clearly:** Show every capability a mod requests (including `.InputWrite`, `.WorldWrite`, `.Net`, and privileged host capabilities `.Fs`, `.NetRaw`, `.Process`), and warn when an update adds a new capability.
 
 ## UI and Design (`DESIGN_BIBLE.md`)
@@ -41,7 +41,7 @@ Follow `MarrowMC/marrow`'s `site/docs/specs/DESIGN_BIBLE.md`:
 - **Blood portability (when writing `.blood`):** No `let mut`, no `/* */` block comments, no `as` casts, explicit `pub`/`priv` on top-level items and struct fields, and `///` doc comments directly above every `pub` item (no blank line between doc and item). Pass a unique `--db` path under a temp directory on concurrent `blood` runs.
 
 ## Licenses and Attribution
-- Only include third-party code, icons, fonts, or assets with verified permissive licenses (`MIT`, `BSD`, `Apache-2.0`, `CC0`, `Unlicense`). Check for nested non-permissive asset files.
+- Only include third-party code, icons, fonts, or assets with verified permissive licenses (`MIT`, `BSD`, `Apache-2.0`, `CC0`, `Unlicense`, plus `SIL OFL 1.1` for fonts only). Check for nested non-permissive asset files.
 - Preserve upstream `LICENSE` files and copyright notices, and credit original authors.
 - **Never commit** Mojang/Minecraft proprietary JARs, assets, or third-party shaderpack `.zip` files.
 
