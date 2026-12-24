@@ -233,7 +233,11 @@ priv fn detail(home: str, id: str, pack: bool, host: u64, done: std.sync.Sink<Ne
         let _ = done.send(.Told { entry: entry.clone(), more })
         ring(host)
     }
-    match ask_registry(home, name) { .Fresh(t) => told(t, id, pack, false), _ => .Untold { id: id.clone(), pack } }
+    match ask_registry(home, name) {
+        .Fresh(t) => told(t, id, pack, false)
+        .Same => match last_answer(home, name) { .Some(t) => told(t, id, pack, false), .None => .Untold { id: id.clone(), pack } }
+        .Silent => .Untold { id: id.clone(), pack }
+    }
 }
 
 /// Carries out errands one at a time. Several of these share one queue, so a slow server holds up

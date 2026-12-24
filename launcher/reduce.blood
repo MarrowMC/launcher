@@ -77,12 +77,14 @@ priv fn get_only(mut s: State, entry: u64) {
 
 /// Adds a catalogue entry to the pack that mods go to and sends for it, making a pack first when
 /// there is none. What the pack has already and is not here is only sent for.
-priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
+/// What a published pack holds is `asked` of the registry each time, since what was known of it can
+/// be older than the mods in it that were taken back.
+priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = false) {
     if s.coming_with(id_of(s.catalogue.entries[entry].id, s.catalogue.entries[entry].pack)) is .Some(_) { return }
     if s.catalogue.entries[entry].pack {
         let e = s.catalogue.entries[entry].clone()
         for i in 0..s.packs.len() { if s.packs[i].from == e.id { s.trail.clear(); s.play_pack(i); return } }
-        if !e.known() { s.pressed(entry); s.seek(entry); return }
+        if !asked { s.pressed(entry); s.seek(entry); return }
         let pack = Pack { id: "", name: e.name.clone(), game: e.games[0].clone(), art: e.art.clone() }
         for m in e.mods {
             match s.catalogue.find(m.id) {
@@ -129,15 +131,15 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// Goes on with a pack that was waiting for this answer. There is `more` to come when it was only
-/// the last one, read again.
+/// the last one, read again. Without an answer the last one has to do, if it is of the newest.
 fn State.found_out(mut s: State, id: str, pack: bool, more: bool) {
     let name = id_of(id, pack)
     if !s.coming.any({ c => c.seeks && c.ids.contains(name) }) { return }
     let entry = s.catalogue.find(id, pack) ?? return
+    if more { return }
     let known = s.catalogue.entries[entry].known()
-    if !known && more { return }
     s.coming.retain { c => !(c.seeks && c.ids.contains(name)) }
-    if known { add(mut s, entry, mut ui.Cmds.new<Msg>()) }
+    if known { add(mut s, entry, mut ui.Cmds.new<Msg>(), true) }
     else { s.note("Could not find out what is in ${s.catalogue.entries[entry].name}. Check your connection and try again.") }
 }
 
