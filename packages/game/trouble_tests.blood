@@ -112,6 +112,25 @@ test "crash reports have the player's access token scrubbed without following sy
     }
 }
 
+test "a token that Java cut short is taken out of its crash file too" {
+    provide { std.sys.MemFs } {
+        // As Java 25 writes it: whole in the first line, and ended after 1,998 letters in the other.
+        let tok = "eyJraWQiOiIwNDkxMSIsImFsZyI6${std.text.repeat("aB3", 400)}"
+        std.sys.Fs.make_dir_all("p")?
+        std.sys.Fs.write("p/hs_err_pid5.log", std.bytes.of_str("Command Line: --accessToken ${tok} --userType msa\njava_command: Main --accessToken ${tok[0..700]}\njava_class_path: a.jar\n"))?
+        scrub_reports("p", 0, tok)
+        let left = std.sys.Fs.read_text("p/hs_err_pid5.log")?
+        assert !left.contains("eyJ") && !left.contains("aB3")
+        assert left.contains("*** --userType msa\n") && left.ends_with("***\njava_class_path: a.jar\n")
+        // Nothing is left of one that lies across the end of what is read at once, cut short or whole.
+        for (before, n) in [(READ_MAX - 300, 700u64), (READ_MAX - 300, tok.len()), (READ_MAX - 10, 700u64), (READ_MAX - 700, 700u64), (2 * READ_MAX - 1_000, tok.len())] {
+            std.sys.Fs.write("p/hs_err_pid6.log", std.bytes.of_str("${std.text.repeat("x", before)}${tok[0..n]}\nend"))?
+            scrub_reports("p", 0, tok)
+            assert std.sys.Fs.read_text("p/hs_err_pid6.log")? == "${std.text.repeat("x", before)}${std.text.repeat("*", n)}\nend"
+        }
+    }
+}
+
 test "mods whose data keeps worlds from opening are named, until one opens" {
     let bad = ">> Errors in element enderio:recipes/tools/yeta_wrench:\njava.lang.IllegalStateException: Failed to parse\n>> Errors in element refinedstorage:recipes/misc/wrench:\n>> Errors in element enderio:place_capacitor_bank:\n>> Errors in element minecraft:x:\n"
     let end = "Failed to load level data or datapacks, can't proceed with server load\n"
