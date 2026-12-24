@@ -25,6 +25,9 @@ priv fn wait_for(words: std.sync.Channel<Word>, what: str, want: |Word| -> bool)
     false
 }
 
+/// The Marrow to play with: `MARROW_VERSION`, or the one these were last tried with.
+priv fn live_marrow() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("MARROW_VERSION") ?? "0.3.6" }
+
 priv fn code_that_says(word: str) -> str {
     "namespace whereami\n\n/// Says a word every second.\npub fn on_client_tick() -> bool needs { marrow.Core } {\n    if marrow.Core.tick() % 20u64 != 0u64 { return false }\n    marrow.Core.log(marrow.LogLevel.Info, \"whereami says ${word}\")\n    true\n}\n"
 }
@@ -50,7 +53,7 @@ priv fn stage_live_pack(home: str, pack: str) needs { std.sys.Fs } fails { std.s
 
 /// What the running game says of itself, by Marrow's own command.
 priv fn game_log(home: str, pack: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let tools: Option<smith.Tools> = try { smith.tools_here(home, "0.3.3", game.Platform.here())? } catch { e => .None }
+    let tools: Option<smith.Tools> = try { smith.tools_here(home, live_marrow(), game.Platform.here())? } catch { e => .None }
     let .Some(t) = tools else { return "" }
     let cmd = std.sys.command(t.marrow)
     for a in ["drive", "logs", "--game-dir", pack_dir(home, pack)] { std.sys.arg(mut cmd, a) }
@@ -72,7 +75,7 @@ priv fn logged(home: str, pack: str, word: str) -> bool needs { std.sys.Env, std
     false
 }
 
-/// Needs `MARROW_BENCH_LIVE`: a home with Marrow 0.3.3, Minecraft, a pack `p1` that has a world
+/// Needs `MARROW_BENCH_LIVE`: a home with that Marrow, Minecraft, a pack `p1` that has a world
 /// `flat`, and the mod `whereami` in `work/whereami`. Without it there is nothing to play.
 test "a save reaches the running game, a mistake does not, and closing the game ends all of it" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host } {
@@ -94,14 +97,14 @@ test "a save reaches the running game, a mistake does not, and closing the game 
         defer orders.release()
         let ask = orders.sink()
         defer ask.release()
-        let s = Start { host: 0, id: pack.clone(), game: GAME_LATEST.clone(), marrow: "0.3.3", uuid: "00000000000000000000000000000001", memory_mb: 3_072, mods: [Item { id: "whereami", name: "Whereami", version: "0.1.0", dir: dir.clone() }], into: .World("flat"), headless: true }
+        let s = Start { host: 0, id: pack.clone(), game: GAME_LATEST.clone(), marrow: live_marrow(), uuid: "00000000000000000000000000000001", memory_mb: 3_072, mods: [Item { id: "whereami", name: "Whereami", version: "0.1.0", dir: dir.clone() }], into: .World("flat"), headless: true }
         let own = match look_up_own(s) { .All(all) => all.clone(), .Not(_) => [] }
         assert own.len() == 1
         let good = false
         let last: Result<Word, game.Error> = scope {
             let player = fork {
                 let pass = Pass { name: "Tester", key: std.crypto.Secret.new(std.bytes.of_str("not-a-real-token")) }
-                play_as(home, s, own, Pick { have: "0.3.3", want: "" }, store.Plan { game: GAME_LATEST.clone(), mods: [], lost: [], left: 0, offline: false }, move pass, orders, tell)?
+                play_as(home, s, own, Pick { have: live_marrow(), want: "" }, store.Plan { game: GAME_LATEST.clone(), mods: [], lost: [], left: 0, offline: false }, move pass, orders, tell)?
             }
             good = wait_for(words, "watching") { w => w is .Tried { said, .. } && said is .Watching }
                 && logged(home, pack, "one")
@@ -121,6 +124,67 @@ test "a save reaches the running game, a mistake does not, and closing the game 
             player.join()
         }
         assert good && last is .Ok(.Closed)
+    }
+}
+
+/// Needs `MARROW_BENCH_LIVE` as well, and two different pictures in it, `work/pics/a.png` and `b.png`.
+test "pictures and texts that are saved show in the running game, and data waits for the next start" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host } {
+        let home = std.sys.Env.var_non_empty("MARROW_BENCH_LIVE") ?? return
+        let scratch = std.r#test.TempDir.with_prefix("marrow-bench-mod")?
+        defer std.r#test.TempDir.close_quiet(move scratch)
+        let dir = "${scratch.path().replace("\\", "/")}/whereami"
+        copy_tree("${home}/work/whereami", dir)?
+        let lib = "${dir}/lib.blood"
+        let art = "${dir}/assets/whereami/textures/item"
+        let lang = "${dir}/assets/whereami/lang"
+        let data = "${dir}/data/whereami/tags/block"
+        for d in [art.clone(), lang.clone(), data.clone()] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.Fs.write("${art}/dot.png", std.sys.Fs.read("${home}/work/pics/a.png")?)?
+        std.sys.write_text("${lang}/en_us.json", "{\"whereami.a\":\"A\"}")?
+        std.sys.write_text("${data}/soft.json", "{\"values\":[\"minecraft:dirt\"]}")?
+        std.sys.write_text(lib, code_that_says("one"))?
+        let pack = "bench-live-mod-${std.os.current_pid()}"
+        stage_live_pack(home, pack)?
+        defer { std.sys.Fs.remove_tree(pack_dir(home, pack)) ?? () }
+        let words = std.sync.Channel.new<Word>(1_000)
+        defer words.release()
+        let tell = words.sink()
+        defer tell.release()
+        let orders = std.sync.Channel.new<game.Order>(4)
+        defer orders.release()
+        let ask = orders.sink()
+        defer ask.release()
+        let s = Start { host: 0, id: pack.clone(), game: GAME_LATEST.clone(), marrow: live_marrow(), uuid: "00000000000000000000000000000001", memory_mb: 3_072, mods: [Item { id: "whereami", name: "Whereami", version: "0.1.0", dir: dir.clone() }], into: .World("flat"), headless: true }
+        let own = match look_up_own(s) { .All(all) => all.clone(), .Not(_) => [] }
+        assert own.len() == 1
+        let good: Vec<bool> = []
+        let last: Result<Word, game.Error> = scope {
+            let player = fork {
+                let pass = Pass { name: "Tester", key: std.crypto.Secret.new(std.bytes.of_str("not-a-real-token")) }
+                play_as(home, s, own, Pick { have: live_marrow(), want: "" }, store.Plan { game: GAME_LATEST.clone(), mods: [], lost: [], left: 0, offline: false }, move pass, orders, tell)?
+            }
+            good.push(wait_for(words, "watching") { w => w is .Tried { said, .. } && said is .Watching } && logged(home, pack, "one"))
+            std.sys.write_text(lib, code_that_says("trapdoor quarantined")) ?? {}
+            good.push(wait_for(words, "code") { w => w is .Tried { said, .. } && said is .Swapped { .. } } && logged(home, pack, "trapdoor quarantined"))
+            std.tasks.sleep(std.time.millis(1_500)) ?? {}
+            let quiet = true
+            while words.try_recv() is .Ok(w) { if w is .Tried { said, .. } { std.sys.Stdio.eprintln("  then ${said}"); if said is .Trapped { .. } { quiet = false } } }
+            good.push(quiet)
+            std.sys.Fs.write("${art}/dot.png", std.sys.Fs.read("${home}/work/pics/b.png") ?? Vec.new<u8>()) ?? {}
+            good.push(wait_for(words, "texture") { w => w is .Tried { said, .. } && said is .Redrawn { .. } })
+            std.sys.write_text("${lang}/en_us.json", "{\"whereami.a\":\"B\"}") ?? {}
+            good.push(wait_for(words, "lang") { w => w is .Tried { said, .. } && said is .Redrawn { .. } })
+            std.sys.write_text("${data}/soft.json", "{\"values\":[\"minecraft:sand\"]}") ?? {}
+            good.push(wait_for(words, "data") { w => w is .Tried { said, .. } && said is .NeedsRestart { .. } })
+            std.sys.write_text(lib, code_that_says("four")) ?? {}
+            good.push(wait_for(words, "code after") { w => w is .Tried { said, .. } && said is .Swapped { .. } } && logged(home, pack, "four"))
+            let _ = ask.try_send(.Stop)
+            player.join()
+        }
+        for g in good { std.sys.Stdio.eprintln("  ${g}") }
+        for g in good { assert g }
+        assert last is .Ok(.Closed)
     }
 }
 
