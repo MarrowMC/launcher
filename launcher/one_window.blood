@@ -55,7 +55,8 @@ priv fn open_door(home: str, word: str) -> Option<std.os.Fd> needs { std.sys.Net
     let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { reuse_addr: false }) ?? return .None
     let noted = try {
         std.sys.Fs.make_dir_all(home)?
-        std.sys.Fs.write_atomic(port_path(home), "${std.sys.Net.local_port(fd)?} ${word}")?
+        // Unlike `write_atomic`, this makes a file only the player can read.
+        std.sys.Fs.write(port_path(home), std.bytes.of_str("${std.sys.Net.local_port(fd)?} ${word}"))?
         true
     } catch { std.sys.IoError { .. } => false }
     if noted { return .Some(move fd) }

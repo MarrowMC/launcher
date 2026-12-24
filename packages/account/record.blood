@@ -44,9 +44,13 @@ priv fn decode_record(bytes: [u8]) -> Record fails { std.json.Bad, Error } {
     Record { client, refresh, token, until }
 }
 
+priv fn read_item(name: str) -> Option<Vec<u8>> needs { Secrets } fails { Error } {
+    try { Secrets.read(name)? } catch { f => fail Error.of_keychain(f) }
+}
+
 /// A record that is missing or cannot be read is a player who has to sign in again.
 priv fn read_record(uuid: str) -> Record needs { Secrets } fails { Error } {
-    let .Some(bytes) = Secrets.read(uuid) ?? fail Error.Keychain else { fail .SignInAgain }
+    let .Some(bytes) = read_item(uuid)? else { fail .SignInAgain }
     defer wipe(mut bytes)
     decode_record(bytes) ?? fail Error.SignInAgain
 }
@@ -54,5 +58,5 @@ priv fn read_record(uuid: str) -> Record needs { Secrets } fails { Error } {
 priv fn write_record(uuid: str, r: Record) needs { Secrets } fails { Error } {
     let bytes = encode_record(r)
     defer wipe(mut bytes)
-    Secrets.write(uuid, bytes) ?? fail Error.Keychain
+    try { Secrets.write(uuid, bytes)? } catch { f => fail Error.of_keychain(f) }
 }
