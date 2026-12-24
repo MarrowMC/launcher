@@ -55,21 +55,13 @@ priv fn pass_progress<T: Copy>(steps: std.sync.Channel<T>, off: std.tasks.Cancel
 /// the pack's mods were looked up for the newer one and would not load in the other.
 priv struct Pick { have: str, want: str, needed: bool = false, schema: game.Schema = game.Schema {} }
 
-/// A pack that has been played keeps to its Marrow, here or not. For any other this asks the
-/// registry only when nothing is known, since what it said when the launcher was opened is new
-/// enough.
-priv fn pick_marrow(home: str, s: Start) -> Pick needs { net.Net, std.sys.Fs } fails { game.Error } {
-    if !s.marrow.is_empty() {
-        return if game.has_marrow(runtime_dir(home), s.marrow, s.game, game.Platform.here()) { Pick { have: s.marrow.clone(), want: "" } } else { Pick { have: "", want: s.marrow.clone() } }
-    }
-    let have = game.marrow_here(runtime_dir(home), s.game, game.Platform.here()) ?? ""
-    let offer = game.read_offer(last_answer(home, "runtime.json") ?? "", s.game)
-    if have.is_empty() && !(offer is .Newest(_)) {
-        if ask_registry(home, "runtime.json") is .Fresh(t) { offer = game.read_offer(t, s.game) }
-    }
-    let want = match offer { .Newest(v) if game.is_newer(v, have) => v.clone(), _ => "" }
-    if have.is_empty() && want.is_empty() { fail .NoMarrow }
-    Pick { have, want }
+/// A pack that has been played keeps to its Marrow, here or not. Any other gets the one that suits
+/// its mods, and can do with the one that is here if that cannot be had.
+priv fn pick_marrow(home: str, s: Start) -> Pick needs { store.Direct, net.Net, std.sys.Fs, std.tasks.Tasks } fails { game.Error } {
+    let best = if s.marrow.is_empty() { marrow_for(home, [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in s.mods if i.dir.is_empty()], s.game) } else { s.marrow.clone() }
+    if best.is_empty() { fail .NoMarrow }
+    if game.has_marrow(runtime_dir(home), best, s.game, game.Platform.here()) { return Pick { have: best, want: "" } }
+    Pick { have: if s.marrow.is_empty() { game.marrow_here(runtime_dir(home), s.game, game.Platform.here()) ?? "" } else { "" }, want: best }
 }
 
 /// Marrow and Minecraft, one after the other. Not getting a newer Marrow keeps nobody from playing

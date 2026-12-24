@@ -1,0 +1,98 @@
+namespace launcher
+
+priv const OLD_SDK: str = "0x00000000000000AA"
+priv const NEW_SDK: str = "0x00000000000000BB"
+priv const OTHER_SDK: str = "0x00000000000000CC"
+priv const V4_BASE: str = "[17,12,3,4,4,43,24,18,27,5,5,3,4]"
+priv const V4_MORE: str = "[17,12,3,4,4,43,24,18,27,5,5,3,5]"
+
+/// A registry that was reached before and is not now, with one mod built for each of `builds`
+/// (or a source-only `code` layer when `builds` is empty, so it reports `.NoBuild`).
+priv fn told_before(id: str, builds: Vec<str>, extra: str = "") needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kind = "clot-${store.this_system()}"
+    let sum = std.text.repeat("a", 64)
+    let layers = if builds.is_empty() {
+        "{\"kind\":\"code\",\"blake3\":\"${sum}\",\"size\":9,\"urls\":[\"https://github.com/MarrowMC/registry/releases/download/src-1/${id}\"]}"
+    } else {
+        std.text.join([
+            "{\"kind\":\"${kind}\",\"blake3\":\"${sum}\",\"size\":9,\"sdk_schema_hash\":\"${b}\"${extra},\"urls\":[\"https://github.com/MarrowMC/registry/releases/download/clots-1/${id}\"]}" for b in builds
+        ], ",")
+    }
+    std.sys.Fs.make_dir_all("/m/registry/v1/mods")?
+    std.sys.Fs.write("/m/registry/v1/mods/${id}.json", std.bytes.of_str("{\"schema\":1,\"id\":\"${id}\",\"versions\":[{\"version\":\"0.0.1\",\"mc\":\"26.4.1\",\"layers\":[${layers}]}]}"))?
+}
+
+priv fn release_line(v: str, sdk: str, extra: str = "") -> str { "{\"version\":\"${v}\",\"channel\":\"stable\",\"mc\":\"26.4.1\",\"sdk_schema_hash\":\"${sdk}\"${extra}}" }
+
+priv fn wanted_ids(ids: str) -> Vec<store.Wanted> { [store.Wanted { id: i.clone() } for i in ids.split(" ")] }
+
+test "a pack that was never played gets the newest Marrow its mods are ready for" {
+    provide { std.sys.MemFs, Alone, std.sys.Clock.Test, store.Direct.Live, std.tasks.PoolTasks } {
+        told_before("both", [OLD_SDK, NEW_SDK])?
+        told_before("behind", [OLD_SDK])?
+        told_before("behind2", [OLD_SDK])?
+        told_before("ahead", [NEW_SDK])?
+        told_before("never", [])?
+        let unbuilt = store.plan("/m", wanted_ids("never"), "26.4.1", store.Schema { hash: NEW_SDK })?
+        assert unbuilt.lost.len() == 1 && unbuilt.lost[0].why is .NoBuild
+        let nightly = "{\"version\":\"0.9.0\",\"channel\":\"nightly\",\"mc\":\"26.4.1\",\"sdk_schema_hash\":\"${OLD_SDK}\"}"
+        let wrong_mc = "{\"version\":\"0.8.0\",\"channel\":\"stable\",\"mc\":\"27.1\",\"sdk_schema_hash\":\"${OLD_SDK}\"}"
+        std.sys.Fs.write("/m/registry/v1/runtime.json", std.bytes.of_str("{\"releases\":[${nightly},${wrong_mc},${release_line("0.3.5", NEW_SDK)},${release_line("0.3.4", NEW_SDK)},${release_line("0.3.3", OLD_SDK)}]}"))?
+        for (ids, marrow) in [
+            ("both", "0.3.5"), ("behind", "0.3.3"), ("both behind", "0.3.3"), ("ahead", "0.3.5"),
+            // A mod nobody has built at all holds nothing back. When no release suits them all it
+            // is the one that suits the most, and the newest of those.
+            ("never", "0.3.5"), ("never behind", "0.3.3"), ("behind ahead both", "0.3.5"), ("behind behind2 ahead", "0.3.3")
+        ] {
+            assert marrow_for("/m", wanted_ids(ids), "26.4.1") == marrow
+        }
+        assert marrow_for("/m", [], "26.4.1") == "0.3.5"
+        assert marrow_for("/empty", [], "26.4.1").is_empty()
+        // An already-played pack keeps its pinned Marrow even when its mods fit another release.
+        let pinned = Start { host: 0, id: "p1", game: "26.4.1", marrow: "0.3.5", uuid: "u", memory_mb: 2_048, mods: [Item { id: "behind", name: "Behind", version: "0.0.1" }] }
+        let picked = pick_marrow("/m", pinned)?
+        assert picked.have.is_empty() && picked.want == "0.3.5"
+    }
+}
+
+test "fitting skips empty or invalid schemas, stops after four releases, and respects ABI 4 compatibility" {
+    provide { std.sys.MemFs, Alone, std.sys.Clock.Test, store.Direct.Live, std.tasks.PoolTasks } {
+        told_before("behind", [OLD_SDK])?
+        told_before("ahead", [NEW_SDK])?
+        told_before("never", [])?
+        told_before("v4mod", [OLD_SDK], ",\"bmod_abi\":4,\"sdk_op_counts\":${V4_BASE}")?
+        // Empty, zero, invalid, or contradictory schemas are skipped even when every mod is missing.
+        let bad: Vec<str> = [
+            release_line("0.3.7", ""),
+            release_line("0.3.6", "0x0"),
+            release_line("0.3.5", "0x0000000000000000"),
+            release_line("0.3.4", NEW_SDK)
+        ]
+        std.sys.Fs.write("/m/registry/v1/runtime.json", std.bytes.of_str("{\"releases\":[${std.text.join(bad, ",")}] }"))?
+        assert marrow_for("/m", wanted_ids("ahead"), "26.4.1") == "0.3.4"
+        assert marrow_for("/m", wanted_ids("behind"), "26.4.1") == "0.3.4"
+        assert marrow_for("/m", wanted_ids("never"), "26.4.1") == "0.3.4"
+        // Conflicting bmod_abi and marrow_abi also fails closed to an empty schema and is skipped.
+        let clash: Vec<str> = [release_line("0.3.5", NEW_SDK, ",\"bmod_abi\":3,\"marrow_abi\":4"), release_line("0.3.4", NEW_SDK)]
+        std.sys.Fs.write("/m/registry/v1/runtime.json", std.bytes.of_str("{\"releases\":[${std.text.join(clash, ",")}] }"))?
+        assert marrow_for("/m", wanted_ids("ahead"), "26.4.1") == "0.3.4"
+        // Only the four newest distinct stable releases are checked.
+        let five: Vec<str> = [release_line("0.3.7", NEW_SDK), release_line("0.3.6", NEW_SDK), release_line("0.3.5", NEW_SDK), release_line("0.3.4", NEW_SDK), release_line("0.3.3", OLD_SDK)]
+        std.sys.Fs.write("/m/registry/v1/runtime.json", std.bytes.of_str("{\"releases\":[${std.text.join(five, ",")}] }"))?
+        assert marrow_for("/m", wanted_ids("behind"), "26.4.1") == "0.3.7"
+        // ABI 4 compatible_sdk_schema_hashes keeps the newest compatible release; an empty list blocks it.
+        let compat: Vec<str> = [release_line("0.3.5", NEW_SDK, ",\"bmod_abi\":4,\"compatible_sdk_schema_hashes\":[\"${OLD_SDK}\"]"), release_line("0.3.4", OLD_SDK, ",\"bmod_abi\":4")]
+        std.sys.Fs.write("/m/registry/v1/runtime.json", std.bytes.of_str("{\"releases\":[${std.text.join(compat, ",")}] }"))?
+        assert marrow_for("/m", wanted_ids("behind"), "26.4.1") == "0.3.5"
+        let blocked: Vec<str> = [release_line("0.3.5", NEW_SDK, ",\"bmod_abi\":4,\"compatible_sdk_schema_hashes\":[]"), release_line("0.3.4", OLD_SDK, ",\"bmod_abi\":4")]
+        std.sys.Fs.write("/m/registry/v1/runtime.json", std.bytes.of_str("{\"releases\":[${std.text.join(blocked, ",")}] }"))?
+        assert marrow_for("/m", wanted_ids("behind"), "26.4.1") == "0.3.4"
+        // ABI 4 sdk_op_counts strict prefix matches, while equal counts with a different hash do not.
+        let prefix: Vec<str> = [release_line("0.3.5", NEW_SDK, ",\"bmod_abi\":4,\"sdk_op_counts\":${V4_MORE}"), release_line("0.3.4", OLD_SDK, ",\"bmod_abi\":4,\"sdk_op_counts\":${V4_BASE}")]
+        std.sys.Fs.write("/m/registry/v1/runtime.json", std.bytes.of_str("{\"releases\":[${std.text.join(prefix, ",")}] }"))?
+        assert marrow_for("/m", wanted_ids("v4mod"), "26.4.1") == "0.3.5"
+        let same_counts: Vec<str> = [release_line("0.3.5", OTHER_SDK, ",\"bmod_abi\":4,\"sdk_op_counts\":${V4_BASE}"), release_line("0.3.4", OLD_SDK, ",\"bmod_abi\":4,\"sdk_op_counts\":${V4_BASE}")]
+        std.sys.Fs.write("/m/registry/v1/runtime.json", std.bytes.of_str("{\"releases\":[${std.text.join(same_counts, ",")}] }"))?
+        assert marrow_for("/m", wanted_ids("v4mod"), "26.4.1") == "0.3.4"
+    }
+}

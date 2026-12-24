@@ -78,6 +78,9 @@ priv fn is_nonzero_schema_hash(s: str) -> bool {
     false
 }
 
+/// Whether this schema carries a valid, non-zero `sdk_schema_hash` and an in-range `.bmod` ABI.
+pub fn Schema.is_known(s: Schema) -> bool { is_nonzero_schema_hash(s.hash) && s.bmod_abi <= BMOD_ABI_MAX }
+
 /// Whether `counts` fits the bounds enforced by `marrow add` (at most 64 services, each 0..=255).
 priv fn op_counts_sound(counts: [u32]) -> bool {
     if counts.len() > SDK_SERVICES_MAX { return false }
@@ -180,7 +183,7 @@ priv fn built_for_here(layers: Vec<Layer>, usual: str, schema: Schema) -> Layer 
     let first_compat: Option<Layer> = .None
     for l in layers {
         if l.kind != kind { continue }
-        if !is_nonzero_schema_hash(schema.hash) || schema.bmod_abi > BMOD_ABI_MAX { fail .UnknownMarrow }
+        if !schema.is_known() { fail .UnknownMarrow }
         let needs = if l.sdk_schema_hash.is_empty() { usual.clone() } else { l.sdk_schema_hash.clone() }
         if !is_nonzero_schema_hash(needs) {
             if why is .NoBuild { why = .Unmarked }

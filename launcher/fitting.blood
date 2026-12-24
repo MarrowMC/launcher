@@ -1,0 +1,53 @@
+/// The Marrow a pack gets when it is first played. A new Marrow can need every mod built again,
+/// which takes a while, so the newest is not always the one to take.
+namespace launcher
+
+/// How many releases back anybody looks.
+priv const RELEASES_BACK: u64 = 4
+
+/// Which of `releases`, newest first, a pack with these mods should have: the newest in which none
+/// of them still has to be built, or the one that leaves out the fewest (newest on a tie). Releases
+/// without a valid SDK schema are skipped whenever another candidate has one. Nothing if there is none.
+priv fn fitting(home: str, mods: Vec<store.Wanted>, on: str, releases: Vec<str>) -> str needs { store.Direct, net.Net, std.sys.Fs, std.tasks.Tasks } {
+    if releases.is_empty() { return "" }
+    if mods.is_empty() || releases.len() == 1 { return releases[0].clone() }
+    let told = last_answer(home, "runtime.json") ?? ""
+    let refreshed = false
+    let best = ""
+    let fewest = std.u64.MAX
+    for v in releases[0..std.num.min(releases.len(), RELEASES_BACK)] {
+        if std.tasks.scope_cancelled() { break }
+        let raw = known_schema(home, told, v)
+        if raw.hash.is_empty() && !refreshed {
+            refreshed = true
+            if ask_registry(home, "runtime.json") is .Fresh(t) {
+                told = t.clone()
+                raw = known_schema(home, told, v)
+            }
+        }
+        let schema = to_store_schema(raw)
+        if !schema.is_known() { continue }
+        let p = store.plan(home, mods, on, schema) ?? continue
+        if p.lost.any({ l => l.why is .UnknownMarrow }) { continue }
+        let out: u64 = 0
+        for l in p.lost { if comes_later(l.why) { out += 1 } }
+        if out < fewest {
+            best = v.clone()
+            fewest = out
+        }
+        if out == 0 { break }
+    }
+    if best.is_empty() { releases[0].clone() } else { best }
+}
+
+/// The same, from all there are. The registry is only asked when nothing is known, since what it
+/// said when the launcher was opened is new enough.
+priv fn marrow_for(home: str, mods: Vec<store.Wanted>, on: str) -> str needs { store.Direct, net.Net, std.sys.Fs, std.tasks.Tasks } {
+    let have = game.marrow_here(runtime_dir(home), on, game.Platform.here()) ?? ""
+    let all = game.read_releases(last_answer(home, "runtime.json") ?? "", on)
+    if have.is_empty() && all.is_empty() { if ask_registry(home, "runtime.json") is .Fresh(t) { all = game.read_releases(t, on) } }
+    // One that is here and that the registry has not told of is newer than its last answer.
+    let from: Vec<str> = if !have.is_empty() && (all.is_empty() || game.is_newer(have, all[0])) { [have] } else { [] }
+    for v in all { from.push(v.clone()) }
+    fitting(home, mods, on, from)
+}
