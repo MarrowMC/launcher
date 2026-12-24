@@ -132,10 +132,11 @@ pub fn is_shot(name: str) -> bool {
 }
 
 /// Where a capture lies: with the launcher, kept from the site, or in a pack of the player's. One of
-/// theirs that is gone gives way to one of ours.
+/// theirs that is gone, or a name no capture can have, gives way to one of ours.
 priv fn capture_path(dirs: Dirs, art: str) -> str needs { std.sys.Fs } {
     if world_path(dirs.home, art) is .Some(path) { return path.clone() }
     if own_path(dirs.home, art) is .Some(path) { return if std.sys.Fs.exists(path) ?? false { path.clone() } else { "${dirs.art}/${WORLDS[0]}.webp" } }
+    if !is_id(art) { return "${dirs.art}/${WORLDS[0]}.webp" }
     let ours = "${dirs.art}/${art}.webp"
     if std.sys.Fs.exists(ours) ?? false { ours } else { "${dirs.kept}/${art}.webp" }
 }
@@ -203,6 +204,19 @@ priv fn art_named(key: str) -> str {
     key[0..end].clone()
 }
 
+/// Whether a key is made from a capture, and not from a pack, a face, a world's own icon or the bone.
+priv fn is_captured(key: str) -> bool { !key.starts_with(CODE) && key != BONE && !key.ends_with("@face") && !key.ends_with("@head") && !key.starts_with(PLACE) }
+
+/// The picture for a key, if there is any. A capture that did not come, or cannot be read, gives way
+/// to one of Marrow's worlds.
+fn picture_or_world(dirs: Dirs, ask: Ask) -> Option<Picture> needs { std.sys.Fs } {
+    let made: Option<Picture> = try picture(dirs, ask)
+    if made is .Some(_) || !is_captured(ask.key) { return move made }
+    let kind = ask.key[art_named(ask.key).len()..].clone()
+    let world: Option<Picture> = try picture(dirs, Ask { key: "${WORLDS[0]}${kind}", dot: ask.dot, host: ask.host })
+    match move world { .Some(p) => .Some(Picture { key: ask.key.clone(), w: p.w, h: p.h, rgba: p.rgba.clone() }), .None => .None }
+}
+
 /// Answers every key it takes, with an empty picture when there is none to show. One whose capture
 /// is not on this machine is passed on to `far`, so a slow server never holds up the rest. The
 /// worker behind `far` is the one that `fetches`.
@@ -211,10 +225,10 @@ pub fn paint_pictures(dirs: Dirs, asks: std.sync.Channel<Ask>, far: std.sync.Sin
     loop {
         let ask = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
         let art = art_named(ask.key)
-        let ours = ask.key.starts_with(CODE) || ask.key == BONE || ask.key.ends_with("@face") || ask.key.ends_with("@head") || ask.key.starts_with(PLACE) || (std.sys.Fs.exists(capture_path(dirs, art)) ?? false)
+        let ours = !is_captured(ask.key) || (std.sys.Fs.exists(capture_path(dirs, art)) ?? false)
         if !ours && fetches { let _ = bring(dirs, art) }
         if !ours && !fetches && far.send(Ask { key: ask.key.clone(), dot: ask.dot, host: ask.host }) is .Ok(_) { continue }
-        let made: Option<Picture> = try picture(dirs, ask)
+        let made = picture_or_world(dirs, ask)
         if done.send(made ?? Picture { key: ask.key.clone(), w: 0, h: 0, rgba: [] }) is .Err(_) { return }
         ring(ask.host)
     }

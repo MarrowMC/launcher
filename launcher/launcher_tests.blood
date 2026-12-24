@@ -515,7 +515,22 @@ test "a damaged pack is refused" {
     }
 }
 
-test "a pack made to do harm is refused, and a picture it names is one of ours" {
+test "a picture that cannot be had gives way to one of ours" {
+    provide { std.sys.MemFs } {
+        let dirs = Dirs { art: "/a", kept: "/k", home: "/m" }
+        std.sys.Fs.make_dir_all("/a")?
+        std.sys.Fs.make_dir_all("/k")?
+        std.sys.Fs.write("/a/${WORLDS[0]}-icon.png", image.png_encode(image.Image { w: 1, h: 1, pixels: [9, 8, 7, 255] })?)?
+        for art in ["never-published", "con"] {
+            let .Some(p) = picture_or_world(dirs, Ask { key: "${art}@icon", dot: 1, host: 0 }) else { assert false; return }
+            assert p.key == "${art}@icon" && p.w == 1 && p.rgba[0] == 9
+        }
+        // A face is a player's own, so none stands in for it.
+        assert picture_or_world(dirs, Ask { key: "nobody@face", dot: 1, host: 0 }) is .None
+    }
+}
+
+test "a pack made to do harm is refused, and it cannot name a picture that is a path or a device" {
     let evil = sent().shared()
     evil.art = "../../secret"
     let kind = Shared.read(evil.bytes() ?? [])?
@@ -523,6 +538,10 @@ test "a pack made to do harm is refused, and a picture it names is one of ours" 
     // The picture of a published pack stays with it.
     evil.art = "workshop-dolly-poster"
     assert Shared.read(evil.bytes() ?? [])?.art == "workshop-dolly-poster"
+    for name in ["con", "nul", "com1", "lpt9", "-dusk", "Dusk", ""] {
+        evil.art = name.clone()
+        assert Shared.read(evil.bytes() ?? [])?.art == WORLDS[0]
+    }
     evil.mods[0].i = "../../evil"
     let read: Option<Shared> = try Shared.read(evil.bytes() ?? [])
     assert read is .None
