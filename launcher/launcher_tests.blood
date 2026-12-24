@@ -455,6 +455,26 @@ test "a link opens the right page, and a stranger's link cannot do more" {
     assert state.catalogue.entries[at].id == "starter" && state.packs.is_empty()
 }
 
+test "a link to something newer than the catalogue waits for the registry, and says when it leads nowhere" {
+    let s = opened([])
+    s.follow("marrow://install/pack/fresh")
+    s.follow("marrow://install/pack/fresh")
+    assert s.page is .Home && s.errands.len() == 1 && s.errands[0] is .Refresh
+    s.renew(read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"packs\":[{\"id\":\"fresh\",\"name\":\"Fresh\"}]}")?.entries())
+    s.catch_up(true)
+    let .Mod(at) = s.page else { assert false; return }
+    assert s.catalogue.entries[at].id == "fresh" && s.catalogue.entries[at].pack && s.late.is_empty() && said(s).is_empty()
+    s.follow("marrow://install/mod/nobody")
+    s.catch_up(true)
+    assert said(s) == "That link leads to something Marrow does not have." && s.late.is_empty()
+    s.follow("marrow://install/mod/nobody")
+    s.catch_up(false)
+    assert said(s).starts_with("Could not look that link up.")
+    // One that is known opens at once and leaves nothing waiting.
+    s.follow("marrow://install/pack/fresh")
+    assert s.late.is_empty()
+}
+
 test "a shared pack reads back from its picture, at any whole size" {
     let bytes = sent().shared().bytes() ?? []
     let cells = band(bytes)
