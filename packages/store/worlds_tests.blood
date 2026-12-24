@@ -40,3 +40,33 @@ test "a world misses the mods that put things in it, and no others" {
         assert world_misses("h", "w", []).is_empty()
     }
 }
+
+/// A built mod without models, whose content begins with `mark` and has one thing of `kind`.
+priv fn kinds(mark: str, version: u8, kind: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("CLOTIMG1")
+    // The content is at 320, which is 5 times 64.
+    for i in 8u64..320 { out.push_byte(if i == 28 { 14u8 } else if i == 224 { 5u8 } else if i == 233 { 2u8 } else if i == 264 { 48u8 } else { 0u8 }) }
+    out.push_str(mark)
+    for i in 4u64..320 { out.push_byte(if i == 4 { version } else if i == 64 + kind * 16 + 4 { 1u8 } else { 0u8 }) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "what a world keeps counts without a model, and keys, sounds and tags do not" {
+    provide { std.sys.MemFs } {
+        for kind in 0u64..16 {
+            std.sys.Fs.write("m", kinds("TNCM", 1, kind))?
+            // Damage, sounds, particles, tabs, keys, advancements and states are not in the world.
+            assert adds_things("m") == (kind < 7 || kind == 10 || kind == 11)
+        }
+        std.sys.Fs.write("m", kinds("MTAG", 1, 0))?
+        assert !adds_things("m")
+        // A newer kind of content, an unknown one, half a file and none cannot be told.
+        std.sys.Fs.write("m", kinds("TNCM", 2, 13))?
+        assert adds_things("m")
+        std.sys.Fs.write("m", kinds("what", 1, 13))?
+        assert adds_things("m")
+        std.sys.Fs.write("m", kinds("TNCM", 1, 13)[0..400].to_vec())?
+        assert adds_things("m") && adds_things("nothing-here")
+    }
+}

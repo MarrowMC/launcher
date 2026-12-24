@@ -6,14 +6,32 @@ namespace store
 
 priv const WORLD_LOCK_MAX: u64 = 262_144
 
-/// A built mod begins with a table of its parts: 16 bytes each, where, how many, how long.
+/// A built mod begins with a table of its parts: 16 bytes each, where in steps of 64 bytes, how
+/// many, how long.
 priv const TABLE_AT: u64 = 64
+priv const CONTENT_PART: u64 = 10
 priv const MODELS_PART: u64 = 12
-/// The table of a mod with no models at all.
+/// The models of a mod that has none.
 priv const NO_MODELS: u64 = 48
+/// How its content begins, or its tags when it adds none.
+priv const CONTENT_MARK: str = "TNCM"
+priv const TAGS_MARK: str = "MTAG"
+/// The content begins with such a table too, one line for each kind: where, how many, and more.
+priv const KINDS_AT: u64 = 64
+priv const KINDS_END: u64 = 320
+/// The kinds a world keeps: blocks, items, fluids, chemicals, creatures, enchantments, effects,
+/// biomes and dimensions. Sounds, keys, tabs and the like leave nothing behind.
+priv const KEPT: [u64; 9] = [0, 1, 2, 3, 4, 5, 6, 10, 11]
 
-/// Whether the built mod at `path` has blocks or items, which nothing can be without a model.
-/// Yes when it cannot be told: to ask once too often costs less than a world.
+/// The number in the `n` bytes from `at` on, lowest first.
+priv fn number(raw: [u8], at: u64, n: u64) -> u64 {
+    let out: u64 = 0
+    for i in 1..=n { out = out * 256 + raw[at + n - i].to_u64() }
+    out
+}
+
+/// Whether the built mod at `path` adds anything a world keeps. Yes when it cannot be told: to ask
+/// once too often costs less than a world.
 priv fn adds_things(path: str) -> bool needs { std.sys.Fs } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return true
     defer std.sys.Fs.close_quiet(move fd)
@@ -21,9 +39,15 @@ priv fn adds_things(path: str) -> bool needs { std.sys.Fs } {
     let at = TABLE_AT + MODELS_PART * 16
     let got = std.sys.Fs.read_at(fd, 0, at + 16, mut head) ?? return true
     if got < at + 16 || !std.bytes.starts_with(head.view_of(), std.bytes.of_str(CLOT_MARK)) || head.view_of()[28] <= MODELS_PART { return true }
-    let long: u64 = 0
-    for i in 0..8 { long = long * 256 + head.view_of()[at + 15 - i].to_u64() }
-    long > NO_MODELS
+    if number(head.view_of(), at + 8, 8) > NO_MODELS { return true }
+    let part = TABLE_AT + CONTENT_PART * 16
+    if number(head.view_of(), part + 8, 8) == 0 { return false }
+    let content = std.bytes.Bytes.new()
+    let had = std.sys.Fs.read_at(fd, number(head.view_of(), part, 4) * 64, KINDS_END, mut content) ?? return true
+    if std.bytes.starts_with(content.view_of(), std.bytes.of_str(TAGS_MARK)) { return false }
+    if had < KINDS_END || !std.bytes.starts_with(content.view_of(), std.bytes.of_str(CONTENT_MARK)) || number(content.view_of(), 4, 4) != 1 { return true }
+    for kind in KEPT { if number(content.view_of(), KINDS_AT + kind * 16 + 4, 4) > 0 { return true } }
+    false
 }
 
 /// Mods from the registry that `world` was last saved with, that put blocks or items in it, and
