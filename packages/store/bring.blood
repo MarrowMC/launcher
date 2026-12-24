@@ -157,6 +157,28 @@ priv fn rest(tried: u64, wait_s: u64, h: Half, tell: u64 -> bool from { tell }) 
 /// Whether every byte is there and is the promised one.
 priv fn is_right(h: Half, l: Layer) -> bool { h.got == l.size && std.enc.hex_32(h.sum.finish()) == l.blake3 }
 
+/// Goes through every byte of what `mods` are made of, and deletes the files that are no longer
+/// what was downloaded, so that they are brought again. Returns whose they were. Play looks at
+/// sizes only, so this is for when a mod or the game would not start.
+pub fn drop_damaged(home: str, mods: Vec<Mod>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for m in mods {
+        for l in m.layers {
+            if !l.is_here(home) { continue }
+            let h = Half { got: 0, sum: std.hash.Blake3.new() }
+            let path = l.path(home)
+            let fd = std.sys.Fs.open(path, .Read) ?? continue
+            let read = try { read_back(mut h, fd, l.size)?; true } catch { _ => false }
+            std.sys.Fs.close_quiet(move fd)
+            // One that could not be read this time says nothing about its bytes.
+            if !read || is_right(h, l) { continue }
+            std.sys.Fs.remove(path) ?? continue
+            if !out.contains(m.id) { out.push(m.id.clone()) }
+        }
+    }
+    move out
+}
+
 /// Fills the file open as `fd` from the first address that has it, and checks it.
 priv fn fill(l: Layer, fd: std.os.Fd, live: Live, tell: u64 -> bool from { tell }) needs { Direct, std.sys.Clock, std.sys.Fs } fails { Miss } {
     let h = Half { got: 0, sum: std.hash.Blake3.new() }

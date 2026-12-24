@@ -42,6 +42,27 @@ test "tidying takes what no pack uses, and nothing new, used or strange" {
     }
 }
 
+test "a file that went bad on the disk is found by its bytes, and is downloaded again" {
+    provide { Site.Live, Direct.Live, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-store")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        let mods = [Mod { id: id.clone(), version: "1.0.0", layers: [offer(id, code(id, 100))] } for id in ["good", "bad"]]
+        assert drop_damaged(home, mods).is_empty()
+        assert fetched(home, plan_of(home, Lock { mods: mods.clone() })).0 is .None
+        assert drop_damaged(home, mods).is_empty()
+        let (good, bad) = (mods[0].layers[0].clone(), mods[1].layers[0].clone())
+        let bytes = std.sys.Fs.read(bad.path(home))?
+        bytes[bytes.len() / 2] ^= 1
+        std.sys.Fs.write(bad.path(home), bytes)?
+        // It has the right size, so nothing but this notices.
+        assert bad.is_here(home)
+        assert drop_damaged(home, mods) == ["bad"] && !bad.is_here(home) && good.is_here(home)
+        assert fetched(home, plan_of(home, Lock { mods: mods.clone() })).0 is .None && bad.is_here(home)
+        assert drop_damaged(home, mods).is_empty()
+    }
+}
+
 test "a store that was never used is empty" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.MemFs } {
         assert unused("m")? == Spare { files: 0, bytes: 0 } && tidy("m")? == Spare { files: 0, bytes: 0 }
