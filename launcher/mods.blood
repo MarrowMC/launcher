@@ -25,8 +25,8 @@ priv fn stuck(a: store.Advice, fix: Fix = .Nothing) -> Word { .Stuck { said: a.s
 priv fn way_round(l: store.Lost) -> Fix {
     match l.why {
         .NoVersion | .Yanked => .Newest([l.id.clone()])
-        .Unseen | .Damaged => .Nothing
-        .BadName | .Unknown | .NoRelease | .NoBuild | .OtherMarrow | .OtherGame { .. } => .Without([l.id.clone()])
+        .Unseen | .Damaged | .UnknownMarrow => .Nothing
+        .BadName | .Unknown | .NoRelease | .NoBuild | .OtherMarrow | .Unmarked | .OtherGame { .. } => .Without([l.id.clone()])
     }
 }
 
@@ -35,7 +35,7 @@ priv fn way_round(l: store.Lost) -> Fix {
 priv fn missing(s: Start, lost: Vec<store.Lost>) -> Word {
     let names: Map<str, str> = Map.new()
     for i in s.mods { names.insert(i.id.clone(), i.name.clone()) }
-    for l in lost { if !(l.why is .NoRelease | .NoBuild) { return stuck(l.why.advice(names.lookup(l.id) ?? l.id), way_round(l)) } }
+    for l in lost { if !(l.why is .NoRelease | .NoBuild | .Unmarked) { return stuck(l.why.advice(names.lookup(l.id) ?? l.id), way_round(l)) } }
     if lost.len() == 1 { return stuck(lost[0].why.advice(names.lookup(lost[0].id) ?? lost[0].id), way_round(lost[0])) }
     .Stuck { said: "${together([names.lookup(l.id) ?? l.id.clone() for l in lost])} are not ready to play yet.", todo: "Turn them off for now, and check back later.", log: "", fix: .Without([l.id.clone() for l in lost]) }
 }
@@ -106,7 +106,7 @@ priv fn look_up_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<
 }
 
 /// Gets the files that are not here and writes down which ones the pack is made of.
-priv fn bring_mods(home: str, s: Start, p: store.Plan, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>)
+priv fn bring_mods(home: str, s: Start, p: store.Plan, on: store.Core, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>)
     needs { store.Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
     let steps = std.sync.Channel.new<store.Progress>(STEPS_KEPT)
     let into = steps.sink()
@@ -121,7 +121,7 @@ priv fn bring_mods(home: str, s: Start, p: store.Plan, orders: std.sync.Channel<
     into.release()
     steps.release()
     if got is .Err(e) { fail e }
-    store.write_lock(pack_dir(home, s.id), p)?
+    store.write_lock(pack_dir(home, s.id), p, on)?
     // Only its place in the library hangs on this, and the pack's own list names the files as well.
     store.keep(home, p) ?? {}
     let _ = tell.send(.Stocked(whole_stock(home)))

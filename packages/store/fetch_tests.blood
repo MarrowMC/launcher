@@ -94,15 +94,20 @@ test "a redirect to any other place is refused before anything is asked there" {
             assert fetched("m", plan_for([l.clone()])).0 == .Some(.Elsewhere { id: "one" })
             assert [r.url.clone() for r in Script.asked()] == [home_of("a")]
         }
+        // The registry builds what the game runs, so not even GitHub may send us to somebody else there.
+        Script.put(home_of("a"), moved("https://github.com/author/a"))
+        assert fetched("m", plan_for([l.clone()])).0 == .Some(.Elsewhere { id: "one" })
         // By way of an allowed place, and round in circles.
         Script.put(home_of("a"), moved(DEPOT))
         Script.put(DEPOT, moved("https://evil.example/a"))
         assert fetched("m", plan_for([l.clone()])).0 == .Some(.Elsewhere { id: "one" })
-        Script.put(home_of("a"), moved(home_of("a")))
+        Script.put(DEPOT, moved(DEPOT))
         assert fetched("m", plan_for([l.clone()])).0 == .Some(.Gone { id: "one" })
-        let own = Layer { urls: ["https://evil.example/a"], ..l.clone() }
         let _ = Script.asked()
-        assert fetched("m", plan_for([own])).0 == .Some(.Elsewhere { id: "one" }) && Script.asked().is_empty()
+        for url in ["https://evil.example/a", "https://github.com/author/a"] {
+            let own = Layer { urls: [url.clone()], ..l.clone() }
+            assert fetched("m", plan_for([own])).0 == .Some(.Elsewhere { id: "one" }) && Script.asked().is_empty()
+        }
         assert Script.left_open() == 0
     }
 }

@@ -82,7 +82,7 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     if s.catalogue.entries[entry].pack {
         let e = s.catalogue.entries[entry].clone()
         for i in 0..s.packs.len() { if s.packs[i].from == e.id { s.trail.clear(); s.play_pack(i); return } }
-        if e.mods.is_empty() { say(mut s, mut cmds, "What is in ${e.name} has not arrived yet. Try again in a moment."); return }
+        if !e.known() { s.pressed(entry); s.seek(entry); return }
         let pack = Pack { id: "", name: e.name.clone(), game: e.games[0].clone(), art: e.art.clone() }
         for m in e.mods {
             match s.catalogue.find(m.id) {
@@ -126,6 +126,19 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     let extra = added.len() - 1
     let with = if extra == 0 { "" } else { " and ${count_of(extra, "mod it needs", "mods it needs")}" }
     say(mut s, mut cmds, "Added ${name}${with} to ${s.packs[ix].name}.", .Some(move before))
+}
+
+/// Goes on with a pack that was waiting for this answer. There is `more` to come when it was only
+/// the last one, read again.
+fn State.found_out(mut s: State, id: str, pack: bool, more: bool) {
+    let name = id_of(id, pack)
+    if !s.coming.any({ c => c.seeks && c.ids.contains(name) }) { return }
+    let entry = s.catalogue.find(id, pack) ?? return
+    let known = s.catalogue.entries[entry].known()
+    if !known && more { return }
+    s.coming.retain { c => !(c.seeks && c.ids.contains(name)) }
+    if known { add(mut s, entry, mut ui.Cmds.new<Msg>()) }
+    else { s.note("Could not find out what is in ${s.catalogue.entries[entry].name}. Check your connection and try again.") }
 }
 
 /// Adds one of the player's own mods to the open pack, making one first when there is none.

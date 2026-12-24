@@ -19,8 +19,7 @@ pub struct Start {
     into: Into = .Menu
 }
 
-/// Marrow and Minecraft are shared by every pack.
-fn runtime_dir(home: str) -> str { "${home}/runtime" }
+/// Minecraft is shared by every pack, as Marrow is.
 fn games_dir(home: str) -> str { "${home}/games" }
 fn pack_dir(home: str, id: str) -> str { "${home}/instances/${id}" }
 
@@ -175,9 +174,9 @@ priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, 
     let own = match look_up_own(whole) { .All(all) => all.clone(), .Not(w) => return w.clone() }
     let s = from_registry(whole)
     let pick = pick_marrow(home, s)?
-    let told = last_answer(home, "runtime.json") ?? ""
-    let schema = game.read_schema(told, if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() })
-    pick.needed = !s.mods.is_empty() && game.read_schema(told, pick.have) != schema
+    let plays = if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() }
+    let schema = if s.mods.is_empty() { "" } else { schema_of(home, plays) }
+    pick.needed = !s.mods.is_empty() && game.read_schema(last_answer(home, "runtime.json") ?? "", pick.have) != schema
     let mods = match look_up_mods(home, s, schema, orders, tell) {
         .All(p) => p.clone()
         .Not(w) => return w.clone()
@@ -199,7 +198,8 @@ fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods: stor
     let had = if game.has_marrow(runtime_dir(home), pick.want, s.game, game.Platform.here()) { pick.want.clone() } else { pick.have.clone() }
     if had.is_empty() { fail .NoMarrow }
     let marrow = (game.Runtime { dir: "${runtime_dir(home)}/${had}" }).check(s.game, game.Platform.here())?
-    try { bring_mods(home, s, mods, orders, tell)? } catch {
+    let (host, blood) = game.read_parts(last_answer(home, "runtime.json") ?? "", had)
+    try { bring_mods(home, s, mods, store.Core { marrow: had.clone(), host, blood }, orders, tell)? } catch {
         store.Error.Stopped => return .Closed
         e => return stuck(e.advice())
     }

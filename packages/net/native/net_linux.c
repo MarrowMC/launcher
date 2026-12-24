@@ -242,7 +242,8 @@ static bool set_up(Exchange *x, const char *url, const char *method, char *heade
     curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(e, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
-    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, (long)x->timeout_ms);
+    // For all its addresses together: curl shares it out among them.
+    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, (long)(x->timeout_ms < 10000 ? x->timeout_ms : 10000));
     if (options & NetVerbatim) {
         curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     } else {

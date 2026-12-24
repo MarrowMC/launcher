@@ -29,6 +29,9 @@ fn cap_words(cap: str) -> str {
         "Render" => "draw in the world"
         "Hud" => "draw on your screen"
         "Assets" => "read game files"
+        "Save" => "keep settings of its own"
+        "Audio" => "play sounds of its own"
+        "Mic" => "hear your microphone"
         "Fs" => "read and write your files"
         "NetRaw" => "use the internet"
         "Process" => "start other programs"
@@ -40,7 +43,7 @@ fn cap_words(cap: str) -> str {
 pub struct Missed { id: str, why: store.Why }
 
 /// Whether a mod will be there some day without the player doing anything.
-fn comes_later(w: store.Why) -> bool { w is .NoRelease | .NoBuild | .OtherMarrow }
+fn comes_later(w: store.Why) -> bool { w is .NoRelease | .NoBuild | .Unmarked | .OtherMarrow }
 
 /// What the player is told where the mod stands, in a few words.
 fn later_words(w: store.Why) -> str {
@@ -80,16 +83,16 @@ priv fn pass_get(steps: std.sync.Channel<store.Progress>, stops: std.sync.Channe
 }
 
 /// What the Marrow that will load these expects.
-priv fn schema_for(home: str, g: Get) -> str needs { std.sys.Fs } {
-    let told = last_answer(home, "runtime.json") ?? ""
-    let marrow = if !g.marrow.is_empty() { g.marrow.clone() } else {
-        match game.read_offer(told, g.game) { .Newest(v) => v.clone(), _ => game.marrow_here(runtime_dir(home), g.game, game.Platform.here()) ?? "" }
-    }
-    game.read_schema(told, marrow)
+priv fn schema_for(home: str, g: Get) -> str needs { net.Net, std.sys.Fs } {
+    if !g.marrow.is_empty() { return schema_of(home, g.marrow) }
+    let offer = game.read_offer(last_answer(home, "runtime.json") ?? "", g.game)
+    // A first download can be pressed before the registry has said what there is.
+    if !(offer is .Newest(_)) { if ask_registry(home, "runtime.json") is .Fresh(t) { offer = game.read_offer(t, g.game) } }
+    schema_of(home, match offer { .Newest(v) => v.clone(), _ => game.marrow_here(runtime_dir(home), g.game, game.Platform.here()) ?? "" })
 }
 
 /// Looks the mods up and brings what is not here. What did come is the player's to keep.
-priv fn bring_get(home: str, g: Get, into: std.sync.Sink<store.Progress>, tell: std.sync.Sink<Word>) -> Vec<Missed> needs { store.Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
+priv fn bring_get(home: str, g: Get, into: std.sync.Sink<store.Progress>, tell: std.sync.Sink<Word>) -> Vec<Missed> needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
     let p = store.plan(home, g.mods, g.game, schema_for(home, g))?
     if !g.look && !p.mods.is_empty() {
         store.fetch(home, p, into)?
@@ -100,7 +103,7 @@ priv fn bring_get(home: str, g: Get, into: std.sync.Sink<store.Progress>, tell: 
     [Missed { id: l.id.clone(), why: l.why.clone() } for l in p.lost]
 }
 
-priv fn get_mods(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: std.sync.Sink<Word>) -> Vec<Missed> needs { store.Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
+priv fn get_mods(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: std.sync.Sink<Word>) -> Vec<Missed> needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
     if g.mods.is_empty() { return [] }
     let steps = std.sync.Channel.new<store.Progress>(STEPS_KEPT)
     let into = steps.sink()

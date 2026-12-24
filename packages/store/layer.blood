@@ -51,6 +51,9 @@ fn layer_path(home: str, sum: str) -> str { "${home}/store/v1/layers/${sum[0..2]
 /// Where a sound layer lies once it is here, for whoever opens it.
 pub fn Layer.path(l: Layer, home: str) -> str { layer_path(home, l.blake3) }
 
+/// Whether a layer is a built file, for whatever computer.
+fn is_built_kind(kind: str) -> bool { kind.starts_with("clot-") }
+
 /// What the game loads on this computer. Whoever publishes a mod builds it, for every system, and
 /// the launcher takes that one file and leaves the source it was built from where it is.
 fn built_kind() -> str { "clot-${this_system()}" }
@@ -62,25 +65,32 @@ pub fn this_system() -> str {
     "${os}-${cpu}"
 }
 
-/// The one file of these that loads on this computer in a Marrow that has `schema`, or nothing.
-/// `usual` stands for a file that does not say what it expects. A mod is built again whenever Marrow
-/// changes, so there can be several for one computer, and of those only one may be loaded. When
-/// `schema` is empty nobody knows what this Marrow has, and the last one built is taken.
-fn built_for_here(layers: Vec<Layer>, usual: str, schema: str) -> Option<Layer> {
+/// The one file of these that loads on this computer in a Marrow that has `schema`, or why there is
+/// none. `usual` stands for a file that does not say what it expects. A mod is built again whenever
+/// Marrow changes, so there can be several for one computer, and of those only one may be loaded.
+/// Nothing is guessed: a file that fits by luck could as well crash the game or harm a world.
+fn built_for_here(layers: Vec<Layer>, usual: str, schema: str) -> Layer fails { Why } {
     let kind = built_kind()
+    let why: Why = .NoBuild
     let i = layers.len()
     while i > 0 {
         i -= 1
         if layers[i].kind != kind { continue }
+        if schema.is_empty() { fail .UnknownMarrow }
         let needs = if layers[i].sdk_schema_hash.is_empty() { usual.clone() } else { layers[i].sdk_schema_hash.clone() }
-        if schema.is_empty() || needs.eq_ignore_ascii_case(schema) { return .Some(Layer { sdk_schema_hash: needs, ..layers[i].clone() }) }
+        if needs.is_empty() { if why is .NoBuild { why = .Unmarked }; continue }
+        if needs.eq_ignore_ascii_case(schema) { return Layer { sdk_schema_hash: needs, ..layers[i].clone() } }
+        why = .OtherMarrow
     }
-    .None
+    fail why
 }
 
-/// Whether these are what a pack loads here: one built file and nothing else.
+/// Whether these are what a pack loads here: one built file, and nothing else. They were held
+/// against the pack's Marrow before they went into its lock, so when nobody can say what that one
+/// has, as without a network, it is enough that the file says what it is for.
 pub fn Mod.loads(m: Mod, schema: str) -> bool {
-    m.layers.len() == 1 && built_for_here(m.layers, "", schema) is .Some(_)
+    if m.layers.len() != 1 || m.layers[0].kind != built_kind() || m.layers[0].sdk_schema_hash.is_empty() { return false }
+    schema.is_empty() || m.layers[0].sdk_schema_hash.eq_ignore_ascii_case(schema)
 }
 
 const CLOT_MARK: str = "CLOTIMG1"

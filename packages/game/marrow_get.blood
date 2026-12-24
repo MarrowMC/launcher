@@ -8,7 +8,7 @@ const BROKEN: str = "0.3.2"
 const VERSION_MAX: u64 = 24
 
 /// One release, as the registry tells of it.
-@derive(std.Json) priv struct Release { version: str = "", channel: str = "", mc: str = "", sdk_schema_hash: str = "" }
+@derive(std.Json) priv struct Release { version: str = "", channel: str = "", mc: str = "", sdk_schema_hash: str = "", host: str = "", blood: str = "" }
 @derive(std.Json) priv struct Told { releases: Vec<Release> = [] }
 
 /// What there is for a version of Minecraft: the newest release that works, or one that does not.
@@ -39,6 +39,14 @@ pub fn read_schema(text: str, version: str) -> str {
     let told = std.json.decode<Told>(text) ?? return ""
     for r in told.releases { if r.version == version { return r.sdk_schema_hash.clone() } }
     ""
+}
+
+/// The adapter for Minecraft in this release and the Blood it was built with, as far as the registry
+/// says.
+pub fn read_parts(text: str, version: str) -> (str, str) {
+    let told = std.json.decode<Told>(text) ?? return ("", "")
+    for r in told.releases { if r.version == version { return (r.host.clone(), r.blood.clone()) } };
+    ("", "")
 }
 
 /// The newest release that works, by version of Minecraft.
@@ -142,7 +150,12 @@ priv fn bring_marrow(dir: str, version: str, game: str, on: Platform) needs { ne
     std.sys.Fs.rename("${part}/native/lib/${library}", "${part}/${library}") ?? fail .Bad { what: "Marrow" }
     std.sys.Fs.remove_tree("${part}/native") ?? fail .Disk { path: part }
     std.sys.Fs.write("${part}/runtime.json", std.bytes.of_str(std.json.encode(Supports { games: [game.clone()] }))) ?? fail .Disk { path: part }
-    put_whole(part, "${dir}/${version}")?
+    let whole = "${dir}/${version}"
+    // The `marrow` command may keep its own files of this release there, so ours go beside them. The
+    // last one is what says that the others are there.
+    std.sys.Fs.make_dir_all(whole) ?? fail .Disk { path: whole }
+    for name in [AGENT, BRIDGE, library, "runtime.json"] { std.sys.Fs.rename("${part}/${name}", "${whole}/${name}") ?? fail .Disk { path: whole } }
+    std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part }
 }
 
 /// Marrow's own command and what mods are built against, as one release has them.

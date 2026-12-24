@@ -27,15 +27,14 @@ pub fn is_id(id: str) -> bool {
     !is_device(id)
 }
 
+/// Whether `b` is a letter, a digit or one of the marks a version may have.
+fn is_plain(b: u8) -> bool { is_letter(b) || is_digit(b) || (b >= 'A' && b <= 'Z') || b == '.' || b == '-' || b == '+' }
+
 /// Whether `version` can be a mod's version. It starts with a digit, so it is never a device, a
 /// hidden file or a way out of a folder.
 pub fn is_version(version: str) -> bool {
     if version.is_empty() || version.len() > VERSION_MAX || !is_digit(version.byte(0)) { return false }
-    for i in 0..version.len() {
-        let b = version.byte(i)
-        let plain = is_letter(b) || is_digit(b) || (b >= 'A' && b <= 'Z') || b == '.' || b == '-' || b == '+'
-        if !plain { return false }
-    }
+    for i in 0..version.len() { if !is_plain(version.byte(i)) { return false } }
     // Windows drops a last dot, which would make two names one file.
     !version.ends_with(".")
 }

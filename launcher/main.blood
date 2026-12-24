@@ -43,6 +43,8 @@ const ROLL_MOST_NS: u64 = 17_000_000
 const RUSHED: u64 = 24
 const NOTICE_NS: u64 = 8_000_000_000
 const NOTICE_LOOK_MS: u64 = 1_000
+/// How often it is seen whether a silent registry is to be asked again.
+const SILENT_LOOK_MS: u64 = 2_000
 const RUSHED_NS: u64 = 2_500_000
 const REST_MS: i64 = 8
 
@@ -131,6 +133,8 @@ priv fn fit(mut r: ui.app.Runner<Win, Msg>, mut s: State) needs { ui.WindowHost 
 priv fn known(art: str, home: str) -> Catalogue needs { std.sys.Fs } {
     let shipped: Option<Feed> = try read_feed(std.sys.Fs.read_text("${art}/../catalogue.json") ?? "")
     let c = Catalogue.from(match shipped { .Some(f) => f.entries(), .None => [] })
+    // It is as old as the launcher, and a mod that had no build then may well have one now.
+    for i in 0..c.entries.len() { if c.entries[i].ready == .Some(false) { c.entries[i].ready = .None } }
     let last: Option<Feed> = try read_feed(last_answer(home, "index.json") ?? "")
     match last { .Some(f) => c.renewed(f.entries()), .None => move c }
 }
@@ -258,7 +262,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         }
         let errands = std.mem.take(mut s.errands)
         for errand in move errands {
-            if !a.shot.is_empty() && errand is .Detail { .. } { continue }
+            if !a.shot.is_empty() && !a.live && errand is .Detail { .. } { continue }
             if chores.send(Sent { host, errand }) is .Ok(_) { s.away += 1 }
         }
         if news.try_recv() is .Ok(n) {
@@ -267,16 +271,18 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             match n {
                 .Say(text) => s.note(text.clone())
                 .Fresh(all) => {
-                    s.reached = true
                     s.renew(all)
+                    s.answered(true, s.now)
                     if s.page is .Packs && s.packs.is_empty() { s.enter(.Packs) }
                 }
-                .Told { entry: e, .. } => {
+                .Untold { id, pack } => s.found_out(id, pack, false)
+                .Told { entry: e, more } => {
                     s.catalogue.tell(e)
+                    s.found_out(e.id, e.pack, more)
                     let page = s.page
                     if page is .Mod(entry) { s.want_mod(entry) }
                 }
-                .Quiet { reached } => s.reached = reached
+                .Quiet { reached } => s.answered(reached, s.now)
                 .Marrows(all) => s.newest = all.clone()
                 .Lives { id, worlds } => if s.at is .Some(ix) && s.packs[ix].id == id {
                     s.worlds = worlds.clone()
@@ -329,7 +335,10 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             if n.serial != noticed { noticed = n.serial; noticed_at = std.sys.Clock.now() }
             else if std.sys.Clock.now() - noticed_at > NOTICE_NS { s.notice = .None; r.invalidate(.Main) }
         }
-        if a.shot.is_empty() { r.set_idle_wait_ms(if s.notice is .Some(_) { NOTICE_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS }) }
+        if a.shot.is_empty() {
+            s.ask_again(s.now)
+            r.set_idle_wait_ms(if s.notice is .Some(_) { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+        }
         if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 && s.out_getting == 0 { still += 1 }
         if still >= SETTLED {
             let ok = false
@@ -351,6 +360,7 @@ pub fn main() -> u8 {
         if live && hand_over(root, a.link) { return 0 }
         let here = place_of(std.sys.Process.self_path() ?? "")
         if live && !renew.begin(here, myself(), if a.link.is_empty() { [] } else { [a.link.clone()] }) { return 0 }
+        if live { move_runtimes(root) }
         let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
         // A process that only draws a card has no business with the player's packs.
         let none: Vec<Pack> = []

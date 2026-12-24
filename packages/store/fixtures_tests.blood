@@ -111,16 +111,19 @@ layer Site.Live: net.Net, Script {
 
 const GAME: str = "26.4.1"
 
+/// What the Marrow in these tests has, and what mods are built for unless a test says otherwise.
+const SCHEMA: str = "0x00000000000000CC"
+
 fn sum_of(bytes: [u8]) -> str { std.enc.hex_32(std.hash.blake3(bytes)) }
 
 /// A mod as it is built, about `size` bytes of it.
 fn code(id: str, size: u64) -> Vec<u8> { std.bytes.of_str("${CLOT_MARK}${id}${std.text.repeat("x", size)}") }
 
-fn home_of(name: str) -> str { "https://github.com/author/${name}" }
+fn home_of(name: str) -> str { "https://github.com/MarrowMC/registry/releases/download/clots-1/${name}" }
 
 /// Describes `bytes` as a layer kept at `home_of(name)`.
 fn layer_of(name: str, bytes: Vec<u8>, kind: str = built_kind()) -> Layer {
-    Layer { kind: kind.clone(), blake3: sum_of(bytes), size: bytes.len(), urls: [home_of(name)] }
+    Layer { kind: kind.clone(), blake3: sum_of(bytes), size: bytes.len(), sdk_schema_hash: if is_built_kind(kind) { SCHEMA } else { "" }, urls: [home_of(name)] }
 }
 
 /// The same, and puts the bytes there.

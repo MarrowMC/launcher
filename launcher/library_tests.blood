@@ -134,6 +134,68 @@ test "the list knows which mods are built for this computer" {
     assert same.over(s.catalogue.entries[1]).ready == .Some(false)
 }
 
+test "a published pack is made of what its newest version holds, which is found out first" {
+    let s = one_pack()
+    let at = s.catalogue.find("starter", true) ?? 99
+    let had = s.catalogue.entries[at].clone()
+    // The index has told of a newer version, and only that.
+    let short = had.clone()
+    short.mods = []
+    short.releases = []
+    short.latest = "9.0.0"
+    s.catalogue.tell(short)
+    assert s.catalogue.entries[at].version() == "9.0.0" && !s.catalogue.entries[at].known()
+    s.errands.clear()
+    tell(mut s, .AddEntry(at))
+    assert s.packs.len() == 1 && s.standing(at) == .Coming(0) && s.errands.len() == 1 && s.errands[0] is .Detail { .. }
+    // Another press asks for nothing twice, and the last answer read again says too little.
+    tell(mut s, .AddEntry(at))
+    s.found_out("starter", true, true)
+    assert s.errands.len() == 1 && s.packs.len() == 1 && s.coming.len() == 1
+    // No answer: it says so, and the key can be pressed again.
+    s.found_out("starter", true, false)
+    assert s.coming.is_empty() && s.packs.len() == 1 && s.notice is .Some(n) && n.text.starts_with("Could not find out what is in")
+    tell(mut s, .AddEntry(at))
+    // Stopped, so the answer comes to nobody.
+    tell(mut s, .CallOff(s.coming[0].n))
+    let whole = had.clone()
+    whole.latest = "9.0.0"
+    whole.mods = [PartOf { id: "ember", version: "7.7.7" }]
+    whole.releases = [Release { version: "9.0.0", notes: "", at: "", game: GAME_LATEST }]
+    s.catalogue.tell(whole)
+    s.found_out("starter", true, false)
+    assert s.packs.len() == 1 && s.ungets.is_empty()
+    tell(mut s, .AddEntry(at))
+    assert s.packs.len() == 2 && s.packs[1].items.len() == 1 && s.packs[1].items[0].version == "7.7.7" && s.gets.len() == 1
+}
+
+test "a registry that does not answer is asked again, and what was missed is made up for" {
+    let s = one_pack()
+    s.packs[0].items = [Item { id: "rift", name: "Rift", version: "1.0.0" }]
+    s.show_pack(0)
+    let n = s.gets.len()
+    assert n > 0
+    s.errands.clear()
+    s.answered(false, 100)
+    s.ask_again(109)
+    assert s.errands.is_empty()
+    s.ask_again(110)
+    assert s.errands.len() == 1 && s.errands[0] is .Refresh
+    // Not twice for one silence, and more slowly each time.
+    s.ask_again(111)
+    assert s.errands.len() == 1
+    s.answered(false, 130)
+    assert s.ask_at == 150
+    for _ in 0..9 { s.answered(false, 1_000) }
+    assert s.ask_at == 1_120
+    // The pack could not be looked over either.
+    s.hear(.Fetched { n: s.tickets, ids: [], missed: [Missed { id: "rift", why: .Unseen }], said: "" })
+    s.answered(true, 1_200)
+    assert s.reached && s.silences == 0 && s.gets.len() == n + 1 && s.gets[n].look
+    s.answered(true, 1_300)
+    assert s.gets.len() == n + 1
+}
+
 test "a pack is looked over once for each Marrow, and nothing is downloaded for that" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], 1_000_000)
     assert s.gets.len() == 1 && s.gets[0].look && s.coming.is_empty()
