@@ -4,7 +4,7 @@ namespace launcher
 
 /// A version that was picked, while it is being looked up.
 @derive(Eq, Show)
-pub struct Picking { pub n: u64, pub pack: str, pub id: str, pub version: str }
+pub struct Picking { pub n: u64, pub pack: str, pub id: str, pub version: str, pub game: str, pub marrow: str }
 
 /// How a version stands with the pack that mods go to.
 @derive(Copy, Eq, Show)
@@ -35,10 +35,15 @@ pub fn State.release_way(s: State, entry: u64, i: u64) -> Stand {
 pub fn State.choose(mut s: State, entry: u64, i: u64) {
     if entry >= s.catalogue.entries.len() || s.release_way(entry, i) != .Use { return }
     let ix = s.target() ?? return
-    let (id, version) = (s.catalogue.entries[entry].id.clone(), s.catalogue.entries[entry].releases[i].version.clone())
+    s.look_up(ix, s.catalogue.entries[entry].id.clone(), s.catalogue.entries[entry].releases[i].version.clone())
+}
+
+/// Asks whether the pack at `ix` can play this version of a mod, with what it runs on now.
+priv fn State.look_up(mut s: State, ix: u64, id: str, version: str) {
+    let (game, marrow) = (s.packs[ix].game.clone(), s.packs[ix].marrow.clone())
     s.tickets += 1
-    s.picking = .Some(Picking { n: s.tickets, pack: s.packs[ix].id.clone(), id: id.clone(), version: version.clone() })
-    s.gets.push(Get { n: s.tickets, mods: [store.Wanted { id, version }], game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), look: true, picks: true })
+    s.picking = .Some(Picking { n: s.tickets, pack: s.packs[ix].id.clone(), id: id.clone(), version: version.clone(), game: game.clone(), marrow: marrow.clone() })
+    s.gets.push(Get { n: s.tickets, mods: [store.Wanted { id: id.clone(), version: version.clone() }], game, marrow, look: true, picks: true })
 }
 
 /// Gives the pack the version that was picked, or says why it cannot have it.
@@ -46,6 +51,11 @@ priv fn chosen(mut s: State, n: u64, missed: Vec<Missed>, said: str) {
     let .Some(c) = s.picking.clone() else { return }
     if c.n != n { return }
     s.picking = .None
+    // An answer about what the pack ran on before says nothing about now.
+    if s.packs.find_index({ p => p.id == c.pack }) is .Some(ix) && (s.packs[ix].marrow != c.marrow || s.packs[ix].game != c.game) && s.packs[ix].index(c.id) is .Some(at) && s.packs[ix].items[at].dir.is_empty() {
+        s.look_up(ix, c.id, c.version)
+        return
+    }
     if !said.is_empty() { s.note(said.clone()); return }
     if !missed.is_empty() {
         let m = missed[0]

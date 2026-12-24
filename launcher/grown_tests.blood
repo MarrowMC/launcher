@@ -39,6 +39,33 @@ test "what a player added stays however often a shared pack is brought up to dat
     }
 }
 
+test "a mod built here stays in a shared pack from before it was known what came with it" {
+    let c = sample()
+    let p = Pack { id: "p", name: "P", game: GAME_LATEST, items: [it("a", "1.0.0"), Item { dir: "C:/x", ..it("own", "0.1.0") }] }
+    // The version they got has it too, so nothing says that the player added it.
+    p.mark_got(1)
+    assert p.given.is_empty()
+    let theirs = Pack { id: "q", name: "P", game: GAME_LATEST, items: [it("a", "1.0.1")] }
+    p.take(theirs.shared(), c, 2)
+    assert spell(p.items) == "a@1.0.1, own@0.1.0 own, "
+}
+
+test "two packs made from the same published one are each looked at for themselves" {
+    let s = State.open(sample(), [], 1_000_000)
+    let at = s.catalogue.find("starter", true) ?? 99
+    let e = s.catalogue.entries[at].clone()
+    e.latest = "1.1.0"
+    e.mods = [PartOf { id: "ember", version: "1.1.0" }, PartOf { id: "rift", version: "1.0.0" }]
+    e.releases = [Release { version: "1.1.0", notes: "", at: "", game: GAME_LATEST }]
+    s.catalogue.tell(e)
+    // The second one has had `rift` taken out, so it does not need what the first one needs.
+    for id in ["p1", "p2"] { s.packs.push(Pack { id: id.clone(), name: id.clone(), game: GAME_LATEST, from: "starter", from_at: "1.0.0", given: if id == "p2" { ["ember", "rift"] } else { ["ember"] }, items: [it("ember", "1.0.0")] }) }
+    for i in 0..2 { s.look_grown(i) }
+    assert s.gets.len() == 2 && s.gets[0].mods.len() == 2 && s.gets[1].mods.len() == 1
+    for (i, to) in [(0u64, ""), (1u64, "1.1.0")] { if s.gets[i].whole is .Some(w) { s.hear(.Newer([(w.0.clone(), to.clone())])) } }
+    assert s.grown_of(s.packs[0]) is .None && s.grown_of(s.packs[1]) == .Some("1.1.0")
+}
+
 test "a newer version of a published pack is offered once the pack can play it, and can be taken back" {
     let s = State.open(sample(), [], 1_000_000)
     let at = s.catalogue.find("starter", true) ?? 99

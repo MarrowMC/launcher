@@ -85,6 +85,32 @@ test "a version the pack cannot play is not taken, and the player is told why" {
     assert s.release_way(at, 1) == .None && s.gets.len() == 3
 }
 
+test "what the player went back from is not offered when only something newer needs another Marrow" {
+    let s = with_releases()
+    s.packs[0].items.push(Item { id: "ember", name: "Ember", version: "1.0.0", past: "1.1.0" })
+    let it = s.packs[0].items[0].clone()
+    let key = newer_key(s.packs[0], it, "1.2.0")
+    // The newest is for a later Marrow, and the one this pack can play is the one they gave up.
+    s.newer.insert(key.clone(), "1.1.0")
+    assert s.update_of(s.packs[0], it) is .None && s.fresh_words(s.packs[0]).is_empty()
+    s.newer.insert(key, "1.2.0")
+    assert s.update_of(s.packs[0], it) == .Some("1.2.0")
+}
+
+test "a version is looked up again when the pack got another Marrow meanwhile" {
+    let s = with_releases()
+    let at = s.catalogue.find("ember") ?? 99
+    tell_it(mut s, .AddEntry(at))
+    s.gets.clear()
+    s.choose(at, 1)
+    s.packs[0].use_marrow("0.3.5")
+    s.hear(.Chosen { n: s.gets[0].n, missed: [], said: "" })
+    assert s.packs[0].items[0].version == "1.2.0" && s.gets.len() == 2 && s.gets[1].picks && s.gets[1].marrow == "0.3.5" && s.gets[1].mods[0].version == "1.1.0"
+    assert s.release_way(at, 1) == .Checking
+    s.hear(.Chosen { n: s.gets[1].n, missed: [], said: "" })
+    assert s.packs[0].items[0].version == "1.1.0" && s.picking is .None
+}
+
 test "the Play page says when something in the pack is newer, and leads to where it is taken" {
     let s = with_releases()
     let at = s.catalogue.find("ember") ?? 99
