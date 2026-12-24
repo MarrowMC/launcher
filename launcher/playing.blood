@@ -221,19 +221,27 @@ priv fn would_miss(home: str, s: Start, mods: store.Plan) -> Option<Word> needs 
         .Menu => [w.clone() for w in world_folders(home, s.id)]
     }
     let now = [f.mod.clone() for f in mods.mods]
-    let (worlds, ids, keys): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    let worlds: Vec<str> = []
+    let lost: Vec<Absent> = []
+    let keys: Vec<str> = []
     for folder in folders {
         // A mod the player builds stands in for the registry's of the same name.
-        let gone = [id.clone() for id in store.world_misses(home, "${pack_dir(home, s.id)}/saves/${folder}", now) if !s.waived.contains("${id}@${folder}") && !s.mods.any({ m => m.id == id })]
+        let world = "${pack_dir(home, s.id)}/saves/${folder}"
+        let gone = [Absent { id: id.clone() } for id in store.world_misses(home, world, now)]
+        for m in smith.makers(home, [f.clone() for f in store.world_files(world) if f.ends_with(".clot")]) {
+            // A build that was swept away cannot be asked, but the newest one can.
+            if !s.mods.any({ o => o.id == m.id }) && store.adds_things(m.path) { gone.push(Absent { id: m.id.clone(), name: m.name.clone(), dir: m.dir.clone() }) }
+        }
+        gone.retain { a => !s.waived.contains("${a.id}@${folder}") && !s.mods.any({ m => m.id == a.id }) }
         if gone.is_empty() { continue }
         worlds.push(world_name(home, s.id, folder))
-        for id in gone {
-            keys.push("${id}@${folder}")
-            if !ids.contains(id) { ids.push(id.clone()) }
+        for a in gone {
+            keys.push("${a.id}@${folder}")
+            if !lost.any({ b => b.id == a.id && b.dir == a.dir }) { lost.push(a.clone()) }
         }
     }
-    if ids.is_empty() { return .None }
-    .Some(.Missed { worlds: move worlds, ids: move ids, keys: move keys, into: s.into.clone() })
+    if lost.is_empty() { return .None }
+    .Some(.Missed { worlds: move worlds, mods: move lost, keys: move keys, into: s.into.clone() })
 }
 
 /// The rest of it, once it is known who plays: gets the game, builds the player's own mods, starts

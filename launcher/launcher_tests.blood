@@ -470,7 +470,7 @@ test "a world keeps the mods it was made with, unless the player says otherwise"
     let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.0.1", on: false }], waived: ["jei@old"] }])
     s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Me" }] }
     s.playing = .Some(Playing { id: "p1" })
-    s.hear(.Missed { worlds: ["Home"], ids: ["ember"], keys: ["ember@flat"], into: .World("flat") })
+    s.hear(.Missed { worlds: ["Home"], mods: [Absent { id: "ember" }], keys: ["ember@flat"], into: .World("flat") })
     let .Some(t) = s.trouble else { assert false; return }
     assert t.said == "Your world Home was last played with Ember." && t.todo == "Without it, everything from Ember disappears from that world for good."
     assert s.playing is .None && s.cure(s.packs[0], t.fix) == "Play with Ember"
@@ -484,10 +484,21 @@ test "a world keeps the mods it was made with, unless the player says otherwise"
     s.trouble = .Some(Trouble { id: "p1", said: "", todo: "", log: "", fix })
     send(mut s, .Mend)
     assert s.packs[0].items[0].on && s.starts.len() == 2 && s.starts[1].into == .World("flat") && s.starts[1].mods.len() == 1
-    s.hear(.Pinned { id: "p1", mods: [("ember", "0.0.1")] })
-    assert s.packs[0].waived == ["jei@old"]
+    assert s.packs[0].waived == ["jei@old"] && s.starts[1].waived == ["jei@old"]
     // Nothing brings back what nobody publishes, and going on is still possible.
-    assert s.cure(s.packs[0], .Back { ids: ["nobody-has-this"], keys: [], into: .Menu }).is_empty()
+    assert s.cure(s.packs[0], .Back { mods: [Absent { id: "nobody-has-this" }], keys: [], into: .Menu }).is_empty()
+    // The player's own comes back from its folder, as long as it is there.
+    let own = Absent { id: "glint", name: "Glint", dir: "/me/dev/Glint" }
+    assert s.cure(s.packs[0], .Back { mods: [own.clone()], keys: [], into: .Menu }).is_empty()
+    s.made = [in_making("Glint")]
+    assert s.cure(s.packs[0], .Back { mods: [own.clone()], keys: [], into: .Menu }) == "Play with Glint"
+    let _ = s.mend(0, .Back { mods: [own], keys: [], into: .Menu })
+    assert s.packs[0].index("glint") is .Some(i) && s.packs[0].items[i].dir == "/me/dev/Glint" && s.packs[0].items[i].on
+    // And it is missed again after it was played with, like any other.
+    s.packs[0].waived.push("glint@flat")
+    s.unsaved = []
+    s.start_at(0)
+    assert s.packs[0].waived == ["jei@old"] && s.starts[2].waived == ["jei@old"] && s.unsaved == ["p1"]
 }
 
 test "going back to a version never loses what was there" {
