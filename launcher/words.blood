@@ -67,6 +67,8 @@ pub struct Trouble { pub id: str, pub said: str, pub todo: str, pub log: str, pu
 /// What would let the pack be played, when one press can do it. The lists are ids of mods.
 pub enum Fix {
     Nothing
+    /// The reason is known and lies outside the pack, so going back to an older Marrow is not offered.
+    Elsewhere
     /// Let these reach outside Minecraft.
     Allow(Vec<str>)
     /// Allow newly requested capabilities (and any newly required outside access) for this pack.
@@ -84,7 +86,7 @@ pub enum Fix {
 /// What the key that fixes it says, or nothing when no key can.
 pub fn State.cure(s: State, p: Pack, f: Fix) -> str {
     match f {
-        .Nothing => ""
+        .Nothing | .Elsewhere => ""
         .Allow(_) | .AllowCaps { .. } => "Allow and play"
         .Newest(ids) => if ids.len() == 1 { "Play with the newest" } else { "Play with the newest ones" }
         .Without(ids) => {
@@ -103,7 +105,7 @@ pub fn State.cure(s: State, p: Pack, f: Fix) -> str {
 /// Does what stands in the way of the pack at `ix`, and says what that was, or nothing for a yes.
 pub fn State.mend(mut s: State, ix: u64, f: Fix) -> str {
     match f {
-        .Nothing => {}
+        .Nothing | .Elsewhere => {}
         .Allow(ids) => for id in ids { if !s.packs[ix].trusted.contains(id) { s.packs[ix].trusted.push(id.clone()) } }
         .AllowCaps { trust, caps } => {
             for id in trust { if !s.packs[ix].trusted.contains(id) { s.packs[ix].trusted.push(id.clone()) } }

@@ -16,7 +16,28 @@ test "the usual reasons are recognised" {
 
 test "what the launcher can set right itself is told apart" {
     assert read_trouble("java.lang.OutOfMemoryError: Java heap space") is .Some(r) && r.cure is .MoreMemory
-    assert read_trouble("No space left on device") is .Some(d) && d.cure is .Unknown
+    assert read_trouble("No space left on device") is .Some(d) && d.cure is .Elsewhere
+    // A Marrow that does not work can lack a class as well, so going back may still help.
+    assert read_trouble("java.lang.NoClassDefFoundError: net/minecraft/x") is .Some(f) && f.cure is .Unknown
+}
+
+test "a graphics card that only knows OpenGL is not blamed for what comes later" {
+    let vulkan = "[Render thread/ERROR]: Failed to create backend Vulkan\ncom.mojang.renderpearl.api.device.BackendCreationException: VK_ERROR_INCOMPATIBLE_DRIVER\n"
+    let opengl = "[Render thread/ERROR]: Failed to create backend OpenGL\ncom.mojang.renderpearl.api.device.BackendCreationException: Failed to create window for OpenGL context: Couldn't find matching GLX visual\n"
+    let works = "[Render thread/INFO]: Using graphics backend OpenGL, using drivers: 4.6\n"
+    assert said("${vulkan}${works}java.lang.IllegalStateException: something else") == ""
+    assert said("${vulkan}${works}java.lang.OutOfMemoryError: Java heap space") == "Minecraft ran out of memory."
+    assert said("${vulkan}${works}VK_ERROR_DEVICE_LOST") == "The graphics driver stopped the game."
+    assert read_trouble("${vulkan}${opengl}") is .Some(r) && r.cure is .Elsewhere && r.advice.said == "The graphics driver stopped the game."
+    // With neither, the game ends as if it had been closed.
+    assert read_never_drew("${vulkan}${opengl}") is .Some(a) && a.said == "Minecraft found no graphics card it can use."
+    assert read_never_drew("${vulkan}${works}") is .None && read_never_drew(works) is .None && read_never_drew("") is .None
+    provide { std.sys.MemFs } {
+        assert never_drew("p") is .None
+        std.sys.Fs.make_dir_all("p/logs")?
+        std.sys.Fs.write(output_path("p"), std.bytes.of_str("${vulkan}${opengl}"))?
+        assert never_drew("p") is .Some(_)
+    }
 }
 
 test "Marrow's own failure to start is told apart from the game's" {

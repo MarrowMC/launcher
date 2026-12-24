@@ -245,6 +245,7 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
     match stay_with(home, whole, c, built, orders, tell)? {
         .Left => .Closed
         .Closed => {
+            if game.never_drew(c.dir) is .Some(a) { return .Stuck { said: a.said.clone(), todo: a.todo.clone(), log: game.output_path(c.dir), fix: .Elsewhere } }
             let bad = game.kept_out(c.dir, [l.id.clone() for l in loaded])
             if bad.is_empty() { return .Closed }
             let known: Map<str, str> = Map.new()
@@ -258,6 +259,7 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
             if !t.known { game.doubt(games_dir(home), s.game)? }
             let fix: Fix = match t.cure {
                 .Unknown => .Nothing
+                .Elsewhere => .Elsewhere
                 .MoreMemory => .MoreMemory
                 .LessMemory => .LessMemory
                 .Without { id } => .Without([id.clone()])

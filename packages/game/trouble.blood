@@ -2,8 +2,9 @@
 /// recognised it says so: a wrong reason costs a player more time than none.
 namespace game
 
-/// What would set it right, when the launcher can do that itself.
-@derive(Eq, Show) pub enum Cure { Unknown, MoreMemory, LessMemory, Without { id: str } }
+/// What would set it right, when the launcher can do that itself. `Elsewhere` is out of its reach:
+/// no other mod and no other Marrow changes a thing.
+@derive(Eq, Show) pub enum Cure { Unknown, Elsewhere, MoreMemory, LessMemory, Without { id: str } }
 
 pub struct Trouble { pub advice: Advice, pub cure: Cure = .Unknown, pub known: bool, pub log: str }
 
@@ -12,7 +13,13 @@ pub struct Reason { pub advice: Advice, pub cure: Cure }
 /// The end of a log is where the reason is.
 priv const TAIL: u64 = 262_144
 
-priv struct Sign { priv any: Vec<str>, priv said: str, priv todo: str, priv cure: Cure = .Unknown }
+/// `once` is what the game says when it got past where `any` might have been said and meant little.
+priv struct Sign { priv any: Vec<str>, priv said: str, priv todo: str, priv cure: Cure = .Unknown, priv once: str = "" }
+
+/// Minecraft tries Vulkan and OpenGL in turn, and says why each failed. One is enough to play.
+priv const DRAWS: str = "Using graphics backend "
+priv const DRAWS_NOT: str = "Failed to create backend "
+priv const DRIVER_TODO: str = "Update your graphics driver, then restart the computer."
 
 /// The first that fits is the answer, so the surest come first.
 priv fn signs() -> Vec<Sign> {
@@ -21,9 +28,9 @@ priv fn signs() -> Vec<Sign> {
         Sign { any: ["java.lang.OutOfMemoryError: Java heap space", "OutOfMemoryError: GC overhead"], said: "Minecraft ran out of memory.", todo: "Give this pack more memory, here or in its settings.", cure: .MoreMemory }
         Sign { any: ["Could not reserve enough space", "insufficient memory for the Java Runtime", "unable to create native thread", "Native memory allocation (m"], said: "This computer ran out of memory.", todo: "Close other programs, or give this pack less memory.", cure: .LessMemory }
         Sign { any: ["UnsupportedClassVersionError", "compiled by a more recent version of the Java Runtime"], said: "Part of the game needs another Java.", todo: "Press Play again. If it stays, update Marrow." }
-        Sign { any: ["Unrecognized option:", "Unrecognized VM option", "Conflicting collector combinations", "Multiple garbage collectors selected", "Invalid maximum heap size"], said: "Java did not accept this pack's Java arguments.", todo: "Clear them in the pack's settings." }
-        Sign { any: ["Pixel format not accelerated", "GLFW error 65542", "GLFW error 65543", "does not support OpenGL", "VK_ERROR_DEVICE_LOST", "VK_ERROR_INCOMPATIBLE_DRIVER", "Failed to create window", "nvoglv64.dll", "atio6axx.dll", "atidxx64.dll", "amdvlk64.dll", "nvoglv32.dll", "ig9icd64.dll", "ig11icd64.dll", "igxelpicd64.dll", "igvk64.dll"], said: "The graphics driver stopped the game.", todo: "Update your graphics driver, then restart the computer." }
-        Sign { any: ["No space left on device", "There is not enough space on the disk"], said: "The disk is full.", todo: "Free some space, then press Play again." }
+        Sign { any: ["Unrecognized option:", "Unrecognized VM option", "Conflicting collector combinations", "Multiple garbage collectors selected", "Invalid maximum heap size"], said: "Java did not accept this pack's Java arguments.", todo: "Clear them in the pack's settings.", cure: .Elsewhere }
+        Sign { any: ["Pixel format not accelerated", "GLFW error 65542", "GLFW error 65543", "does not support OpenGL", "VK_ERROR_DEVICE_LOST", "VK_ERROR_INCOMPATIBLE_DRIVER", "Failed to create window", "nvoglv64.dll", "atio6axx.dll", "atidxx64.dll", "amdvlk64.dll", "nvoglv32.dll", "ig9icd64.dll", "ig11icd64.dll", "igxelpicd64.dll", "igvk64.dll"], said: "The graphics driver stopped the game.", todo: DRIVER_TODO, cure: .Elsewhere, once: DRAWS }
+        Sign { any: ["No space left on device", "There is not enough space on the disk"], said: "The disk is full.", todo: "Free some space, then press Play again.", cure: .Elsewhere }
         Sign { any: ["Could not find or load main class", "Error opening zip file or JAR manifest missing", "Unable to access jarfile", "NoClassDefFoundError: net/minecraft", "NoClassDefFoundError: com/mojang", "NoClassDefFoundError: org/lwjgl", "zip END header not found"], said: "A file of the game is missing or damaged.", todo: "Press Play again. The launcher will check every file." }
     ]
 }
@@ -156,8 +163,23 @@ priv fn read_kept_out(text: str, ids: Vec<str>) -> Vec<str> {
 
 /// The reason in `text`, if it is one we know.
 pub fn read_trouble(text: str) -> Option<Reason> {
-    for s in signs() { for word in s.any { if text.contains(word) { return .Some(Reason { advice: Advice { said: s.said.clone(), todo: s.todo.clone() }, cure: s.cure.clone() }) } } }
+    for s in signs() {
+        let from: u64 = if s.once.is_empty() { 0 } else { text.rfind(s.once) ?? 0 }
+        for word in s.any { if text[from..].contains(word) { return .Some(Reason { advice: Advice { said: s.said.clone(), todo: s.todo.clone() }, cure: s.cure.clone() }) } }
+    }
     .None
+}
+
+/// Whether the game found nothing to draw with. It says so in a box of its own and then ends as if
+/// the player had closed it.
+pub fn never_drew(dir: str) -> Option<Advice> needs { std.sys.Fs } { read_never_drew(read_part(output_path(dir), false, DRAWS_MAX)) }
+
+/// It is said in the first second.
+priv const DRAWS_MAX: u64 = 2_097_152
+
+priv fn read_never_drew(text: str) -> Option<Advice> {
+    if !text.contains(DRAWS_NOT) || text.contains(DRAWS) { return .None }
+    .Some(Advice { said: "Minecraft found no graphics card it can use.", todo: DRIVER_TODO })
 }
 
 priv fn read_part(path: str, from_end: bool, limit: u64) -> str needs { std.sys.Fs } {
