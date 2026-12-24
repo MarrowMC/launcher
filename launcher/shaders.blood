@@ -149,6 +149,40 @@ priv fn get_look(home: str, it: Item) -> (str, str) needs { net.Net, std.sys.Fs 
     look_file(told, id, it.version)?
 }
 
+// The library's own.
+
+priv fn kept_dir(home: str) -> str { "${home}/library/shaders" }
+
+/// Downloads a shader into the library. Packs take theirs from the registry's answer, which is the
+/// same one, so a shader that is here plays without a network.
+fn keep_look(home: str, it: Item) needs { net.Net, std.sys.Fs } fails { store.Why } {
+    let file = get_look(home, it)?
+    let _ = try {
+        std.sys.Fs.make_dir_all(kept_dir(home))?
+        std.sys.Fs.write_atomic("${kept_dir(home)}/${bare_id(it.id)}.json", file.1)?
+        true
+    } catch { std.sys.IoError { .. } => fail store.Why.Unseen }
+}
+
+/// Every shader in the library.
+fn kept_looks(home: str) -> Vec<store.Stock> needs { std.sys.Fs } {
+    let out: Vec<store.Stock> = []
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(kept_dir(home)) ?? []
+    for f in all {
+        if !f.name.ends_with(".json") || !is_id(f.name[0..f.name.len() - 5]) { continue }
+        let bytes = std.sys.Fs.read_regular_bounded("${kept_dir(home)}/${f.name}", LOOK_FILE_MAX) ?? continue
+        let look = std.json.decode<LookFile>(bytes.to_str() ?? "") ?? continue
+        if look.versions.is_empty() || "${look.id}.json" != f.name { continue }
+        out.push(store.Stock { id: "${SHADER}${look.id}", version: look.versions[0].version.clone(), bytes: bytes.len(), schema: "" })
+    }
+    out.sort_by { (a: store.Stock, b: store.Stock) -> std.Ordering => a.id.cmp(b.id) }
+    move out
+}
+
+fn drop_look(home: str, id: str) needs { std.sys.Fs } {
+    if is_id(bare_id(id)) { std.sys.Fs.remove("${kept_dir(home)}/${bare_id(id)}.json") ?? () }
+}
+
 /// Shaders the player added to every pack with the `marrow` command, which this pack does not hold
 /// itself. They stay where they are.
 priv fn shared_looks(home: str, mine: Vec<Item>) -> Vec<(str, str)> needs { std.sys.Fs } {

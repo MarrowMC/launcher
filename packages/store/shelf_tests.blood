@@ -1,0 +1,46 @@
+namespace store
+
+test "what was downloaded stays on the shelf without a pack, and goes once it is let go" {
+    provide { Site.Live, Direct.Live, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-store")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        assert stock(home).is_empty()
+        let (old, new, other) = (offer("a1", code("a", 100)), offer("a2", code("a", 200)), offer("b", code("b", 300)))
+        for (layer, version, id) in [(old.clone(), "1.0.0", "a"), (new.clone(), "2.0.0", "a"), (other.clone(), "1.0.0", "b")] {
+            let p = plan_of(home, Lock { mods: [Mod { id: id.clone(), version: version.clone(), layers: [layer.clone()] }] })
+            assert fetched(home, p).0 is .None
+            keep(home, p)?
+        }
+        assert [s.id.clone() for s in stock(home)] == ["a", "b"]
+        assert stock(home)[0].version == "2.0.0" && stock(home)[0].bytes == new.size
+        // The older one is nobody's now. The day a new file is left alone is over for all three.
+        for l in [old.clone(), new.clone(), other.clone()] { std.sys.Fs.set_times(l.path(home), .Omit, .At { value: std.time.Timestamp { ns: std.sys.Clock.wall().ns - 3 * DAY_NS } })? }
+        assert unused(home)? == Spare { files: 1, bytes: old.size }
+        let_go(home, "b")?
+        assert [s.id.clone() for s in stock(home)] == ["a"]
+        assert tidy(home)?.files == 2 && new.is_here(home)
+        // A file that went missing is not here, whatever the list says.
+        std.sys.Fs.remove(new.path(home))?
+        assert stock(home).is_empty()
+        // A list nobody can read is begun again.
+        std.sys.Fs.write("${home}/library/marrow.lock.json", std.bytes.of_str("{"))?
+        assert fetched(home, plan_of(home, Lock { mods: [Mod { id: "b", version: "1.0.0", layers: [other.clone()] }] })).0 is .None
+        keep(home, plan_of(home, Lock { mods: [Mod { id: "b", version: "1.0.0", layers: [other.clone()] }] }))?
+        assert stock(home).len() == 1
+    }
+}
+
+priv fn only_x(l: Layer, version: str) -> Lock { Lock { mods: [Mod { id: "x", version: version.clone(), layers: [l.clone()] }] } }
+
+test "what a pack was played with is here too, in the shelf's version where there are two" {
+    provide { Stage, std.sys.MemFs } {
+        let (one, two) = (offer("x1", code("x", 100)), offer("x2", code("x", 200)))
+        let (a, b) = (plan_of("m", only_x(one, "1.0.0")), plan_of("m", only_x(two, "2.0.0")))
+        assert fetched("m", a).0 is .None && fetched("m", b).0 is .None
+        write_lock("m/instances/p1", b)?
+        assert stock("m")[0].version == "2.0.0"
+        keep("m", a)?
+        assert stock("m").len() == 1 && stock("m")[0].version == "1.0.0"
+    }
+}

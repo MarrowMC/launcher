@@ -6,7 +6,7 @@ namespace launcher
 
 /// `Mod` holds a catalogue index, and `Maker` one by the person it shows.
 /// `Home` is the open pack ready to play, and `Pack` is what is in it.
-@derive(Copy, Eq, Show) pub enum Page { Home, Browse, Packs, Pack, Mod(u64), Maker(u64), Share, Open, Account, Settings }
+@derive(Copy, Eq, Show) pub enum Page { Home, Browse, Library, Packs, Pack, Mod(u64), Maker(u64), Share, Open, Account, Settings }
 
 /// The parts of a pack's page.
 @derive(Copy, Eq, Show) pub enum Tab { Mods, Versions, Setup }
@@ -15,6 +15,7 @@ pub enum Msg {
     Window(ui.WindowInfo)
     Home
     Browse
+    Library
     Packs
     Account
     SignIn(account.Way)
@@ -37,7 +38,7 @@ pub enum Msg {
     PackSetup
     /// The pointer left what it just added, and a second press on that.
     Rested
-    Kept
+    Nothing
     /// Whether links from Marrow's site open here.
     Links(bool)
     OpenFolder
@@ -61,6 +62,8 @@ pub enum Msg {
     Into
     AddTo(u64)
     IntoNew
+    /// What is downloaded goes to the library and to no pack.
+    IntoNone
     StepChoice(i64)
     TakeChoice
     /// Looks through the open pack's mods.
@@ -77,6 +80,14 @@ pub enum Msg {
     AddPointed
     /// Adds by catalogue index, from anywhere.
     AddEntry(u64)
+    /// Downloads by catalogue index and adds it to no pack.
+    GetOnly(u64)
+    /// Calls the download with this number off.
+    CallOff(u64)
+    /// Takes a mod out of the library.
+    LetGo(str)
+    /// Looks through the library.
+    Kept(ui.FieldChange)
     /// Takes a catalogue entry out of the open pack.
     LeaveOut(u64)
     Remove(u64)
@@ -181,6 +192,23 @@ pub struct State {
     hasty: bool = false
     /// What was put in a pack a moment ago, by a pointer that is still on its key.
     just: str = ""
+    /// What is on its way, how many times something was sent for, and work for that worker.
+    coming: Vec<Coming> = []
+    tickets: u64 = 0
+    gets: Vec<Get> = []
+    ungets: Vec<u64> = []
+    /// Whether what is downloaded goes to the library alone.
+    loose: bool = false
+    /// What is on this computer, where each is in that list, and the window onto what its search fits.
+    stock: Vec<store.Stock> = []
+    stock_at: Map<str, u64> = Map.new()
+    kept: ui.TextField = ui.TextField {}
+    pile: Vec<u64> = []
+    piles: ui.VList
+    /// Mods nobody can play yet and why, those looked up already, and the Marrow that is for.
+    later: Map<str, str> = Map.new()
+    looked: Set<str> = Set.new()
+    later_for: str = ""
     /// The newest Marrow there is, by version of Minecraft.
     newest: Map<str, str> = Map.new()
     /// Whether the choice of pack is open.
@@ -300,7 +328,7 @@ priv fn rows_for(count: u64, row: f32, view: f32, over: f32 = ENTRY_H) -> ui.VLi
 pub fn State.open(move catalogue: Catalogue, move packs: Vec<Pack>, now: u64) -> State {
     let found: Vec<u64> = []
     let win = ui.WindowInfo { w: WINDOW_W, h: WINDOW_H }
-    let s = State { look: look(), win, now, packs, catalogue, found, list: rows_for(0, ENTRY_H, list_height(win)), mods: rows_for(0, LINE_H, list_height(win)), racks: rows_for(0, ENTRY_H, list_height(win)), menu: rows_for(0, ENTRY_H, list_height(win)) }
+    let s = State { look: look(), win, now, packs, catalogue, found, list: rows_for(0, ENTRY_H, list_height(win)), mods: rows_for(0, LINE_H, list_height(win)), racks: rows_for(0, ENTRY_H, list_height(win)), piles: rows_for(0, LINE_H, list_height(win)), menu: rows_for(0, ENTRY_H, list_height(win)) }
     s.refind()
     s.want(BONE.clone())
     if !s.packs.is_empty() { s.play_pack(s.last_played()) }
@@ -332,6 +360,7 @@ pub fn State.show_pack(mut s: State, ix: u64) {
     s.note.set("")
     s.draft = s.packs[ix].draft()
     s.remod(false)
+    s.look_over(ix)
     if s.tab is .Setup {
         s.took.clear()
         s.errands.push(.Shots(s.packs[ix].id.clone()))
@@ -348,10 +377,11 @@ pub fn State.show_browse(mut s: State) {
 pub fn State.fits(s: State, entry: u64) -> bool { s.catalogue.entries[entry].pack || s.catalogue.entries[entry].runs_on(s.game()) }
 
 /// The Minecraft that mods are being picked for.
-pub fn State.game(s: State) -> str { match s.at { .Some(ix) => s.packs[ix].game.clone(), .None => GAME_LATEST.clone() } }
+pub fn State.game(s: State) -> str { match s.target() { .Some(ix) => s.packs[ix].game.clone(), .None => GAME_LATEST.clone() } }
 
+/// Whether the pack that mods go to has it, or the library when they go nowhere else.
 pub fn State.holds(s: State, id: str) -> bool {
-    match s.at { .Some(ix) => s.packs[ix].has(id), .None => false }
+    match s.target() { .Some(ix) => s.packs[ix].has(id), .None => s.loose && s.here(id) }
 }
 
 /// Opens a page and remembers the one it was opened from.
@@ -370,6 +400,10 @@ pub fn State.enter(mut s: State, to: Page) {
     match to {
         .Browse => if s.found_for == s.game() { s.show_found() } else { s.refind() }
         .Home => if s.at is .Some(ix) { s.play_pack(ix) }
+        .Library => {
+            s.kept.set("")
+            s.repile(false)
+        }
         .Packs => {
             s.sought.set("")
             s.reshelve(false)
@@ -423,7 +457,7 @@ priv fn moved_page(was: Catalogue, now: Catalogue, p: Page) -> Option<Page> {
     .Some(if maker { Page.Maker(at) } else { Page.Mod(at) })
 }
 
-priv fn State.want_icon(mut s: State, id: str) {
+fn State.want_icon(mut s: State, id: str) {
     let .Some(at) = s.catalogue.find(id) else { return }
     let art = s.catalogue.entries[at].art.clone()
     s.want("${art}@icon")
@@ -612,6 +646,7 @@ pub fn State.refit(mut s: State) {
     let _ = s.list.scroll_to(at)
     if s.page is .Browse { s.show_found() }
     if s.page is .Packs { s.reshelve(true) }
+    s.repile(true)
     s.remod(true)
     if s.into { s.open_choices() }
 }
@@ -691,6 +726,7 @@ pub fn State.touch(mut s: State, ix: u64) {
 pub fn page_id() -> ui.Id { ui.key("root").child("body").child("page") }
 pub fn search_id() -> ui.Id { page_id().child("head").child("line").child("find").child("floor").child("search") }
 pub fn within_id() -> ui.Id { page_id().child("head").child("tabs").child("within").child("well").child("floor").child("find") }
+pub fn kept_id() -> ui.Id { page_id().child("head").child("line").child("kept").child("floor").child("find") }
 pub fn sought_id() -> ui.Id { page_id().child("head").child("sought").child("well").child("floor").child("find") }
 pub fn note_id() -> ui.Id { page_id().child("versions").child("all").child("draft").child("note").child("floor").child("text") }
 pub fn code_id() -> ui.Id { page_id().child("open").child("all").child("find").child("floor").child("code") }

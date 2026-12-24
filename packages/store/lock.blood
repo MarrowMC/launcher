@@ -82,10 +82,13 @@ pub fn read_lock(instance: str) -> Option<Lock> needs { std.sys.Fs } fails { Err
     move lock
 }
 
-/// Makes the files of `plan` the pack's own. The old lock stays whole until the new one is.
-pub fn write_lock(instance: str, plan: Plan) needs { std.sys.Fs } fails { Error } {
+/// Makes the files of `plan` the pack's own.
+pub fn write_lock(instance: str, plan: Plan) needs { std.sys.Fs } fails { Error } { put_lock(instance, plan.lock())? }
+
+/// Writes a lock. The old one stays whole until the new one is.
+fn put_lock(instance: str, lock: Lock) needs { std.sys.Fs } fails { Error } {
     let path = lock_path(instance)
-    let bytes = std.bytes.Bytes.into_vec(plan.lock().encode())
+    let bytes = std.bytes.Bytes.into_vec(lock.encode())
     try {
         std.sys.Fs.make_dir_all(instance)?
         std.sys.Fs.write(path, bytes)?

@@ -1,0 +1,85 @@
+/// The library: every mod and shader on this computer, those the player is making first. From here
+/// they go into a pack, or away.
+namespace launcher
+
+/// A thing in the library, what it is and which packs have it.
+priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
+    let o = s.stock[i]
+    let known = s.catalogue.find(o.id)
+    let packs = s.packs_with(o.id)
+    let near = v.style(ui.Style { radius: R_KEY, opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true, hover_bg: .Some(k.look.key) })
+    let ground = row_st(mut v, "stock", i, k)
+    v.row_at("stock", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
+        if known is .Some(at) { v.on_click(.OpenMod(at)) }
+        if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else { block(mut v, "block", s, "", ICON) }
+        v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
+            v.row("line", ui.Box { gap: 8.0, align: .End }) { mut v =>
+                v.text("name", s.name_of(o.id), k.strong)
+                if known is .Some(at) { v.text("by", "${if is_shader(o.id) { "shader by" } else { "by" }} ${s.catalogue.entries[at].author}", k.small) }
+            }
+            v.text_box("about", match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => "No longer in the catalogue" }, .Fill, .Fixed(20.0), k.soft)
+        }
+        if wide(s.win) {
+            v.text_box("version", o.version, .Fixed(56.0), .Fixed(19.0), k.soft)
+            v.text_box("size", size_small(o.bytes), .Fixed(64.0), .Fixed(18.0), k.small)
+        }
+        // What a pack has cannot be taken away from under it.
+        if packs > 0 { v.text_box("packs", "In ${count_of(packs, "pack", "packs")}", .Fixed(72.0), .Fixed(18.0), k.small) } else {
+            v.row("room", ui.Box { w: .Fixed(72.0), justify: .End }) { mut v =>
+                v.row("remove", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: near }) { mut v =>
+                    v.on_click(.LetGo(o.id.clone()))
+                    mark(mut v, "mark", .Close, k.look.soft)
+                }
+                heed(mut v, k.focus, v.scope_id().child("remove"))
+            }
+        }
+        v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center }) { mut v => if known is .Some(at) { way_key(mut v, s, at, false, false, WAY_W, KEY_H, k) } }
+    }
+    heed(mut v, k.focus, v.id_at("stock", i))
+}
+
+/// `84 KB`, `3.2 MB`, `1.1 GB`.
+fn size_small(bytes: u64) -> str {
+    if bytes < 1_048_576 { return "${std.num.max(bytes / 1_024, 1)} KB" }
+    if bytes < 104_857_600 { return "${bytes / 1_048_576}.${bytes % 1_048_576 * 10 / 1_048_576} MB" }
+    size_of(bytes)
+}
+
+/// How much is here, in one line.
+fn stock_line(s: State) -> str {
+    let bytes: u64 = 0
+    let shaders: u64 = 0
+    for o in s.stock { bytes += o.bytes; if is_shader(o.id) { shaders += 1 } }
+    if s.stock.is_empty() { return "Nothing downloaded yet" }
+    "${mods_and_shaders(s.stock.len() - shaders, shaders)}, ${size_small(bytes)}"
+}
+
+fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
+    v.col("head", ui.Box { h: .Fixed(HEAD_H), max_w: PAGE_MAX + 2.0 * EDGE, pad: ui.Insets { left: EDGE, top: TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
+        v.row("line", ui.Box { h: .Fixed(PLAY_H) }) { mut v =>
+            finder(mut v, "kept", "find", "Search your library", s.kept, .Fill, PLAY_H, k) { move c => .Kept(move c) }
+        }
+        v.row("tabs", ui.Box { h: .Fixed(TABS_H) }) { mut v =>
+            v.row("sum", ui.Box { w: .Hug, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 9.0 } }) { mut v => v.text("words", stock_line(s), k.small) }
+            if s.at is .Some(ix) { into(mut v, s, ix, k) }
+        }
+    }
+    v.col("library", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * EDGE, style: k.clip }) { mut v =>
+        if s.stock.is_empty() {
+            v.col("none", ui.Box { gap: 20.0, pad: ui.Insets.xy(EDGE, 8.0) }) { mut v =>
+                v.text("words", "Mods and shaders you download are kept here, ready for any pack.", k.soft)
+                press(mut v, "browse", "Browse mods", .Hug, PLAY_H, k.bone, .Browse)
+            }
+        } else if s.pile.is_empty() {
+            v.row("none", ui.Box { pad: ui.Insets.xy(EDGE, 8.0) }) { mut v => v.text("words", "Nothing in your library by that name.", k.soft) }
+        } else {
+            let at = s.piles.shown()
+            v.list("list", ui.Box { h: .Fill }, at) { mut v =>
+                for row in at.first..std.num.min(at.end, s.pile.len()) {
+                    v.row_ix(row, ui.Box { h: .Fixed(LINE_H + (if row + 1 == s.pile.len() { FOOT } else { 0.0 })), pad: ui.Insets.xy(EDGE - REACH, 0.0) }) { mut v => stock_row(mut v, s, s.pile[row], k) }
+                }
+            }
+        }
+    }
+    wheel(mut v)
+}

@@ -26,6 +26,9 @@ pub enum Errand {
     /// Add up the files no pack uses any more, or delete them.
     Weigh
     Tidy
+    /// Look at what is in the library, or take one thing out of it first.
+    Stock
+    LetGo(str)
     /// Ask the registry what is new, or for one entry in full.
     Refresh
     Detail { id: str, pack: bool }
@@ -42,6 +45,7 @@ pub enum News {
     /// Files no pack uses, and what deleting them freed.
     Weighed(store.Spare)
     Tidied(store.Spare)
+    Stocked(Vec<store.Stock>)
     /// Everything in the registry, or one entry of it in full.
     Fresh(Vec<Entry>)
     Told { entry: Entry, more: bool }
@@ -236,6 +240,11 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Link(on) => .Say(if open_links(on) { "" } else { "The system did not let Marrow open its links." })
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
             .Tidy => try { .Tidied(store.tidy(home)?) } catch { e => { let a = e.advice(); .Say("${a.said} ${a.todo}") } }
+            .Stock => .Stocked(whole_stock(home))
+            .LetGo(id) => {
+                if is_shader(id) { drop_look(home, id) } else { store.let_go(home, id) ?? {} }
+                .Stocked(whole_stock(home))
+            }
             .Refresh => refresh(home, host, done)
             .Detail { id, pack } => detail(home, id, pack, host, done)
         }

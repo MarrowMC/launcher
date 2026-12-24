@@ -1,0 +1,172 @@
+/// Downloads and the library, from the press to the pack.
+namespace launcher
+
+fn in_stock(id: str, version: str = "1.0.0") -> store.Stock { store.Stock { id: id.clone(), version: version.clone(), bytes: 3_350_208, schema: "0x1" } }
+
+/// Everything that is on its way comes.
+fn arrive(mut s: State) {
+    let all = s.stock.clone()
+    for c in s.coming { for id in c.ids { if !all.any({ o => o.id == id }) { all.push(in_stock(id)) } } }
+    let done = [(c.n, c.ids.clone()) for c in s.coming]
+    s.hear(.Stocked(all))
+    for (n, ids) in done { s.hear(.Fetched { n, ids: ids.clone(), missed: [], said: "" }) }
+}
+
+priv fn one_pack() -> State {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.play_pack(0)
+    s.gets.clear()
+    s.show_browse()
+    move s
+}
+
+priv fn tell(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, move msg, mut cmds)
+}
+
+test "pressing Download fetches the mod and what it needs, and the key follows it to the end" {
+    let s = one_pack()
+    let rift = s.catalogue.find("rift") ?? 99
+    assert s.standing(rift) == .Get
+    tell(mut s, .AddEntry(rift))
+    assert s.packs[0].has("rift") && s.packs[0].has("ember") && s.gets.len() == 1 && s.gets[0].mods.len() == 2 && !s.gets[0].look
+    assert s.standing(rift) == .Coming(0) && s.coming[0].pack == "p1"
+    // Another press while it is on its way asks for nothing twice.
+    tell(mut s, .AddEntry(rift))
+    assert s.gets.len() == 1
+    s.hear(.Fetching { n: s.coming[0].n, done: 30, total: 120 })
+    assert s.coming[0].share() == 0.25
+    arrive(mut s)
+    assert s.coming.is_empty() && s.standing(rift) == .Held && s.here("ember")
+    // In another pack it is here already, so nothing is downloaded, only looked up.
+    tell(mut s, .IntoNew)
+    assert s.standing(rift) == .Add
+}
+
+test "a mod nobody has built yet says so, stays in the pack, and is no failure" {
+    let s = one_pack()
+    let rift = s.catalogue.find("rift") ?? 99
+    tell(mut s, .AddEntry(rift))
+    let before = match s.notice { .Some(n) => n.text.clone(), .None => "" }
+    s.hear(.Fetched { n: s.coming[0].n, ids: ["rift", "ember"], missed: [Missed { id: "rift", why: .NoBuild }], said: "" })
+    s.hear(.Stocked([in_stock("ember")]))
+    assert s.standing(rift) == .Waits && s.packs[0].has("rift") && s.notice is .Some(n) && n.text == before
+    assert s.unready(s.packs[0]).len() == 1 && about(s, s.packs[0]).len() > 0
+    s.play_pack(0)
+    assert about(s, s.packs[0]) == "2 mods, 1 not ready yet."
+    // Once somebody has built it, the next look clears that.
+    s.hear(.Fetched { n: 99, ids: ["rift"], missed: [], said: "" })
+    assert s.standing(rift) == .Get
+}
+
+test "a download that breaks says why, keeps Undo, and can be asked for again" {
+    let s = one_pack()
+    let ember = s.catalogue.find("ember") ?? 99
+    tell(mut s, .AddEntry(ember))
+    s.hear(.Fetched { n: s.coming[0].n, ids: ["ember"], missed: [], said: "The download was cut off. Check your connection and try again." })
+    assert s.notice is .Some(n) && n.text.starts_with("The download was cut off.") && n.before is .Some(_)
+    assert s.standing(ember) == .Get
+    tell(mut s, .AddEntry(ember))
+    assert s.gets.len() == 2 && s.gets[1].mods.len() == 1 && s.packs[0].items.len() == 1
+    let n = s.coming[0].n
+    tell(mut s, .CallOff(n))
+    assert s.coming.is_empty() && s.ungets == [n] && s.packs[0].has("ember")
+}
+
+test "the library alone is a choice, and nothing goes to a pack then" {
+    let s = one_pack()
+    let rift = s.catalogue.find("rift") ?? 99
+    tell(mut s, .IntoNone)
+    assert s.target() is .None && s.standing(rift) == .Get
+    tell(mut s, .AddEntry(rift))
+    assert s.packs[0].items.is_empty() && s.packs.len() == 1 && s.gets[0].mods.len() == 2 && s.coming[0].pack.is_empty()
+    arrive(mut s)
+    assert s.standing(rift) == .Held
+    tell(mut s, .LeaveOut(rift))
+    assert s.errands.any({ e => e is .LetGo(id) && id == "rift" })
+    // The library's own page always adds to the pack.
+    tell(mut s, .Library)
+    assert s.target() == .Some(0) && s.standing(rift) == .Add
+    tell(mut s, .AddTo(0))
+    assert s.page is .Library && !s.loose
+}
+
+test "a published pack is made and fetched where it is pressed, and then opens" {
+    let s = one_pack()
+    s.sort = .Packs
+    s.refind()
+    let at = s.catalogue.find("starter", true) ?? 99
+    assert s.standing(at) == .Get
+    tell(mut s, .AddEntry(at))
+    assert s.page is .Browse && s.packs.len() == 2 && s.at == .Some(1) && s.packs[1].from == "starter" && s.standing(at) == .Coming(0)
+    assert s.gets[0].mods.len() == s.packs[1].items.len() && about(s, s.packs[1]) == "Downloading Starter."
+    arrive(mut s)
+    assert s.standing(at) == .Made(1)
+    tell(mut s, .AddEntry(at))
+    assert s.page is .Home && s.packs.len() == 2
+}
+
+test "a pack is looked over once for each Marrow, and nothing is downloaded for that" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], 1_000_000)
+    assert s.gets.len() == 1 && s.gets[0].look && s.coming.is_empty()
+    s.play_pack(0)
+    assert s.gets.len() == 1
+    s.newest.insert(GAME_LATEST.clone(), "9.9.9")
+    s.play_pack(0)
+    assert s.gets.len() == 2
+}
+
+test "Play leaves out only what the pack was never played with" {
+    let lost = store.Lost { id: "rift", version: "1.0.0", why: .NoBuild }
+    let had = store.Lock { mods: [store.Mod { id: "rift", version: "0.9.0", layers: [] }] }
+    assert may_skip(lost, .None) && may_skip(lost, .Some(store.Lock { mods: [] })) && !may_skip(lost, .Some(had))
+    assert !may_skip(store.Lost { id: "rift", version: "", why: .Unknown }, .None)
+}
+
+test "the library lists what is here by name, shaders last, and finds it" {
+    let s = one_pack()
+    s.hear(.Stocked([in_stock("rift"), in_stock("${SHADER}aaa"), in_stock("ember"), in_stock("zebra")]))
+    tell(mut s, .Library)
+    assert [s.name_of(s.stock[i].id) for i in s.pile] == ["Ember", "Rift", "zebra", "aaa"]
+    assert stock_line(s) == "3 mods and 1 shader, 12.7 MB"
+    s.kept.set("ri")
+    s.repile(false)
+    assert s.pile.len() == 1
+    tell(mut s, .Escape)
+    assert s.pile.len() == 4
+    assert size_small(500) == "1 KB" && size_small(63_000) == "61 KB" && size_small(3_350_208) == "3.1 MB"
+}
+
+test "a key is as wide whatever it says, on a row and on a mod's page" {
+    let s = one_pack()
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let ember = s.catalogue.find("ember") ?? 99
+    for row in [true, false] {
+        s.packs[0].items.clear()
+        s.hear(.Stocked([]))
+        s.later = Map.new()
+        if !row { s.go(.Mod(ember)) }
+        let at = if row { page_id().child("body").child("room").child("results").child("list").index(s.found.find_index({ i => i == ember }) ?? 0).child("entry").child("way") }
+            else { page_id().child("about").child("stays").child("column").child("key") }
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        let was = w.rect_of(at.child("add"))
+        assert was is .Some(_)
+        tell(mut s, .AddEntry(ember))
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        assert w.rect_of(at.child("busy")) == was
+        arrive(mut s)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        assert w.rect_of(at.child("held")) == was
+        s.hear(.Stocked([]))
+        s.later.insert("ember", "Not ready to play yet")
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        assert w.rect_of(at.child("held")) == was
+    }
+}

@@ -1,4 +1,4 @@
-/// Making room: files in the store that no pack's lock names. A pack that is being put together has
+/// Making room: files in the store that neither a pack's lock names nor the shelf's. A pack that is being put together has
 /// no lock yet, so anything newer than a day is left alone.
 namespace store
 
@@ -15,9 +15,10 @@ priv fn listed(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { 
     }
 }
 
-/// Every layer some pack is made of.
+/// Every layer some pack is made of, or that the player has on the shelf.
 priv fn used(home: str) -> Set<str> needs { std.sys.Fs } fails { Error } {
     let sums: Set<str> = Set.new()
+    if read_lock(shelf_folder(home))? is .Some(lock) { for m in lock.mods { for l in m.layers { let _ = sums.insert(l.blake3.clone()) } } }
     for d in listed("${home}/instances")? {
         if d.kind is .File { continue }
         let .Some(lock) = read_lock("${home}/instances/${d.name}")? else { continue }

@@ -188,6 +188,8 @@ struct Long {
     hosts: std.sync.Sink<u64>
     drawn: std.sync.Sink<u64>
     wishes: std.sync.Sink<renew.Order>
+    gets: std.sync.Sink<Get>
+    ungets: std.sync.Sink<u64>
 }
 
 priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: std.sync.Channel<str>, asks: std.sync.Sink<Ask>, ready: std.sync.Channel<Picture>, chores: std.sync.Sink<Sent>, news: std.sync.Channel<News>, long: Long, words: std.sync.Channel<Word>, began: u64) -> u8
@@ -275,6 +277,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     s.took = shots.clone()
                     for art in shots { s.want("${art}@card") }
                 }
+                .Stocked(all) => s.take_stock(all)
                 .Weighed(spare) => s.spare = spare
                 .Tidied(spare) => {
                     s.spare = store.Spare { files: 0, bytes: 0 }
@@ -296,6 +299,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         for knock in move knocks { let _ = long.knocks.send(Knocked { host, knock }) }
         if std.mem.replace(mut s.stop_game, false) { let _ = long.orders.try_send(.Stop) }
         for start in std.mem.take(mut s.starts) { let _ = long.starts.send(Start { host, ..start.clone() }) }
+        for n in std.mem.take(mut s.ungets) { let _ = long.ungets.send(n) }
+        for get in std.mem.take(mut s.gets) { if a.shot.is_empty() { let _ = long.gets.send(Get { host, ..get.clone() }) } }
         for wish in std.mem.take(mut s.renewal.wishes) { let _ = long.wishes.send(wish.clone()) }
         if s.renewal.left { return 0 }
         while words.try_recv() is .Ok(w) { s.hear(w); r.invalidate(.Main) }
@@ -341,6 +346,7 @@ pub fn main() -> u8 {
         s.ram_mb = game.Machine.memory() / 1_048_576
         s.folder = root.clone()
         s.program = std.sys.Process.self_path() ?? ""
+        if a.card.is_empty() && !a.proof { s.take_stock(whole_stock(root)) }
         let book: Option<account.Book> = try account.read_book(root)
         if book is .Some(b) { s.book = b }
         // Pictures of the window are taken of what is here, so they come out the same every time.
@@ -356,6 +362,7 @@ pub fn main() -> u8 {
                 if a.at < all.len() { s.go(.Mod(all[a.at])) }
             }
             "adding" => { s.show_browse(); s.open_choices() }
+            "library" => s.enter(.Library)
             "packs" => s.enter(.Packs)
             "edit" => s.go(.Pack)
             "account" => s.enter(.Account)
@@ -410,11 +417,14 @@ pub fn main() -> u8 {
         let hosts = std.sync.Channel.new<u64>(1)
         let drawn = std.sync.Channel.new<u64>(1)
         let wishes = std.sync.Channel.new<renew.Order>(0)
-        let long = Long { knocks: knocks.sink(), stops: stops.sink(), starts: starts.sink(), orders: orders.sink(), hosts: hosts.sink(), drawn: drawn.sink(), wishes: wishes.sink() }
+        let gets = std.sync.Channel.new<Get>(0)
+        let ungets = std.sync.Channel.new<u64>(0)
+        let long = Long { knocks: knocks.sink(), stops: stops.sink(), starts: starts.sink(), orders: orders.sink(), hosts: hosts.sink(), drawn: drawn.sink(), wishes: wishes.sink(), gets: gets.sink(), ungets: ungets.sink() }
         let (can, follows) = (s.renewal.can, s.settings.follows())
-        let code: u8 = scope(max_concurrency = 16) {
+        let code: u8 = scope(max_concurrency = 18) {
             let door = fork { keep_door(root, knocks, stops, words_tx) }
             let games = fork { run_games(root, starts, orders, words_tx) }
+            let loads = fork { run_downloads(root, gets, ungets, words_tx) }
             // A launcher that only takes a picture meets nobody.
             if !live { long.hosts.close(); long.drawn.close() }
             let one_only = fork { if live { keep_one(root, hosts, words_tx) } }
@@ -438,12 +448,16 @@ pub fn main() -> u8 {
             if live { let _ = hand_over(root, GOODBYE) }
             long.knocks.close()
             long.starts.close()
+            // What is on its way stops, and carries on from there the next time it is asked for.
+            for c in s.coming { let _ = long.ungets.send(c.n) }
+            long.gets.close()
             // Nobody waits for a server once the window is closed.
             net.Native.cancel_all()
             let _ = runner.join()
             let _ = second.join()
             let _ = door.join()
             let _ = games.join()
+            let _ = loads.join()
             let _ = one_only.join()
             let _ = renewer.join()
             asks_tx.close()
@@ -455,7 +469,7 @@ pub fn main() -> u8 {
             let _ = fetcher.join()
             result
         }
-        let Long { knocks: a_tx, stops: b_tx, starts: c_tx, orders: d_tx, hosts: e_tx, drawn: f_tx, wishes: g_tx } = move long
+        let Long { knocks: a_tx, stops: b_tx, starts: c_tx, orders: d_tx, hosts: e_tx, drawn: f_tx, wishes: g_tx, gets: h_tx, ungets: i_tx } = move long
         a_tx.release()
         b_tx.release()
         c_tx.release()
@@ -463,6 +477,10 @@ pub fn main() -> u8 {
         e_tx.release()
         f_tx.release()
         g_tx.release()
+        h_tx.release()
+        i_tx.release()
+        let _ = std.sync.Channel.into_vec(move gets)
+        let _ = std.sync.Channel.into_vec(move ungets)
         let _ = std.sync.Channel.into_vec(move drawn)
         let _ = std.sync.Channel.into_vec(move wishes)
         let _ = std.sync.Channel.into_vec(move hosts)

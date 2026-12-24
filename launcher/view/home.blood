@@ -40,6 +40,13 @@ const OTHERS_MAX: u64 = 9
 
 /// What a pack is, in one line that fits beside the print.
 fn about(s: State, p: Pack) -> str {
+    if s.coming_to(p.id) is .Some(i) {
+        let c = s.coming[i]
+        return if c.total == 0 { "Downloading ${c.name}." } else { "Downloading ${c.name}. ${size_small(c.done)} of ${size_small(c.total)}." }
+    }
+    let wait = s.unready(p).len()
+    let on = [i.id.clone() for i in p.items if i.on].len()
+    if wait > 0 { return "${count_in(p.items)}, ${if wait == on { if on == 1 { "" } else { "all " } } else { "${wait} " }}not ready yet." }
     let mods = if p.items.is_empty() { "No mods yet" } else { count_in(p.items) }
     "${mods}, ${if p.played == 0 { "never played" } else { "played ${ago(s.now, p.played)}" }}."
 }
@@ -76,11 +83,11 @@ priv fn made_with(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
 }
 
 /// How far along it is: a channel that fills with marrow.
-priv fn channel(mut v: ui.View<Msg>, p: Playing, k: Kit) {
+priv fn channel(mut v: ui.View<Msg>, share: f32, k: Kit) {
     let wall = v.style(ui.Style { bg: .Some(k.look.raised_edge) })
     let core = v.style(ui.Style { bg: .Some(k.look.marrow) })
     v.stack("channel", ui.Box { w: .Fixed(CHANNEL_W), h: .Fixed(2.0), style: wall }) { mut v =>
-        v.rect("marrow", ui.Box { w: .Fixed(std.f32.floor(CHANNEL_W * p.got.share())), h: .Fill, style: core })
+        v.rect("marrow", ui.Box { w: .Fixed(std.f32.floor(CHANNEL_W * share)), h: .Fill, style: core })
     }
     v.decorative()
 }
@@ -136,7 +143,9 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 if now is .None && trouble is .Some(t) { v.text("todo", t.todo, k.soft) }
             }
             v.col("room", ui.Box { h: .Fixed(18.0), justify: .Center }) { mut v =>
-                if now is .Some(q) && (q.at is .Getting || q.at is .Bringing) && q.got.step is .Downloading { channel(mut v, q, k) } else { made_with(mut v, s, p, k) }
+                if now is .Some(q) && (q.at is .Getting || q.at is .Bringing) && q.got.step is .Downloading { channel(mut v, q.got.share(), k) }
+                else if now is .None && trouble is .None && s.coming_to(p.id) is .Some(i) { channel(mut v, s.coming[i].share(), k) }
+                else { made_with(mut v, s, p, k) }
             }
             v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
                 if now is .Some(q) {

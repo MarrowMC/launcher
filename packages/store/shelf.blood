@@ -1,0 +1,78 @@
+/// What the player has downloaded, whether or not a pack uses it: a lock of its own in
+/// `<home>/library`. Everything a pack was played with is on it too, so that taking a mod out of a
+/// pack never means downloading it again.
+namespace store
+
+fn shelf_folder(home: str) -> str { "${home}/library" }
+
+/// One mod that is on this computer, whole.
+@derive(Eq, Show)
+pub struct Stock {
+    pub id: str
+    pub version: str
+    pub bytes: u64
+    /// What it expects of Marrow.
+    pub schema: str
+}
+
+/// A list that cannot be read is started again: it can always be made anew from the packs, and
+/// nothing is lost but its order.
+priv fn shelf(home: str) -> Lock needs { std.sys.Fs } fails { Error } {
+    let lock = try { read_lock(shelf_folder(home))? } catch { Error.BadLock { .. } => .None, e => fail e }
+    move lock ?? Lock { mods: [] }
+}
+
+/// Puts the mods of `plan` on the shelf, each in place of any other version of it.
+pub fn keep(home: str, plan: Plan) needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    if plan.mods.is_empty() { return }
+    let turn = hold(home, { => () })?
+    defer std.sys.Fs.close_quiet(move turn)
+    let had = shelf(home)?
+    let came: Set<str> = Set.new()
+    for f in plan.mods { let _ = came.insert(f.mod.id.clone()) }
+    let mods = [m.clone() for m in had.mods if !came.contains(m.id)]
+    for f in plan.mods { mods.push(f.mod.clone()) }
+    mods.sort_by { (a: Mod, b: Mod) -> Ordering => a.id.cmp(b.id) }
+    mods.truncate(MODS_MAX)
+    put_lock(shelf_folder(home), Lock { mc: plan.game.clone(), mods })?
+}
+
+/// Takes one mod off the shelf. Its files stay until somebody tidies.
+pub fn let_go(home: str, id: str) needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let turn = hold(home, { => () })?
+    defer std.sys.Fs.close_quiet(move turn)
+    let had = shelf(home)?
+    put_lock(shelf_folder(home), Lock { mc: had.mc.clone(), mods: [m.clone() for m in had.mods if m.id != id] })?
+}
+
+priv fn stock_of(home: str, m: Mod) -> Option<Stock> needs { std.sys.Fs } {
+    let bytes: u64 = 0
+    for l in m.layers {
+        if !l.is_here(home) { return .None }
+        bytes += l.size
+    }
+    if m.layers.is_empty() { return .None }
+    .Some(Stock { id: m.id.clone(), version: m.version.clone(), bytes, schema: m.layers[0].sdk_schema_hash.clone() })
+}
+
+/// Every mod that is here, by id: the shelf's own version of each, or else the one a pack has. A
+/// lock that cannot be read says nothing.
+pub fn stock(home: str) -> Vec<Stock> needs { std.sys.Fs } {
+    let folders: Vec<str> = [shelf_folder(home)]
+    let packs: Vec<std.sys.DirEntry> = std.sys.Fs.list("${home}/instances") ?? []
+    for d in packs { if d.kind is .Dir { folders.push("${home}/instances/${d.name}") } }
+    let seen: Set<str> = Set.new()
+    let out: Vec<Stock> = []
+    for path in folders {
+        let lock: Option<Lock> = try { read_lock(path)? } catch { e => .None }
+        let .Some(l) = lock else { continue }
+        for m in l.mods {
+            if seen.contains(m.id) { continue }
+            let .Some(s) = stock_of(home, m) else { continue }
+            let _ = seen.insert(s.id.clone())
+            out.push(s.clone())
+        }
+    }
+    out.sort_by { (a: Stock, b: Stock) -> Ordering => a.id.cmp(b.id) }
+    move out
+}

@@ -42,7 +42,10 @@ priv fn State.keep_new(mut s: State, move p: Pack) -> u64 {
 /// Makes a pack the one that mods are added to, without leaving Browse.
 priv fn add_to(mut s: State, ix: u64, mut cmds: ui.Cmds<Msg>) {
     if ix >= s.packs.len() { return }
+    let page = s.page
+    s.loose = false
     s.show_pack(ix)
+    if page is .Library { s.page = page; s.into = false; return }
     s.enter(.Browse)
     cmds.focus(search_id())
 }
@@ -54,10 +57,31 @@ priv fn into_new(mut s: State, mut cmds: ui.Cmds<Msg>) {
     say(mut s, mut cmds, "Made ${name}. What you add now goes there.")
 }
 
-/// Adds a catalogue entry to the open pack, making a pack first when there is none.
+/// An entry and everything it needs, as they would be in a pack.
+priv fn State.with_needs(s: State, entry: u64) -> Vec<Item> {
+    let p = Pack { id: "", name: "", game: s.game() }
+    let _ = p.add(s.catalogue, entry)
+    [i.clone() for i in p.items]
+}
+
+/// Notes that the pointer that pressed is still on the key, which is about to say something else.
+priv fn State.pressed(mut s: State, entry: u64) { s.just = if s.focus.is_none() { s.catalogue.entries[entry].id.clone() } else { "" } }
+
+/// Downloads an entry and what it needs, and adds them to nothing.
+priv fn get_only(mut s: State, entry: u64) {
+    if s.catalogue.entries[entry].pack || !s.fits(entry) { return }
+    let new = [i.clone() for i in s.with_needs(entry) if !s.here(i.id) || i.id == s.catalogue.entries[entry].id]
+    s.pressed(entry)
+    s.fetch(.None, s.catalogue.entries[entry].name.clone(), new)
+}
+
+/// Adds a catalogue entry to the pack that mods go to and sends for it, making a pack first when
+/// there is none. What the pack has already and is not here is only sent for.
 priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.coming_with(id_of(s.catalogue.entries[entry].id, s.catalogue.entries[entry].pack)) is .Some(_) { return }
     if s.catalogue.entries[entry].pack {
         let e = s.catalogue.entries[entry].clone()
+        for i in 0..s.packs.len() { if s.packs[i].from == e.id { s.trail.clear(); s.play_pack(i); return } }
         if e.mods.is_empty() { say(mut s, mut cmds, "What is in ${e.name} has not arrived yet. Try again in a moment."); return }
         let pack = Pack { id: "", name: e.name.clone(), game: e.games[0].clone(), art: e.art.clone() }
         for m in e.mods {
@@ -69,17 +93,18 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
             if pack.index(m.id) is .Some(i) && !m.version.is_empty() { pack.items[i].version = m.version.clone() }
         }
         let shared = pack.shared()
-        if s.twin(shared) is .None { take(mut s, shared, mut cmds); return }
+        if s.twin(shared) is .None { take_published(mut s, entry, move pack, mut cmds); return }
         s.go(.Open)
         s.show_offer(shared)
         return
     }
     if !s.fits(entry) {
         let e = s.catalogue.entries[entry].clone()
-        let game = match s.at { .Some(ix) => "${s.packs[ix].name} is on ${s.packs[ix].game}", .None => "new packs are on ${GAME_LATEST}" }
+        let game = match s.target() { .Some(ix) => "${s.packs[ix].name} is on ${s.packs[ix].game}", .None => "new packs are on ${GAME_LATEST}" }
         say(mut s, mut cmds, "${e.name} runs on Minecraft ${e.games[0]}, and ${game}.")
         return
     }
+    if s.loose && s.target() is .None { get_only(mut s, entry); return }
     let ix = match s.at {
         .Some(at) => at
         .None => {
@@ -90,8 +115,10 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     }
     let before = s.packs[ix].clone()
     let added = s.packs[ix].add(s.catalogue, entry)
+    s.pressed(entry)
+    let needs = s.with_needs(entry)
+    s.fetch(.Some(ix), s.catalogue.entries[entry].name.clone(), [i.clone() for i in s.packs[ix].items if needs.any({ n => n.id == i.id }) && (added.contains(i.id) || !s.here(i.id))])
     if added.is_empty() { return }
-    s.just = if s.focus.is_none() { s.catalogue.entries[entry].id.clone() } else { "" }
     if is_shader(s.catalogue.entries[entry].id) { say_shader(mut s, mut cmds, ix, entry, added, move before); return }
     s.touch(ix)
     s.remod(true)
@@ -138,6 +165,21 @@ priv fn remove(mut s: State, item: u64, mut cmds: ui.Cmds<Msg>) {
     say(mut s, mut cmds, "Removed ${gone.name}.${why}", .Some(move before))
 }
 
+/// Makes a pack of a published one and sends for its files. The player stays where they are, and
+/// the key they pressed says how far it is.
+priv fn take_published(mut s: State, entry: u64, move p: Pack, mut cmds: ui.Cmds<Msg>) {
+    p.id = pack_id(s)
+    p.from = s.catalogue.entries[entry].id.clone()
+    p.mark_got(s.now)
+    let ix = s.keep_new(move p)
+    s.at = .Some(ix)
+    s.loose = false
+    s.pressed(entry)
+    let items = [i.clone() for i in s.packs[ix].items]
+    s.fetch(.Some(ix), s.packs[ix].name.clone(), items, id_of(s.packs[ix].from, true))
+    say(mut s, mut cmds, "Made ${s.packs[ix].name}. It is in your packs.")
+}
+
 /// Makes a pack of one that was shared, with its first version already saved.
 priv fn take(mut s: State, shared: Shared, mut cmds: ui.Cmds<Msg>) {
     let p = Pack { id: pack_id(s), name: fresh_name(s.packs, shared.name), game: shared.game.clone(), art: shared.art.clone() }
@@ -154,6 +196,7 @@ priv fn take(mut s: State, shared: Shared, mut cmds: ui.Cmds<Msg>) {
     s.offered = .None
     s.tab = .Mods
     s.play_pack(ix)
+    s.fetch_missing(ix)
     let but = if missing == 0 { "" } else { " ${count_of(missing, "mod is", "mods are")} no longer in the catalogue." }
     say(mut s, mut cmds, "Added ${name}.${but}")
 }
@@ -167,6 +210,7 @@ priv fn renew(mut s: State, ix: u64, shared: Shared, mut cmds: ui.Cmds<Msg>) {
     s.pasted.set("")
     s.tab = .Mods
     s.play_pack(ix)
+    s.fetch_missing(ix)
     say(mut s, mut cmds, "Updated ${before.name}. What you had is in its versions.", .Some(move before))
 }
 
@@ -256,6 +300,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.trail.clear()
             s.enter(.Packs)
         }
+        .Library => {
+            s.trail.clear()
+            s.enter(.Library)
+        }
         .Account => {
             s.trail.clear()
             s.enter(.Account)
@@ -293,7 +341,18 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.touch(ix)
         }
         .Rested => s.just = ""
-        .Kept => {}
+        .Nothing => {}
+        .GetOnly(entry) => if entry < s.catalogue.entries.len() { get_only(mut s, entry) }
+        .CallOff(n) => s.call_off(n)
+        .LetGo(id) => {
+            s.errands.push(.LetGo(id.clone()))
+            say(mut s, mut cmds, "Removed ${s.name_of(id)} from your library.")
+        }
+        .Kept(change) => {
+            let was = s.kept.value.clone()
+            let _ = s.kept.apply_change(change)
+            if s.kept.value != was { s.repile(false) }
+        }
         .MarrowTo(version) => if s.at is .Some(ix) {
             let before = s.packs[ix].clone()
             s.packs[ix].use_marrow(version)
@@ -347,6 +406,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             if names.is_empty() { return }
             s.touch(ix)
+            s.fetch(.Some(ix), s.packs[ix].name.clone(), [i.clone() for i in s.packs[ix].items if before.items.any({ b => b.id == i.id && b.version != i.version })])
             say(mut s, mut cmds, "Updated ${together(names)}.", .Some(move before))
         }
         .Tidy => s.errands.push(.Tidy)
@@ -417,12 +477,19 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Into => if s.into { s.into = false } else { s.open_choices() }
         .AddTo(ix) => add_to(mut s, ix, mut cmds)
         .IntoNew => into_new(mut s, mut cmds)
+        .IntoNone => {
+            s.loose = true
+            s.into = false
+            s.refind()
+            cmds.focus(search_id())
+        }
         .StepChoice(by) => {
             s.stepped = true
             s.step_choice(by)
         }
         .TakeChoice => if s.into {
             if s.choice < s.choices.len() { add_to(mut s, s.choices[s.choice], mut cmds) }
+            else if s.choice == s.choices.len() && s.offers_none() { update(mut s, .IntoNone, mut cmds) }
             else { into_new(mut s, mut cmds) }
         }
         .Within(change) => {
@@ -476,6 +543,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !s.packs[ix].go_back(n, s.now) { return }
             s.touch(ix)
             s.remod(false)
+            s.fetch_missing(ix)
             let kept = if s.packs[ix].versions.len() > before.versions.len() { " What you had is saved as version ${s.packs[ix].next_version() - 1}." } else { "" }
             say(mut s, mut cmds, "Back to version ${n}.${kept}", .Some(move before))
         }
@@ -544,6 +612,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } else if s.page is .Pack && !s.within.value.is_empty() {
                 s.within.set("")
                 s.remod(false)
+            } else if s.page is .Library && !s.kept.value.is_empty() {
+                s.kept.set("")
+                s.repile(false)
             } else if s.page is .Packs && !s.sought.value.is_empty() {
                 s.sought.set("")
                 s.reshelve(false)
@@ -555,6 +626,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         } else if s.page is .Browse {
             let _ = s.list.scroll_by(dy)
             s.show_found()
+        } else if s.page is .Library {
+            let _ = s.piles.scroll_by(dy)
+            s.show_pile()
         } else if s.page is .Packs {
             let _ = s.racks.scroll_by(dy)
             s.show_shelf()
@@ -570,8 +644,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .AddPointed => if s.moved && s.cursor < s.found.len() { add(mut s, s.found[s.cursor], mut cmds) }
         .AddEntry(entry) => if entry < s.catalogue.entries.len() { add(mut s, entry, mut cmds) }
-        .LeaveOut(entry) => if s.at is .Some(ix) && entry < s.catalogue.entries.len() {
-            if s.packs[ix].index(s.catalogue.entries[entry].id) is .Some(item) { remove(mut s, item, mut cmds) }
+        .LeaveOut(entry) => if entry < s.catalogue.entries.len() {
+            let id = s.catalogue.entries[entry].id.clone()
+            match s.target() {
+                .Some(ix) => if s.packs[ix].index(id) is .Some(item) { remove(mut s, item, mut cmds) }
+                .None => if s.loose { update(mut s, .LetGo(id), mut cmds) }
+            }
         }
         .Remove(item) => remove(mut s, item, mut cmds)
         .Toggle(item) => {
@@ -579,6 +657,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if item >= s.packs[ix].items.len() { return }
             s.packs[ix].items[item].on = !s.packs[ix].items[item].on
             s.touch(ix)
+            if s.packs[ix].items[item].on { s.fetch_missing(ix) }
         }
         .Undo => undo(mut s)
         .Expire(serial) => {

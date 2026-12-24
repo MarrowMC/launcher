@@ -79,6 +79,13 @@ priv fn plan_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<gam
     match move got { .Ok(p) => p, .Err(e) => fail e }
 }
 
+/// Whether a mod the pack cannot have now may simply be left out: nobody has built it yet, and the
+/// pack was never played with it, so no world has anything of it to lose.
+fn may_skip(l: store.Lost, last: Option<store.Lock>) -> bool {
+    if !comes_later(l.why) { return false }
+    match last { .Some(lock) => !lock.mods.any({ m => m.id == l.id }), .None => true }
+}
+
 /// Everything a pack is made of, as long as all of it can be had and the player trusts it.
 priv fn look_up_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Looked
     needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } {
@@ -86,7 +93,13 @@ priv fn look_up_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<
         store.Error.Stopped => return .Not(.Closed)
         e => return .Not(stuck(e.advice()))
     }
-    if !p.lost.is_empty() { return .Not(missing(s, p.lost)) }
+    if !p.lost.is_empty() {
+        let last: Option<store.Lock> = try { store.read_lock(pack_dir(home, s.id))? } catch { e => .None }
+        let gone = [store.Lost { id: l.id.clone(), version: l.version.clone(), why: l.why.clone() } for l in p.lost if !may_skip(l, last)]
+        if !gone.is_empty() { return .Not(missing(s, gone)) }
+        let _ = tell.send(.Without([l.id.clone() for l in p.lost]))
+        ring(s.host)
+    }
     let wary = [f.mod.id.clone() for f in p.mods if f.mod.needs_pc_access && !s.trusted.contains(f.mod.id)]
     if !wary.is_empty() { return .Not(.Wary(move wary)) }
     .All(move p)
@@ -109,5 +122,8 @@ priv fn bring_mods(home: str, s: Start, p: store.Plan, orders: std.sync.Channel<
     steps.release()
     if got is .Err(e) { fail e }
     store.write_lock(pack_dir(home, s.id), p)?
+    // Only its place in the library hangs on this, and the pack's own list names the files as well.
+    store.keep(home, p) ?? {}
+    let _ = tell.send(.Stocked(whole_stock(home)))
     let _ = tell.send(.Pinned { id: s.id.clone(), mods: [(f.mod.id.clone(), f.mod.version.clone()) for f in p.mods] })
 }

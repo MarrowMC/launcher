@@ -4,16 +4,10 @@
 /// search keeps the keyboard.
 namespace launcher
 
-/// Add or get, or the quiet word that it is already there.
+const WAY_W: f32 = 120.0
+
 priv fn row_key(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit) {
-    let e = s.catalogue.entries[entry]
-    v.row("way", ui.Box { w: .Fixed(88.0), align: .Center, justify: .End }) { mut v =>
-        if !e.pack && s.holds(e.id) {
-            held(mut v, s, entry, "Added", .Fixed(88.0), KEY_H, k)
-        } else if s.fits(entry) {
-            press(mut v, "add", if e.pack { "Get" } else { "Add" }, .Fixed(88.0), KEY_H, if on { k.bone } else { k.quiet }, .AddEntry(entry), .Some(.Plus))
-        }
-    }
+    v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center, justify: .End }) { mut v => way_key(mut v, s, entry, on, false, WAY_W, KEY_H, k) }
 }
 
 /// What sets an entry apart from the ones around it, in a few words.
@@ -99,15 +93,22 @@ priv fn into(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     v.space()
     v.row("into", ui.Box { w: .Hug, h: .Fill, align: .End }) { mut v =>
         v.row("line", ui.Box { w: .Hug, h: .Fixed(KEY_H), align: .Center, gap: 12.0 }) { mut v =>
-            if wide(s.win) { v.text("label", "Adding to", k.small) }
+            if wide(s.win) { v.text("label", "Goes to", k.small) }
             v.row("in", ui.Box { w: .Fixed(INTO_W) }) { mut v => into_key(mut v, s, ix, k) }
         }
     }
 }
+/// The library's mark, in the room a pack's picture takes.
+fn shelf_sign(mut v: ui.View<Msg>, k: Kit) {
+    v.row("sign", ui.Box { w: .Fixed(CHOICE_ICON), justify: .Center }) { mut v => mark(mut v, "mark", .Library, k.look.soft) }
+}
+
 priv fn into_key(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
+    let none = s.target() is .None
+    let name = if none { "Only my library" } else { s.packs[ix].name.clone() }
     cap(mut v, "open", .Fill, KEY_H, .Start, CHOICE_SIDE, k.quiet, .Into) { mut v =>
-        block(mut v, "block", s, s.packs[ix].art, CHOICE_ICON)
-        v.text_box("name", s.packs[ix].name, .Fill, .Fixed(20.0), k.strong)
+        if none { shelf_sign(mut v, k) } else { block(mut v, "block", s, s.packs[ix].art, CHOICE_ICON) }
+        v.text_box("name", name, .Fill, .Fixed(20.0), k.strong)
         mark(mut v, "mark", .Down, k.look.faint)
     }
 }

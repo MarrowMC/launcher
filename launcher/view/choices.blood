@@ -10,8 +10,8 @@ const CHOICES_TOP: f32 = TOP + PLAY_H + TABS_H + 4.0
 /// From a side to the picture and from there to the name, in the key and in every row under it.
 const CHOICE_SIDE: f32 = 9.0
 const CHOICE_ICON: f32 = 20.0
-/// Under the packs: a line and the way to a new one.
-const CHOICES_FOOT: f32 = 9.0 + CHOICE_H
+/// Under the packs: a line, the library alone, and the way to a new pack.
+const CHOICES_FOOT: f32 = 9.0 + 2.0 * CHOICE_H
 
 /// Room for the packs: as many as there are, or as fit. When some are out of sight, one is cut in
 /// half, so that it shows.
@@ -31,6 +31,7 @@ pub fn State.open_choices(mut s: State) {
     s.menu = ui.VList.from(count, 0, [ui.engine.units(CHOICE_H) for _ in 0..count], [false for _ in 0..count], choices_height(count, s.win), CHOICE_H)
     s.choice = 0
     for i in 0..count { if s.choices[i] == ix { s.choice = i } }
+    if s.target() is .None { s.choice = count }
     s.step_choice(0)
     s.want_choices()
 }
@@ -43,10 +44,14 @@ pub fn State.want_choices(mut s: State) {
     }
 }
 
-/// Moves the cursor. Past the last pack stands the way to a new one.
+/// Whether the library alone is one of the choices. On its own page it would mean nothing.
+pub fn State.offers_none(s: State) -> bool { !(s.page is .Library) }
+
+/// Moves the cursor. Past the last pack stand the library and the way to a new pack.
 pub fn State.step_choice(mut s: State, by: i64) {
     let count = s.choices.len()
-    s.choice = std.num.clamp(s.choice.to_i64() + by, 0, count.to_i64()).to_u64()
+    let last = count + (if s.offers_none() { 1u64 } else { 0u64 })
+    s.choice = std.num.clamp(s.choice.to_i64() + by, 0, last.to_i64()).to_u64()
     if s.choice >= count { return }
     let top = s.menu.rows.top(s.choice)
     let end = top + s.menu.rows.height(s.choice)
@@ -76,13 +81,24 @@ fn choices(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                     for row in at.first..std.num.min(at.end, s.choices.len()) {
                         let i = s.choices[row]
                         if i >= s.packs.len() { continue }
-                        v.row_ix(row, ui.Box { h: .Fixed(CHOICE_H) }) { mut v => choice(mut v, s, row, i, i == ix, k) }
+                        v.row_ix(row, ui.Box { h: .Fixed(CHOICE_H) }) { mut v => choice(mut v, s, row, i, i == ix && s.target() is .Some(_), k) }
                     }
                 }
                 wheel(mut v)
                 let line = v.style(ui.Style { bg: .Some(k.look.raised_edge) })
                 v.row("line", ui.Box { h: .Fixed(9.0), align: .Center }) { mut v => v.rect("hair", ui.Box { h: .Fixed(1.0), style: line }) }
-                let ground = choice_ground(mut v, v.scope_id().child("new"), s.stepped && s.choice == s.choices.len(), k)
+                if s.offers_none() {
+                    let on = s.target() is .None
+                    let ground = choice_ground(mut v, v.scope_id().child("none"), s.stepped && s.choice == s.choices.len(), k)
+                    v.row("none", ui.Box { h: .Fixed(CHOICE_H), align: .Center, gap: CHOICE_SIDE, pad: ui.Insets.xy(CHOICE_SIDE - CHOICE_PAD, 0.0), style: ground }) { mut v =>
+                        v.on_click(.IntoNone)
+                        shelf_sign(mut v, k)
+                        v.text_box("words", "Only my library", .Fill, .Fixed(20.0), if on { k.strong } else { k.soft })
+                        if on { mark(mut v, "on", .Check, k.look.bone) }
+                    }
+                    heed(mut v, k.focus, v.scope_id().child("none"))
+                }
+                let ground = choice_ground(mut v, v.scope_id().child("new"), s.stepped && s.choice == s.choices.len() + (if s.offers_none() { 1u64 } else { 0u64 }), k)
                 v.row("new", ui.Box { h: .Fixed(CHOICE_H), align: .Center, gap: CHOICE_SIDE, pad: ui.Insets.xy(CHOICE_SIDE - CHOICE_PAD, 0.0), style: ground }) { mut v =>
                     v.on_click(.IntoNew)
                     v.row("sign", ui.Box { w: .Fixed(CHOICE_ICON), justify: .Center }) { mut v => mark(mut v, "mark", .Plus, k.look.faint) }
