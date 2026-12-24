@@ -38,6 +38,9 @@ priv const BEFORE_MAX: u64 = 64
     pub path: str
 }
 
+/// Whether `clot` can only be a file in the folder of its mod.
+priv fn stays_in(clot: str) -> bool { !clot.is_empty() && !clot.contains("/") && !clot.contains("\\") && !clot.contains("..") }
+
 /// The mods built here that the files called `names` came from. The files may be long gone.
 pub fn makers(home: str, names: Vec<str>) -> Vec<Maker> needs { std.sys.Fs } {
     let out: Vec<Maker> = []
@@ -45,7 +48,7 @@ pub fn makers(home: str, names: Vec<str>) -> Vec<Maker> needs { std.sys.Fs } {
     let at = "${plain(home)}/made"
     for d in list(at) {
         let l = std.json.decode<Last>(read_small("${at}/${d.name}/last.json", MANIFEST_MAX)) ?? continue
-        if l.id.is_empty() || !names.any({ n => n == "${l.clot}.clot" || l.before.any({ b => n == "${b}.clot" }) }) { continue }
+        if !is_id(l.id) || !stays_in(l.clot) || !names.any({ n => n == "${l.clot}.clot" || l.before.any({ b => n == "${b}.clot" }) }) { continue }
         out.push(Maker { id: l.id.clone(), name: l.name.clone(), dir: l.dir.clone(), path: "${at}/${d.name}/${l.clot}.clot" })
     }
     move out
@@ -63,7 +66,7 @@ pub fn last_good(home: str, m: Made, marrow: str, game: str, trusted: bool = fal
     let dir = made_dir(home, m)
     let l = std.json.decode<Last>(read_small("${dir}/last.json", MANIFEST_MAX)) ?? return .None
     let path = "${dir}/${l.clot}.clot"
-    if l.clot.is_empty() || l.clot.contains("/") || l.clot.contains("\\") || l.clot.contains("..") || l.marrow != marrow || l.game != game || (l.trusted && !trusted) || !is_there(path) { return .None }
+    if !stays_in(l.clot) || l.marrow != marrow || l.game != game || (l.trusted && !trusted) || !is_there(path) { return .None }
     .Some(Clot { path, at: l.at })
 }
 
