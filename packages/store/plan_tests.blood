@@ -12,7 +12,7 @@ test "a plan says what is here, what is left and what cannot be had, and downloa
         list("none", [])
         std.sys.Fs.make_dir_all(std.path.parent(one.path("m"))?)?
         std.sys.Fs.write(one.path("m"), code("one", 10))?
-        let p = plan("m", wanted(["two", "one", "same", "none", "nobody", "../x", "one"]), GAME, SCHEMA)?
+        let p = plan("m", wanted(["two", "one", "same", "none", "nobody", "../x", "one"]), GAME, schema())?
         assert [f.mod.id.clone() for f in p.mods] == ["one", "same", "two"]
         // The source is nobody's business but the one who builds it.
         assert p.mods[0].here == [true] && p.mods[1].here == [false] && p.mods[2].mod.layers == [two.clone()]
@@ -34,13 +34,13 @@ test "the version is the one asked for, or the newest that fits and was not take
         list("m2", [taken.clone()])
         list("m3", [old.clone()])
         let ask: Vec<Wanted> = [Wanted { id: "m1" }, Wanted { id: "m2" }, Wanted { id: "m3" }]
-        let p = plan("m", ask, GAME, SCHEMA)?
+        let p = plan("m", ask, GAME, schema())?
         assert p.mods.len() == 1 && p.mods[0].mod.version == "0.0.2"
         assert whys(p) == [("m2", .Yanked), ("m3", .OtherGame { game: "26.3" })]
         for (version, why) in [("0.0.3", Why.Yanked), ("0.0.4", Why.OtherGame { game: "26.3" }), ("0.0.9", Why.NoVersion), ("../1", Why.BadName)] {
-            assert whys(plan("m", [Wanted { id: "m1", version: version.clone() }], GAME, SCHEMA)?) == [("m1", why.clone())]
+            assert whys(plan("m", [Wanted { id: "m1", version: version.clone() }], GAME, schema())?) == [("m1", why.clone())]
         }
-        assert plan("m", [Wanted { id: "m1", version: "0.0.1" }], GAME, SCHEMA)?.mods[0].mod.version == "0.0.1"
+        assert plan("m", [Wanted { id: "m1", version: "0.0.1" }], GAME, schema())?.mods[0].mod.version == "0.0.1"
     }
 }
 
@@ -51,9 +51,9 @@ test "a mod nobody has built for this computer is told apart, and an older one t
         let l = offer("l", code("l", 1))
         list("m1", [release("0.0.1", [source.clone(), other.clone()])])
         list("m2", [release("0.0.1", [source.clone(), l.clone()]), release("0.0.2", [source.clone()])])
-        let p = plan("m", wanted(["m1", "m2"]), GAME, SCHEMA)?
+        let p = plan("m", wanted(["m1", "m2"]), GAME, schema())?
         assert whys(p) == [("m1", .NoBuild)] && p.mods[0].mod.version == "0.0.1" && p.mods[0].mod.layers == [l.clone()]
-        assert whys(plan("m", [Wanted { id: "m2", version: "0.0.2" }], GAME, SCHEMA)?) == [("m2", .NoBuild)]
+        assert whys(plan("m", [Wanted { id: "m2", version: "0.0.2" }], GAME, schema())?) == [("m2", .NoBuild)]
     }
 }
 
@@ -67,13 +67,13 @@ test "of the builds of a mod only the one for this Marrow is taken" {
         // One whose release says it for all of its files, and one whose layer overrides the release.
         list("m3", [Release { sdk_schema_hash: "0x00000000000000AA", ..release("0.0.1", [Layer { sdk_schema_hash: "", ..offer("d", code("d", 1)) }]) }])
         list("m4", [Release { sdk_schema_hash: "0x00000000000000AA", ..release("0.0.1", [Layer { sdk_schema_hash: "0x00000000000000BB", ..offer("e", code("e", 1)) }]) }])
-        let p = plan("m", wanted(["m1", "m2", "m3", "m4"]), GAME, "0x00000000000000aa")?
+        let p = plan("m", wanted(["m1", "m2", "m3", "m4"]), GAME, schema_of("0x00000000000000aa"))?
         assert [f.mod.layers.len() for f in p.mods] == [1, 1, 1] && whys(p) == [("m4", .OtherMarrow)]
         assert p.mods[0].mod.layers[0] == old && p.mods[1].mod.version == "0.0.1" && p.mods[2].mod.layers[0].sdk_schema_hash == "0x00000000000000AA"
-        for f in p.mods { assert f.mod.loads("0x00000000000000aa") && !f.mod.loads("0x00000000000000bb") }
-        let q = plan("m", wanted(["m1", "m2", "m3", "m4"]), GAME, "0x00000000000000bb")?
+        for f in p.mods { assert f.mod.loads(schema_of("0x00000000000000aa")) && !f.mod.loads(schema_of("0x00000000000000bb")) }
+        let q = plan("m", wanted(["m1", "m2", "m3", "m4"]), GAME, schema_of("0x00000000000000bb"))?
         assert q.mods[0].mod.layers == [new.clone()] && q.mods[1].mod.version == "0.0.2" && q.mods[2].mod.id == "m4" && q.mods[2].mod.layers[0].sdk_schema_hash == "0x00000000000000BB" && whys(q) == [("m3", .OtherMarrow)]
-        assert whys(plan("m", [Wanted { id: "m2", version: "0.0.1" }], GAME, "0x00000000000000bb")?) == [("m2", .OtherMarrow)]
+        assert whys(plan("m", [Wanted { id: "m2", version: "0.0.1" }], GAME, schema_of("0x00000000000000bb"))?) == [("m2", .OtherMarrow)]
         // What it was built for is in the lock, or nobody could tell later.
         write_lock("q", p, Core { marrow: "" })?
         let lock = read_lock("q")? ?? Lock { mods: [] }
@@ -81,42 +81,159 @@ test "of the builds of a mod only the one for this Marrow is taken" {
     }
 }
 
+test "an ABI 4 Marrow takes an exact build first, then the first compatible build in entry order" {
+    provide { Stage, std.sys.MemFs } {
+        let c153: Vec<u32> = [17, 8, 3, 4, 4, 38, 24, 18, 27, 5, 5]
+        let c167: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 18, 27, 5, 5, 3, 2]
+        let c169: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 18, 27, 5, 5, 3, 4]
+        let c171: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 20, 27, 5, 5, 3, 4]
+        let c174: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 20, 30, 5, 5, 3, 4]
+        let c187: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 23, 30, 5, 5, 3, 4, 5, 5]
+        let c_over: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 24, 30, 5, 5, 3, 4]
+
+        let rt033 = Schema { hash: "0x8609CD4896C848AF", op_counts: c153.clone(), bmod_abi: 3 }
+        let rt169 = Schema { hash: "0xADA51886094E9D5D", op_counts: c169.clone(), bmod_abi: 4 }
+        let rt174 = Schema { hash: "0xB0DCC11B2FC9317A", op_counts: c174.clone(), bmod_abi: 4 }
+        let rt187 = Schema { hash: "0x445abfad2b0a9cfa", op_counts: c187.clone(), bmod_abi: 4 }
+
+        let l033_bare = Layer { sdk_schema_hash: "0x8609CD4896C848AF", marrow_version: "0.3.3", ..offer("l033b", code("l033b", 1)) }
+        let l033_abi3 = Layer { sdk_schema_hash: "0x8609CD4896C848AF", sdk_op_counts: c153.clone(), bmod_abi: 3, marrow_version: "0.3.3", ..offer("l033", code("l033", 1)) }
+        let l153_fake4 = Layer { sdk_schema_hash: "0x8609CD4896C848AF", sdk_op_counts: c153.clone(), bmod_abi: 4, ..offer("l153f", code("l153f", 1)) }
+        let l167_fake4 = Layer { sdk_schema_hash: "0x13E472F0437161D7", sdk_op_counts: c167.clone(), bmod_abi: 4, ..offer("l167f", code("l167f", 1)) }
+        let l169 = Layer { sdk_schema_hash: "0xADA51886094E9D5D", sdk_op_counts: c169.clone(), bmod_abi: 4, ..offer("l169", code("l169", 1)) }
+        let l171 = Layer { sdk_schema_hash: "0x0000000000000171", sdk_op_counts: c171.clone(), bmod_abi: 4, ..offer("l171", code("l171", 1)) }
+        let l174 = Layer { sdk_schema_hash: "0xB0DCC11B2FC9317A", sdk_op_counts: c174.clone(), bmod_abi: 4, marrow_version: "0.3.4", ..offer("l174", code("l174", 1)) }
+        let l174_tie = Layer { sdk_schema_hash: "0x0000000000000174", sdk_op_counts: c174.clone(), bmod_abi: 4, ..offer("l174t", code("l174t", 1)) }
+        let l187 = Layer { sdk_schema_hash: "0x445ABFAD2B0A9CFA", sdk_op_counts: c187.clone(), bmod_abi: 4, marrow_version: "0.3.5", ..offer("l187", code("l187", 1)) }
+        let l187_rev = Layer { sdk_schema_hash: "0x000000000000DEAD", sdk_op_counts: c187.clone(), bmod_abi: 4, ..offer("l187r", code("l187r", 1)) }
+        let l_over = Layer { sdk_schema_hash: "0x0000000000000999", sdk_op_counts: c_over.clone(), bmod_abi: 4, ..offer("lover", code("lover", 1)) }
+        let l187_abi3 = Layer { sdk_schema_hash: "0x445ABFAD2B0A9CFA", bmod_abi: 3, ..offer("l187a3", code("l187a3", 1)) }
+        let l033_abi4 = Layer { sdk_schema_hash: "0x8609CD4896C848AF", bmod_abi: 4, ..offer("l033a4", code("l033a4", 1)) }
+        let l174_no_abi = Layer { sdk_schema_hash: "0xB0DCC11B2FC9317A", sdk_op_counts: c174.clone(), bmod_abi: 0, ..offer("l174na", code("l174na", 1)) }
+        let l174_no_counts = Layer { sdk_schema_hash: "0xB0DCC11B2FC9317A", bmod_abi: 4, ..offer("l174nc", code("l174nc", 1)) }
+        let l174_inh = Layer { sdk_schema_hash: "", sdk_op_counts: c174.clone(), bmod_abi: 4, ..offer("l174i", code("l174i", 1)) }
+
+        // Exact match wins even when a compatible prefix appears before or after it (case-insensitive).
+        list("exact", [release("0.0.1", [l169.clone(), l187.clone(), l174.clone()])])
+        // First compatible build in entry order wins, matching `marrow add`; per-layer hash overrides
+        // an older version-level hash, and an incompatible v0.3.3 layer ahead of it is skipped.
+        list("first", [Release { sdk_schema_hash: "0x8609CD4896C848AF", ..release("0.0.1", [l033_bare.clone(), l169.clone(), l174.clone(), l171.clone()]) }])
+        list("tie", [release("0.0.1", [l174.clone(), l174_tie.clone()])])
+        // Version-level hash is inherited when the layer omits its own.
+        list("inherit", [Release { sdk_schema_hash: "0xB0DCC11B2FC9317A", ..release("0.0.1", [l174_inh.clone()]) }])
+        // Rejected on ABI 4 rt187: ABI 3, pre-v4 counts, missing ABI/counts, newer service count, and
+        // equal counts with a different hash (wire_rev / wire epoch / rename).
+        list("bad", [release("0.0.1", [l033_bare.clone(), l033_abi3.clone(), l153_fake4.clone(), l167_fake4.clone(), l187_abi3.clone(), l174_no_abi.clone(), l174_no_counts.clone(), l_over.clone(), l187_rev.clone()])])
+
+        let p = plan("m", wanted(["exact", "first", "tie", "inherit", "bad"]), GAME, rt187)?
+        assert whys(p) == [("bad", .OtherMarrow)]
+        assert [f.mod.id.clone() for f in p.mods] == ["exact", "first", "inherit", "tie"]
+        assert p.mods[0].mod.layers == [l187.clone()]
+        assert p.mods[1].mod.layers == [l169.clone()]
+        assert p.mods[2].mod.layers[0].sdk_schema_hash == "0xB0DCC11B2FC9317A"
+        assert p.mods[3].mod.layers == [l174.clone()]
+
+        // Lock round-trip preserves sdk_op_counts and bmod_abi; locked 0.3.4 loads on 0.3.4 and
+        // 0.3.5, and is refused on older 169-op ABI 4 and on ABI 3.
+        write_lock("lk", p, Core { marrow: "0.3.5" })?
+        let lock = read_lock("lk")? ?? Lock { mods: [] }
+        let locked_174 = lock.mods[3].clone()
+        assert locked_174.layers == [l174.clone()]
+        assert locked_174.loads(rt187) && locked_174.loads(rt174) && !locked_174.loads(rt169) && !locked_174.loads(rt033)
+        assert !lock.mods[0].loads(rt174)
+
+        // Authoritative compatible_sdk_schema_hashes: accepts listed hashes (even without layer
+        // sdk_op_counts or bmod_abi), blocks unlisted prefixes (such as after a wire_rev bump),
+        // blocks all older builds when empty, fails closed on malformed entries, and never runs on ABI 3.
+        let l174_bare = Layer { sdk_schema_hash: "0xB0DCC11B2FC9317A", ..offer("l174b", code("l174b", 1)) }
+        let l174_abi3 = Layer { sdk_schema_hash: "0xB0DCC11B2FC9317A", bmod_abi: 3, ..offer("l174a3", code("l174a3", 1)) }
+        list("allow", [release("0.0.1", [l174_abi3.clone(), l174_bare.clone()])])
+        let rt_allow = Schema { compatible_hashes: .Some(["0xb0dcc11b2fc9317a"]), ..rt187.clone() }
+        let pa = plan("m", wanted(["allow", "first", "exact"]), GAME, rt_allow)?
+        assert pa.mods[0].mod.layers == [l174_bare.clone()] && pa.mods[1].mod.layers == [l187.clone()] && pa.mods[2].mod.layers == [l174.clone()]
+        let rt_only169 = Schema { compatible_hashes: .Some(["0xADA51886094E9D5D"]), ..rt187.clone() }
+        assert whys(plan("m", wanted(["tie"]), GAME, rt_only169)?) == [("tie", .OtherMarrow)]
+        let rt_none = Schema { compatible_hashes: .Some([]), ..rt187.clone() }
+        assert whys(plan("m", wanted(["first", "tie"]), GAME, rt_none)?) == [("first", .OtherMarrow), ("tie", .OtherMarrow)]
+        assert plan("m", wanted(["exact"]), GAME, rt_none)?.mods[0].mod.layers == [l187.clone()]
+        let rt_bad_list = Schema { compatible_hashes: .Some(["0xB0DCC11B2FC9317A", "0xBAD"]), ..rt187.clone() }
+        assert whys(plan("m", wanted(["allow"]), GAME, rt_bad_list)?) == [("allow", .OtherMarrow)]
+        let rt_abi3_list = Schema { compatible_hashes: .Some(["0xB0DCC11B2FC9317A"]), ..rt033.clone() }
+        assert whys(plan("m", wanted(["allow"]), GAME, rt_abi3_list)?) == [("allow", .OtherMarrow)]
+
+        // Downgrade: a 15-service 187-op layer does not fit a 13-service 174-op runtime.
+        list("only187", [release("0.0.1", [l187.clone()])])
+        assert whys(plan("m", wanted(["only187"]), GAME, rt174)?) == [("only187", .OtherMarrow)]
+
+        // Legacy v0.3.3 layer (no bmod_abi) still matches v0.3.3 by exact hash, while ABI 4 layers
+        // are refused on ABI 3 (even with identical hash) and ABI 3 never accepts prefix matches.
+        list("v033", [release("0.0.1", [l033_bare.clone()])])
+        list("v033bad", [release("0.0.1", [l033_abi4.clone(), l174.clone()])])
+        let p3 = plan("m", wanted(["v033", "v033bad"]), GAME, rt033)?
+        assert p3.mods.len() == 1 && p3.mods[0].mod.layers == [l033_bare.clone()] && whys(p3) == [("v033bad", .OtherMarrow)]
+        let l169_abi3 = Layer { bmod_abi: 3, ..l169.clone() }
+        list("abi3pfx", [release("0.0.1", [l169_abi3.clone()])])
+        let rt174_abi3 = Schema { bmod_abi: 3, ..rt174.clone() }
+        assert whys(plan("m", wanted(["abi3pfx"]), GAME, rt174_abi3)?) == [("abi3pfx", .OtherMarrow)]
+
+        // Runtime missing bmod_abi or having empty/invalid op_counts refuses prefix matches, and an
+        // unknown runtime bmod_abi refuses a layer that declares a non-zero bmod_abi.
+        assert whys(plan("m", wanted(["first"]), GAME, Schema { op_counts: [], ..rt187.clone() })?) == [("first", .OtherMarrow)]
+        assert whys(plan("m", wanted(["first"]), GAME, Schema { op_counts: [256], ..rt187.clone() })?) == [("first", .OtherMarrow)]
+        assert whys(plan("m", wanted(["first"]), GAME, Schema { op_counts: [1u32 for _ in 0..65], ..rt187.clone() })?) == [("first", .OtherMarrow)]
+        assert whys(plan("m", wanted(["only187"]), GAME, Schema { bmod_abi: 0, ..rt187.clone() })?) == [("only187", .OtherMarrow)]
+
+        // ABI 5 does not accept ABI 4, and matches its own strict prefixes.
+        let rt_abi5 = Schema { hash: "0x0000000000000055", op_counts: [2, 3], bmod_abi: 5 }
+        let l_abi5 = Layer { sdk_schema_hash: "0x0000000000000050", sdk_op_counts: [2, 1], bmod_abi: 5, ..offer("l5", code("l5", 1)) }
+        list("abi5", [release("0.0.1", [l174.clone(), l_abi5.clone()])])
+        let p5 = plan("m", wanted(["abi5", "first"]), GAME, rt_abi5)?
+        assert p5.mods.len() == 1 && p5.mods[0].mod.layers == [l_abi5.clone()] && whys(p5) == [("first", .OtherMarrow)]
+    }
+}
+
 test "a build is never guessed at: not when it is unmarked, and not when the Marrow is unknown" {
     provide { Stage, std.sys.MemFs } {
         let marked = offer("a", code("a", 1))
         let bare = Layer { sdk_schema_hash: "", ..offer("b", code("b", 1)) }
+        let zero = Layer { sdk_schema_hash: "0x0000000000000000", ..offer("z", code("z", 1)) }
         list("bare", [release("0.0.1", [bare.clone()])])
+        list("zero", [release("0.0.1", [zero.clone()])])
         list("mixed", [release("0.0.1", [marked.clone()]), release("0.0.2", [offer("s", code("s", 1), "code"), marked.clone(), bare.clone()]), release("0.0.3", [bare.clone()])])
-        let p = plan("m", wanted(["bare", "mixed"]), GAME, SCHEMA)?
-        assert whys(p) == [("bare", .Unmarked)] && p.mods[0].mod.version == "0.0.2" && p.mods[0].mod.layers == [marked.clone()]
-        assert whys(plan("m", wanted(["bare", "mixed"]), GAME, "")?) == [("bare", .UnknownMarrow), ("mixed", .UnknownMarrow)]
-        assert whys(plan("m", [Wanted { id: "mixed", version: "0.0.1" }], GAME, "")?) == [("mixed", .UnknownMarrow)]
+        let p = plan("m", wanted(["bare", "zero", "mixed"]), GAME, schema())?
+        assert whys(p) == [("bare", .Unmarked), ("zero", .Unmarked)] && p.mods[0].mod.version == "0.0.2" && p.mods[0].mod.layers == [marked.clone()]
+        for unknown in [Schema {}, schema_of("0x0"), schema_of("0x0000000000000000"), Schema { hash: SCHEMA, bmod_abi: 1_025 }] {
+            assert whys(plan("m", wanted(["bare", "mixed"]), GAME, unknown)?) == [("bare", .UnknownMarrow), ("mixed", .UnknownMarrow)]
+        }
+        assert whys(plan("m", [Wanted { id: "mixed", version: "0.0.1" }], GAME, Schema {})?) == [("mixed", .UnknownMarrow)]
         // What a pack was played with before was held against its Marrow then, so it still plays
         // without a network. One that never said what it is for does not.
         let had = p.lock().mods[0].clone()
-        assert had.loads(SCHEMA) && had.loads("")
+        assert had.loads(schema()) && had.loads(Schema {}) && !had.loads(schema_of("0x0"))
         let old = Mod { layers: [bare.clone()], ..had.clone() }
-        assert !old.loads("") && !old.loads(SCHEMA)
+        assert !old.loads(Schema {}) && !old.loads(schema())
+        let unset = Mod { layers: [zero.clone()], ..had.clone() }
+        assert !unset.loads(Schema {}) && !unset.loads(schema())
     }
 }
 
 test "an answer is kept as the marrow command keeps it, and asked for again only if it changed" {
     provide { Stage, std.sys.MemFs } {
         list("one", [release("0.0.1", [offer("one", code("one", 10))])])
-        let _ = plan("m", wanted(["one"]), GAME, SCHEMA)?
+        let _ = plan("m", wanted(["one"]), GAME, schema())?
         assert std.sys.Fs.exists("m/registry/v1/mods/one.json")?
         let tag = std.sys.Fs.read_text("m/registry/v1/mods/one.json.etag")?
         assert tag.starts_with("\"") && tag.ends_with("\"\n")
         let _ = Script.asked()
-        assert plan("m", wanted(["one"]), GAME, SCHEMA)?.mods.len() == 1
+        assert plan("m", wanted(["one"]), GAME, schema())?.mods.len() == 1
         let again = Script.asked()
         assert net.header(again[0].headers, "if-none-match") == .Some(tag.trim())
         list("one", [release("0.0.1", [offer("one", code("one", 10))]), release("0.0.2", [offer("two", code("two", 10))])])
-        assert plan("m", wanted(["one"]), GAME, SCHEMA)?.mods[0].mod.version == "0.0.2"
+        assert plan("m", wanted(["one"]), GAME, schema())?.mods[0].mod.version == "0.0.2"
         // A copy that was damaged is not offered back, or nobody would ever send a whole one.
         std.sys.Fs.write("m/registry/v1/mods/one.json", std.bytes.of_str("{\"schema\":1"))?
         let _ = Script.asked()
-        assert plan("m", wanted(["one"]), GAME, SCHEMA)?.mods[0].mod.version == "0.0.2"
+        assert plan("m", wanted(["one"]), GAME, schema())?.mods[0].mod.version == "0.0.2"
         assert net.header(Script.asked()[0].headers, "if-none-match") is .None
     }
 }
@@ -124,12 +241,12 @@ test "an answer is kept as the marrow command keeps it, and asked for again only
 test "without a connection the last answer stands, and one wait is enough for every mod" {
     provide { Stage, std.sys.MemFs } {
         list("one", [release("0.0.1", [offer("one", code("one", 10))])])
-        let _ = plan("m", wanted(["one"]), GAME, SCHEMA)?
+        let _ = plan("m", wanted(["one"]), GAME, schema())?
         Script.offline(true)
         let _ = Script.asked()
         let many = wanted(["m${i}" for i in 0..200])
         many.push(Wanted { id: "one" })
-        let p = plan("m", many, GAME, SCHEMA)?
+        let p = plan("m", many, GAME, schema())?
         assert p.offline && p.mods.len() == 1 && p.lost.len() == 200
         assert p.lost[0].why == .Unseen
         assert Script.asked().len() <= 2 * ASKS
@@ -143,18 +260,22 @@ test "an answer that makes no sense is not kept, and does not replace one that d
         let bad: Vec<Release> = [
             release("../0", [l.clone()]), release("0.0.1", []), release("0.0.1", [Layer { size: 0, ..l.clone() }]), release("0.0.1", [Layer { size: LAYER_MAX + 1, ..l.clone() }])
             release("0.0.1", [Layer { blake3: "../../../x", ..l.clone() }]), release("0.0.1", [Layer { urls: [], ..l.clone() }]), release("0.0.1", [Layer { urls: ["https://github.com/author/a.clot"], ..l.clone() }]), release("0.0.1", [l.clone() for _ in 0..64])
+            release("0.0.1", [Layer { sdk_schema_hash: "0xAA", ..l.clone() }]), release("0.0.1", [Layer { sdk_schema_hash: "0X00000000000000CC", ..l.clone() }])
+            release("0.0.1", [Layer { sdk_schema_hash: "0x00000000000000ZZ", ..l.clone() }]), Release { sdk_schema_hash: "0xAA", ..release("0.0.1", [l.clone()]) }
+            release("0.0.1", [Layer { sdk_op_counts: [1u32 for _ in 0..65], ..l.clone() }]), release("0.0.1", [Layer { sdk_op_counts: [256], ..l.clone() }])
+            release("0.0.1", [Layer { bmod_abi: 1_025, ..l.clone() }])
         ]
         for i in 0..bad.len() {
             list("b${i}", [bad[i].clone()])
-            assert whys(plan("m", wanted(["b${i}"]), GAME, SCHEMA)?)[0].1 == .Damaged
+            assert whys(plan("m", wanted(["b${i}"]), GAME, schema())?)[0].1 == .Damaged
             assert !(std.sys.Fs.exists("m/registry/v1/mods/b${i}.json")?)
         }
         Script.put(registry_url("other"), Page { body: std.bytes.of_str(std.json.encode(Entry { schema: 1, id: "one", versions: [good.clone()] })) })
-        assert whys(plan("m", wanted(["other"]), GAME, SCHEMA)?)[0].1 == .Damaged
+        assert whys(plan("m", wanted(["other"]), GAME, schema())?)[0].1 == .Damaged
         list("one", [good.clone()])
-        let _ = plan("m", wanted(["one"]), GAME, SCHEMA)?
+        let _ = plan("m", wanted(["one"]), GAME, schema())?
         list("one", [bad[0].clone()])
-        let p = plan("m", wanted(["one"]), GAME, SCHEMA)?
+        let p = plan("m", wanted(["one"]), GAME, schema())?
         assert p.mods[0].mod.version == "0.0.1" && p.offline
     }
 }
@@ -162,7 +283,7 @@ test "an answer that makes no sense is not kept, and does not replace one that d
 test "the registry may not send anybody elsewhere" {
     provide { Stage, std.sys.MemFs } {
         Script.put(registry_url("one"), Page { status: 302, headers: [net.Header { name: "Location", value: "https://evil.example/one.json" }] })
-        assert whys(plan("m", wanted(["one"]), GAME, SCHEMA)?) == [("one", .Unseen)]
+        assert whys(plan("m", wanted(["one"]), GAME, schema())?) == [("one", .Unseen)]
         assert Script.asked().len() == 1
     }
 }
@@ -170,7 +291,7 @@ test "the registry may not send anybody elsewhere" {
 test "a pack's lock plans the very same files, asking nobody" {
     provide { Stage, std.sys.MemFs } {
         list("one", [release("0.0.1", [offer("one", code("one", 10))])])
-        let p = plan("m", wanted(["one"]), GAME, SCHEMA)?
+        let p = plan("m", wanted(["one"]), GAME, schema())?
         let _ = Script.asked()
         let again = plan_of("m", p.lock())
         assert again.mods[0].mod == p.mods[0].mod && again.left == p.left && again.game == GAME
@@ -182,10 +303,10 @@ test "a plan can be stopped, and one that is too long is refused" {
     provide { Stage, std.sys.MemFs } {
         scope {
             std.tasks.scope_token().cancel()
-            assert (try plan("m", wanted(["one"]), GAME, SCHEMA)) is .Err(.Stopped)
+            assert (try plan("m", wanted(["one"]), GAME, schema())) is .Err(.Stopped)
         }
         assert Script.asked().is_empty()
-        assert (try plan("m", wanted(["m${i}" for i in 0..1_024]), GAME, SCHEMA)) is .Err(.TooMany)
+        assert (try plan("m", wanted(["m${i}" for i in 0..1_024]), GAME, schema())) is .Err(.TooMany)
     }
 }
 
@@ -203,21 +324,21 @@ test "planning 200 mods that are all here takes under 10 ms" {
             list("mod-${i}", [release("0.0.1", layers), release("0.0.2", layers)])
         }
         let ask = wanted(["mod-${i}" for i in 0..200])
-        let _ = plan(home, ask, GAME, SCHEMA)?
-        let lock = plan(home, ask, GAME, SCHEMA)?.lock()
+        let _ = plan(home, ask, GAME, schema())?
+        let lock = plan(home, ask, GAME, schema())?.lock()
         let online: u64 = 1_000_000
         let offline: u64 = 1_000_000
         let locked: u64 = 1_000_000
         for _ in 0..30 {
             Script.offline(false)
             let a = std.sys.Clock.now()
-            let p = plan(home, ask, GAME, SCHEMA)?
+            let p = plan(home, ask, GAME, schema())?
             let b = std.sys.Clock.now()
             // The bytes in these files are not even the right ones: nothing is hashed again.
             assert p.left == 0 && p.mods.len() == 200 && !p.offline
             Script.offline(true)
             let c = std.sys.Clock.now()
-            assert plan(home, ask, GAME, SCHEMA)?.left == 0
+            assert plan(home, ask, GAME, schema())?.left == 0
             let d = std.sys.Clock.now()
             assert plan_of(home, lock).left == 0
             let e = std.sys.Clock.now()
