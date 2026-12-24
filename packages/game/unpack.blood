@@ -4,6 +4,8 @@ namespace game
 
 /// More than any Java holds, and far less than a disk.
 const UNPACKED_MAX: u64 = 1_073_741_824
+/// More entries than any Java or native archive holds.
+priv const ENTRIES_MAX: u64 = 65_536
 
 /// `path` without its first `strip` folders, or nothing when that is all of it.
 priv fn stripped(path: str, strip: u64) -> str {
@@ -27,7 +29,7 @@ const UNIX_LINK: u32 = 0xa000u32
 /// Unpacks a zip into `into`, leaving out anything that starts with one of `leave`, and returns
 /// what it wrote.
 fn unpack_zip(bytes: [u8], into: str, leave: Vec<str>, strip: u64) -> Vec<str> needs { std.sys.Fs } fails { Error } {
-    let most = zip.Options { max_archive_bytes: UNPACKED_MAX, max_entry_bytes: UNPACKED_MAX, max_inflated_bytes: UNPACKED_MAX, max_inflate_bytes: UNPACKED_MAX }
+    let most = zip.Options { max_entries: ENTRIES_MAX, max_archive_bytes: UNPACKED_MAX, max_entry_bytes: UNPACKED_MAX, max_inflated_bytes: UNPACKED_MAX, max_inflate_bytes: UNPACKED_MAX }
     let a = zip.Archive.from_bytes_with(bytes, most) ?? fail .Bad { what: "An archive" }
     let all = a.entries()
     let take: Vec<(u64, str)> = []
@@ -45,7 +47,7 @@ fn unpack_zip(bytes: [u8], into: str, leave: Vec<str>, strip: u64) -> Vec<str> n
     // What an archive says of its sizes was held against the limit above. This counts what comes out.
     let left = UNPACKED_MAX
     for (i, name) in take {
-        let plain = a.bytes_at(i, zip.Options { max_inflate_bytes: left, ..most }) ?? fail .Bad { what: "An archive" }
+        let plain = a.bytes_at(i, zip.Options { max_entry_bytes: left, max_inflated_bytes: left, max_inflate_bytes: left, ..most }) ?? fail .Bad { what: "An archive" }
         if plain.len() > left { fail .Bad { what: "An archive" } }
         left -= plain.len()
         put(into, name, plain)?
@@ -70,7 +72,17 @@ fn link_target(link: str, target: str) -> Option<str> {
     if is_inside(path) { .Some(path) } else { .None }
 }
 
-struct TarEntry { name: str, link: str = "", run: bool = false, bytes: Vec<u8> = [] }
+priv struct TarEntry { priv name: str, priv is_link: bool = false, priv link: str = "", priv run: bool = false, priv bytes: Vec<u8> = [] }
+
+/// Whether `text` holds only printable ASCII, so non-ASCII case folding or Unicode normalization
+/// cannot fold two distinct paths into one on macOS or Windows.
+priv fn is_ascii_path(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < ' ' || b > '~' { return false }
+    }
+    true
+}
 
 /// Drops leading `./` segments written by `tar -czf ... -C dir .`.
 priv fn without_dot(path: str) -> str {
@@ -88,8 +100,9 @@ priv fn read_tar(plain: [u8]) -> Vec<TarEntry> fails { tar.Error } {
     loop {
         match r.next()? {
             .Entry { header } => {
-                keep = header.kind is .Regular || header.kind is .Symlink
-                if keep { out.push(TarEntry { name: without_dot(header.path), link: if header.kind is .Symlink { header.link.clone() } else { "" }, run: header.mode & 0x49u32 != 0u32 }) }
+                let is_link = header.kind is .Symlink
+                keep = header.kind is .Regular || is_link
+                if keep { out.push(TarEntry { name: without_dot(header.path), is_link, link: if is_link { header.link.clone() } else { "" }, run: header.mode & 0x49u32 != 0u32 }) }
             }
             .Data { at, len } => if keep { out[out.len() - 1].bytes.push_bytes(r.buffer()[at..at + len]) }
             .EntryEnd => keep = false
@@ -100,43 +113,75 @@ priv fn read_tar(plain: [u8]) -> Vec<TarEntry> fails { tar.Error } {
     move out
 }
 
-/// Whether one of the folders `name` is in is one of `links`, which are in small letters because a
-/// Mac takes `A` and `a` for one name.
-priv fn is_behind(name: str, links: Set<str>) -> bool {
+/// Whether one of the folders `name` is in is one of `entries`, which are in small ASCII letters
+/// because macOS and Windows treat `A` and `a` as one name.
+priv fn is_behind(name: str, entries: Set<str>) -> bool {
     let small = std.text.ascii_lower_str(name)
     let at = small.find("/") ?? return false
     loop {
-        if links.contains(small[0..at].clone()) { return true }
+        if entries.contains(small[0..at].clone()) { return true }
         at = small.find_from("/", at + 1) ?? return false
     }
 }
 
 /// Unpacks a `.tar.gz`, which is how Java comes for systems with links and run permissions. Nothing
-/// may be put behind a link, and links come last, so no file is ever written through one.
+/// may be put behind a link or file, duplicate case-folded names and non-ASCII paths are refused,
+/// and links come last, so no file is ever written through one.
 fn unpack_tar(bytes: [u8], into: str, strip: u64) needs { std.sys.Fs, Machine } fails { Error } {
     let plain = std.compress.gzip.decompress(bytes, UNPACKED_MAX) ?? fail .Bad { what: "An archive" }
     let all = read_tar(plain.view_of()) ?? fail .Bad { what: "An archive" }
-    let links: Set<str> = Set.new()
-    for e in all { if !e.link.is_empty() { links.insert(std.text.ascii_lower_str(stripped(e.name, strip))) } }
+    let seen: Set<str> = Set.new()
     for e in all {
+        if !is_ascii_path(e.name) || !is_inside(e.name) { fail .Bad { what: "An archive" } }
         let name = stripped(e.name, strip)
-        if !is_inside(e.name) || is_behind(name, links) || (!e.link.is_empty() && link_target(name, e.link) is .None) { fail .Bad { what: "An archive" } }
+        if e.is_link && (name.is_empty() || e.link.is_empty() || !is_ascii_path(e.link) || link_target(name, e.link) is .None) {
+            fail .Bad { what: "An archive" }
+        }
+        if !name.is_empty() && !seen.insert(std.text.ascii_lower_str(name)) { fail .Bad { what: "An archive" } }
     }
     for e in all {
         let name = stripped(e.name, strip)
-        if name.is_empty() || !e.link.is_empty() { continue }
+        if !name.is_empty() && is_behind(name, seen) { fail .Bad { what: "An archive" } }
+    }
+    for e in all {
+        let name = stripped(e.name, strip)
+        if name.is_empty() || e.is_link { continue }
         put(into, name, e.bytes)?
         if e.run { Machine.allow_run("${into}/${name}") }
     }
     for e in all {
         let name = stripped(e.name, strip)
-        if !name.is_empty() && !e.link.is_empty() { put_link(into, name, e.link)? }
+        if !name.is_empty() && e.is_link { put_link(into, name, e.link)? }
     }
 }
 
-fn put_link(into: str, name: str, target: str) needs { std.sys.Fs } fails { Error } {
+priv fn put_link(into: str, name: str, target: str) needs { std.sys.Fs } fails { Error } {
+    if name.is_empty() || target.is_empty() { fail .Bad { what: "An archive" } }
+    std.sys.Fs.make_dir_all(into) ?? fail .Disk { path: into.clone() }
+    let parts = name.split("/")
+    let cur = into.clone()
+    for i in 0..parts.len() - 1 {
+        cur = "${cur}/${parts[i]}"
+        let st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.lstat(cur)
+        match st {
+            .Ok(s) => if !(s.kind is .Dir) { fail .Bad { what: "An archive" } }
+            .Err(std.sys.IoError { kind: .NotFound, .. }) => {
+                std.sys.Fs.make_dir_all(cur) ?? fail .Disk { path: cur.clone() }
+                let made = std.sys.Fs.lstat(cur) ?? fail .Disk { path: cur.clone() }
+                if !(made.kind is .Dir) { fail .Bad { what: "An archive" } }
+            }
+            .Err(_) => fail .Disk { path: cur.clone() }
+        }
+    }
     let path = "${into}/${name}"
-    if std.sys.Fs.exists(path) ?? false { return }
-    std.sys.Fs.make_dir_all(folder_of(path)) ?? fail .Disk { path }
+    let existing: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.lstat(path)
+    match existing {
+        .Ok(s) => {
+            if s.kind is .Symlink && (std.sys.Fs.read_link(path) ?? "") == target { return }
+            fail .Bad { what: "An archive" }
+        }
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => {}
+        .Err(_) => fail .Disk { path: path.clone() }
+    }
     std.sys.Fs.symlink(target, path) ?? fail .Disk { path }
 }

@@ -97,10 +97,14 @@ priv fn reveal(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
 
 /// What opens a page in the player's browser, or nothing when it is not a plain `https` address. It
 /// is handed on as it was understood here, so nobody reads it another way.
-fn browser_for(url: str) -> Option<std.sys.Command> needs { std.sys.Env } {
+priv fn browser_for(url: str) -> Option<std.sys.Command> needs { std.sys.Env } {
     let u = std.url.parse(url) ?? return .None
-    if u.scheme != "https" || !u.userinfo.is_empty() { return .None }
-    if std.os.windows() { return .Some(std.sys.argv_command([game.windows_program("rundll32.exe") ?? return .None, "url.dll,FileProtocolHandler", u.text.clone()])) }
+    if u.scheme != "https" || u.host.is_empty() || !u.userinfo.is_empty() { return .None }
+    if std.os.windows() {
+        let run = game.windows_program("rundll32.exe") ?? return .None
+        let dll = game.windows_program("url.dll") ?? return .None
+        return .Some(std.sys.argv_command([run, "${dll},FileProtocolHandler", u.text.clone()]))
+    }
     .Some(std.sys.argv_command([if std.os.macos() { "open" } else { "xdg-open" }, u.text.clone()]))
 }
 

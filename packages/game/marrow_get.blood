@@ -11,6 +11,35 @@ const VERSION_MAX: u64 = 24
 @derive(std.Json) priv struct Release { version: str = "", channel: str = "", mc: str = "", sdk_schema_hash: str = "", host: str = "", blood: str = "" }
 @derive(std.Json) priv struct Told { releases: Vec<Release> = [] }
 
+/// SDK compatibility fields for one release, decoded apart from `Release` so malformed
+/// compatibility metadata fails closed in `read_schema` without hiding releases from `read_offer`.
+@derive(std.Json)
+priv struct ReleaseSchema {
+    priv version: str = ""
+    priv sdk_schema_hash: str = ""
+    priv sdk_op_counts: Vec<u32> = []
+    priv bmod_abi: u32 = 0
+    priv marrow_abi: u32 = 0
+    priv compatible_sdk_schema_hashes: Option<Vec<str>> = .None
+}
+@derive(std.Json)
+priv struct ToldSchemas {
+    priv releases: Vec<ReleaseSchema> = []
+}
+
+/// The SDK schema and `.bmod` ABI a Marrow release accepts, as `runtime.json` reports them.
+@derive(Eq, Show)
+pub struct Schema {
+    /// The release's `sdk_schema_hash`, or empty when the registry does not say.
+    pub hash: str = ""
+    /// Per-service SDK opcode counts for additive ABI v4+ prefix matching, or empty when omitted.
+    pub op_counts: Vec<u32> = []
+    /// The release's `.bmod` vtable ABI version (`0` when omitted).
+    pub bmod_abi: u32 = 0
+    /// Optional authoritative list of older `sdk_schema_hash` values this release still loads.
+    pub compatible_hashes: Option<Vec<str>> = .None
+}
+
 /// What there is for a version of Minecraft: the newest release that works, or one that does not.
 @derive(Eq, Show) pub enum Offer { Nothing, Broken(str), Newest(str) }
 
@@ -34,11 +63,23 @@ pub fn read_offer(text: str, game: str) -> Offer {
     if best.is_empty() { .Nothing } else if is_before(BROKEN, best) { .Newest(best) } else { .Broken(best) }
 }
 
-/// What mods have to be built for to load in this release, or nothing if the registry does not say.
-pub fn read_schema(text: str, version: str) -> str {
-    let told = std.json.decode<Told>(text) ?? return ""
-    for r in told.releases { if r.version == version { return r.sdk_schema_hash.clone() } }
-    ""
+/// What mods have to be built for to load in this release, or an empty `Schema` if the registry
+/// does not say or contradicts itself (`bmod_abi` disagreeing with `marrow_abi`).
+pub fn read_schema(text: str, version: str) -> Schema {
+    let told = std.json.decode<ToldSchemas>(text) ?? return Schema {}
+    for r in told.releases {
+        if r.version == version {
+            if r.bmod_abi != 0 && r.marrow_abi != 0 && r.bmod_abi != r.marrow_abi { return Schema {} }
+            let abi = if r.bmod_abi != 0 { r.bmod_abi } else { r.marrow_abi }
+            return Schema {
+                hash: r.sdk_schema_hash.clone()
+                op_counts: r.sdk_op_counts.clone()
+                bmod_abi: abi
+                compatible_hashes: r.compatible_sdk_schema_hashes.clone()
+            }
+        }
+    }
+    Schema {}
 }
 
 /// The adapter for Minecraft in this release and the Blood it was built with, as far as the registry
@@ -57,6 +98,14 @@ pub fn read_newest(text: str) -> Map<str, str> {
         if out.lookup(r.mc) is .None && read_offer(text, r.mc) is .Newest(v) { out.insert(r.mc.clone(), v.clone()) }
     }
     move out
+}
+
+/// The SDK schema saved when `version` was installed into `dir`, or an empty `Schema` when unknown.
+pub fn installed_schema(dir: str, version: str) -> Schema needs { std.sys.Fs } {
+    if !is_plain(version) { return Schema {} }
+    let bytes = std.sys.Fs.read_regular_bounded("${dir}/${version}/runtime.json", SUPPORTS_MAX) ?? return Schema {}
+    let says = std.json.decode_bytes<Supports>(bytes.view_of()) ?? return Schema {}
+    Schema { hash: says.sdk_schema_hash, op_counts: says.sdk_op_counts, bmod_abi: says.bmod_abi, compatible_hashes: says.compatible_sdk_schema_hashes }
 }
 
 /// Whether this one release is in `dir`, whole, and runs `game`.
@@ -136,9 +185,12 @@ priv fn put_whole(part: str, whole: str) needs { std.sys.Fs } fails { Error } {
     std.sys.Fs.rename(part, whole) ?? fail .Disk { path: whole.clone() }
 }
 
-priv fn bring_marrow(dir: str, version: str, game: str, on: Platform) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
+priv fn bring_marrow(dir: str, version: str, game: str, on: Platform, schema: Schema) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
     let part = "${dir}/${version}.part"
+    let whole = "${dir}/${version}"
     let native = native_name(version, on)
+    std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part.clone() }
+    errdefer std.sys.Fs.remove_tree(part) ?? ()
     let steps = std.sync.Channel.new<Progress>(1)
     let tell = steps.sink()
     let got: Result<(), Error> = try bring_files(part, version, [AGENT, BRIDGE, native.clone()], tell)
@@ -148,14 +200,27 @@ priv fn bring_marrow(dir: str, version: str, game: str, on: Platform) needs { ne
     open_up(part, native, "${part}/native")?
     let library = library_name(on.os)
     std.sys.Fs.rename("${part}/native/lib/${library}", "${part}/${library}") ?? fail .Bad { what: "Marrow" }
-    std.sys.Fs.remove_tree("${part}/native") ?? fail .Disk { path: part }
-    std.sys.Fs.write("${part}/runtime.json", std.bytes.of_str(std.json.encode(Supports { games: [game.clone()] }))) ?? fail .Disk { path: part }
-    let whole = "${dir}/${version}"
-    // The `marrow` command may keep its own files of this release there, so ours go beside them. The
-    // last one is what says that the others are there.
-    std.sys.Fs.make_dir_all(whole) ?? fail .Disk { path: whole }
+    std.sys.Fs.remove_tree("${part}/native") ?? fail .Disk { path: part.clone() }
+    std.sys.Fs.write("${part}/runtime.json", std.bytes.of_str(std.json.encode(Supports { games: [game.clone()], sdk_schema_hash: schema.hash.clone(), sdk_op_counts: schema.op_counts.clone(), bmod_abi: schema.bmod_abi, compatible_sdk_schema_hashes: schema.compatible_hashes.clone() }))) ?? fail .Disk { path: part.clone() }
+    let dest: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.lstat(whole)
+    match dest {
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => {
+            std.sys.Fs.rename(part, whole) ?? fail .Disk { path: whole }
+            return
+        }
+        .Ok(s) => if !(s.kind is .Dir) { fail .Disk { path: whole } }
+        .Err(_) => fail .Disk { path: whole }
+    }
+    // The `marrow` command may keep its own files of this release there, so ours go beside them.
+    // Remove any old marker first and place the new one last, so a failed rename never leaves a
+    // half-replaced runtime marked whole.
+    let marker = "${whole}/runtime.json"
+    std.sys.Fs.remove(marker) catch {
+        std.sys.IoError { kind: .NotFound, .. } => ()
+        std.sys.IoError { .. } => fail .Disk { path: marker }
+    }
     for name in [AGENT, BRIDGE, library, "runtime.json"] { std.sys.Fs.rename("${part}/${name}", "${whole}/${name}") ?? fail .Disk { path: whole } }
-    std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part }
+    std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part.clone() }
 }
 
 /// Marrow's own command and what mods are built against, as one release has them.
@@ -208,9 +273,11 @@ pub fn get_workshop(dir: str, version: str, on: Platform, tell: std.sync.Sink<Pr
     if r is .Err(e) { fail blame(e) }
     workshop_here(dir, version, on) ?? fail .Bad { what: "Marrow" }
 }
-/// Puts a release into a folder of its own in `dir`, whole or not at all.
-pub fn get_marrow(dir: str, version: str, game: str, on: Platform) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
+
+/// Puts a release into a folder of its own in `dir`, whole or not at all, saving `schema` in its
+/// `runtime.json` for offline launches when known.
+pub fn get_marrow(dir: str, version: str, game: str, on: Platform, schema: Schema = Schema {}) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
     if !is_plain(version) { fail .Bad { what: "Marrow" } }
-    let r: Result<(), Error> = try bring_marrow(dir, version, game, on)
+    let r: Result<(), Error> = try bring_marrow(dir, version, game, on, schema)
     if r is .Err(e) { fail blame(e) }
 }

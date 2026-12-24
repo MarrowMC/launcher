@@ -6,9 +6,10 @@ namespace launcher
 priv enum Looked { All(store.Plan), Not(Word) }
 
 /// The same mods at the same versions as the last time this pack was played, built for the Marrow
-/// it is played with now.
-fn same_mods(lock: store.Lock, s: Start, schema: str) -> bool {
+/// it is played with now. When `schema.hash` is empty, the lock must pin this exact `marrow` version.
+priv fn same_mods(lock: store.Lock, s: Start, schema: store.Schema, marrow: str) -> bool {
     if lock.mc != s.game || lock.mods.len() != s.mods.len() { return false }
+    if schema.hash.is_empty() && (lock.marrow.is_empty() || lock.marrow != marrow) { return false }
     let had: Map<str, str> = Map.new()
     for m in lock.mods {
         // The `marrow` command also keeps the source, which nothing here can load.
@@ -70,10 +71,10 @@ priv fn pack_gains(home: str, s: Start, p: store.Plan, last: Option<store.Lock>)
     unapproved_gains(out, s.approved)
 }
 
-priv fn plan_mods(home: str, s: Start, schema: str, last: Option<store.Lock>, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> store.Plan
+priv fn plan_mods(home: str, s: Start, schema: store.Schema, marrow: str, last: Option<store.Lock>, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> store.Plan
     needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
     // The same mods as last time need nobody asked, so the pack also plays without a network.
-    if last is .Some(lock) && same_mods(lock, s, schema) { return store.plan_of(home, lock) }
+    if last is .Some(lock) && same_mods(lock, s, schema, marrow) { return store.plan_of(home, lock) }
     let steps = std.sync.Channel.new<store.Progress>(STEPS_KEPT)
     let into = steps.sink()
     let wanted = [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in s.mods]
@@ -98,13 +99,13 @@ priv fn may_skip(l: store.Lost, last: Option<store.Lock>) -> bool {
 }
 
 /// Everything a pack is made of, as long as all of it can be had and the player trusts it.
-priv fn look_up_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Looked
+priv fn look_up_mods(home: str, s: Start, schema: store.Schema, marrow: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Looked
     needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } {
     // Fail closed on a corrupt or unreadable lockfile so `may_skip` cannot drop a world's mods.
     let last: Option<store.Lock> = if s.mods.is_empty() { .None } else {
         try { store.read_lock(pack_dir(home, s.id))? } catch { e => return .Not(stuck(e.advice())) }
     }
-    let p = try { plan_mods(home, s, schema, last, orders, tell)? } catch {
+    let p = try { plan_mods(home, s, schema, marrow, last, orders, tell)? } catch {
         store.Error.Stopped => return .Not(.Closed)
         e => return .Not(stuck(e.advice()))
     }

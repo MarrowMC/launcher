@@ -28,6 +28,8 @@ const LOOK_NS: u64 = 200_000_000
 const POLITE_MS: u64 = 15_000
 const LOG_MAX: u64 = 16_777_216
 const READ_MAX: u64 = 1_048_576
+/// At most this many reads when finishing up, so a process that keeps writing cannot hold a worker.
+priv const DRAIN_MAX: u64 = LOG_MAX / READ_MAX + 2
 
 /// Settings that would change a Java we chose, from other programs on this machine.
 const FOREIGN: [str; 5] = ["_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_OPTIONS", "CLASSPATH"]
@@ -49,7 +51,13 @@ priv fn clean_env(headless: bool = false) -> Vec<str> needs { std.sys.Env } {
 priv fn start(c: Command) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
     let log = output_path(c.dir)
     std.sys.Fs.make_dir_all("${c.dir}/logs") ?? fail .Disk { path: log }
-    std.sys.Fs.write_atomic(log, "") ?? fail .Disk { path: log }
+    // Recreate with mode 0600 on POSIX so other local users cannot read a token before redaction.
+    std.sys.Fs.remove(log) catch {
+        std.sys.IoError { kind: .NotFound, .. } => ()
+        std.sys.IoError { .. } => fail .Disk { path: log }
+    }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(log), .CreateNew, 0o600u32) ?? fail .Disk { path: log }
+    std.sys.Fs.close_quiet(move fd)
     let cmd = std.sys.command(c.program)
     for a in c.args { std.sys.arg(mut cmd, a) }
     std.sys.in_dir(mut cmd, c.dir)
@@ -66,30 +74,53 @@ priv fn cross_out(fd: std.os.Fd, from: u64, bytes: [u8], secret: str) needs { st
     let at: u64 = 0
     while at + word.len() <= bytes.len() {
         if bytes[at..at + word.len()] != word.view_of() { at += 1; continue }
-        let _ = std.sys.Fs.write_at(fd, from + at, std.text.repeat("*", word.len())) ?? 0
+        let stars: Vec<u8> = Vec.filled(word.len(), '*')
+        let done: u64 = 0
+        while done < word.len() {
+            let wrote = std.sys.Fs.write_at(fd, from + at + done, stars.view_of()[done..word.len()]) ?? 0
+            if wrote == 0 { break }
+            done += wrote
+        }
         at += word.len()
     }
 }
 
 /// Reads on from `at`, crosses the token out of what the file holds, and empties the file once it
 /// is too long. The game adds to its end wherever that is.
-fn read_on(path: str, secret: str, mut at: u64) -> Vec<u8> needs { std.sys.Fs } {
+priv fn read_on(path: str, secret: str, mut at: u64) -> Vec<u8> needs { std.sys.Fs } {
     let fd = std.sys.Fs.open(path, .ReadWrite) ?? return []
+    defer std.sys.Fs.close_quiet(move fd)
+    let info: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat_fd(fd)
+    if info is .Ok(st) && st.len < at { at = 0 }
     // A token may have been half there the last time, so this begins just before the new part.
     let back = std.num.min(at, std.num.max(secret.len(), 1) - 1)
     let read = std.bytes.Bytes.new()
-    let got = std.sys.Fs.read_at(fd, at - back, back + READ_MAX, mut read) ?? 0
+    let got = std.sys.Fs.read_at(fd, at - back, back + READ_MAX, mut read) ?? return []
+    if got < back {
+        // The file shrank under us; reset so later output is scanned from the start.
+        at = 0
+        return []
+    }
     let bytes = std.bytes.Bytes.into_vec(move read)
     cross_out(fd, at - back, bytes.view_of(), secret)
-    let n = got - std.num.min(got, back)
+    let n = got - back
     at += n
-    // Not in the middle of a line, which could be the middle of a token.
-    if n < READ_MAX && at > LOG_MAX && got > 0 && bytes[got - 1] == '\n' {
+    // Prefer to empty between lines so a token is not cut in half, with a hard cap when output has
+    // no newline.
+    let line_end = n < READ_MAX && at > LOG_MAX && got > 0 && bytes[got - 1] == '\n'
+    if line_end || at > LOG_MAX + READ_MAX {
         let emptied = try { std.sys.Fs.truncate(fd, 0)?; true } catch { std.sys.IoError { .. } => false }
         if emptied { at = 0 }
     }
-    std.sys.Fs.close_quiet(move fd)
     bytes.slice(got - n, got)
+}
+
+/// Crosses the token out of remaining output, bounded so a lingering writer cannot hang a worker.
+priv fn drain_log(path: str, secret: str, mut at: u64, stop_on_cancel: bool) needs { std.sys.Fs } {
+    for _ in 0..DRAIN_MAX {
+        if stop_on_cancel && std.tasks.scope_cancelled() { return }
+        if read_on(path, secret, mut at).is_empty() { return }
+    }
 }
 
 /// Asks nicely: a window is told to close on Windows, and Java is told to finish elsewhere. Both
@@ -135,6 +166,7 @@ pub fn play(c: Command, orders: std.sync.Channel<Order>, tell: std.sync.Sink<New
                     kept.abort()
                 }
             }
+            drain_log(log, c.secret, mut at, false)
             return .Left
         }
         if order is .Ok(.Stop) && asked is .None {
@@ -145,7 +177,7 @@ pub fn play(c: Command, orders: std.sync.Channel<Order>, tell: std.sync.Sink<New
     played.end(c.dir, wall_seconds())
     child.abort()
     // Whatever it still printed after the last look.
-    while !read_on(log, c.secret, mut at).is_empty() {}
+    drain_log(log, c.secret, mut at, true)
     if asked is .Some(_) { return .Closed }
     match exit {
         .Some(.Code { code: 0 }) => .Closed

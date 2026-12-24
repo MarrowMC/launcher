@@ -295,34 +295,41 @@ pub fn State.hear(mut s: State, move w: Word) {
     }
 }
 
-/// Opens whatever a link leads to. One that leads nowhere changes nothing.
-pub fn State.follow(mut s: State, link: str) {
-    if link.is_empty() { return }
-    if link.ends_with(".png") { s.errands.push(.Picture(link.clone())); return }
-    s.offer(link)
-    if s.offered is .Some(_) { s.go(.Open) }
-    s.late = if s.lacks(link) { link.clone() } else { "" }
-    // The catalogue is as old as this window, and the link may be to something newer.
-    if !s.late.is_empty() && !s.errands.any({ e => e is .Refresh }) { s.errands.push(.Refresh) }
+/// Shortest pause between registry refreshes asked for by unknown links, in seconds.
+priv const REFRESH_COOLDOWN_S: u64 = 5
+
+/// Asks the registry what is new, unless an ask is already queued or running.
+pub fn State.queue_refresh(mut s: State) {
+    if s.refreshing { return }
+    s.refreshing = true
+    s.refresh_turn += 1
+    s.errands.push(.Refresh)
 }
 
-/// Whether a link names something that is not in the catalogue.
-priv fn State.lacks(s: State, link: str) -> bool {
-    match read_link(link) {
-        .Some(Mod(id)) => s.catalogue.find(id) is .None
-        .Some(Pack(id)) => s.catalogue.find(id, true) is .None
-        .Some(Shader(id)) => s.catalogue.find("${SHADER}${id}") is .None
-        _ => false
+/// Whether an unknown link asked for a refresh too recently to ask again.
+priv fn State.refresh_cooling(s: State) -> bool {
+    match s.late_refresh_at {
+        .Some(at) => s.now >= at && s.now - at < REFRESH_COOLDOWN_S
+        .None => false
     }
 }
 
-/// Opens the link that waited for the registry, or says why it cannot be. `reached` is whether the
-/// registry answered.
-pub fn State.catch_up(mut s: State, reached: bool) {
-    let link = std.mem.take(mut s.late)
+/// Opens whatever a link leads to. One that leads nowhere changes nothing.
+pub fn State.follow(mut s: State, link: str) {
     if link.is_empty() { return }
-    if !s.lacks(link) { s.follow(link); return }
-    s.note(if reached { "That link leads to something Marrow does not have." } else { "Could not look that link up. Check your connection and open it again." })
+    let parsed = read_link(link)
+    if parsed is .None && !link.starts_with(HANDLED) && !link.starts_with(SITE) && link.ends_with(".png") {
+        s.late = .None
+        s.errands.push(.Picture(link.clone()))
+        return
+    }
+    if parsed is .Some(l) && s.lacks(l) {
+        s.wait_for(l.clone())
+        return
+    }
+    s.late = .None
+    s.offer(link)
+    if s.offered is .Some(_) { s.go(.Open) }
 }
 
 /// `a`, `a and b`, `a, b and c`.
@@ -358,6 +365,75 @@ priv fn State.tried(mut s: State, dir: str, w: smith.Said) {
             s.latest = why.clone()
         }
     }
+}
+
+/// Keeps an unknown link until a refresh started no earlier than it has answered.
+priv fn State.wait_for(mut s: State, move link: Link) {
+    let same = match s.late { .Some(was) => was == link, .None => false }
+    s.late = .Some(move link)
+    if s.refreshing {
+        if !same {
+            if s.errands.any({ e => e is .Refresh }) {
+                // This refresh has not left yet, so it will answer for the link too.
+                s.late_after = s.refresh_turn
+                s.late_refresh_at = .Some(s.now)
+            } else {
+                // The refresh already out may be older than the link; wait for the next one.
+                s.late_after = s.refresh_turn + 1
+            }
+        }
+        return
+    }
+    if s.refresh_cooling() {
+        s.late = .None
+        s.say_missing(s.reached)
+        return
+    }
+    s.late_refresh_at = .Some(s.now)
+    s.queue_refresh()
+    s.late_after = s.refresh_turn
+}
+
+/// Whether a link names something that is not in the catalogue.
+priv fn State.lacks(s: State, link: Link) -> bool {
+    match link {
+        .Mod(id) => s.catalogue.find(id) is .None
+        .Pack(id) => s.catalogue.find(id, true) is .None
+        .Shader(id) => s.catalogue.find("${SHADER}${id}") is .None
+        .Shared(_) => false
+    }
+}
+
+/// Opens a catalogue link that is already known.
+priv fn State.open_link(mut s: State, link: Link) {
+    match link {
+        .Mod(id) => s.open_entry(id, false)
+        .Pack(id) => s.open_entry(id, true)
+        .Shader(id) => s.open_entry("${SHADER}${id}", false)
+        .Shared(_) => {}
+    }
+}
+
+/// Tells the player why a link could not be opened.
+priv fn State.say_missing(mut s: State, reached: bool) {
+    s.note(if reached { "That link leads to something Marrow does not have." } else { "Could not look that link up. Check your connection and open it again." })
+}
+
+/// Opens the link that waited for the registry, or says why it cannot be. `reached` is whether the
+/// registry answered.
+pub fn State.catch_up(mut s: State, reached: bool) {
+    s.refreshing = false
+    s.reached = reached
+    let .Some(link) = std.mem.take(mut s.late) else { return }
+    if !s.lacks(link) { s.open_link(link); return }
+    if s.refresh_turn < s.late_after && !s.refresh_cooling() {
+        s.late = .Some(move link)
+        s.late_refresh_at = .Some(s.now)
+        s.queue_refresh()
+        s.late_after = s.refresh_turn
+        return
+    }
+    s.say_missing(reached)
 }
 
 priv fn State.advance(mut s: State, at: Stage, got: game.Progress) {

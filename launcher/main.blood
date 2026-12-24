@@ -262,13 +262,17 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         }
         let errands = std.mem.take(mut s.errands)
         for errand in move errands {
-            if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek) { continue }
+            let is_refresh = errand is .Refresh
+            if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek || is_refresh) {
+                if is_refresh { s.refreshing = false }
+                continue
+            }
             if errand is .Seek {
                 if s.seeking { continue }
                 if chores.send(Sent { host, errand }) is .Ok(_) { s.seeking = true; s.away += 1 }
                 continue
             }
-            if chores.send(Sent { host, errand }) is .Ok(_) { s.away += 1 }
+            if chores.send(Sent { host, errand }) is .Ok(_) { s.away += 1 } else if is_refresh { s.refreshing = false }
         }
         if news.try_recv() is .Ok(n) {
             // One that has more to say is still out.
@@ -278,7 +282,11 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 .Fresh(all) => {
                     s.renew(all)
                     s.answered(true, s.now)
-                    if s.page is .Packs && s.packs.is_empty() { s.enter(.Packs) }
+                    if s.page is .Packs && s.packs.is_empty() {
+                        let late = std.mem.take(mut s.late)
+                        s.enter(.Packs)
+                        s.late = move late
+                    }
                     s.catch_up(true)
                 }
                 .Untold { id, pack } => s.found_out(id, pack, false)
@@ -393,7 +401,7 @@ pub fn main() -> u8 {
         let book: Option<account.Book> = try account.read_book(root)
         if book is .Some(b) { s.book = b }
         // Pictures of the window are taken of what is here, so they come out the same every time.
-        if a.shot.is_empty() || a.live { s.errands.push(.Refresh); s.seek_made() }
+        if a.shot.is_empty() || a.live { s.queue_refresh(); s.seek_made() }
         s.win.w = a.size.w
         s.win.h = a.size.h
         match a.page {

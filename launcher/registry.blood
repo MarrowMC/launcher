@@ -43,13 +43,13 @@ pub fn ask_registry(home: str, name: str) -> Answer needs { net.Net, std.sys.Fs 
     .Fresh(text)
 }
 
-/// What mods have to be built for to load in this Marrow, or nothing when nobody can say. The
-/// registry is only asked when its last answer does not know that one.
-priv fn schema_of(home: str, marrow: str) -> str needs { net.Net, std.sys.Fs } {
-    if marrow.is_empty() { return "" }
-    let known = game.read_schema(last_answer(home, "runtime.json") ?? "", marrow)
-    if !known.is_empty() { return known }
-    if ask_registry(home, "runtime.json") is .Fresh(t) { game.read_schema(t, marrow) } else { "" }
+/// What mods have to be built for to load in this Marrow, from the cached registry answer, the
+/// installed runtime's `runtime.json`, or a fresh registry fetch when neither knows it.
+priv fn schema_of(home: str, marrow: str) -> game.Schema needs { net.Net, std.sys.Fs } {
+    if marrow.is_empty() { return game.Schema {} }
+    let known = known_schema(home, last_answer(home, "runtime.json") ?? "", marrow)
+    if !known.hash.is_empty() { return known }
+    if ask_registry(home, "runtime.json") is .Fresh(t) { game.read_schema(t, marrow) } else { game.Schema {} }
 }
 
 /// One entry in full, as its own file has it.
