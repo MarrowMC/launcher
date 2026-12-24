@@ -22,13 +22,45 @@ test "a pack keeps its Marrow until the player takes a newer one, and can go bac
 
 test "a pack that was played before plays on without a network, with the builds in its lock" {
     let clot = "clot-${if std.os.windows() { "windows" } else if std.os.macos() { "macos" } else { "linux" }}-${if std.os.host_cpu() is .X86_64 { "x86_64" } else { "arm64" }}"
-    let file = store.Layer { kind: clot, blake3: std.text.repeat("a", 64), size: 9, sdk_schema_hash: "0xAA", urls: ["https://github.com/a"] }
-    let lock = store.Lock { mc: GAME_LATEST, mods: [store.Mod { id: "ember", version: "1.0.0", layers: [file.clone()] }] }
+    let aa = store.Schema { hash: "0x00000000000000AA" }
+    let aa_low = store.Schema { hash: "0x00000000000000aa" }
+    let bb = store.Schema { hash: "0x00000000000000BB" }
+    let none = store.Schema {}
+    let file = store.Layer { kind: clot, blake3: std.text.repeat("a", 64), size: 9, sdk_schema_hash: "0x00000000000000AA", urls: ["https://github.com/MarrowMC/registry/releases/download/clots-1/ember.clot"] }
+    let lock = store.Lock { mc: GAME_LATEST, marrow: "0.3.3", mods: [store.Mod { id: "ember", version: "1.0.0", layers: [file.clone()] }] }
     let s = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "", memory_mb: 0, mods: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }
-    // Nobody may be there to say what this Marrow has.
-    assert same_mods(lock, s, "") && same_mods(lock, s, "0xaa") && !same_mods(lock, s, "0xBB")
+    // Without a known schema, only a lock pinned to the exact target Marrow is reused.
+    assert same_mods(lock, s, none, "0.3.3") && !same_mods(lock, s, none, "0.3.4") && !same_mods(lock, s, none, "")
+    assert same_mods(lock, s, aa_low, "0.3.4") && !same_mods(lock, s, bb, "0.3.3")
+    let unpinned = store.Lock { marrow: "", ..lock.clone() }
+    assert !same_mods(unpinned, s, none, "0.3.3") && !same_mods(unpinned, s, none, "") && same_mods(unpinned, s, aa_low, "0.3.3")
+    // An ABI 4 lock stays usable on a newer additive ABI 4 Marrow, not on an older one or ABI 3.
+    let c169: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 18, 27, 5, 5, 3, 4]
+    let c174: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 20, 30, 5, 5, 3, 4]
+    let c187: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 23, 30, 5, 5, 3, 4, 5, 5]
+    lock.marrow = "0.3.4"
+    lock.mods[0].layers[0].sdk_schema_hash = "0xB0DCC11B2FC9317A"
+    lock.mods[0].layers[0].sdk_op_counts = c174.clone()
+    lock.mods[0].layers[0].bmod_abi = 4
+    assert same_mods(lock, s, store.Schema { hash: "0x445ABFAD2B0A9CFA", op_counts: c187.clone(), bmod_abi: 4 }, "0.3.5")
+    assert !same_mods(lock, s, store.Schema { hash: "0xADA51886094E9D5D", op_counts: c169, bmod_abi: 4 }, "0.3.3")
+    assert !same_mods(lock, s, store.Schema { hash: "0x8609CD4896C848AF", bmod_abi: 3 }, "0.3.3")
+    assert !same_mods(lock, s, none, "0.3.5") && same_mods(lock, s, none, "0.3.4")
     lock.mods[0].layers[0].sdk_schema_hash = ""
-    assert !same_mods(lock, s, "") && !same_mods(lock, s, "0xAA")
+    assert !same_mods(lock, s, none, "0.3.4") && !same_mods(lock, s, aa, "0.3.4")
+    // Falling back to an older installed Marrow is refused when either schema is empty or differs.
+    assert needs_wanted(true, "0.3.4", none, none) && needs_wanted(true, "0.3.4", aa, none) && needs_wanted(true, "0.3.4", none, aa)
+    assert needs_wanted(true, "0.3.4", aa, bb) && !needs_wanted(true, "0.3.4", aa, aa_low)
+    assert needs_wanted(true, "0.3.4", store.Schema { hash: "0x00000000000000AA", bmod_abi: 3 }, store.Schema { hash: "0x00000000000000AA", bmod_abi: 4 })
+    assert needs_wanted(true, "0.3.4", store.Schema { hash: "0x00000000000000AA", bmod_abi: 4, compatible_hashes: .Some([]) }, store.Schema { hash: "0x00000000000000AA", bmod_abi: 4, compatible_hashes: .Some(["0x0000000000000099"]) })
+    assert !needs_wanted(false, "0.3.4", none, none) && !needs_wanted(true, "", none, none)
+    // Offline launches fall back to the schema persisted in runtimes/<version>/runtime.json.
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("h/runtimes/0.3.5")?
+        std.sys.Fs.write("h/runtimes/0.3.5/runtime.json", std.bytes.of_str(std.json.encode(game.Supports { games: [GAME_LATEST.clone()], sdk_schema_hash: "0x445ABFAD2B0A9CFA", sdk_op_counts: c187.clone(), bmod_abi: 4 })))?
+        assert known_schema("h", "", "0.3.5") == game.Schema { hash: "0x445ABFAD2B0A9CFA", op_counts: c187, bmod_abi: 4 }
+        assert known_schema("h", "", "0.3.4") == game.Schema {} && known_schema("h", "", "") == game.Schema {}
+    }
 }
 
 test "a saved version brings its Marrow back with it" {

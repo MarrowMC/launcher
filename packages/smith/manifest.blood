@@ -4,12 +4,13 @@
 namespace smith
 
 /// The largest real one is under 2 KB.
-const MANIFEST_MAX: u64 = 262_144
-const ID_MAX: u64 = 64
-const WORDS_MAX: u64 = 64
-const TEXT_MAX: u64 = 200
-const HEADS: [str; 4] = ["Mod", "Library", "Kit", "Pack"]
+priv const MANIFEST_MAX: u64 = 262_144
+priv const ID_MAX: u64 = 64
+priv const WORDS_MAX: u64 = 64
+priv const TEXT_MAX: u64 = 200
+priv const HEADS: [str; 4] = ["Mod", "Library", "Kit", "Pack"]
 
+/// What a `marrow.blood` manifest declares.
 @derive(Copy, Eq, Show) pub enum Kind {
     Mod
     /// Several mods that are built into one file.
@@ -148,7 +149,12 @@ priv fn read_field(mut r: Reader, mut m: Manifest, key: str) -> bool {
     }
     if key == "mc" || key == "caps" {
         let .Some(all) = r.list() else { return false }
-        if key == "mc" { m.games = [tidy(g) for g in all] } else { m.caps = all.clone() }
+        if key == "mc" { m.games = [tidy(g) for g in all] } else {
+            for c in all {
+                let name = if c.starts_with(".") { c[1..].clone() } else { c.clone() }
+                if !name.is_empty() && !m.caps.contains(name) { m.caps.push(name) }
+            }
+        }
         return true
     }
     if key == "kind" {
@@ -177,4 +183,38 @@ priv fn is_kit(m: Manifest) -> bool { m.head == "Kit" || m.kind == "Kit" }
 
 priv fn kind_of(m: Manifest) -> Kind {
     if is_kit(m) || m.head == "Library" || m.kind == "Library" { .Library } else if m.head == "Pack" || m.kind == "Pack" { .Pack } else { .Mod }
+}
+
+/// Folders elsewhere that a `package.blood` takes code from: `source: .Path { path: "../shared" }`.
+/// Comments and string literals are skipped.
+priv fn borrowed(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let r = Reader { text: text.clone() }
+    while r.at < r.text.len() && out.len() < BORROWED_MAX {
+        r.skip()
+        if r.at >= r.text.len() { break }
+        let b = r.peek()
+        if b == '"' {
+            let _ = r.quoted()
+            continue
+        }
+        if b == '.' {
+            r.at += 1
+            if is_word_byte(r.peek()) && r.word() == "Path" && r.take('{') {
+                loop {
+                    if r.take('}') { break }
+                    let key = r.word()
+                    if key.is_empty() || !r.take(':') { break }
+                    if key == "path" {
+                        if r.quoted() is .Some(p) { out.push(p) }
+                        break
+                    }
+                    if !r.pass() { break }
+                }
+            }
+            continue
+        }
+        r.at += 1
+    }
+    move out
 }

@@ -9,6 +9,7 @@ pub const KINDS: [Kind; 4] = [.Tech, .Visuals, .Utility, .Library]
 
 pub fn Kind.place(k: Kind) -> u64 { match k { .Tech => 0, .Visuals => 1, .Utility => 2, .Library => 3 } }
 
+/// The label shown for a mod kind.
 pub fn Kind.name(k: Kind) -> str { match k { .Tech => "Tech", .Visuals => "Visuals", .Utility => "Utility", .Library => "Helpers" } }
 
 /// What Browse lists, one at a time.
@@ -41,6 +42,8 @@ pub struct Entry {
     reaches_out: bool = false
     /// Whether its latest version is built for this computer, or nothing when nobody has said.
     ready: Option<bool> = .None
+    /// SDK schema hashes advertised for its latest version's built layers.
+    schemas: Vec<str> = []
     needs: Vec<str> = []
     /// Whether this is a pack, what it holds, and how many that is before its list has arrived.
     pack: bool = false
@@ -66,7 +69,7 @@ pub fn Entry.sort(e: Entry) -> Sort { if e.pack { .Packs } else if is_shader(e.i
 pub fn Entry.version(e: Entry) -> str { if e.releases.is_empty() || newer(e.latest, e.releases[0].version) { e.latest.clone() } else { e.releases[0].version.clone() } }
 
 /// Whether what a pack holds is known for its newest version, and not only for an older one.
-pub fn Entry.known(e: Entry) -> bool { !e.mods.is_empty() && (e.releases.is_empty() || !newer(e.latest, e.releases[0].version)) }
+pub fn Entry.known(e: Entry) -> bool { !e.mods.is_empty() && (e.releases.is_empty() || e.latest.is_empty() || e.latest == e.releases[0].version) }
 
 /// Entries, each with the lower-case line its search reads, so a keystroke allocates nothing per
 /// entry.

@@ -17,8 +17,13 @@ test "the old folder of Marrows is moved once, and a new player never has one" {
         assert runtime_dir("h") == "h/runtime"
         for _ in 0..2 {
             move_runtimes("h")
-            assert runtime_dir("h") == "h/runtimes" && has_release("h", "0.3.3") && !(std.sys.Fs.exists("h/runtime.moving")?)
+            assert runtime_dir("h") == "h/runtimes" && has_release("h", "0.3.3") && !(std.sys.Fs.exists("h/runtime")?) && !(std.sys.Fs.exists("h/runtime.moving")?)
         }
+        // A symlink at the old path is ignored, never renamed or deleted.
+        std.sys.Fs.symlink("runtimes", "h/runtime")?
+        assert runtime_dir("h") == "h/runtimes"
+        move_runtimes("h")
+        assert runtime_dir("h") == "h/runtimes" && has_release("h", "0.3.3") && std.sys.Fs.lstat("h/runtime")?.kind is .Symlink && !(std.sys.Fs.exists("h/runtime.moving")?)
     }
 }
 

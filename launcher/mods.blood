@@ -6,9 +6,10 @@ namespace launcher
 priv enum Looked { All(store.Plan), Not(Word) }
 
 /// The same mods at the same versions as the last time this pack was played, built for the Marrow
-/// it is played with now.
-fn same_mods(lock: store.Lock, s: Start, schema: str) -> bool {
+/// it is played with now. When `schema.hash` is empty, the lock must pin this exact `marrow` version.
+priv fn same_mods(lock: store.Lock, s: Start, schema: store.Schema, marrow: str) -> bool {
     if lock.mc != s.game || lock.mods.len() != s.mods.len() { return false }
+    if schema.hash.is_empty() && (lock.marrow.is_empty() || lock.marrow != marrow) { return false }
     let had: Map<str, str> = Map.new()
     for m in lock.mods {
         // The `marrow` command also keeps the source, which nothing here can load.
@@ -40,35 +41,46 @@ priv fn missing(s: Start, lost: Vec<store.Lost>) -> Word {
     .Stuck { said: "${together([names.lookup(l.id) ?? l.id.clone() for l in lost])} are not ready to play yet.", todo: "Turn them off for now, and check back later.", log: "", fix: .Without([l.id.clone() for l in lost]) }
 }
 
-/// Hands on what a download says, and calls it off when the player does.
-priv fn pass_mods(steps: std.sync.Channel<store.Progress>, orders: std.sync.Channel<game.Order>, off: std.tasks.CancelToken, host: u64, tell: std.sync.Sink<Word>)
-    needs { std.tasks.Tasks, Bell } {
-    loop {
-        if orders.try_recv() is .Ok(_) { off.cancel() }
-        match steps.recv_timeout(LOOK_NS) {
-            .Ok(p) => {
-                let last = p
-                loop { let .Ok(next) = steps.try_recv() else { break }; last = next }
-                let _ = tell.send(.Bringing(last))
-                ring(host)
-            }
-            .Err(.Timeout) => {}
-            .Err(_) => return
-        }
+/// Approval token for one newly requested capability on one exact mod version.
+priv fn gain_key(id: str, version: str, cap: str) -> str { "${id}@${version}:${cap}" }
+
+/// Drops capabilities the player has already approved for this pack and exact version.
+priv fn unapproved_gains(all: Vec<store.Gain>, approved: Vec<str>) -> Vec<store.Gain> {
+    let out: Vec<store.Gain> = []
+    for g in all {
+        let caps = [c.clone() for c in g.caps if !approved.contains(gain_key(g.id, g.version, c))]
+        if !caps.is_empty() { out.push(store.Gain { id: g.id.clone(), version: g.version.clone(), caps }) }
     }
+    move out
 }
 
-priv fn plan_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> store.Plan
+/// Capability gains for a pack's plan, using the pack's own lock as the baseline. For an already
+/// trusted mod that was absent from the lock (for example, disabled during the last run), also
+/// checks the version currently in stock.
+priv fn pack_gains(home: str, s: Start, p: store.Plan, last: Option<store.Lock>) -> Vec<store.Gain> needs { std.sys.Fs } {
+    let out = match last {
+        .Some(lock) => {
+            let found = store.gains_since(home, p, lock)
+            for g in store.gains(home, p) {
+                if s.trusted.contains(g.id) && !lock.mods.any({ m => m.id == g.id }) { found.push(g.clone()) }
+            }
+            move found
+        }
+        .None => []
+    }
+    unapproved_gains(out, s.approved)
+}
+
+priv fn plan_mods(home: str, s: Start, schema: store.Schema, marrow: str, last: Option<store.Lock>, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> store.Plan
     needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
     // The same mods as last time need nobody asked, so the pack also plays without a network.
-    let last: Option<store.Lock> = try { store.read_lock(pack_dir(home, s.id))? } catch { e => .None }
-    if last is .Some(lock) && same_mods(lock, s, schema) { return store.plan_of(home, lock) }
+    if last is .Some(lock) && same_mods(lock, s, schema, marrow) { return store.plan_of(home, lock) }
     let steps = std.sync.Channel.new<store.Progress>(STEPS_KEPT)
     let into = steps.sink()
     let wanted = [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in s.mods]
     let got: Result<store.Plan, store.Error> = scope {
         let off = std.tasks.scope_token()
-        let passer = fork { pass_mods(steps, orders, off, s.host, tell) }
+        let passer = fork { pass_progress(steps, off, s.host, tell, { => orders.try_recv() is .Ok(_) }, { p => .Bringing(p) }) }
         let r: Result<store.Plan, store.Error> = try store.plan(home, wanted, s.game, schema)
         into.close()
         let _ = passer.join()
@@ -81,26 +93,31 @@ priv fn plan_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<gam
 
 /// Whether a mod the pack cannot have now may simply be left out: nobody has built it yet, and the
 /// pack was never played with it, so no world has anything of it to lose.
-fn may_skip(l: store.Lost, last: Option<store.Lock>) -> bool {
+priv fn may_skip(l: store.Lost, last: Option<store.Lock>) -> bool {
     if !comes_later(l.why) { return false }
     match last { .Some(lock) => !lock.mods.any({ m => m.id == l.id }), .None => true }
 }
 
 /// Everything a pack is made of, as long as all of it can be had and the player trusts it.
-priv fn look_up_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Looked
+priv fn look_up_mods(home: str, s: Start, schema: store.Schema, marrow: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Looked
     needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } {
-    let p = try { plan_mods(home, s, schema, orders, tell)? } catch {
+    // Fail closed on a corrupt or unreadable lockfile so `may_skip` cannot drop a world's mods.
+    let last: Option<store.Lock> = if s.mods.is_empty() { .None } else {
+        try { store.read_lock(pack_dir(home, s.id))? } catch { e => return .Not(stuck(e.advice())) }
+    }
+    let p = try { plan_mods(home, s, schema, marrow, last, orders, tell)? } catch {
         store.Error.Stopped => return .Not(.Closed)
         e => return .Not(stuck(e.advice()))
     }
     if !p.lost.is_empty() {
-        let last: Option<store.Lock> = try { store.read_lock(pack_dir(home, s.id))? } catch { e => .None }
         let gone = [store.Lost { id: l.id.clone(), version: l.version.clone(), why: l.why.clone() } for l in p.lost if !may_skip(l, last)]
         if !gone.is_empty() { return .Not(missing(s, gone)) }
         let _ = tell.send(.Without([l.id.clone() for l in p.lost]))
         ring(s.host)
     }
     let wary = [f.mod.id.clone() for f in p.mods if f.mod.needs_pc_access && !s.trusted.contains(f.mod.id)]
+    let gained = pack_gains(home, s, p, last)
+    if !gained.is_empty() { return .Not(.AskCaps { gains: move gained, wary: move wary }) }
     if !wary.is_empty() { return .Not(.Wary(move wary)) }
     .All(move p)
 }
@@ -108,11 +125,14 @@ priv fn look_up_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<
 /// Gets the files that are not here and writes down which ones the pack is made of.
 priv fn bring_mods(home: str, s: Start, p: store.Plan, on: store.Core, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>)
     needs { store.Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
+    let last: Option<store.Lock> = if p.mods.is_empty() { .None } else { store.read_lock(pack_dir(home, s.id))? }
+    let more = unapproved_gains(match last { .Some(lock) => store.gains_since(home, p, lock), .None => store.gains(home, p) }, s.approved)
+    if !more.is_empty() { let _ = tell.send(.Gained(more)) }
     let steps = std.sync.Channel.new<store.Progress>(STEPS_KEPT)
     let into = steps.sink()
     let got: Result<(), store.Error> = scope {
         let off = std.tasks.scope_token()
-        let passer = fork { pass_mods(steps, orders, off, s.host, tell) }
+        let passer = fork { pass_progress(steps, off, s.host, tell, { => orders.try_recv() is .Ok(_) }, { p => .Bringing(p) }) }
         let r: Result<(), store.Error> = try store.fetch(home, p, into)
         into.close()
         let _ = passer.join()

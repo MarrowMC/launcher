@@ -162,18 +162,26 @@ pub enum Msg {
 }
 
 /// One line at the foot of the window. `before` is the pack as it was, when Undo can restore it.
+/// A `sticky` notice stays until dismissed and is not overwritten by a later status line.
 pub struct Notice {
     serial: u64
     text: str
     before: Option<Pack> = .None
+    sticky: bool = false
 }
 
 /// Says something that no press asked for. A pack that can still be put back stays so.
-pub fn State.note(mut s: State, move text: str) {
+pub fn State.note(mut s: State, move text: str, sticky: bool = false) {
     if text.is_empty() { return }
     let before: Option<Pack> = match s.notice { .Some(o) => o.before.clone(), .None => .None }
+    let keep_sticky = sticky
+    let shown = move text
+    if s.notice is .Some(o) && o.sticky {
+        keep_sticky = true
+        shown = if o.text.contains(shown) { o.text.clone() } else { "${o.text} ${shown}" }
+    }
     s.serial += 1
-    s.notice = .Some(Notice { serial: s.serial, text, before })
+    s.notice = .Some(Notice { serial: s.serial, text: move shown, before, sticky: keep_sticky })
 }
 
 pub struct State {
@@ -239,14 +247,20 @@ pub struct State {
     /// Mods being made on this computer, the last edited first, and whether all of them show.
     made: Vec<smith.Made> = []
     all_made: bool = false
+    /// Whether a local-mod `.Seek` scan is currently running on an errand worker.
+    seeking: bool = false
+    /// Whether the folder list changed while a `.Seek` scan was running, so another must follow.
+    pub reseek: bool = false
     /// The one that is being built, and what is wrong with those that would not build, by folder.
     smithing: str = ""
     broken: Map<str, str> = Map.new()
     /// The last thing to say about them while the game runs, whether only a restart brings what was
-    /// saved into it, and whether one was asked for.
+    /// saved into it, and the pack id to restart once the game closes (empty for none).
     latest: str = ""
     old_code: bool = false
-    again: bool = false
+    again: str = ""
+    /// Newly requested `id@version:cap` tokens approved by the player, by pack id.
+    approved: Map<str, Vec<str>> = Map.new()
     /// Mods nobody can play yet and why, those looked up already, and the Marrow that is for.
     later: Map<str, str> = Map.new()
     looked: Set<str> = Set.new()
@@ -288,8 +302,12 @@ pub struct State {
     /// The Open page: what was pasted, the pack in it, and cards found in Downloads.
     pasted: ui.TextField = ui.TextField {}
     offered: Option<Shared> = .None
-    /// A link to something the catalogue does not have, kept until the registry has answered.
-    late: str = ""
+    /// A link to something the catalogue does not have, kept until a fresh registry answer arrives.
+    priv late: Option<Link> = .None
+    /// The refresh turn that must finish before `late` is answered as missing.
+    priv late_after: u64 = 0
+    /// When an unknown link last asked for a refresh, in seconds since the epoch.
+    priv late_refresh_at: Option<u64> = .None
     cards: Vec<Shared> = []
     /// The mod page: which capture. By entry, where the line between two pictures was left, from 0
     /// to 1.
@@ -344,6 +362,9 @@ pub struct State {
     /// How often in a row it did not, and when it is asked again.
     silences: u64 = 0
     ask_at: u64 = 0
+    /// Whether a registry refresh is queued or out on a worker, and how many have been queued.
+    priv refreshing: bool = false
+    priv refresh_turn: u64 = 0
     waiting: u64 = 0
     /// Whether a print is being made.
     printing: bool = false
@@ -402,6 +423,7 @@ pub fn State.play_pack(mut s: State, ix: u64) {
 }
 
 pub fn State.show_pack(mut s: State, ix: u64) {
+    s.late = .None
     s.at = .Some(ix)
     s.page = .Pack
     s.name.set(s.packs[ix].name)
@@ -435,6 +457,7 @@ pub fn State.holds(s: State, id: str) -> bool {
 
 /// Opens a page and remembers the one it was opened from.
 pub fn State.go(mut s: State, to: Page) {
+    s.late = .None
     if s.page == to { return }
     s.turns.truncate(s.trail.len())
     while s.turns.len() < s.trail.len() { s.turns.push(0) }
@@ -467,6 +490,7 @@ pub fn turn_key(name: str, turn: u64) -> str { "${name}${turn}" }
 
 /// Shows a page and asks for its pictures.
 pub fn State.enter(mut s: State, to: Page) {
+    s.late = .None
     s.page = to
     s.opened += 1
     s.turn = s.opened
@@ -477,7 +501,7 @@ pub fn State.enter(mut s: State, to: Page) {
         .Home => if s.at is .Some(ix) { s.play_pack(ix) }
         .Library => {
             s.kept.set("")
-            s.errands.push(.Seek(s.settings.folders.clone()))
+            s.seek_made()
             s.repile(false)
         }
         .Packs => {
@@ -532,7 +556,10 @@ pub fn State.renew(mut s: State, fresh: Vec<Entry>) {
     s.moved = chosen
     let page = s.page
     if page is .Mod(_) || page is .Maker(_) {
+        // Re-entering after a refresh is not the player leaving, so keep any waiting link and scroll turn.
+        let late = std.mem.take(mut s.late)
         s.enter(page)
+        s.late = move late
         s.turn = keep_turn
     }
 }
@@ -544,7 +571,21 @@ priv fn moved_page(was: Catalogue, now: Catalogue, p: Page) -> Option<Page> {
     .Some(if maker { Page.Maker(at) } else { Page.Mod(at) })
 }
 
-fn State.want_icon(mut s: State, id: str) {
+/// Queues a local-mod scan unless one is already queued or running.
+pub fn State.seek_made(mut s: State) {
+    if s.seeking || s.errands.any({ e => e is .Seek(_) }) { return }
+    s.errands.push(.Seek(s.settings.folders.clone()))
+}
+
+/// Queues a fresh local-mod scan after the player's folder list changes, replacing any queued scan
+/// and marking an in-flight one to be rerun once it finishes.
+pub fn State.reseek_made(mut s: State) {
+    s.errands.retain { e => !(e is .Seek(_)) }
+    if s.seeking { s.reseek = true } else { s.errands.push(.Seek(s.settings.folders.clone())) }
+}
+
+/// Requests the square icon for catalogue entry `id`, if known.
+pub fn State.want_icon(mut s: State, id: str) {
     let .Some(at) = s.catalogue.find(id) else { return }
     let art = s.catalogue.entries[at].art.clone()
     s.want("${art}@icon")
@@ -606,7 +647,8 @@ pub fn State.show_offer(mut s: State, shared: Shared) {
     s.offered = .Some(shared.clone())
 }
 
-priv fn State.open_entry(mut s: State, id: str, pack: bool) {
+/// Opens a mod, shader or published pack's page when the catalogue has it.
+pub fn State.open_entry(mut s: State, id: str, pack: bool) {
     let .Some(at) = s.catalogue.find(id, pack) else { return }
     s.pasted.set("")
     s.go(.Mod(at))
@@ -813,6 +855,7 @@ pub fn State.touch(mut s: State, ix: u64) {
 pub fn page_id() -> ui.Id { ui.key("root").child("body").child("page") }
 pub fn search_id() -> ui.Id { page_id().child("head").child("line").child("find").child("floor").child("search") }
 pub fn within_id() -> ui.Id { page_id().child("head").child("tabs").child("within").child("well").child("floor").child("find") }
+/// Element id of the library search field.
 pub fn kept_id() -> ui.Id { page_id().child("head").child("line").child("kept").child("floor").child("find") }
 pub fn sought_id() -> ui.Id { page_id().child("head").child("sought").child("well").child("floor").child("find") }
 pub fn note_id() -> ui.Id { page_id().child("versions").child("all").child("draft").child("note").child("floor").child("text") }

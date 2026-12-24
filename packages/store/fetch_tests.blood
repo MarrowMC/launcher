@@ -108,6 +108,11 @@ test "a redirect to any other place is refused before anything is asked there" {
             let own = Layer { urls: [url.clone()], ..l.clone() }
             assert fetched("m", plan_for([own])).0 == .Some(.Elsewhere { id: "one" }) && Script.asked().is_empty()
         }
+        // Even when the bytes are already cached, a built layer from a disallowed URL is refused.
+        std.sys.Fs.make_dir_all(std.path.parent(l.path("m"))?)?
+        std.sys.Fs.write(l.path("m"), bytes.clone())?
+        let cached_bad = Layer { urls: ["https://github.com/author/a"], ..l.clone() }
+        assert fetched("m", plan_for([cached_bad])).0 == .Some(.Elsewhere { id: "one" }) && Script.asked().is_empty()
         assert Script.left_open() == 0
     }
 }

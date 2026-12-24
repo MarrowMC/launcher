@@ -103,21 +103,40 @@ pub fn Pack.add(mut p: Pack, c: Catalogue, entry: u64) -> Vec<str> {
     move added
 }
 
+/// Prefix for a trusted local mod folder in `Pack.trusted`. Registry mod ids cannot contain `:`.
+priv const TRUST_DIR: str = "dir:"
+
+/// The `Pack.trusted` key for a local mod folder, distinct from any registry mod id.
+priv fn local_trust_key(dir: str) -> str { "${TRUST_DIR}${smith.folder_key(dir)}" }
+
 /// Puts a mod somebody is making here into the pack, in place of the registry's mod of that id.
-/// Trust to reach outside Minecraft is dropped when the mod comes from a different place.
+/// Clears prior trust when replacing a registry mod or a different folder so trust never carries over.
 pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
-    let same_dir = match p.index(m.id) { .Some(i) => p.items[i].dir == m.dir, .None => false }
-    if !same_dir { p.trusted.retain { t => t != m.id } }
     let it = Item { id: m.id.clone(), name: m.name.clone(), version: m.version.clone(), dir: m.dir.clone() }
-    match p.index(m.id) { .Some(i) => p.items[i] = move it, .None => p.items.push(move it) }
+    let key = local_trust_key(m.dir)
+    match p.index(m.id) {
+        .Some(i) => {
+            let old_dir = p.items[i].dir.clone()
+            if old_dir.is_empty() || local_trust_key(old_dir) != key {
+                let old_key = if old_dir.is_empty() { m.id.clone() } else { local_trust_key(old_dir) }
+                p.trusted.retain { t => t != m.id && t != old_key && t != key }
+            }
+            p.items[i] = move it
+        }
+        .None => {
+            p.trusted.retain { t => t != m.id && t != key }
+            p.items.push(move it)
+        }
+    }
 }
 
 /// The mods in it that are built on this computer.
 pub fn Pack.made(p: Pack) -> Vec<Item> { [i.clone() for i in p.items if !i.dir.is_empty()] }
 
 pub fn Pack.remove(mut p: Pack, id: str) {
+    let keys = [local_trust_key(i.dir) for i in p.items if i.id == id && !i.dir.is_empty()]
     p.items = [i.clone() for i in p.items if i.id != id]
-    p.trusted.retain { t => t != id }
+    p.trusted.retain { t => t != id && !keys.contains(t) }
 }
 
 /// Which enabled items need `id`, so removing or disabling it can say what would break.

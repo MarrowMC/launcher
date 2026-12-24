@@ -4,12 +4,13 @@ const SUM: str = "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e2
 
 /// What `marrow play` writes for two mods, one with two addresses for a file.
 const THEIRS: str = "{\n  \"schema\": 1,\n  \"mc\": \"26.4.1\",\n  \"mods\": [\n    {\"id\":\"jei\",\"version\":\"0.0.1\",\"needs_pc_access\":false,\"layers\":[{\"kind\":\"code\",\"blake3\":\"${SUM}\",\"size\":1200,\"urls\":[\"https://github.com/a/b.marrow\",\"https://codeberg.org/a/b.marrow\"]},{\"kind\":\"assets\",\"blake3\":\"${SUM}\",\"size\":7,\"urls\":[\"https://github.com/a/b.zip\"]}]},\n    {\"id\":\"vessel\",\"version\":\"0.0.2\",\"needs_pc_access\":true,\"layers\":[{\"kind\":\"code\",\"blake3\":\"${SUM}\",\"size\":5,\"urls\":[\"https://gitlab.com/v\"]}]}\n  ]\n}\n"
+priv const THEIRS_CLOT: str = "{\n  \"schema\": 1,\n  \"mc\": \"26.4.1\",\n  \"mods\": [\n    {\"id\":\"jei\",\"version\":\"0.0.3\",\"needs_pc_access\":false,\"layers\":[{\"kind\":\"clot-windows-x86_64\",\"blake3\":\"${SUM}\",\"size\":384,\"sdk_schema_hash\":\"0xB0DCC11B2FC9317A\",\"sdk_op_counts\":[17,12,3,4,4,43,24,20,30,5,5,3,4],\"bmod_abi\":4,\"marrow_version\":\"0.3.4\",\"urls\":[\"https://github.com/MarrowMC/registry/releases/download/t/j.clot\"]}]}\n  ]\n}\n"
 const THEIRS_EMPTY: str = "{\n  \"schema\": 1,\n  \"mc\": \"26.4.1\",\n  \"mods\": []\n}\n"
 
 test "a lock the marrow command wrote is read, and written again to the same bytes" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("p")?
-        for text in [THEIRS, THEIRS_EMPTY] {
+        for text in [THEIRS, THEIRS_CLOT, THEIRS_EMPTY] {
             std.sys.Fs.write("p/marrow.lock.json", std.bytes.of_str(text))?
             let lock = read_lock("p")? ?? Lock { mc: "none", mods: [] }
             assert lock.mc == "26.4.1"
@@ -33,6 +34,10 @@ test "a lock names the Marrow it was played with, and keeps what is known of tha
         assert std.sys.Fs.read_text("p/marrow.lock.json")? == ours
         write_lock("p", p, Core { marrow: "0.3.4" })?
         assert read_lock("p")? is .Some(l) && l.marrow == "0.3.4" && l.host.is_empty() && l.blood.is_empty() && l.mods.len() == 2
+        // An empty Marrow never inherits host or blood from an earlier lock without one.
+        write_lock("p", p, Core { marrow: "", host: "26.4.1+1", blood: "0.0.22" })?
+        write_lock("p", p, Core { marrow: "" })?
+        assert read_lock("p")? is .Some(bare) && bare.marrow.is_empty() && bare.host.is_empty() && bare.blood.is_empty()
     }
 }
 
@@ -43,6 +48,10 @@ test "a pack without a lock has none, and a lock that makes no sense is an error
         let bad: Vec<str> = [
             "", "{", "[]", THEIRS.replace("\"schema\": 1", "\"schema\": 2"), THEIRS.replace("jei", "../jei"), THEIRS.replace("0.0.1", "../1"), THEIRS.replace(SUM, "../x")
             THEIRS.replace("1200", "0"), THEIRS.replace("\"needs_pc_access\":true", "\"needs_pc_access\":\"yes\""), THEIRS[0..THEIRS.len() - 5].clone()
+            THEIRS.replace("\"mc\": \"26.4.1\",", "\"mc\": \"26.4.1\", \"marrow\": \"../0.3.3\",")
+            THEIRS.replace("\"mc\": \"26.4.1\",", "\"mc\": \"26.4.1\", \"host\": \"v1\",")
+            THEIRS.replace("\"mc\": \"26.4.1\",", "\"mc\": \"26.4.1\", \"blood\": \"0.0.22/x\",")
+            THEIRS_CLOT.replace("\"bmod_abi\":4", "\"bmod_abi\":1025"), THEIRS_CLOT.replace(",43,", ",256,"), THEIRS_CLOT.replace("0xB0DCC11B2FC9317A", "0xBAD")
         ]
         for text in bad {
             std.sys.Fs.write("p/marrow.lock.json", std.bytes.of_str(text))?

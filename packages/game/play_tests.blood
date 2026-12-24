@@ -56,7 +56,7 @@ test "the token is crossed out of the log in its place, also when it came in two
     }
 }
 
-test "a log that is too long is emptied between two lines" {
+test "a log that is too long is emptied between two lines, or at the hard cap" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("p")?
         let at = LOG_MAX
@@ -64,6 +64,30 @@ test "a log that is too long is emptied between two lines" {
         assert read_on("p/x", "hush", mut at).len() == 3 && at == LOG_MAX + 3
         std.sys.Fs.write("p/x", std.bytes.of_str("${std.text.repeat("x", LOG_MAX)} hush\n"))?
         assert read_on("p/x", "hush", mut at).len() == 3 && at == 0 && std.sys.Fs.read("p/x")?.is_empty()
+        // Output with no newline is still emptied once it passes LOG_MAX + READ_MAX.
+        at = LOG_MAX + 1
+        std.sys.Fs.write("p/x", Vec.filled(LOG_MAX + READ_MAX + 1, 'x'))?
+        assert read_on("p/x", "hush", mut at).len() == READ_MAX && at == 0 && std.sys.Fs.read("p/x")?.is_empty()
+    }
+}
+
+test "a log that shrinks outside the launcher is read again from the start, and drain obeys cancel" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("p")?
+        let at: u64 = 100
+        std.sys.Fs.write("p/x", std.bytes.of_str("new hush\n"))?
+        assert std.text.from_utf8_lossy(read_on("p/x", "hush", mut at).view_of()) == "new hush\n"
+        assert at == 9 && std.sys.Fs.read_text("p/x")? == "new ****\n"
+        std.sys.Fs.write("p/x", [])?
+        assert read_on("p/x", "hush", mut at).is_empty() && at == 0
+        std.sys.Fs.write("p/x", std.bytes.of_str("late hush\n"))?
+        scope {
+            std.tasks.scope_token().cancel()
+            drain_log("p/x", "hush", mut at, true)
+            assert at == 0 && std.sys.Fs.read_text("p/x")? == "late hush\n"
+            drain_log("p/x", "hush", mut at, false)
+            assert at == 10 && std.sys.Fs.read_text("p/x")? == "late ****\n"
+        }
     }
 }
 
@@ -106,13 +130,16 @@ test "a game that will not close is made to, and counts as closed" {
     }
 }
 test "Windows' own programs are started by their full path" {
-    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("SystemRoot", "D:\\Win")])?) } {
-        assert windows_program("taskkill.exe") == .Some("D:\\Win\\System32\\taskkill.exe") && windows_program("explorer.exe") == .Some("D:\\Win\\explorer.exe")
+    for root in ["D:\\Win", "D:\\Win\\", "D:\\Win\\\\"] {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("SystemRoot", root.clone())])?) } {
+            assert windows_program("taskkill.exe") == .Some("D:\\Win\\System32\\taskkill.exe") && windows_program("explorer.exe") == .Some("D:\\Win\\explorer.exe")
+        }
     }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("SystemRoot", "\\")])?) } { assert windows_program("reg.exe") is .None }
     provide { std.sys.Env.Empty } { assert windows_program("reg.exe") is .None }
     if std.os.windows() {
         provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
-            for name in ["taskkill.exe", "explorer.exe", "rundll32.exe", "reg.exe"] { assert std.sys.Fs.exists(windows_program(name) ?? "")? }
+            for name in ["taskkill.exe", "explorer.exe", "rundll32.exe", "reg.exe", "url.dll"] { assert std.sys.Fs.exists(windows_program(name) ?? "")? }
         }
     }
 }

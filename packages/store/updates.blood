@@ -9,7 +9,7 @@ pub struct Update {
     pub needs_pc_access: bool
 }
 
-priv fn newer(home: str, m: Mod, game: str, schema: str, silent: std.sync.Atomic<bool>) -> Option<Update> needs { Direct, std.sys.Fs } {
+priv fn newer(home: str, m: Mod, game: str, schema: Schema, silent: std.sync.Atomic<bool>) -> Option<Update> needs { Direct, std.sys.Fs } {
     if std.tasks.scope_cancelled() { return .None }
     let Told { entry, .. } = look_up(home, m.id, silent) ?? return .None
     let had = entry.versions.find_index({ r => r.version == m.version }) ?? return .None
@@ -21,7 +21,7 @@ priv fn newer(home: str, m: Mod, game: str, schema: str, silent: std.sync.Atomic
 
 /// The mods of `lock` with a newer version for the same Minecraft and a Marrow that has `schema`.
 /// Goes by what the registry last said, and asks it again first when told to `refresh`.
-pub fn updates(home: str, lock: Lock, refresh: bool, schema: str) -> Vec<Update> needs { Direct, std.sys.Fs, std.tasks.Tasks } {
+pub fn updates(home: str, lock: Lock, refresh: bool, schema: Schema) -> Vec<Update> needs { Direct, std.sys.Fs, std.tasks.Tasks } {
     let silent = std.sync.Atomic.new(!refresh)
     let all = std.tasks.for_n_bounded(lock.mods.len(), ASKS, { i => newer(home, lock.mods[i], lock.mc, schema, silent) })
     let out: Vec<Update> = []

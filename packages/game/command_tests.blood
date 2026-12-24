@@ -62,6 +62,20 @@ test "Marrow is given a folder of its own only when there is one" {
     assert c.any({ a => a == "-Dmarrow.home=/packs/Ember One/bloodstream" }) && c.len() == plain.len() + 1
 }
 
+test "headless runs pass -Dmarrow.headless=true and silence OpenAL" {
+    let s = setup(.Linux)
+    let normal = command(ready(NEW, .Linux, .X64)?, s, alex(), marrow(.Linux), RAM)?
+    assert !normal.headless && !normal.args.contains("-Dmarrow.headless=true")
+    s.headless = true
+    let quiet = command(ready(NEW, .Linux, .X64)?, s, alex(), marrow(.Linux), RAM)?
+    assert quiet.headless && quiet.args.contains("-Dmarrow.headless=true")
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("ALSOFT_DRIVERS", "wasapi"), ("JAVA_TOOL_OPTIONS", "-Dx=1"), ("KEEP", "1")])?) } {
+        let env = clean_env(true)
+        assert env.contains("ALSOFT_DRIVERS=null") && !env.contains("ALSOFT_DRIVERS=wasapi") && !env.contains("JAVA_TOOL_OPTIONS=-Dx=1") && env.contains("KEEP=1")
+        assert clean_env(false).contains("ALSOFT_DRIVERS=wasapi")
+    }
+}
+
 test "a window size, a world and a server become the game's own arguments" {
     let s = setup(.Linux)
     s.size = .Some((1_280, 720))

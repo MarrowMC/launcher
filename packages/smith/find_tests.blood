@@ -6,7 +6,7 @@ test "mods are found up to four folders from a root, the last edited first" {
         save("dev/1/2/3/4/mine/marrow.blood", mod_text("mine"), 30)?
         save("dev/1/2/3/4/5/far/marrow.blood", mod_text("far"), 40)?
         save("docs/marrow.blood", mod_text("root"), 20)?
-        let all = find(["dev", "docs/", "dev", "nowhere", ""])
+        let all = find(["dev", "docs/", "dev", "nowhere", ""]) ?? []
         assert [m.id.clone() for m in all] == ["mine", "root", "near"]
         assert all[0].dir == "dev/1/2/3/4/mine" && all[0].name == "The mine"
     }
@@ -19,9 +19,9 @@ test "copies of a mod are one, the last edited" {
             save("${at}/src/lib.blood", "", when)?
         }
         save("dev/other/marrow.blood", mod_text("other"), 25)?
-        let all = find(["dev", "dev/trees"])
-        assert all.len() == 2 && all[0].dir == "dev/trees/b" && all[0].also == ["dev/c", "dev/a"] && all[0].edited == 30
-        assert all[1].id == "other" && all[1].also.is_empty()
+        let all = find(["dev", "dev/trees"]) ?? []
+        assert all.len() == 2 && all[0].dir == "dev/trees/b" && all[0].edited == 30
+        assert all[1].id == "other"
     }
 }
 
@@ -30,11 +30,11 @@ test "the copy in a folder somebody chose is the one, whatever was edited since"
         save("dev/a/marrow.blood", mod_text("vein"), 30)?
         save("desk/mine/marrow.blood", mod_text("vein"), 10)?
         save("dev/other/marrow.blood", mod_text("other"), 20)?
-        let all = find(["dev"], ["desk/mine/"])
-        assert [m.id.clone() for m in all] == ["other", "vein"] && all[1].dir == "desk/mine" && all[1].also == ["dev/a"]
-        assert find([], ["desk"]).len() == 1
+        let all = find(["dev"], ["desk/mine/"]) ?? []
+        assert [m.id.clone() for m in all] == ["other", "vein"] && all[1].dir == "desk/mine"
+        assert (find([], ["desk"]) ?? []).len() == 1
         std.sys.Fs.symlink("desk", "linked")?
-        assert find([], ["linked", "//host/share", "\\\\host\\share", "/??/C:/x"]).is_empty()
+        assert find([], ["linked", "//host/share", "\\\\host\\share", "/??/C:/x"]) == .Some([])
     }
 }
 
@@ -47,12 +47,12 @@ test "folders that are not for looking in are left alone" {
         save("dev/kit/marrow.blood", "Kit { id: \"kit\" }", 1)?
         save("dev/lib/marrow.blood", "Library { id: \"lib\" }", 1)?
         save("dev/launcher/marrow.blood", "/// Which Marrow.\nnamespace launcher", 1)?
-        assert find(["dev"]).is_empty()
+        assert find(["dev"]) == .Some([])
         // A file that only has the name is no reason to stop looking.
         save("dev/launcher/tools/marrow.blood", mod_text("real"), 1)?
-        assert find(["dev"]).len() == 1
+        assert (find(["dev"]) ?? []).len() == 1
         // A folder that was asked for by name is looked in, whatever it is called.
-        assert find(["dev/build"]).len() == 1
+        assert (find(["dev/build"]) ?? []).len() == 1
     }
 }
 
@@ -61,36 +61,37 @@ test "the mods inside a mod are its own" {
         save("dev/vessel/marrow.blood", mod_text("vessel"), 1)?
         save("dev/vessel/mods/one/marrow.blood", mod_text("one"), 1)?
         save("dev/loose/mods/two/marrow.blood", mod_text("two"), 1)?
-        assert [m.id.clone() for m in find(["dev"])] == ["two", "vessel"]
+        assert [m.id.clone() for m in find(["dev"]) ?? []] == ["two", "vessel"]
     }
 }
 
-test "a cancelled search gives nothing" {
+test "a cancelled search returns none, distinct from an empty folder" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks } {
         save("dev/a/marrow.blood", mod_text("a"), 1)?
         let got = scope {
             std.tasks.scope_token().cancel()
-            find(["dev"]).len()
+            find(["dev"])
         }
-        assert got == 0
+        assert got is .None
+        std.sys.Fs.remove_tree("dev/a")?
+        assert find(["dev"]) == .Some([])
     }
 }
 
 /// Needs `SMITH_ROOTS`, folders with `;` between them. Without it there is nothing to measure.
 test "real folders are searched" {
     provide { std.sys.Env.Snapshot, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio, std.tasks.PoolTasks } {
-        let roots = (std.sys.Env.var("SMITH_ROOTS") ?? return).split(";")
+        let roots = (std.sys.Env.var_non_empty("SMITH_ROOTS") ?? return).split(";")
         for _ in 0..3 {
             let began = std.sys.Clock.now()
-            let all = find(roots)
+            let all = find(roots) ?? []
             let ms = (std.sys.Clock.now() - began) / 1_000_000
             std.sys.Stdio.eprintln("find ${ms} ms, ${all.len()} mods")
             let dirs = [m.dir.clone() for m in all]
-            for m in all { for d in m.also { dirs.push(d.clone()) } }
             began = std.sys.Clock.now()
             for d in dirs { let _ = look(d) }
             std.sys.Stdio.eprintln("look at ${dirs.len()} folders ${(std.sys.Clock.now() - began) / 1_000} us")
         }
-        for m in find(roots) { assert m.edited > 0 && m.kind != .Library; std.sys.Stdio.eprintln("${m.id} ${m.kind} ${m.version} ${m.games} also ${m.also.len()} edited ${m.edited / 1_000_000_000} ${m.about}") }
+        for m in find(roots) ?? [] { assert m.edited > 0 && m.kind != .Library; std.sys.Stdio.eprintln("${m.id} ${m.kind} ${m.version} ${m.games} edited ${m.edited / 1_000_000_000}") }
     }
 }
