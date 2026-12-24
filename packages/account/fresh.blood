@@ -52,7 +52,10 @@ priv fn replace(client: Client, uuid: str, mut r: Record) -> Account needs { Sec
 /// A Minecraft token good for launching, made new when the old one is running out. It blocks
 /// while it asks, and only one caller asks for an account at a time.
 ///
-/// When the servers cannot be reached, a token that still works is handed out as it is.
+/// When the servers cannot be reached, the last token is handed out as it is. The game asks nobody
+/// about it in a world of the player's own, and no server takes one whose time is over. There is
+/// only one after a sign-in that showed the account owns Minecraft, and it is gone as soon as
+/// Microsoft or Minecraft says otherwise.
 pub fn fresh(client: Client, home: str, uuid: str) -> std.crypto.Secret<Vec<u8>>
     needs { Secrets, Turns, net.Net, std.sys.Clock, std.sys.Fs } fails { Error } {
     client.check()?
@@ -73,12 +76,18 @@ pub fn fresh(client: Client, home: str, uuid: str) -> std.crypto.Secret<Vec<u8>>
             try { enlist(home, a, false)? } catch { e => { let _ = e } }
         }
         .Err(e) => {
-            if e == .SignInAgain {
-                wipe(mut r.refresh)
-                r.refresh = []
+            if e.is_final() {
+                wipe(mut r.token)
+                r.token = []
+                if e == .SignInAgain {
+                    wipe(mut r.refresh)
+                    r.refresh = []
+                }
                 write_record(uuid, r)?
             }
-            if !((e == .Offline || e == .Busy) && left >= SPARE_S) { fail e }
+            let lasts = left >= SPARE_S
+            let plays = e == .Offline && !r.token.is_empty()
+            if !(plays || (e == .Busy && lasts)) { fail e }
         }
     }
     std.crypto.Secret.new(r.token.clone())

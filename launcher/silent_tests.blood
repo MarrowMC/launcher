@@ -106,6 +106,19 @@ test "sending again for a mod that is in the pack turns nothing on" {
     assert !s.packs[0].items[0].on
 }
 
+test "sign-in servers that are busy do not send a player who is signed in to sign in again" {
+    let s = two_packs()
+    s.book = account.Book { chosen: POSED, accounts: [account.Account { uuid: POSED, name: "Echo" }] }
+    s.play_pack(0)
+    s.playing = .Some(Playing { id: "p1", since: s.now })
+    s.hear(.Turned(.Busy))
+    assert s.page is .Home && s.playing is .None && s.turned is .None
+    assert s.trouble is .Some(t) && t.said.contains("busy")
+    s.playing = .Some(Playing { id: "p1", since: s.now })
+    s.hear(.Turned(.SignInAgain))
+    assert s.page is .Account && s.turned is .Some(_)
+}
+
 test "undo takes back only what it stands beside" {
     let s = two_packs()
     s.show_pack(0)
