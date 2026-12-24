@@ -312,7 +312,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             match n {
                 .Say(text) => s.note(text.clone())
                 .Fresh(all) => {
-                    s.renew(all)
+                    s.take_catalogue(all)
                     s.answered(true, s.now)
                     if s.page is .Packs && s.packs.is_empty() {
                         let late = std.mem.take(mut s.late)
@@ -393,11 +393,11 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         // One that a press brought has a timer of its own. This is for all the others.
         if s.notice is .Some(n) {
             if n.serial != noticed { noticed = n.serial; noticed_at = std.sys.Clock.now() }
-            else if !n.sticky && std.sys.Clock.now() - noticed_at > NOTICE_NS { s.notice = .None; r.invalidate(.Main) }
+            else if !s.notice_stays() && std.sys.Clock.now() - noticed_at > NOTICE_NS { s.notice = .None; r.invalidate(.Main) }
         }
         if a.shot.is_empty() {
             s.ask_again(s.now, front, returned)
-            let fading = s.notice is .Some(n) && !n.sticky
+            let fading = s.notice is .Some(_) && !s.notice_stays()
             r.set_idle_wait_ms(if fading { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }
         if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 && s.out_getting == 0 { still += 1 }

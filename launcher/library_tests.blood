@@ -259,29 +259,137 @@ test "a registry that does not answer is asked again, and what was missed is mad
     assert s.gets.len() == n + 1
 }
 
-test "a launcher that stays open asks for news now and then, and never moves the catalogue under the pointer" {
-    let s = one_pack()
-    s.answered(true, 1_000)
+priv fn asks_registry(mut s: State) -> bool {
+    let asked = s.errands.any({ e => e is .Refresh })
     s.errands.clear()
-    s.ask_again(1_899)
-    s.ask_again(1_900, false)
-    assert s.errands.is_empty()
-    s.show_browse()
-    s.errands.clear()
-    s.ask_again(1_901)
-    assert s.errands.is_empty()
-    s.ask_again(1_902, true, true)
-    assert s.errands.len() == 1 && s.errands[0] is .Refresh
-    s.answered(true, 1_903)
-    s.catch_up(true)
-    s.enter(.Library)
-    s.errands.clear()
-    s.ask_again(2_000)
-    assert s.errands.is_empty()
-    s.ask_again(2_803)
-    assert s.errands.len() == 1
+    asked
 }
 
+test "a launcher that stays open asks for news now and then, and at once when somebody comes to look" {
+    let s = one_pack()
+    s.now = 1_000
+    s.answered(true, 1_000)
+    s.errands.clear()
+    s.ask_again(1_299)
+    s.ask_again(1_300, false)
+    assert !asks_registry(mut s)
+    s.ask_again(1_301)
+    assert asks_registry(mut s)
+    s.answered(true, 1_302)
+    s.catch_up(true)
+    // Opening the catalogue asks, also from a window that has been open for hours, and once.
+    s.now = 1_340
+    tell(mut s, .Browse)
+    s.ask_again(1_340)
+    assert !asks_registry(mut s)
+    s.now = 1_400
+    tell(mut s, .Browse)
+    s.ask_again(1_400)
+    assert asks_registry(mut s)
+    s.ask_again(1_401)
+    assert !asks_registry(mut s)
+    s.answered(true, 1_402)
+    s.catch_up(true)
+    // So does staying in it, and coming back to the window.
+    s.ask_again(1_702)
+    assert asks_registry(mut s)
+    s.answered(true, 1_703)
+    s.catch_up(true)
+    s.ask_again(1_750, true, true)
+    assert !asks_registry(mut s)
+    s.ask_again(1_800, true, true)
+    assert asks_registry(mut s)
+}
+
+test "a mod that is new while somebody looks through the catalogue is said, and moves nothing" {
+    let s = one_pack()
+    let all = [e.clone() for e in s.catalogue.entries]
+    let told = Entry { id: "earshot", name: "Earshot", kind: .Social, author: "Somebody", summary: "Voices.", ..all[0].clone() }
+    let more = [e.clone() for e in all]
+    more.push(told.clone())
+    s.now = 1_000
+    tell(mut s, .Browse)
+    // It came with the page: it is simply there.
+    let early = one_pack()
+    early.now = 1_000
+    tell(mut early, .Browse)
+    early.take_catalogue(more)
+    assert early.catalogue.find("earshot") is .Some(_) && early.notice is .None
+    // Later it is said, and the rows stay.
+    s.now = 1_100
+    let rows = s.found.clone()
+    s.take_catalogue(more)
+    assert s.found == rows && s.catalogue.find("earshot") is .None
+    assert s.notice is .Some(n) && n.text == "Earshot is new." && n.news
+    // The key opens it, and Back finds it in the list.
+    let shown = one_pack()
+    shown.now = 1_000
+    tell(mut shown, .Browse)
+    shown.now = 1_100
+    shown.take_catalogue(more)
+    tell(mut shown, .ShowNews)
+    assert shown.page is .Mod(at) && shown.catalogue.entries[at].id == "earshot" && shown.notice is .None
+    tell(mut shown, .Back)
+    assert shown.page is .Browse && shown.found.any({ i => shown.catalogue.entries[i].id == "earshot" })
+    // So does looking for it, whether or not the notice still stands.
+    s.notice = .None
+    s.search.set("earshot")
+    s.typed(.Search, "")
+    assert s.found.len() == 1 && s.catalogue.entries[s.found[0]].id == "earshot" && s.news is .None
+    // On any other page nobody is told, and it is there.
+    let away = one_pack()
+    away.now = 5_000
+    away.take_catalogue(more)
+    assert away.catalogue.find("earshot") is .Some(_) && away.notice is .None
+}
+
+priv fn with_news(s: State, ids: Vec<str>) -> Vec<Entry> {
+    let more = [e.clone() for e in s.catalogue.entries]
+    for id in ids { more.push(Entry { id: id.clone(), name: id.clone(), summary: "New.", ..s.catalogue.entries[0].clone() }) }
+    move more
+}
+
+test "a link to a mod that is new opens it, also when it was only said to be new" {
+    let s = one_pack()
+    s.now = 1_000
+    tell(mut s, .Browse)
+    s.now = 1_100
+    s.take_catalogue(with_news(s, ["earshot"]))
+    s.errands.clear()
+    s.follow("marrow://install/mod/earshot")
+    assert s.page is .Mod(at) && s.catalogue.entries[at].id == "earshot"
+    assert s.late is .None && !s.errands.any({ e => e is .Refresh })
+}
+
+test "whoever comes back to a window finds what is new in the list" {
+    let s = one_pack()
+    s.now = 1_000
+    s.answered(true, 1_000)
+    tell(mut s, .Browse)
+    // Hours later the window comes to the front, and the answer is there at once.
+    s.now = 9_000
+    s.ask_again(9_000, true, true)
+    s.now = 9_001
+    s.take_catalogue(with_news(s, ["earshot"]))
+    assert s.catalogue.find("earshot") is .Some(_) && s.news is .None && s.notice is .None
+}
+
+test "news stands until it is in the list, and its key shows more than one from any page" {
+    let s = one_pack()
+    s.now = 1_000
+    tell(mut s, .Browse)
+    s.now = 1_100
+    s.take_catalogue(with_news(s, ["earshot", "farsight"]))
+    assert s.notice is .Some(n) && n.text == "earshot and 1 more are new." && s.notice_stays()
+    tell(mut s, .OpenMod(0))
+    tell(mut s, .ShowNews)
+    assert s.page is .Browse && s.catalogue.find("farsight") is .Some(_) && s.notice is .None && !s.notice_stays()
+    // Any other notice goes by itself, but for those that wait for an answer.
+    s.note("Saved.")
+    assert !s.notice_stays()
+    s.note("Look.", true)
+    assert s.notice_stays()
+}
 test "a mod that becomes ready while the launcher is open is looked up again" {
     let s = one_pack()
     s.packs[0].items = [Item { id: "rift", name: "Rift", version: "1.0.0" }, Item { id: "ember", name: "Ember", version: "1.0.0" }]

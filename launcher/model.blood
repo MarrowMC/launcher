@@ -80,6 +80,8 @@ pub enum Msg {
     /// Looks through the packs.
     Sought(ui.FieldChange)
     FindMods
+    /// Opens what the notice says is new in the catalogue.
+    ShowNews
     /// Puts the keyboard on this page's own field, or on the catalogue's when it has none.
     Find
     Escape
@@ -212,10 +214,16 @@ pub struct Notice {
     pub around: str = ""
     /// How many local mods in `around` would be hidden together.
     pub around_n: u64 = 0
+    /// It tells of something new in the catalogue, and its key leads there.
+    pub news: bool = false
 }
 
 /// Whether this notice offers an Undo action.
 pub fn Notice.undoes(n: Notice) -> bool { n.before is .Some(_) || !n.hid.is_empty() || !n.back.is_empty() }
+
+/// Whether the notice stays until it is answered. What is new stays for as long as the list on the
+/// page does not have it, or whoever looked away would never know.
+pub fn State.notice_stays(s: State) -> bool { s.notice is .Some(n) && (n.sticky || (n.news && s.news is .Some(_))) }
 
 /// Says something that no press asked for. A pack that can still be put back stays so, beside the
 /// words that Undo belongs to.
@@ -467,6 +475,12 @@ pub struct State {
     /// How often in a row it did not, and when it is asked again.
     pub silences: u64 = 0
     pub ask_at: u64 = 0
+    /// When it last answered, and when this page was opened.
+    pub heard_at: u64 = 0
+    pub entered_at: u64 = 0
+    /// A newer catalogue that waits, and what in it was not there before.
+    pub news: Option<Vec<Entry>> = .None
+    pub arrived: Vec<(str, bool)> = []
     /// Whether a registry refresh is queued or out on a worker, and how many have been queued.
     priv refreshing: bool = false
     priv refresh_turn: u64 = 0
@@ -606,6 +620,10 @@ pub fn turn_key(name: str, turn: u64) -> str { "${name}${turn}" }
 /// Shows a page and asks for its pictures.
 pub fn State.enter(mut s: State, to: Page) {
     s.late = .None
+    // The page of an entry goes by its place in the catalogue that is here now.
+    if !(to is .Mod(_) || to is .Maker(_)) { s.settle_news() }
+    if to is .Browse { s.freshen(s.now) }
+    s.entered_at = s.now
     s.page = to
     s.opened += 1
     s.turn = s.opened
