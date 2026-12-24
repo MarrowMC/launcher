@@ -5,9 +5,11 @@ namespace launcher
 priv fn place(mut v: ui.View<Msg>, key: str, m: Mark, words: str, on: bool, k: Kit, move msg: Msg, news: bool = false) {
     let ink = if on { k.look.bone } else { k.look.faint }
     let st = v.style(ui.Style { hover_color: .Some(k.look.bone), inherit_hover: true, ..type_st(FACE_STRONG, PT_SMALL, ink) })
-    let ground = focal(mut v, v.scope_id().child(key), ui.Style { hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on) })
+    let ground = v.style(ui.Style { hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on) })
+    let id = v.scope_id().child(key)
     v.stack(key, ui.Box { h: .Fixed(68.0), style: ground }) { mut v =>
         v.on_click(move msg)
+        ringed(mut v, id)
         if on { v.row("open", ui.Box { h: .Fill, align: .Center }) { mut v => vessel(mut v, "vessel", k, 28.0) } }
         v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
             mark(mut v, "mark", m, ink)
@@ -19,15 +21,25 @@ priv fn place(mut v: ui.View<Msg>, key: str, m: Mark, words: str, on: bool, k: K
     heed(mut v, k.focus, v.scope_id().child(key))
 }
 
+/// Room for the ring of the keyboard. A place reaches from edge to edge, and a ring around all of it
+/// would be cut off at both sides.
+priv fn ringed(mut v: ui.View<Msg>, id: ui.Id) {
+    v.col("ring", ui.Box { h: .Fill, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
+        v.rect("room", ui.Box { h: .Fill, style: focal(mut v, id, ui.Style { radius: R_KEY }) })
+    }
+}
+
 /// Whoever is playing, by their own face, or the way to sign in.
 priv fn person(mut v: ui.View<Msg>, s: State, on: bool, k: Kit) {
     let .Some(i) = s.me() else { place(mut v, "account", .Account, "Sign in", on, k, .Account); return }
     let a = s.book.accounts[i]
     let ink = if on { k.look.bone } else { k.look.faint }
     let st = v.style(ui.Style { hover_color: .Some(k.look.bone), inherit_hover: true, ..type_st(FACE_STRONG, PT_SMALL, ink) })
-    let ground = focal(mut v, v.scope_id().child("account"), ui.Style { hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on), clip_children: true })
+    let ground = v.style(ui.Style { hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on), clip_children: true })
+    let id = v.scope_id().child("account")
     v.stack("account", ui.Box { h: .Fixed(68.0), style: ground }) { mut v =>
         v.on_click(.Account)
+        ringed(mut v, id)
         if on { v.row("open", ui.Box { h: .Fill, align: .Center }) { mut v => vessel(mut v, "vessel", k, 28.0) } }
         v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
             v.image("block", ui.Size { w: 24.0, h: 24.0 }, s.image(a.uuid, "@face"))
