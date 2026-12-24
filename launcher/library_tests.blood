@@ -124,11 +124,33 @@ test "Play leaves out only what the pack was never played with" {
     assert !may_skip(store.Lost { id: "rift", version: "", why: .Unknown }, .None)
 }
 
+priv fn shelved_names(s: State) -> Vec<str> {
+    [match r { .Working => "Working on", .Downloaded => "Downloaded", .More => "more", .Made(i) => s.made[i].name.clone(), .Stock(i) => s.name_of(s.stock[i].id) } for r in s.pile]
+}
+
+fn in_making(name: str, game: str = "26.4.1") -> smith.Made { smith.Made { dir: "/me/dev/${name}", id: fold(name), name: name.clone(), version: "0.1.0", about: "", games: [game.clone()], kind: .Mod, edited: 999_000_000_000_000 } }
+
+test "mods being made here come first, the last edited few of them, and the rest on asking" {
+    let s = one_pack()
+    s.hear(.Stocked([in_stock("ember")]))
+    s.made = [in_making("M${i}") for i in 0..9]
+    tell(mut s, .Library)
+    assert shelved_names(s) == ["Working on", "M0", "M1", "M2", "M3", "more", "Downloaded", "Ember"]
+    tell(mut s, .AllMade)
+    assert s.pile.len() == 13
+    s.kept.set("m7")
+    s.repile(false)
+    assert shelved_names(s) == ["Working on", "M7"]
+    assert folder_words("/me/dev/M1", "/me") == "~/dev/M1" && folder_words("/other", "/me") == "/other"
+    tell(mut s, .OpenMade(1))
+    assert s.errands.any({ e => e is .Reveal(dir) && dir == "/me/dev/M1" })
+}
+
 test "the library lists what is here by name, shaders last, and finds it" {
     let s = one_pack()
     s.hear(.Stocked([in_stock("rift"), in_stock("${SHADER}aaa"), in_stock("ember"), in_stock("zebra")]))
     tell(mut s, .Library)
-    assert [s.name_of(s.stock[i].id) for i in s.pile] == ["Ember", "Rift", "zebra", "aaa"]
+    assert shelved_names(s) == ["Ember", "Rift", "zebra", "aaa"]
     assert stock_line(s) == "3 mods and 1 shader, 12.7 MB"
     s.kept.set("ri")
     s.repile(false)

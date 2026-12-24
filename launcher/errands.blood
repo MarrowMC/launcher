@@ -29,6 +29,8 @@ pub enum Errand {
     /// Look at what is in the library, or take one thing out of it first.
     Stock
     LetGo(str)
+    /// Look for mods somebody is making on this computer.
+    Seek
     /// Ask the registry what is new, or for one entry in full.
     Refresh
     Detail { id: str, pack: bool }
@@ -46,6 +48,7 @@ pub enum News {
     Weighed(store.Spare)
     Tidied(store.Spare)
     Stocked(Vec<store.Stock>)
+    Made(Vec<smith.Made>)
     /// Everything in the registry, or one entry of it in full.
     Fresh(Vec<Entry>)
     Told { entry: Entry, more: bool }
@@ -67,6 +70,15 @@ fn downloads() -> str needs { std.sys.Env } {
     if std.sys.Env.var_non_empty("MARROW_DOWNLOADS") is .Some(dir) { return dir.clone() }
     let home = std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? "."
     "${home}/Downloads"
+}
+
+/// Where people keep what they write. On a Mac the system asks the player before a program may look
+/// into Documents, so nothing looks there.
+priv fn code_folders() -> Vec<str> needs { std.sys.Env } {
+    let user = (std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? return []).replace("\\", "/")
+    let names: Vec<str> = ["dev", "code", "projects", "src", "repos", "source/repos", "git", "workspace", "Developer"]
+    if !std.os.macos() { names.push("Documents") }
+    ["${user}/${n}" for n in names]
 }
 
 /// Opens a folder, or shows a file where it lies, in the system's own file window.
@@ -241,6 +253,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
             .Tidy => try { .Tidied(store.tidy(home)?) } catch { e => { let a = e.advice(); .Say("${a.said} ${a.todo}") } }
             .Stock => .Stocked(whole_stock(home))
+            .Seek => .Made(smith.find(code_folders()))
             .LetGo(id) => {
                 if is_shader(id) { drop_look(home, id) } else { store.let_go(home, id) ?? {} }
                 .Stocked(whole_stock(home))

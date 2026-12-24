@@ -38,6 +38,40 @@ priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     heed(mut v, k.focus, v.id_at("stock", i))
 }
 
+/// A folder as the player would say it, from their own on.
+fn folder_words(dir: str, home: str) -> str {
+    if !home.is_empty() && dir.len() > home.len() && dir.starts_with(home) { "~${dir[home.len()..]}" } else { dir.clone() }
+}
+
+/// A mod somebody is making here, by its own folder.
+priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
+    let m = s.made[i]
+    let known = s.catalogue.find(m.id)
+    let runs = m.runs_on(s.game())
+    let ground = row_st(mut v, "made", i, k)
+    let dim = v.style(ui.Style { opacity: if runs { 1.0 } else { 0.5 } })
+    v.row_at("made", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
+        v.on_click(.OpenMade(i))
+        v.row("what", ui.Box { align: .Center, gap: 16.0, style: dim }) { mut v =>
+            if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else { letter(mut v, "block", m.name, ICON, k) }
+            v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
+                v.row("line", ui.Box { gap: 8.0, align: .End }) { mut v =>
+                    v.text("name", m.name, k.strong)
+                    if !m.version.is_empty() { v.text("version", m.version, k.small) }
+                }
+                v.text_box("dir", folder_words(m.dir, s.user), .Fill, .Fixed(20.0), k.soft)
+            }
+        }
+        if wide(s.win) && m.edited > 0 { v.text("edited", "Edited ${ago(s.now, (m.edited / 1_000_000_000).to_u64())}", k.small) }
+        if !runs { v.text("game", if m.games.is_empty() { "Says no Minecraft" } else { "For Minecraft ${m.games[m.games.len() - 1]}" }, k.small) }
+    }
+    heed(mut v, k.focus, v.id_at("made", i))
+}
+
+priv fn heading(mut v: ui.View<Msg>, words: str, k: Kit) {
+    v.row("heading", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => v.text("words", words, k.small) }
+}
+
 /// `84 KB`, `3.2 MB`, `1.1 GB`.
 fn size_small(bytes: u64) -> str {
     if bytes < 1_048_576 { return "${std.num.max(bytes / 1_024, 1)} KB" }
@@ -65,7 +99,7 @@ fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
         }
     }
     v.col("library", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * EDGE, style: k.clip }) { mut v =>
-        if s.stock.is_empty() {
+        if s.stock.is_empty() && s.made.is_empty() {
             v.col("none", ui.Box { gap: 20.0, pad: ui.Insets.xy(EDGE, 8.0) }) { mut v =>
                 v.text("words", "Mods and shaders you download are kept here, ready for any pack.", k.soft)
                 press(mut v, "browse", "Browse mods", .Hug, PLAY_H, k.bone, .Browse)
@@ -76,7 +110,16 @@ fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
             let at = s.piles.shown()
             v.list("list", ui.Box { h: .Fill }, at) { mut v =>
                 for row in at.first..std.num.min(at.end, s.pile.len()) {
-                    v.row_ix(row, ui.Box { h: .Fixed(LINE_H + (if row + 1 == s.pile.len() { FOOT } else { 0.0 })), pad: ui.Insets.xy(EDGE - REACH, 0.0) }) { mut v => stock_row(mut v, s, s.pile[row], k) }
+                    let r = s.pile[row]
+                    v.row_ix(row, ui.Box { h: .Fixed(r.height() + (if row + 1 == s.pile.len() { FOOT } else { 0.0 })), pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: if row + 1 == s.pile.len() { FOOT } else { 0.0 } } }) { mut v =>
+                        match r {
+                            .Working => heading(mut v, "Working on", k)
+                            .Downloaded => heading(mut v, "Downloaded", k)
+                            .Made(i) => made_row(mut v, s, i, k)
+                            .Stock(i) => stock_row(mut v, s, i, k)
+                            .More => v.row("more", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => link(mut v, k, "key", if s.all_made { "Show fewer" } else { "Show all ${s.made.len()}" }, k.link_small, .AllMade) }
+                        }
+                    }
                 }
             }
         }

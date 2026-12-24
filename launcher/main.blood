@@ -278,6 +278,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     for art in shots { s.want("${art}@card") }
                 }
                 .Stocked(all) => s.take_stock(all)
+                // Looking was cut short when it comes back with nothing at all.
+                .Made(all) => if !all.is_empty() || s.made.is_empty() { s.made = all.clone(); s.repile(true) }
                 .Weighed(spare) => s.spare = spare
                 .Tidied(spare) => {
                     s.spare = store.Spare { files: 0, bytes: 0 }
@@ -345,12 +347,13 @@ pub fn main() -> u8 {
         s.renewal.can = can_renew()
         s.ram_mb = game.Machine.memory() / 1_048_576
         s.folder = root.clone()
+        s.user = (std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? "").replace("\\", "/")
         s.program = std.sys.Process.self_path() ?? ""
         if a.card.is_empty() && !a.proof { s.take_stock(whole_stock(root)) }
         let book: Option<account.Book> = try account.read_book(root)
         if book is .Some(b) { s.book = b }
         // Pictures of the window are taken of what is here, so they come out the same every time.
-        if a.shot.is_empty() { s.errands.push(.Refresh) }
+        if a.shot.is_empty() { s.errands.push(.Refresh); s.errands.push(.Seek) }
         s.win.w = a.size.w
         s.win.h = a.size.h
         match a.page {

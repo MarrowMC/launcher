@@ -157,15 +157,37 @@ pub fn State.name_of(s: State, id: str) -> str { match s.catalogue.find(id) { .S
 /// How many packs have it.
 pub fn State.packs_with(s: State, id: str) -> u64 { [p.id.clone() for p in s.packs if p.has(id)].len() }
 
+/// One line of the library: a heading, a mod being made here, the way to more of them, or something
+/// downloaded.
+@derive(Copy, Eq, Show) pub enum Shelved { Working, Made(u64), More, Downloaded, Stock(u64) }
+
+/// Mods being made that show at once.
+const MADE_SHOWN: u64 = 4
+const HEADING_H: f32 = 44.0
+
+fn Shelved.height(r: Shelved) -> f32 { match r { .Working | .Downloaded => HEADING_H, .More => HEADING_H, .Made(_) | .Stock(_) => LINE_H } }
+
 /// Lays the library out again, staying where it was if `keep`. Shaders stand after the mods.
 pub fn State.repile(mut s: State, keep: bool) {
     let was = s.piles.offset()
     let part = fold(s.kept.value.trim())
+    s.pile = []
+    let mine = [i for i in 0..s.made.len() if fold("${s.made[i].name} ${s.made[i].id}").contains(part)]
+    let few = part.is_empty() && !s.all_made && mine.len() > MADE_SHOWN + 1
+    if !mine.is_empty() { s.pile.push(.Working) }
+    for i in 0..(if few { MADE_SHOWN } else { mine.len() }) { s.pile.push(.Made(mine[i])) }
+    if part.is_empty() && mine.len() > MADE_SHOWN + 1 { s.pile.push(.More) }
     let names = [fold(s.name_of(o.id)) for o in s.stock]
     let last = [is_shader(o.id) for o in s.stock]
-    s.pile = [i for i in 0..names.len() if names[i].contains(part)]
-    s.pile.sort_by { (a: u64, b: u64) -> std.Ordering => if last[a] == last[b] { names[a].cmp(names[b]) } else if last[b] { .Less } else { .Greater } }
-    s.piles = rows_for(s.pile.len(), LINE_H, list_height(s.win), LINE_H)
+    let got = [i for i in 0..names.len() if names[i].contains(part)]
+    got.sort_by { (a: u64, b: u64) -> std.Ordering => if last[a] == last[b] { names[a].cmp(names[b]) } else if last[b] { .Less } else { .Greater } }
+    // With nothing above it, what is downloaded needs no name.
+    if !got.is_empty() && !mine.is_empty() { s.pile.push(.Downloaded) }
+    for i in got { s.pile.push(.Stock(i)) }
+    let n = s.pile.len()
+    let heights = [ui.engine.units(r.height()) for r in s.pile]
+    if n > 0 { heights[n - 1] += ui.engine.units(FOOT) }
+    s.piles = ui.VList.from(n, 0, heights, [false for _ in 0..n], list_height(s.win), LINE_H)
     if keep { let _ = s.piles.scroll_to(was) }
     if s.page is .Library { s.show_pile() }
 }
@@ -174,7 +196,7 @@ pub fn State.repile(mut s: State, keep: bool) {
 pub fn State.show_pile(mut s: State) {
     let at = s.piles.shown()
     for row in at.first..std.num.min(at.end, s.pile.len()) {
-        let id = s.stock[s.pile[row]].id.clone()
+        let id = match s.pile[row] { .Stock(i) => s.stock[i].id.clone(), .Made(i) => s.made[i].id.clone(), _ => continue }
         s.want_icon(id)
     }
 }
