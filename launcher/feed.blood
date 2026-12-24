@@ -146,6 +146,8 @@ fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
     }
     let shots = [s.clone() for s in l.shots if is_id(s.art)]
     if shots.is_empty() && !art.is_empty() { shots.push(Shot { art: art.clone(), title: "" }) }
+    // An entry's own page names no latest one. It is the newest that was not taken back.
+    let latest = l.latest ?? (if releases.is_empty() { "" } else { releases[0].version.clone() })
     let count = if mods.is_empty() { l.mod_count } else { mods.len() }
     let game = if !l.mc.is_empty() { l.mc.clone() } else if !releases.is_empty() && !releases[0].game.is_empty() { releases[0].game.clone() } else { mc.clone() }
     .Some(Entry {
@@ -154,7 +156,7 @@ fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
         before: if is_id(l.before) { .Some(l.before.clone()) } else { .None }
         does: [line(d, POINT_MAX) for d in l.does], presses: [Press { key: line(p.key, 8), does: line(p.does, POINT_MAX) } for p in l.presses]
         asks: [line(p, 48) for p in l.permissions], reaches_out: l.needs_pc_access
-        ready: l.ready(), schemas: l.schemas(), pack, mods, count, games: [game], latest: line(l.latest ?? "", 32)
+        ready: l.ready(), schemas: l.schemas(), pack, mods, count, games: [game], latest: line(latest, 32)
         suggests: match l.recommended_shader { .Some(id) if pack && is_id(id) => "${SHADER}${id}", _ => "" }
         side: match l.side { "client" => .Yours, "server" => .Server, _ => .Everyone }
         license: line(l.license, 32), source: secure(l.repo)
