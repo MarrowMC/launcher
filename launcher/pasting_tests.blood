@@ -1,0 +1,72 @@
+namespace launcher
+
+/// Puts the keyboard on `on` and pastes `text` there, as the window does.
+priv fn paste_at(mut s: State, mut w: ui.Scene<Msg>, on: ui.Id, text: str) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert w.rect_of(on) is .Some(_)
+    w.input_with(mut s, .Focus { id: on }, paint, react)
+    w.input_with(mut s, .Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } }, paint, react)
+    assert s.to_paste && w.focused() == on
+    s.to_paste = false
+    s.pasted_text(text, w.focused())
+}
+
+test "what is pasted goes into the field that has the keyboard, in every field there is" {
+    let packs = [Pack { id: "p${i}", name: "Pack ${i}", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] } for i in 0..9]
+    let s = State.open(sample(), packs, 1_000_000)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    tell_it(mut s, .Browse)
+    paste_at(mut s, mut w, search_id(), "emb")
+    assert s.search.value == "emb" && !s.found.is_empty() && s.found.all({ i => s.catalogue.entries[i].name == "Ember" })
+    paste_at(mut s, mut w, search_id(), "er")
+    assert s.search.value == "ember"
+    tell_it(mut s, .Library)
+    paste_at(mut s, mut w, kept_id(), "zz")
+    assert s.kept.value == "zz"
+    tell_it(mut s, .Packs)
+    paste_at(mut s, mut w, sought_id(), "Pack 3")
+    assert s.sought.value == "Pack 3" && s.shelf.len() == 1
+    s.show_pack(0)
+    s.tab = .Mods
+    paste_at(mut s, mut w, within_id(), "ember")
+    assert s.within.value == "ember" && s.inside.len() == 1
+    s.name.select_all()
+    paste_at(mut s, mut w, name_id(), "My pack")
+    assert s.name.value == "My pack" && s.packs[0].name == "My pack"
+    s.tab = .Versions
+    s.draft = "Added Ember."
+    paste_at(mut s, mut w, note_id(), "With fire")
+    assert s.note.value == "With fire"
+    tell_it(mut s, .OpenShared)
+    paste_at(mut s, mut w, code_id(), "no link")
+    assert s.pasted.value == "no link" && s.offered is .None && s.notice is .None
+}
+
+test "a link that is pasted opens wherever the keyboard is, and what is nothing for Marrow is said to be" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "Mine", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], 1_000_000)
+    let link = s.packs[0].link()
+    tell_it(mut s, .Browse)
+    s.pasted_text(" ${link}\n", search_id())
+    assert s.page is .Open && s.offered is .Some(p) && p.name == "Mine" && s.search.value.is_empty()
+    tell_it(mut s, .Browse)
+    s.pasted_text("marrow://install/mod/ember", search_id())
+    assert s.page is .Mod(at) && s.catalogue.entries[at].id == "ember"
+    // One that is not in the catalogue yet is asked for, and then said to be missing.
+    s.pasted_text("marrow://install/mod/nobody-has-this", ui.Id.none())
+    assert s.late is .Some(_) || s.notice is .Some(_)
+    s.notice = .None
+    tell_it(mut s, .Home)
+    s.pasted_text("milk, bread", ui.Id.none())
+    assert s.notice is .Some(n) && n.text.contains("no link")
+    // A sentence with a link in it stays a sentence.
+    s.show_pack(0)
+    s.tab = .Versions
+    s.pasted_text("Added https://marrowmc.com/mods/ember/ for fire", note_id())
+    assert s.page is .Pack && s.note.value.contains("for fire")
+    // Without text it may be a file.
+    s.errands.clear()
+    s.pasted_text("", ui.Id.none())
+    assert s.errands.len() == 1 && s.errands[0] is .Held
+}
