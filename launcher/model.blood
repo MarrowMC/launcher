@@ -93,7 +93,7 @@ pub enum Msg {
     LetGo(str)
     /// Looks through the library.
     Kept(ui.FieldChange)
-    /// Shows every mod being made here, or the few edited last.
+    /// Shows one part of the library.
     Keep(Part)
     /// Look for one's own mods in a folder of the player's choice, or no longer in one of those.
     AddFolder
@@ -200,12 +200,15 @@ pub struct Notice {
     pub sticky: bool = false
     /// It is about the pack that could not be played, so its key leads there.
     pub leads: bool = false
-    /// What was hidden just now, which Undo brings back, and the folder with more like it.
+    /// What was hidden just now, which Undo brings back.
     pub hid: str = ""
+    /// The enclosing folder that holds more visible local mods, if any.
     pub around: str = ""
+    /// How many local mods in `around` would be hidden together.
     pub around_n: u64 = 0
 }
 
+/// Whether this notice offers an Undo action.
 pub fn Notice.undoes(n: Notice) -> bool { n.before is .Some(_) || !n.hid.is_empty() }
 
 /// Says something that no press asked for. A pack that can still be put back stays so, beside the
@@ -309,8 +312,9 @@ pub struct State {
     pub kept: ui.TextField = ui.TextField {}
     pub pile: Vec<Shelved> = []
     pub piles: ui.VList
-    /// Mods being made on this computer, the last edited first, and whether all of them show.
+    /// Mods being made on this computer, the last edited first.
     pub made: Vec<smith.Made> = []
+    /// Which part of the library is open.
     pub keep: Part = .All
     /// How many in each part of the library fit what is looked for there.
     pub keeping: [u64; 4] = [0, 0, 0, 0]
@@ -968,8 +972,9 @@ pub fn State.touch(mut s: State, ix: u64) {
 
 pub fn page_id() -> ui.Id { ui.key("root").child("body").child("page") }
 pub fn search_id() -> ui.Id { page_id().child("head").child("line").child("find").child("cut").child("floor").child("search") }
-/// What lies over the two fields that take what is typed without having been pressed.
+/// Overlay id for the Browse search field while its caret stays hidden.
 pub fn search_ask_id() -> ui.Id { page_id().child("head").child("line").child("find").child("ask") }
+/// Overlay id for the shared-pack code field while its caret stays hidden.
 pub fn code_ask_id() -> ui.Id { page_id().child("open").child("all").child("find").child("ask") }
 pub fn within_id() -> ui.Id { page_id().child("head").child("tabs").child("within").child("well").child("cut").child("floor").child("find") }
 /// Element id of the library search field.

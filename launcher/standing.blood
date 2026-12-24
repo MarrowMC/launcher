@@ -280,7 +280,7 @@ pub fn State.take_made(mut s: State, all: Vec<smith.Made>) {
 
 /// Takes in a folder the player chose. One without a mod is not kept, and neither are those that
 /// lie in one that is.
-pub fn State.chose(mut s: State, raw: str, names: Vec<str>) {
+pub fn State.chose(mut s: State, raw: str, names: Vec<str>, ids: Vec<str> = []) {
     s.choosing = false
     if !is_safe_folder(raw) { s.note("Choose a folder on this computer, not a network share or link."); return }
     let dir = plain_dir(raw)
@@ -295,6 +295,7 @@ pub fn State.chose(mut s: State, raw: str, names: Vec<str>) {
     }
     // Whoever adds a folder wants to see what is in it, whatever they hid before.
     let mine = [m.id.clone() for m in s.made if lies_in(m.dir, dir)]
+    for id in ids { if !mine.contains(id) { mine.push(id.clone()) } }
     let hidden = [h.clone() for h in s.settings.hidden if !(if is_hidden_folder(h) { lies_in(h, dir) || lies_in(dir, h) } else { mine.contains(h) })]
     if hidden.len() < s.settings.hidden.len() {
         s.settings.hidden = move hidden
@@ -310,18 +311,24 @@ pub fn State.is_hidden(s: State, m: smith.Made) -> bool { s.settings.hidden.any(
 
 /// Leaves out one mod, by its id, or a folder. Says whether there was room for it.
 pub fn State.hide(mut s: State, what: str) -> bool {
-    if s.settings.hidden.contains(what) { return true }
+    let folder = is_hidden_folder(what)
+    let entry = if folder { plain_dir(what) } else { what.clone() }
+    if entry.is_empty() { return false }
+    if s.settings.hidden.contains(entry) { return true }
     if s.settings.hidden.len() >= HIDDEN_KEPT { return false }
-    s.settings.hidden.push(what.clone())
+    s.settings.hidden.push(entry)
     s.errands.push(.Settle(s.settings.clone()))
     s.repile(true)
     // Another copy of the same mod, somewhere else, may be the one that is theirs.
-    if is_hidden_folder(what) { s.reseek_made() }
+    if folder { s.reseek_made() }
     true
 }
 
+/// Brings back a hidden mod id or folder, saving settings and refreshing the library.
 pub fn State.unhide(mut s: State, what: str) {
+    let was = s.settings.hidden.len()
     s.settings.hidden.retain { h => h != what }
+    if s.settings.hidden.len() == was { return }
     s.errands.push(.Settle(s.settings.clone()))
     s.repile(true)
     if is_hidden_folder(what) { s.reseek_made() }
@@ -331,15 +338,16 @@ pub fn State.unhide(mut s: State, what: str) {
 /// one just inside the likes of `~/dev`. Nothing when there are no others.
 pub fn State.around(s: State, dir: str) -> Option<(str, u64)> {
     let home = plain_dir(s.user)
-    if home.is_empty() || !lies_in(dir, home) || dir.len() <= home.len() + 1 { return .None }
-    let rest = dir[home.len() + 1..].clone()
+    let d = plain_dir(dir)
+    if home.is_empty() || home.ends_with("/") || !lies_in(d, home) || d.len() <= home.len() + 1 || d.byte(home.len()) != '/' { return .None }
+    let rest = d[home.len() + 1..].clone()
     let steps = rest.split("/")
     let deep: u64 = if steps[0] == "OneDrive" { 3 } else { 2 }
     if steps.len() <= deep { return .None }
     let at = home
     for i in 0..deep { at = "${at}/${steps[i]}" }
     let n: u64 = 0
-    for m in s.made { if lies_in(m.dir, at) && (m.dir == dir || !s.is_hidden(m)) { n += 1 } }
+    for m in s.made { if lies_in(m.dir, at) && (plain_dir(m.dir) == d || !s.is_hidden(m)) { n += 1 } }
     if n < 2 { .None } else { .Some((at, n)) }
 }
 
@@ -420,8 +428,8 @@ pub fn State.show_pile(mut s: State) {
     let at = s.piles.shown()
     for row in at.first..std.num.min(at.end, s.pile.len()) {
         let id = match s.pile[row] {
-            .Stock(i) => s.stock[i].id.clone(),
-            .Made(i) => {
+            .Stock(i) if i < s.stock.len() => s.stock[i].id.clone(),
+            .Made(i) if i < s.made.len() => {
                 let own = made_art(s.made[i].icon)
                 if !own.is_empty() { s.want("${own}@icon"); continue }
                 s.made[i].id.clone()

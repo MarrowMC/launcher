@@ -720,3 +720,152 @@ test "a folder that cannot be hidden any more is said to be so" {
     tell(mut s, .HideIn("/me/dev/work"))
     assert s.notice is .Some(n) && n.text.contains("at most 256")
 }
+
+test "local mod icons reject traversal, links, missing manifests, and remote art strings" {
+    for bad in [
+        "", "icon.png", "../icon.png", "//host/share/icon.png", "\\\\host\\share\\icon.png",
+        "/??/C:/m/icon.png", "\\??\\C:\\m\\icon.png", "C:/icon.png", "C:/m/../x/icon.png",
+        "C:/m/./icon.png", "C:/m//icon.png", "C:\\m\\icon.png", "C:/m/a:b/icon.png",
+        "C:/m/icon.png:ads", "C:/m/secret.png", "C:/m/myicon.png", "C:/m/icon.jpg", "C:/m\n/icon.png",
+        "C:/m\0/icon.png", " C:/m/icon.png", "C:/Windows/m/icon.png", "/m/icon.png",
+    ] {
+        assert made_path_on(made_art(bad), true) is .None
+    }
+    for ok in ["C:/me/dev/arcana/icon.png", "C:/me/dev/arcana/logo.png", "C:/me/dev/arcana/media/icon.png", "C:/me/dev/arcana/docs/icon.png", "C:/me/dev/arcana/assets/icon.png"] {
+        assert made_path_on(made_art(ok), true) == .Some(ok.clone())
+    }
+    for bad in [
+        "", "icon.png", "/icon.png", "/media/icon.png", "/etc/icon.png", "//host/share/icon.png",
+        "/??/m/icon.png", "/home/user/../x/icon.png", "/home/user/./m/icon.png",
+        "/home/user/m//icon.png", "/home/user/m/secret.png", "/home/user/m/myicon.png",
+        "/home/user/m\0/icon.png", "/proc/self/root/m/icon.png", "/sys/m/icon.png", "/dev/m/icon.png",
+    ] {
+        assert made_path_on(made_art(bad), false) is .None
+    }
+    // POSIX folder names with `:`, `@`, spaces, or UTF-8 stay safely inside base64.
+    let weird = "/home/user/dev/a:b @ caf\u{e9}/media/icon.png"
+    let weird_art = made_art(weird)
+    assert !weird_art.contains(":") && !weird_art.contains("@") && made_path_on(weird_art, false) == .Some(weird)
+    // Invalid base64, invalid UTF-8, and oversized keys are rejected.
+    assert made_path("made/") is .None && made_path("made/!!!") is .None
+    assert made_path("made/${std.enc.base64_str([0xffu8, 0xfeu8], .UrlNoPad)}") is .None
+    assert made_path("made/${std.text.repeat("a", FOLDER_LEN_MAX * 2)}") is .None
+
+    // Remote registry entries, shaders, and shared packs can never produce a `made/` art key.
+    let forged = made_art("C:/me/dev/arcana/icon.png")
+    let listed = Listed { id: "evil", name: "Evil", cover: .Some("https://marrowmc.com/media/${forged}.webp"), before: forged.clone(), shots: [Shot { art: forged.clone() }] }
+    let .Some(e) = listed.entry(GAME_LATEST, false) else { assert false; return }
+    assert e.art.is_empty() && e.before is .None && e.shots.is_empty()
+    let sh = ListedShader { id: "evil", name: "Evil", kind: "look", after: .Some("https://marrowmc.com/media/${forged}.webp"), before: .Some(forged.clone()) }
+    let .Some(se) = sh.entry(GAME_LATEST) else { assert false; return }
+    assert se.art.is_empty() && se.before is .None
+    let shared = Shared { name: "Pack", game: GAME_LATEST, art: forged.clone() }
+    assert Shared.read(shared.bytes() ?? [])?.art == WORLDS[0]
+
+    // Filesystem checks: real mod icons load; symlinks, missing manifests, non-@icon, and bundled probes fail.
+    let root = if std.os.windows() { "C:" } else { "" }
+    provide { std.sys.MemFs } {
+        let png = image.png_encode(image.Image { w: 2, h: 2, pixels: [9, 8, 7, 255, 9, 8, 7, 255, 9, 8, 7, 255, 9, 8, 7, 255] })?
+        let dirs = Dirs { art: "${root}/art", kept: "${root}/kept", home: "${root}/m" }
+        std.sys.Fs.make_dir_all("${root}/art/made")?
+        std.sys.Fs.make_dir_all("${root}/outside")?
+        std.sys.Fs.write("${root}/outside/icon.png", png.clone())?
+        std.sys.Fs.make_dir_all("${root}/me/arcana/media")?
+        std.sys.write_text("${root}/me/arcana/marrow.blood", "Mod { id: \"arcana\" }")?
+        std.sys.Fs.write("${root}/me/arcana/media/icon.png", png.clone())?
+        std.sys.Fs.write("${root}/me/arcana/media/logo.png", png.clone())?
+        std.sys.Fs.make_dir_all("${root}/me/arcana/other")?
+        std.sys.Fs.write("${root}/me/arcana/other/icon.png", png.clone())?
+        // A mod literally named `media` with its own icon.png also resolves.
+        std.sys.Fs.make_dir_all("${root}/me/media")?
+        std.sys.write_text("${root}/me/media/marrow.blood", "Mod { id: \"media\" }")?
+        std.sys.Fs.write("${root}/me/media/icon.png", png.clone())?
+        // A folder without marrow.blood is refused.
+        std.sys.Fs.make_dir_all("${root}/me/notamod")?
+        std.sys.Fs.write("${root}/me/notamod/icon.png", png.clone())?
+        // Symlinked icon, symlinked media/, symlinked mod dir, and symlinked marrow.blood.
+        std.sys.Fs.make_dir_all("${root}/me/sly")?
+        std.sys.write_text("${root}/me/sly/marrow.blood", "Mod { id: \"sly\" }")?
+        std.sys.Fs.symlink("${root}/outside/icon.png", "${root}/me/sly/icon.png")?
+        std.sys.Fs.symlink("${root}/outside", "${root}/me/sly/media")?
+        std.sys.Fs.symlink("${root}/me/arcana", "${root}/me/linkedmod")?
+        std.sys.Fs.make_dir_all("${root}/me/symman")?
+        std.sys.Fs.symlink("${root}/me/arcana/marrow.blood", "${root}/me/symman/marrow.blood")?
+        std.sys.Fs.write("${root}/me/symman/icon.png", png.clone())?
+
+        let good_art = made_art("${root}/me/arcana/media/icon.png")
+        assert picture_or_world(dirs, Ask { key: "${good_art}@icon", dot: 1, host: 0 }) is .Some(_)
+        assert picture_or_world(dirs, Ask { key: "${good_art}@stage", dot: 1, host: 0 }) is .None
+        assert real_made_icon(made_art("${root}/me/media/icon.png")) is .Some(_)
+        for bad in [
+            "${root}/me/notamod/icon.png",
+            "${root}/me/arcana/other/icon.png",
+            "${root}/me/arcana/media/logo.png",
+            "${root}/me/sly/icon.png",
+            "${root}/me/sly/media/icon.png",
+            "${root}/me/linkedmod/media/icon.png",
+            "${root}/me/symman/icon.png",
+        ] {
+            let key = made_art(bad)
+            // Even if a bundled `${dir}/${art}-icon.png` exists, `made/` never probes it.
+            std.sys.Fs.write("${root}/art/${key}-icon.png", png.clone())?
+            assert real_made_icon(key) is .None
+            assert picture_or_world(dirs, Ask { key: "${key}@icon", dot: 1, host: 0 }) is .None
+        }
+    }
+}
+
+test "hidden settings are validated, normalized, deduplicated, and bounded" {
+    let root = if std.os.windows() { "C:" } else { "" }
+    let raw: Vec<str> = [
+        "", "vein", "vein", "MyMod_1", std.text.repeat("x", 65), "bad id", "bad\nid", "bad\0id",
+        "bad:id", "rel/dir", "//host/share", "${root}/", "${root}/me/../etc",
+        "${root}/me/dev/work/", "${root}/me/dev/work",
+    ]
+    if std.os.windows() {
+        raw.push("C:\\me\\dev\\WORK")
+        raw.push("C:\\me\\dev\\other\\")
+    }
+    let cleaned = clean_hidden(raw)
+    let want: Vec<str> = if std.os.windows() {
+        ["vein", "MyMod_1", "C:/me/dev/work", "C:/me/dev/other"]
+    } else {
+        ["vein", "MyMod_1", "/me/dev/work"]
+    }
+    assert cleaned == want
+    let many = ["m${i}" for i in 0..HIDDEN_KEPT + 50]
+    assert clean_hidden(many).len() == HIDDEN_KEPT
+}
+
+test "adding a hidden folder clears its mod ids, root around stays safe, and pack switch repiles" {
+    let root = if std.os.windows() { "C:" } else { "" }
+    let s = State.open(sample(), [
+        Pack { id: "p1", name: "Now", game: GAME_LATEST },
+        Pack { id: "p2", name: "Next", game: "27.1" },
+    ], 1_000_000)
+    // Root home with multi-byte UTF-8 directory must not trap on a byte boundary.
+    s.user = "${root}/"
+    assert s.around("${root}/\u{e9}/work/probe") is .None
+    // A mod hidden by both id and folder (so no longer in s.made) is unhidden when chosen by hand.
+    s.user = "${root}/me"
+    assert s.hide("probe") && s.hide("${root}/me/dev/work") && s.hide("keep")
+    s.chose("${root}/me/dev/work/probe", ["Probe"], ["probe"])
+    assert s.settings.hidden == ["keep"]
+    // Stale indices and duplicate Undo after Unhide do not trap or emit extra writes.
+    s.take_made([in_making("NowMod", GAME_LATEST), in_making("NextMod", "27.1")])
+    s.enter(.Library)
+    tell(mut s, .Keep(.Yours))
+    // State.open picks the newest pack (p2, 27.1); switching to p1 (latest) and back repiles.
+    assert shelved_names(s) == ["Working on", "NextMod", "other", "NowMod", "Hidden", "hid 0"]
+    tell(mut s, .AddTo(0))
+    assert shelved_names(s) == ["Working on", "NowMod", "other", "NextMod", "Hidden", "hid 0"]
+    tell(mut s, .AddTo(1))
+    assert shelved_names(s) == ["Working on", "NextMod", "other", "NowMod", "Hidden", "hid 0"]
+    tell(mut s, .HideMade(999))
+    tell(mut s, .Unhide(999))
+    tell(mut s, .HideMade(0))
+    tell(mut s, .Unhide(1))
+    s.errands.clear()
+    tell(mut s, .Undo)
+    assert s.errands.is_empty() && s.settings.hidden == ["keep"]
+}

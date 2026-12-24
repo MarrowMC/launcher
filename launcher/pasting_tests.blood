@@ -109,3 +109,22 @@ test "a field that is pasted into shows its caret" {
     s.pasted_text("ember", search_id())
     assert s.search.value == "ember" && !s.hushed
 }
+
+test "Open a shared pack unhushes on press, and pasting works on a hushed overlay" {
+    let s = State.open(sample(), [], 1_000_000)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    tell_it(mut s, .OpenShared)
+    assert s.hushed
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let .Some(r) = w.rect_of(code_ask_id()) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + 20.0, y: r.y + r.h / 2.0 }, paint, react)
+    w.input_with(mut s, .Up { x: r.x + 20.0, y: r.y + r.h / 2.0 }, paint, react)
+    assert !s.hushed && w.focused() == code_id()
+    tell_it(mut s, .OpenShared)
+    s.pasted_text("not a link", code_ask_id())
+    assert s.pasted.value == "not a link" && !s.hushed
+    tell_it(mut s, .Browse)
+    s.pasted_text("ember", search_ask_id())
+    assert s.search.value == "ember" && !s.hushed
+}

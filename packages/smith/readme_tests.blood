@@ -64,3 +64,109 @@ test "a mod with folders named like Marrow's own is still the player's" {
         assert ids_of(find(["/dev"])).is_empty()
     }
 }
+
+test "README snippets keep multi-byte UTF-8 intact and drop control characters" {
+    // BOM before a heading, C0, DEL, C1, U+2028, U+2029, tab, and multi-byte scalars.
+    let raw = "\u{feff}# Title\n\nCaf\u{e9}\u{0}\u{7}\u{7f}\u{80}\u{85}\u{9b}\u{9f}\u{2028}\u{2029}\t\u{2014} \u{65e5}\u{672c}\u{8a9e} \u{1f525}"
+    assert about_in(raw) == "Caf\u{e9} \u{2014} \u{65e5}\u{672c}\u{8a9e} \u{1f525}"
+    // Inline image with parens in alt text, and unclosed image/link markers (trimmed).
+    assert about_in("See ![a (b)](c.png) here.") == "See  here."
+    assert about_in("Hello ![unclosed") == "Hello"
+    assert about_in("Hello [link](https://example.com") == "Hello link"
+    // Long CJK and emoji lines with no ASCII spaces truncate on a UTF-8 boundary without trapping.
+    let cjk = about_in(std.text.repeat("\u{65e5}", 120))
+    assert !cjk.is_empty() && cjk.len() <= ABOUT_MOST + 3 && cjk.ends_with("\u{2026}")
+    assert (cjk.len() - 3) % 3 == 0
+    let emoji = about_in(std.text.repeat("\u{1f525}", 80))
+    assert !emoji.is_empty() && emoji.len() <= ABOUT_MOST + 3 && emoji.ends_with("\u{2026}")
+    assert (emoji.len() - 3) % 4 == 0
+    // Many inline images on one line stay linear and return empty.
+    assert about_in(std.text.repeat("![a](b)", 4_000)) == ""
+}
+
+/// A machine where READMEs, `icon.png`, and `media` folders under `away` are cloud-only.
+priv layer AwayFiles: game.Machine {
+    fn memory() -> u64 { 0 }
+    fn files(_dir: str) -> Vec<game.Seen> { [] }
+    fn is_away(path: str) -> bool {
+        path.ends_with("/away/README.md") || path.ends_with("/away/icon.png") || path.ends_with("/away/media")
+    }
+    fn allow_run(_path: str) {}
+}
+
+test "READMEs and icons refuse symlinks, invalid UTF-8, oversized files, and cloud placeholders" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, AwayFiles } {
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.write_text("/outside/secret.md", "Secret text that must never be read.")?
+        std.sys.Fs.write("/outside/icon.png", std.bytes.of_str("png"))?
+
+        // Symlinked README, symlinked icon.png, and symlinked media/ subdir are all skipped;
+        // a real docs/icon.png still wins.
+        put_mod("/work/linked", "linked")?
+        std.sys.Fs.symlink("/outside/secret.md", "/work/linked/README.md")?
+        std.sys.Fs.symlink("/outside/icon.png", "/work/linked/icon.png")?
+        std.sys.Fs.symlink("/outside", "/work/linked/media")?
+        std.sys.Fs.make_dir_all("/work/linked/docs")?
+        std.sys.Fs.write("/work/linked/docs/icon.png", std.bytes.of_str("png"))?
+
+        // Invalid UTF-8 and truncated multi-byte UTF-8 READMEs yield empty snippets.
+        put_mod("/work/badutf", "badutf")?
+        std.sys.Fs.write("/work/badutf/README.md", [0xffu8, 0xfeu8, 0x41u8])?
+        put_mod("/work/trunc", "trunc")?
+        std.sys.Fs.write("/work/trunc/README.md", [0x41u8, 0xc3u8])?
+
+        // Oversized README (> 256 KiB) is skipped.
+        put_mod("/work/huge", "huge")?
+        std.sys.write_text("/work/huge/README.md", std.text.repeat("a", README_MAX + 1))?
+
+        // Cloud-only README, icon.png, and media/ are skipped unless the folder was picked.
+        put_mod("/work/away", "away")?
+        std.sys.write_text("/work/away/README.md", "Cloud summary.")?
+        std.sys.Fs.write("/work/away/icon.png", std.bytes.of_str("png"))?
+        std.sys.Fs.make_dir_all("/work/away/media")?
+        std.sys.Fs.write("/work/away/media/icon.png", std.bytes.of_str("png"))?
+
+        let .Some(all) = find(["/work"]) else { assert false; return }
+        for m in all {
+            if m.id == "linked" { assert m.about.is_empty() && m.icon == "/work/linked/docs/icon.png" }
+            if m.id == "badutf" { assert m.about.is_empty() }
+            if m.id == "trunc" { assert m.about.is_empty() }
+            if m.id == "huge" { assert m.about.is_empty() }
+            if m.id == "away" { assert m.about.is_empty() && m.icon.is_empty() }
+        }
+        let .Some(picked) = find([], ["/work/away"]) else { assert false; return }
+        assert picked.len() == 1 && picked[0].about == "Cloud summary." && picked[0].icon == "/work/away/icon.png"
+    }
+}
+
+test "hide markers and Marrow checkout detection do not follow symlinks or walk above roots" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
+        std.sys.Fs.make_dir_all("/outside/dir")?
+        std.sys.Fs.write("/outside/mark", [])?
+        put_mod("/outside/dir/escaped", "escaped")?
+
+        // Symlinked .marrow-hide, kits, and host are ignored.
+        put_mod("/work/symhide/m1", "m1")?
+        std.sys.Fs.symlink("/outside/mark", "/work/symhide/${HIDE}")?
+        put_mod("/work/symrepo/mods/m2", "m2")?
+        std.sys.Fs.symlink("/outside/dir", "/work/symrepo/kits")?
+        std.sys.Fs.make_dir_all("/work/symrepo/host")?
+        // Symlinked ancestor of a known mod is not returned when a scan cuts short.
+        std.sys.Fs.symlink("/outside/dir", "/work/link")?
+        assert ids_of(find(["/work"])) == ["m1", "m2"]
+        assert ids_of(find_for(0, ["/work"], [], ["/work/link/escaped", "/work/symhide/m1"])) == ["m1"]
+
+        // A marker above the root does not hide a known mod that IS the root itself.
+        std.sys.Fs.make_dir_all("/parent")?
+        std.sys.Fs.write("/parent/${HIDE}", [])?
+        put_mod("/parent/rootmod", "rootmod")?
+        assert ids_of(find_for(0, ["/parent/rootmod"], [], ["/parent/rootmod"])) == ["rootmod"]
+
+        // A marker on an automatic root hides known mods under it, and `without` skips an auto-root.
+        put_mod("/hushed/inner", "inner")?
+        std.sys.Fs.write("/hushed/${HIDE}", [])?
+        assert ids_of(find_for(0, ["/hushed"], [], ["/hushed/inner"])).is_empty()
+        assert ids_of(find(["/work"], [], [], ["/work"])).is_empty()
+        assert ids_of(find(["/work"], ["/work/symhide/m1"], [], ["/work"])) == ["m1"]
+    }
+}

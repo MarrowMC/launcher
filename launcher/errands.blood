@@ -64,7 +64,7 @@ pub enum News {
     /// Local mods found by a scan, or `.None` when the scan was cancelled.
     Made(Option<Vec<smith.Made>>)
     /// A folder the player chose, and the names of the mods in it.
-    Chose { dir: str, names: Vec<str> }
+    Chose { dir: str, names: Vec<str>, ids: Vec<str> }
     /// A shader pack of the player's own is in the library now.
     Brought { id: str, stock: Vec<store.Stock>, chosen: bool }
     /// Choosing a folder or a file ended without one to add, with a reason to say or nothing.
@@ -397,11 +397,11 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                     if !is_safe_folder(raw) { .ChoseNone("Choose a folder on this computer, not a network share or link.") }
                     else {
                         let picked = plain_dir(raw)
-                        if is_too_wide(picked, user) { .Chose { dir: picked, names: [] } }
+                        if is_too_wide(picked, user) { .Chose { dir: picked, names: [], ids: [] } }
                         else if check_chosen_dir(picked, user) is .None { .ChoseNone("Choose a real folder on this computer, not a link or a whole disk.") }
                         else {
                             match smith.find([], [picked.clone()]) {
-                                .Some(found) => .Chose { dir: picked.clone(), names: [m.name.clone() for m in found] }
+                                .Some(found) => .Chose { dir: picked.clone(), names: [m.name.clone() for m in found], ids: [m.id.clone() for m in found] }
                                 .None => .ChoseNone("")
                             }
                         }

@@ -138,18 +138,76 @@ pub fn is_shot(name: str) -> bool {
 /// The name of a made mod's picture, for the file at `path`.
 pub fn made_art(path: str) -> str {
     if path.is_empty() { return "" }
-    let bytes = std.bytes.of_str(path)
-    let out = [0u8 for _ in 0..std.enc.base64_encoded_len(bytes.len(), .UrlNoPad)]
-    let _ = std.enc.base64_encode_into(bytes.view_of(), .UrlNoPad, mut out)
-    "${MADE}${out.to_str() ?? ""}"
+    "${MADE}${std.enc.base64_str(std.bytes.of_str(path).view_of(), .UrlNoPad)}"
 }
 
-/// The file behind it, if it is one that a mod's picture can be.
-priv fn made_path(art: str) -> Option<str> {
+/// Candidate `(mod_dir, icon_rel)` pairs for a decoded local icon `path`, matching `smith.ICONS`.
+/// Both `mod/media/icon.png` (under `mod`) and `media/icon.png` (a mod named `media`) are returned
+/// so `real_made_icon` can pick whichever actually holds `marrow.blood`.
+priv fn made_roots_on(path: str, windows: bool) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for n in smith.ICONS {
+        let suffix = "/${n}"
+        if !path.ends_with(suffix) || path.len() <= suffix.len() { continue }
+        let mod_dir = path[0..path.len() - suffix.len()].clone()
+        if is_safe_folder_on(mod_dir, windows) && !is_too_wide_on(mod_dir, "", windows) {
+            out.push((mod_dir, n.clone()))
+        }
+    }
+    move out
+}
+
+/// Decodes a `made/<base64>` key when it names a safe, plain absolute local path ending in one of
+/// `smith.ICONS` inside a narrow folder. Does not touch the filesystem.
+priv fn made_path_on(art: str, windows: bool) -> Option<str> {
     if !art.starts_with(MADE) { return .None }
-    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(art[MADE.len()..]).view_of(), .UrlNoPad) ?? return .None
-    let path = bytes.to_str() ?? return .None
-    if smith.ICONS.any({ n => path.ends_with("/${n}") }) { .Some(path) } else { .None }
+    let raw = art[MADE.len()..]
+    if raw.is_empty() || raw.len() > std.enc.base64_encoded_len(FOLDER_LEN_MAX, .UrlNoPad) { return .None }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(raw).view_of(), .UrlNoPad) ?? return .None
+    let path = std.text.from_utf8_slice(bytes.view_of()) ?? return .None
+    if !is_safe_file_on(path, windows) || plain_dir_on(path, windows) != path { return .None }
+    if made_roots_on(path, windows).is_empty() { return .None }
+    .Some(path)
+}
+
+/// The file behind a `made/<base64>` key, if it is one that a mod's picture can be.
+priv fn made_path(art: str) -> Option<str> { made_path_on(art, std.os.windows()) }
+
+/// `made_path`, only when the mod folder (and any `media`/`docs`/`assets` folder) is a real
+/// directory holding a regular `marrow.blood`, and the icon itself is a regular file within
+/// `CAPTURE_MAX`, never a symlink or junction.
+priv fn real_made_icon(art: str) -> Option<str> needs { std.sys.Fs } {
+    let windows = std.os.windows()
+    let path = made_path_on(art, windows)?
+    let roots = made_roots_on(path, windows)
+    if windows {
+        // Walk every component from the drive root with lstat first so no junction can reach SMB.
+        let (clean, st) = match check_chosen_file(path) {
+            .Ok(ok) => ok
+            .Err(_) => return .None
+        }
+        if !(st.kind is .File) || st.len > CAPTURE_MAX { return .None }
+        for (mod_dir, _) in roots {
+            let manifest = std.sys.Fs.lstat("${mod_dir}/marrow.blood") ?? continue
+            if manifest.kind is .File { return .Some(clean) }
+        }
+        return .None
+    }
+    let matched = false
+    for (mod_dir, rel) in roots {
+        if !is_real_dir(mod_dir) { continue }
+        let slash: Option<u64> = try rel.find("/")
+        if slash is .Some(at) && !is_real_dir("${mod_dir}/${rel[0..at]}") { continue }
+        let manifest = std.sys.Fs.lstat("${mod_dir}/marrow.blood") ?? continue
+        if manifest.kind is .File { matched = true; break }
+    }
+    if !matched { return .None }
+    let (clean, st) = match check_chosen_file(path) {
+        .Ok(ok) => ok
+        .Err(_) => return .None
+    }
+    if !(st.kind is .File) || st.len > CAPTURE_MAX { return .None }
+    .Some(clean)
 }
 
 /// Where a capture lies: with the launcher, kept from the site, or in a pack of the player's. One of
@@ -181,7 +239,9 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
     let cut = key.find("@")?
     let art = key[0..cut]
     if key.starts_with(MADE) {
-        let i = image.resize(crop(load(made_path(art) ?? "", true)?, ui.Size { w: 1.0, h: 1.0 }, false), ICON_PX, ICON_PX)?
+        if !key.ends_with("@icon") { fail std.NotFound {} }
+        let path = real_made_icon(art) ?? fail std.NotFound {}
+        let i = image.resize(crop(load(path, true)?, ui.Size { w: 1.0, h: 1.0 }, false), ICON_PX, ICON_PX)?
         return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
     }
     let is_world = key.starts_with(PLACE)

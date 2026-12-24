@@ -132,7 +132,7 @@ priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
 /// Something the player does not want to see here, and the way back.
 priv fn hid_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let what = s.settings.hidden[i]
-    let known = s.made.find_index({ m => m.id == what })
+    let known: Option<u64> = if is_hidden_folder(what) { .None } else { s.made.find_index({ m => m.id == what }) }
     let name = if is_hidden_folder(what) { "Everything in ${folder_words(what, s.user)}" } else { s.name_of(what) }
     let more = ""
     if known is .Some(at) {
@@ -206,7 +206,7 @@ priv fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
                 let (part, key, name) = all[i]
                 // While searching, the other tabs say whether they are worth a look.
                 let n = s.keeping[i]
-                tab(mut v, key, if s.keep == part || s.kept.value.is_empty() || n == 0 { name.clone() } else { "${name} ${n}" }, s.keep == part, k, .Keep(part))
+                tab(mut v, key, if s.keep == part || s.kept.value.trim().is_empty() || n == 0 { name.clone() } else { "${name} ${n}" }, s.keep == part, k, .Keep(part))
             }
             if s.at is .Some(ix) { into(mut v, s, ix, k) }
         }
@@ -232,9 +232,9 @@ priv fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
                             .Downloaded => if s.keep is .Mods { heading(mut v, "Downloaded", stock_line(s, .Mods), k) } else { heading(mut v, "Downloaded", stock_line(s, s.keep), k, if wide(s.win) { "Add a shader pack from a .zip" } else { "Add a .zip" }, .BringPack) }
                             .Bare(part) => bare_row(mut v, part, k)
                             .Hidden => heading(mut v, "Hidden", "", k)
-                            .Hid(i) => hid_row(mut v, s, i, k)
-                            .Made(i) => made_row(mut v, s, i, k)
-                            .Stock(i) => stock_row(mut v, s, i, k)
+                            .Hid(i) => if i < s.settings.hidden.len() { hid_row(mut v, s, i, k) }
+                            .Made(i) => if i < s.made.len() { made_row(mut v, s, i, k) }
+                            .Stock(i) => if i < s.stock.len() { stock_row(mut v, s, i, k) }
                             .More => v.row("more", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => link(mut v, k, "key", "Show all ${s.keeping[3]}", k.link_small, .Keep(.Yours)) }
                         }
                     }
