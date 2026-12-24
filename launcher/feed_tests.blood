@@ -17,7 +17,18 @@ test "a maker's picture comes from GitHub and nowhere else, and its name says no
     // A name out of a saved pack is looked at again: this one says `../../a`.
     assert far_url("${FAR}Li4vLi4vYQ") is .None
 }
+
 test "a page does not say its first line twice" {
     let feed = read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"summary\":\"It glows.\",\"about\":[\"It glows.\",\"In the dark.\"]}]}")?
     assert feed.entries()[0].about == ["In the dark."]
+}
+
+test "a mod that asks for the computer says so, also when the registry's mark for it is missing" {
+    for cap in ["Fs", ".NetRaw", "Process"] {
+        let feed = read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"versions\":[{\"version\":\"0.0.1\",\"caps\":[\"Hud\",\"${cap}\"]}]}]}")?
+        assert feed.entries()[0].reaches_out
+    }
+    // The list of all mods has no versions, only what they ask for in words.
+    let listed = read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"permissions\":[\"Read & write PC files\"]},{\"id\":\"dim\",\"name\":\"Dim\",\"permissions\":[\"Read mod config files\",\"Multiplayer sync\"]}]}")?.entries()
+    assert listed[0].reaches_out && !listed[1].reaches_out
 }
