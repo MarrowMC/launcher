@@ -1,0 +1,134 @@
+/// Every world in a pack, and those in the player's other packs and in their ordinary Minecraft. One
+/// from elsewhere is copied over, so the one they have stays as it is whatever this pack does to it.
+namespace launcher
+
+/// Stands for the player's ordinary Minecraft where a pack's id would.
+priv const ORDINARY: str = "-"
+
+/// A world outside the open pack, and the pack it is in, or `ORDINARY`.
+@derive(Eq, Show)
+pub struct Elsewhere { pub pack: str, pub world: World }
+
+pub fn Elsewhere.key(e: Elsewhere) -> str { "${e.pack}/${e.world.folder}" }
+
+/// More worlds than this are not listed, of a pack or of all the others together.
+priv const SAVES_MAX: u64 = 200
+/// A world has a few folders in each other and a few thousand files. Much more is something else.
+priv const WORLD_DEEP: u64 = 12
+priv const WORLD_FILES: u64 = 200_000
+
+priv fn saves_dir(home: str, ordinary: str, pack: str) -> str { if pack == ORDINARY { "${ordinary}/saves" } else { "${pack_dir(home, pack)}/saves" } }
+
+/// A world's folder is one name and never a way out of `saves`.
+priv fn is_save(name: str) -> bool {
+    if name.is_empty() || name.len() > 255 || name == "." || name == ".." { return false }
+    for i in 0..name.len() { let b = name.byte(i); if b < 32u8 || b == '/' || b == '\\' || b == ':' { return false } }
+    true
+}
+
+/// The worlds of all the player's other packs and of their ordinary Minecraft, the last played first.
+priv fn find_elsewhere(home: str, ordinary: str, but: str) -> Vec<Elsewhere> needs { std.sys.Fs } {
+    let out: Vec<Elsewhere> = []
+    let packs: Vec<str> = if ordinary.is_empty() { [] } else { [ORDINARY.clone()] }
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list("${home}/instances") ?? []
+    for d in all { if d.kind is .Dir && d.name != but && is_id(d.name) && (std.sys.Fs.exists("${home}/instances/${d.name}/pack.json") ?? false) { packs.push(d.name.clone()) } }
+    for pack in packs { for w in worlds_in(saves_dir(home, ordinary, pack), SAVES_MAX) { if is_save(w.folder) { out.push(Elsewhere { pack: pack.clone(), world: w.clone() }) } } }
+    out.sort_by { (a: Elsewhere, b: Elsewhere) -> std.Ordering => b.world.at.cmp(a.world.at) }
+    out.truncate(SAVES_MAX)
+    move out
+}
+
+/// Copies what is in one folder into a new one. Links are left out, and so is the file by which a
+/// running game keeps a world to itself.
+priv fn copy_folder(from: str, to: str, deep: u64, mut files: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if deep > WORLD_DEEP { fail std.sys.IoError { kind: .Invalid, path: from.clone() } }
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        if std.tasks.scope_cancelled() { fail std.sys.IoError { kind: .Invalid, path: from.clone() } }
+        if e.kind is .Dir { copy_folder("${from}/${e.name}", "${to}/${e.name}", deep + 1, mut files)? }
+        else if e.kind is .File && e.name != "session.lock" {
+            files += 1
+            if files > WORLD_FILES { fail std.sys.IoError { kind: .Invalid, path: from.clone() } }
+            let _ = std.sys.Fs.copy_file("${from}/${e.name}", "${to}/${e.name}")?
+        }
+    }
+}
+
+/// Whether a game has this world open. Windows does not let anyone else read its lock then. Other
+/// systems do not say, so there only the launcher's own game is known.
+priv fn is_open(world: str) -> bool needs { std.sys.Fs } {
+    let lock = "${world}/session.lock"
+    if !(std.sys.Fs.exists(lock) ?? false) { return false }
+    let read: Option<std.bytes.Bytes> = try { .Some(std.sys.Fs.read_regular_bounded_nofollow(lock, 64)?) } catch { std.sys.IoError { .. } => .None }
+    read is .None
+}
+
+/// Copies a world into a pack, whole or not at all, and returns the folder it has there. `turn` tells
+/// copies made at the same time apart.
+priv fn bring_world(home: str, ordinary: str, from: Elsewhere, into: str, turn: u64) -> Result<str, str> needs { std.sys.Fs } {
+    let folder = from.world.folder
+    if !is_save(folder) || !is_id(into) || (from.pack != ORDINARY && !is_id(from.pack)) || (from.pack == ORDINARY && ordinary.is_empty()) { return .Err("That world cannot be copied.") }
+    let src = "${saves_dir(home, ordinary, from.pack)}/${folder}"
+    let st = std.sys.Fs.lstat("${src}/level.dat") ?? return .Err("${from.world.name} is no longer there.")
+    if !(st.kind is .File) { return .Err("That world cannot be copied.") }
+    if is_open(src) { return .Err("${from.world.name} is open in Minecraft. Close it, and copy it again.") }
+    let half = "${pack_dir(home, into)}/incoming/${turn}"
+    let saves = saves_dir(home, ordinary, into)
+    let to = folder.clone()
+    let done = try {
+        std.sys.Fs.remove_tree(half)?
+        let files: u64 = 0
+        copy_folder(src, half, 0, mut files)?
+        std.sys.Fs.make_dir_all(saves)?
+        let n: u64 = 1
+        while std.sys.Fs.exists("${saves}/${to}")? { n += 1; to = "${folder} (${n})" }
+        std.sys.Fs.rename(half, "${saves}/${to}")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    std.sys.Fs.remove_tree("${pack_dir(home, into)}/incoming") ?? ()
+    if done { .Ok(move to) } else { .Err("Could not copy ${from.world.name}. Check free disk space, and that it is not being played.") }
+}
+
+// In the window.
+
+/// Looks for the worlds of the open pack, and for those it could have.
+pub fn State.seek_saves(mut s: State) {
+    let .Some(ix) = s.at else { return }
+    s.errands.push(.Saves(s.packs[ix].id.clone()))
+}
+
+pub fn State.take_saves(mut s: State, id: str, saved: Vec<World>, others: Vec<Elsewhere>) {
+    if !(s.at is .Some(ix) && s.packs[ix].id == id) { return }
+    s.saved_for = id.clone()
+    s.saved = saved.clone()
+    s.others = others.clone()
+    s.copied = Map.new()
+    for w in saved { s.want("${w.art(id)}@icon") }
+    for e in others { s.want("${e.world.art(e.pack)}@icon") }
+}
+
+/// Sends for a copy of one of the others. One at a time, since a world can be large.
+pub fn State.copy_world(mut s: State, i: u64) {
+    let .Some(ix) = s.at else { return }
+    if i >= s.others.len() || !s.copying.is_empty() { return }
+    let e = s.others[i].clone()
+    if s.playing is .Some(p) && p.id == e.pack { s.note("${s.packs[ix].name} can have ${e.world.name} once it is no longer being played."); return }
+    s.tickets += 1
+    s.copying = e.key()
+    s.errands.push(.BringWorld { from: e, into: s.packs[ix].id.clone(), turn: s.tickets })
+}
+
+/// How that went.
+pub fn State.copied_world(mut s: State, from: Elsewhere, into: str, folder: str, why: str) {
+    s.copying = ""
+    if !why.is_empty() { s.note(why.clone()); return }
+    let .Some(ix) = s.packs.find_index({ p => p.id == into }) else { return }
+    if s.saved_for == into { s.copied.insert(from.key(), folder.clone()) }
+    s.note("Copied ${from.world.name} to ${s.packs[ix].name}.")
+}
+
+/// Where another world is, and when it was played last.
+pub fn State.where_words(s: State, e: Elsewhere) -> str {
+    let place = if e.pack == ORDINARY { "Minecraft" } else { match s.packs.find_index({ p => p.id == e.pack }) { .Some(i) => s.packs[i].name.clone(), .None => "a pack" } }
+    "In ${place}, played ${ago(s.now, e.world.at)}"
+}

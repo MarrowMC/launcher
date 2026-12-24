@@ -9,7 +9,7 @@ namespace launcher
 @derive(Copy, Eq, Show) pub enum Page { Home, Browse, Library, Packs, Pack, Mod(u64), Maker(u64), Share, Open, Account, Settings }
 
 /// The parts of a pack's page.
-@derive(Copy, Eq, Show) pub enum Tab { Mods, Versions, Setup }
+@derive(Copy, Eq, Show) pub enum Tab { Mods, Worlds, Versions, Setup }
 
 pub enum Msg {
     Window(ui.WindowInfo)
@@ -151,6 +151,10 @@ pub enum Msg {
     Play
     /// Plays, straight into one of the worlds or servers on the page.
     Enter(u64)
+    /// Plays the open pack, straight into the world in this folder.
+    EnterWorld(str)
+    /// Copies one of the player's other worlds into the open pack.
+    CopyWorld(u64)
     /// Stops the game, or what is being fetched for it.
     Stop
     Steady
@@ -307,6 +311,13 @@ pub struct State {
     pub note: ui.TextField = ui.TextField {}
     /// Worlds in the open pack to go straight back into, the last one played first.
     pub worlds: Vec<World> = []
+    /// All the worlds of the pack `saved_for`, those elsewhere, the one being copied, and by its key
+    /// the folder that each copied one has in the pack.
+    pub saved_for: str = ""
+    pub saved: Vec<World> = []
+    pub others: Vec<Elsewhere> = []
+    pub copying: str = ""
+    pub copied: Map<str, str> = Map.new()
     /// The open pack's newest screenshots, as pictures.
     pub took: Vec<str> = []
     /// The open pack as shared, and how many bytes it takes. Empty when it is too large.
@@ -454,6 +465,7 @@ pub fn State.show_pack(mut s: State, ix: u64) {
     s.draft = s.packs[ix].draft()
     s.remod(false)
     s.look_over(ix)
+    if s.tab is .Worlds { s.seek_saves() }
     if s.tab is .Setup {
         s.took.clear()
         s.errands.push(.Shots(s.packs[ix].id.clone()))

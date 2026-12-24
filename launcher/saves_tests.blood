@@ -1,0 +1,84 @@
+namespace launcher
+
+/// A world by its folder, with some files in it as the game leaves them.
+priv fn lay_world(saves: str, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${saves}/${folder}/region")?
+    std.sys.write_text("${saves}/${folder}/level.dat", "level of ${folder}")?
+    std.sys.write_text("${saves}/${folder}/region/r.0.0.mca", "blocks")?
+    std.sys.write_text("${saves}/${folder}/session.lock", "x")?
+}
+
+priv fn lay_pack(root: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(pack_dir(root, id))?
+    std.sys.write_text("${pack_dir(root, id)}/pack.json", "{}")?
+}
+
+test "worlds are found in the other packs and in ordinary Minecraft, and copied without touching them" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("marrow-worlds")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path().replace("\\", "/")
+        let ordinary = "${root}/ordinary"
+        for id in ["p1", "p2"] { lay_pack(root, id)? }
+        lay_world(saves_dir(root, ordinary, "p1"), "Mine")?
+        lay_world(saves_dir(root, ordinary, "p2"), "Base")?
+        lay_world(saves_dir(root, ordinary, ORDINARY), "Old Home")?
+        // No world without a level.
+        std.sys.Fs.make_dir_all("${ordinary}/saves/Empty")?
+        let found = find_elsewhere(root, ordinary, "p1")
+        let keys = [e.key() for e in found]
+        assert keys.len() == 2 && keys.contains("p2/Base") && keys.contains("-/Old Home")
+        assert find_elsewhere(root, "", "p1").len() == 1
+        let old = Elsewhere { pack: ORDINARY, world: World { folder: "Old Home", name: "Old Home" } }
+        assert bring_world(root, ordinary, old, "p1", 1) == .Ok("Old Home")
+        assert bring_world(root, ordinary, old, "p1", 2) == .Ok("Old Home (2)")
+        let here = saves_dir(root, ordinary, "p1")
+        assert std.sys.Fs.read_text("${here}/Old Home (2)/region/r.0.0.mca")? == "blocks"
+        assert !std.sys.Fs.exists("${here}/Old Home/session.lock")? && !std.sys.Fs.exists("${pack_dir(root, "p1")}/incoming")?
+        assert std.sys.Fs.read_text("${ordinary}/saves/Old Home/session.lock")? == "x" && worlds_in(here, 9).len() == 3
+        // Nothing that is not a world, and never out of the folders worlds are in.
+        for bad in ["Empty", "Gone", "..", "../saves/Old Home", "a/b", "c:x", ""] {
+            assert bring_world(root, ordinary, Elsewhere { pack: ORDINARY, world: World { folder: bad.clone(), name: bad.clone() } }, "p1", 3) is .Err(_)
+        }
+        assert bring_world(root, ordinary, Elsewhere { pack: "../ordinary", world: World { folder: "Old Home", name: "x" } }, "p1", 4) is .Err(_)
+        assert bring_world(root, ordinary, old, "../p1", 5) is .Err(_) && bring_world(root, "", old, "p1", 6) is .Err(_)
+        assert worlds_in(here, 9).len() == 3
+        assert world_path(root, old.world.art(ORDINARY), ordinary) == .Some("${ordinary}/saves/Old Home/icon.png") && world_path(root, old.world.art(ORDINARY)) is .None
+    }
+}
+
+test "a copied world can be played from where it was pressed, and nothing else on the page moves" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    s.show_pack(0)
+    tell_it(mut s, .Show(.Worlds))
+    assert s.errands.any({ e => e is .Saves(id) && id == "p1" })
+    let others: Vec<Elsewhere> = [Elsewhere { pack: "p2", world: World { folder: "Base", name: "Base", at: 999_000 } }, Elsewhere { pack: ORDINARY, world: World { folder: "Old", name: "Old" } }]
+    // Those of a pack that is no longer open are not shown.
+    s.take_saves("p2", [], others)
+    assert s.others.is_empty()
+    s.take_saves("p1", [World { folder: "Mine", name: "Mine", at: 999_990 }], others)
+    assert s.where_words(others[0]) == "In B, played 16 min ago" && s.where_words(others[1]).starts_with("In Minecraft, ")
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let all = page_id().child(turn_key("saves", s.turn)).child("all")
+    let row = all.child("other").index(0)
+    let was = (w.rect_of(all.child("world").index(0)), w.rect_of(row), w.rect_of(all.child("other").index(1)))
+    assert was.1 is .Some(_)
+    w.input_with(mut s, .Activate { id: row.child("way").child("copy") }, paint, react)
+    w.input_with(mut s, .Activate { id: all.child("other").index(1).child("way").child("copy") }, paint, react)
+    assert s.copying == "p2/Base" && [1u64 for e in s.errands if e is .BringWorld { .. }].len() == 1
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert w.rect_of(row) == was.1
+    s.copied_world(others[0], "p1", "Base (2)", "")
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert (w.rect_of(all.child("world").index(0)), w.rect_of(row), w.rect_of(all.child("other").index(1))) == was
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Tester" }] }
+    w.input_with(mut s, .Activate { id: row.child("way").child("play") }, paint, react)
+    assert s.starts.len() == 1 && s.starts[0].id == "p1" && s.starts[0].into == .World("Base (2)")
+    // One that failed says so and can be tried again.
+    s.copying = "-/Old"
+    s.copied_world(others[1], "p1", "", "Old is open in Minecraft.")
+    assert s.copying.is_empty() && s.copied.lookup("-/Old") is .None
+}
