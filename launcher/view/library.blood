@@ -23,12 +23,25 @@ priv fn pack_way(mut v: ui.View<Msg>, k: Kit) {
     }
 }
 
+/// The way out of the library for a row, in the words of what it does. It shows while the pointer
+/// or the keyboard is on the row, and its place is always there.
+priv fn away(mut v: ui.View<Msg>, words: str, room: f32, k: Kit, move msg: Msg) {
+    v.row("room", ui.Box { w: .Fixed(room), justify: .End }) { mut v =>
+        let lit = v.scope_id().child("away") == k.focus
+        let near = v.style(ui.Style { radius: R_KEY, opacity: if lit { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true, hover_bg: .Some(k.look.key) })
+        v.row("away", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: near }) { mut v =>
+            v.on_click(move msg)
+            v.text("words", words, k.link_small)
+        }
+        heed(mut v, k.focus, v.scope_id().child("away"))
+    }
+}
+
 /// A thing in the library, what it is and which packs have it.
 priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let o = s.stock[i]
     let known = s.catalogue.find(o.id)
     let packs = s.packs_with(o.id)
-    let near = v.style(ui.Style { radius: R_KEY, opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true, hover_bg: .Some(k.look.key) })
     let ground = row_st(mut v, "stock", i, k)
     v.row_at("stock", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
         if known is .Some(at) { v.on_click(.OpenMod(at)) }
@@ -37,18 +50,21 @@ priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             titled(mut v, s, s.name_of(o.id), match known { .Some(at) => "${o.version} ${if is_shader(o.id) { "shader by" } else { "by" }} ${s.catalogue.entries[at].author}", .None => o.version.clone() }, k)
             v.text_box("about", match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => if is_packed(o.id) { FROM_FILES } else { "No longer in the catalogue" } }, .Fill, .Fixed(20.0), k.soft)
         }
-        if wide(s.win) {
-            v.row("size", ui.Box { w: .Fixed(64.0), h: .Fixed(18.0), justify: .End }) { mut v => v.text("words", size_small(o.bytes), k.small) }
-        }
-        // What a pack has cannot be taken away from under it.
-        if packs > 0 { v.row("packs", ui.Box { w: .Fixed(ROOM_W), h: .Fixed(18.0), justify: .End }) { mut v => v.text("words", "In ${count_of(packs, "pack", "packs")}", k.small) } } else {
-            v.row("room", ui.Box { w: .Fixed(ROOM_W), justify: .End }) { mut v =>
-                v.row("remove", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: near }) { mut v =>
-                    v.on_click(.LetGo(o.id.clone()))
-                    mark(mut v, "mark", .Close, k.look.soft)
+        let roomy = wide(s.win)
+        // What a pack has cannot be taken away from under it. Under the pointer it says which.
+        if packs > 0 {
+            let there = v.style(ui.Style { hover_opacity: .Some(0.0), inherit_hover: true })
+            let then = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+            v.stack("packs", ui.Box { w: .Fixed(if roomy { SIZE_W + 16.0 + ROOM_W } else { ROOM_W }), h: .Fixed(18.0) }) { mut v =>
+                v.row("sum", ui.Box { justify: .End, gap: 16.0, style: there }) { mut v =>
+                    if roomy { v.text("size", size_small(o.bytes), k.small) }
+                    v.row("count", ui.Box { w: .Fixed(ROOM_W), justify: .End }) { mut v => v.text("words", "In ${count_of(packs, "pack", "packs")}", k.small) }
                 }
-                heed(mut v, k.focus, v.scope_id().child("remove"))
+                v.row("names", ui.Box { justify: .End, style: then }) { mut v => v.text_box("words", "In ${s.packs_by_name(o.id)}", .Hug, .Fixed(18.0), k.small_lit) }
             }
+        } else {
+            if roomy { v.row("size", ui.Box { w: .Fixed(SIZE_W), h: .Fixed(18.0), justify: .End }) { mut v => v.text("words", size_small(o.bytes), k.small) } }
+            away(mut v, "Remove", ROOM_W, k, .LetGo(o.id.clone()))
         }
         v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center }) { mut v =>
             if known is .Some(at) { way_key(mut v, s, at, false, false, WAY_W, KEY_H, k) }
@@ -61,8 +77,9 @@ priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     heed(mut v, k.focus, v.id_at("stock", i))
 }
 
-/// Room for `In 12 packs` or the mark that takes a thing away, before the key of a row.
+/// Room for `In 12 packs` or the word that takes a thing away, before the key of a row.
 priv const ROOM_W: f32 = 80.0
+priv const SIZE_W: f32 = 64.0
 /// Room for `For Minecraft 26.4.1`, and for `Edited 23 days ago`.
 priv const FOR_W: f32 = 148.0
 priv const WHEN_W: f32 = 132.0
@@ -83,8 +100,8 @@ priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let m = s.made[i]
     let known = s.catalogue.find(m.id)
     let runs = m.runs_on(s.game())
-    let near = v.style(ui.Style { radius: R_KEY, opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true, hover_bg: .Some(k.look.key) })
     let ground = row_st(mut v, "made", i, k)
+    let broken = s.broken.lookup(m.dir) is .Some(_)
     let dim = v.style(ui.Style { opacity: if runs { 1.0 } else { 0.5 } })
     let folder = folder_words(m.dir, s.user)
     // Its own words come first, then what the registry says of it.
@@ -108,18 +125,12 @@ priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             let there = v.style(ui.Style { hover_opacity: .Some(0.0), inherit_hover: true })
             let then = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
             v.stack("when", ui.Box { w: .Fixed(WHEN_W), h: .Fixed(18.0) }) { mut v =>
-                v.row("edited", ui.Box { justify: .End, style: there }) { mut v => if m.edited > 0 { v.text("words", "Edited ${ago(s.now, (m.edited / 1_000_000_000).to_u64())}", k.small) } }
+                v.row("edited", ui.Box { justify: .End, style: there }) { mut v => if broken { v.text("words", "Needs a fix", k.small_lit) } else if m.edited > 0 { v.text("words", "Edited ${ago(s.now, (m.edited / 1_000_000_000).to_u64())}", k.small) } }
                 v.row("folder", ui.Box { justify: .End, style: then }) { mut v => v.text("words", "Open its folder", k.small_lit) }
             }
         }
         let last = if runs { WAY_W } else { FOR_W }
-        v.row("room", ui.Box { w: .Fixed(ROOM_W + WAY_W - last), justify: .End }) { mut v =>
-            v.row("hide", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: near }) { mut v =>
-                v.on_click(.HideMade(i))
-                mark(mut v, "mark", .Close, k.look.soft)
-            }
-            heed(mut v, k.focus, v.scope_id().child("hide"))
-        }
+        away(mut v, "Hide", ROOM_W + WAY_W - last, k, .HideMade(i))
         v.row("way", ui.Box { w: .Fixed(last), align: .Center, justify: .End }) { mut v =>
             if !runs { v.text("game", if m.games.is_empty() { "Says no Minecraft" } else { "For Minecraft ${m.games[m.games.len() - 1]}" }, k.small) }
             else if s.plays_made(i) { held_key(mut v, s.just == m.dir, .DropMade(i), "Added", true, .Fixed(WAY_W), KEY_H, k) }
@@ -133,12 +144,8 @@ priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
 priv fn hid_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let what = s.settings.hidden[i]
     let known: Option<u64> = if is_hidden_folder(what) { .None } else { s.made.find_index({ m => m.id == what }) }
-    let name = if is_hidden_folder(what) { "Everything in ${folder_words(what, s.user)}" } else { s.name_of(what) }
-    let more = ""
-    if known is .Some(at) {
-        name = s.made[at].name.clone()
-        more = folder_words(s.made[at].dir, s.user)
-    }
+    let name = s.hid_name(i)
+    let more = match known { .Some(at) => folder_words(s.made[at].dir, s.user), .None => "" }
     v.row_at("hid", i, ui.Box { h: .Fill, align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
         v.row("words", ui.Box { gap: 10.0, align: .End, style: k.clip }) { mut v =>
             v.text("name", name, k.soft)
@@ -163,13 +170,23 @@ priv fn heading(mut v: ui.View<Msg>, words: str, sum: str, k: Kit, way: str = ""
 /// What a part of the library is for, while it has nothing.
 priv fn bare_row(mut v: ui.View<Msg>, part: Part, k: Kit) {
     let (words, key, msg): (str, str, Msg) = match part {
-        .Yours => ("A mod you make shows up here by itself, and Play builds it.", "Add a folder", .AddFolder)
+        .Yours => ("Mods you make in Documents or dev show up here, and Play builds them. Is yours somewhere else?", "Add a folder", .AddFolder)
         .Shaders => ("Shaders you download are kept here, and so are shader packs you bring.", "Browse shaders", .BrowseFor(.Shaders))
         .All | .Mods => ("Mods and shaders you download are kept here, ready for any pack.", "Browse mods", .BrowseFor(.Mods))
     }
     v.row("bare", ui.Box { h: .Fill, align: .Center, gap: 20.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
         v.text_box("words", words, .Fill, .Hug, k.soft)
         press(mut v, "key", key, .Hug, KEY_H, k.quiet, move msg)
+    }
+}
+
+/// What a search says that found nothing here, and where there is more to look at.
+priv fn nothing_row(mut v: ui.View<Msg>, s: State, k: Kit) {
+    let more = if s.keep is .All { 0 } else { s.keeping[0] }
+    v.row("none", ui.Box { gap: 20.0, pad: ui.Insets.xy(EDGE, 8.0) }) { mut v =>
+        v.text("words", if more > 0 { "Nothing here by that name." } else { "Nothing in your library by that name." }, k.soft)
+        if more > 0 { link(mut v, k, "all", "Show ${more} in All", k.link_small, .Keep(.All)) }
+        if !s.settings.hidden.is_empty() { link(mut v, k, "hidden", "Look at what is hidden", k.link_small, .ToHidden) }
     }
 }
 
@@ -219,7 +236,7 @@ priv fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
                 v.row("ways", ui.Box { h: .Fixed(24.0) }) { mut v => own_ways(mut v, s, k) }
             }
         } else if s.pile.is_empty() {
-            v.row("none", ui.Box { pad: ui.Insets.xy(EDGE, 8.0) }) { mut v => v.text("words", "Nothing in your library by that name.", k.soft) }
+            nothing_row(mut v, s, k)
         } else {
             let at = s.piles.shown()
             v.list("list", ui.Box { h: .Fill }, at) { mut v =>
@@ -227,7 +244,7 @@ priv fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
                     let r = s.pile[row]
                     v.row_ix(row, ui.Box { h: .Fixed(r.height() + (if row + 1 == s.pile.len() { FOOT } else { 0.0 })), pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: if row + 1 == s.pile.len() { FOOT } else { 0.0 } } }) { mut v =>
                         match r {
-                            .Working => heading(mut v, "Working on", "", k, "Add a folder", .AddFolder)
+                            .Working => if s.pile.contains(.Bare(.Yours)) { heading(mut v, "Working on", "", k) } else { heading(mut v, "Working on", "", k, "Add a folder", .AddFolder) }
                             .Elsewhen => heading(mut v, "For another Minecraft", "", k)
                             .Downloaded => if s.keep is .Mods { heading(mut v, "Downloaded", stock_line(s, .Mods), k) } else { heading(mut v, "Downloaded", stock_line(s, s.keep), k, if wide(s.win) { "Add a shader pack from a .zip" } else { "Add a .zip" }, .BringPack) }
                             .Bare(part) => bare_row(mut v, part, k)

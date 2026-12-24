@@ -344,10 +344,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     s.took = shots.clone()
                     for art in shots { s.want("${art}@card") }
                 }
-                .Dropped { id, stock, error } => {
-                    s.take_stock(stock)
-                    if error.is_empty() { s.note("Removed ${s.name_of(id)} from your library.") } else { s.note(error.clone()) }
-                }
+                .Dropped { id, stock, freed, error } => s.dropped(id, stock, freed, error)
+                .Kept(stock) => s.take_stock(stock)
                 .Chose { dir, names, ids } => s.chose(dir, names, ids)
                 .Brought { id, stock, chosen } => s.brought(id, stock, mut ui.Cmds.new<Msg>(), chosen)
                 .ChoseNone(text) => { s.choosing = false; s.note(text.clone()) }
@@ -439,7 +437,7 @@ pub fn main() -> u8 {
         s.user = user_dir()
         s.settings.folders = clean_folders(s.settings.folders, s.user)
         s.program = std.sys.Process.self_path() ?? ""
-        if a.card.is_empty() && !a.proof { s.take_stock(whole_stock(root)) }
+        if a.card.is_empty() && !a.proof { forget_packed(root); s.take_stock(whole_stock(root)) }
         let book: Option<account.Book> = try account.read_book(root)
         if book is .Some(b) { s.book = b }
         // Pictures of the window are taken of what is here, so they come out the same every time.

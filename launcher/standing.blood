@@ -250,6 +250,16 @@ pub fn State.take_stock(mut s: State, all: Vec<store.Stock>) {
     s.repile(true)
 }
 
+/// Takes in how the removal of `id` from the library went.
+pub fn State.dropped(mut s: State, id: str, stock: Vec<store.Stock>, freed: u64, error: str) {
+    let name = s.name_of(id)
+    s.take_stock(stock)
+    if !error.is_empty() { s.note(error.clone()); return }
+    s.serial += 1
+    // What the registry has can be had again. A file of the player's own waits a little instead.
+    s.notice = .Some(Notice { serial: s.serial, text: if freed == 0 { "Removed ${name}." } else { "Removed ${name}, which frees ${size_small(freed)}." }, back: if is_packed(id) { id.clone() } else { "" } })
+}
+
 /// Whether a mod of a pack still has to be downloaded, once it is known what is here. One the
 /// player builds and a file they brought come from nowhere.
 pub fn State.to_come(s: State, i: Item) -> bool { s.stocked && i.on && i.dir.is_empty() && !is_packed(i.id) && !s.here(i.id) && s.waits_for(i.id).is_empty() }
@@ -335,7 +345,8 @@ pub fn State.unhide(mut s: State, what: str) {
 }
 
 /// The folder in which somebody keeps `dir` with others, and how many mods that show are in it: the
-/// one just inside the likes of `~/dev`. Nothing when there are no others.
+/// one just inside the likes of `~/dev`, or the first within it that does not have everything they
+/// make. Nothing when there are no others.
 pub fn State.around(s: State, dir: str) -> Option<(str, u64)> {
     let home = plain_dir(s.user)
     let d = plain_dir(dir)
@@ -344,11 +355,29 @@ pub fn State.around(s: State, dir: str) -> Option<(str, u64)> {
     let steps = rest.split("/")
     let deep: u64 = if steps[0] == "OneDrive" { 3 } else { 2 }
     if steps.len() <= deep { return .None }
+    let shown = [m.dir.clone() for m in s.made if plain_dir(m.dir) == d || !s.is_hidden(m)]
     let at = home
-    for i in 0..deep { at = "${at}/${steps[i]}" }
-    let n: u64 = 0
-    for m in s.made { if lies_in(m.dir, at) && (plain_dir(m.dir) == d || !s.is_hidden(m)) { n += 1 } }
-    if n < 2 { .None } else { .Some((at, n)) }
+    for i in 0..steps.len() - 1 {
+        at = "${at}/${steps[i]}"
+        if i + 1 < deep { continue }
+        let n = [o.clone() for o in shown if lies_in(o, at)].len()
+        if n < 2 { return .None }
+        if n < shown.len() { return .Some((at.clone(), n)) }
+    }
+    .None
+}
+
+/// What stands for the hidden mod or folder at `i`.
+pub fn State.hid_name(s: State, i: u64) -> str {
+    let what = s.settings.hidden[i]
+    if is_hidden_folder(what) { return "Everything in ${folder_words(what, s.user)}" }
+    match s.made.find_index({ m => m.id == what }) { .Some(at) => s.made[at].name.clone(), .None => s.name_of(what) }
+}
+
+/// The packs that have a thing, as many as there is room for: `Factory and 2 more`.
+pub fn State.packs_by_name(s: State, id: str) -> str {
+    let all = [p.name.clone() for p in s.packs if p.items.any({ it => it.id == id && it.dir.is_empty() })]
+    if all.len() < 2 { all.get_cloned(0) ?? "" } else { "${all[0]} and ${all.len() - 1} more" }
 }
 
 /// Whether the pack that is open plays the mod in this very folder.
@@ -399,9 +428,11 @@ pub fn State.repile(mut s: State, keep: bool) {
         if shown < mine.len() { s.pile.push(.More) }
         if mine.is_empty() && part.is_empty() { s.pile.push(.Bare(.Yours)) }
     }
-    if s.keep is .Yours && part.is_empty() && !s.settings.hidden.is_empty() {
-        s.pile.push(.Hidden)
-        for i in 0..s.settings.hidden.len() { s.pile.push(.Hid(i)) }
+    if s.keep is .Yours {
+        // Whoever looks for one they hid finds it here.
+        let hid = [i for i in 0..s.settings.hidden.len() if part.is_empty() || fold(s.hid_name(i)).contains(part)]
+        if !hid.is_empty() { s.pile.push(.Hidden) }
+        for i in hid { s.pile.push(.Hid(i)) }
     }
     let names = [fold(s.name_of(o.id)) for o in s.stock]
     let last = [is_shader(o.id) for o in s.stock]

@@ -17,9 +17,9 @@ test "what was downloaded stays on the shelf without a pack, and goes once it is
         // The older one is nobody's now. The day a new file is left alone is over for all three.
         for l in [old.clone(), new.clone(), other.clone()] { std.sys.Fs.set_times(l.path(home), .Omit, .At { value: std.time.Timestamp { ns: std.sys.Clock.wall().ns - 3 * DAY_NS } })? }
         assert unused(home)? == Spare { files: 1, bytes: old.size }
-        let_go(home, "bb")?
+        assert let_go(home, "bb")? == other.size && !other.is_here(home)
         assert [s.id.clone() for s in stock(home)] == ["aa"]
-        assert tidy(home)?.files == 2 && new.is_here(home)
+        assert tidy(home)?.files == 1 && new.is_here(home)
         // A file that went missing is not here, whatever the list says.
         std.sys.Fs.remove(new.path(home))?
         assert stock(home).is_empty()

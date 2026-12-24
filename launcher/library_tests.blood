@@ -463,7 +463,7 @@ test "what a save came to stands on Play, and a restart is offered until the gam
     s.playing = .Some(Playing { id: "p1", at: .Running })
     let dir = "/me/dev/Ember"
     s.hear(.Tried { dir: dir.clone(), said: .Failed(smith.Mistake { message: "No name `glow` here.", file: "lib.blood", line: 4 }) })
-    assert s.latest == "Ember: No name `glow` here. Fix lib.blood, line 4, and save." && (s.broken.lookup(dir) ?? "").starts_with("No name")
+    assert s.latest == "Ember: No name `glow` here. Fix lib.blood, line 4, and save." && (s.broken.lookup(dir) ?? "") == "lib.blood, line 4: No name `glow` here."
     s.hear(.Tried { dir: dir.clone(), said: .Trapped { what: smith.Mistake { message: "index 3", file: "lib.blood", line: 9 }, paused: true } })
     assert s.latest == "Ember crashed in lib.blood, line 9 and is off until you save a fix."
     s.hear(.Tried { dir: dir.clone(), said: .NeedsRestart { why: "Blocks changed." } })
@@ -679,9 +679,8 @@ test "what the player hides leaves the library, not the packs, and comes back" {
     tell(mut s, .HideMade(at))
     s.errands.clear()
     tell(mut s, .HideIn("/home/user/dev/work"))
-    assert shelved_names(s) == ["Working on", "Vein", "Hidden", "hid 0", "hid 1"]
+    assert shelved_names(s) == ["Working on", "Vein", "Hidden", "hid 0"]
     assert s.errands.any({ e => e is .Seek { without, .. } && without == ["/home/user/dev/work"] })
-    tell(mut s, .Unhide(1))
     tell(mut s, .Unhide(0))
     assert s.settings.hidden.is_empty() && shelved_names(s).contains("Copy") && shelved_names(s).contains("Probe")
     // One alone in its folder has no others to hide.

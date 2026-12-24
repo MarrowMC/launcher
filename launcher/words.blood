@@ -277,7 +277,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.advance(.Building, game.Progress { step: .Ready })
             s.smithing = name.clone()
         }
-        .Built { dir, said, todo } => if said.is_empty() { let _ = s.broken.remove(dir) } else { s.broken.insert(dir.clone(), "${said} ${todo}") }
+        .Built { dir, said, todo } => if said.is_empty() { let _ = s.broken.remove(dir) } else { s.broken.insert(dir.clone(), "${said} ${todo}".trim().clone()) }
         .Tried { dir, said } => s.tried(dir, said)
         .Gained(more) => s.note(s.gains_words(more), true)
         .Chosen { n, missed, said } => {
@@ -460,7 +460,7 @@ priv fn State.tried(mut s: State, dir: str, w: smith.Said) {
         .Redrawn { ms } => if s.broken.lookup(dir) is .None { s.latest = "${name} is up to date, ${ms / 1_000}.${ms % 1_000 / 100} s after you saved." }
         .Failed(m) => {
             let a = (smith.Error.Mistake(m.clone())).advice()
-            s.broken.insert(dir.clone(), "${a.said} ${a.todo}")
+            s.broken.insert(dir.clone(), m.placed())
             s.latest = "${name}: ${a.said} ${a.todo}"
         }
         .Trapped { what, paused } => {

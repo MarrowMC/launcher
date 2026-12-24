@@ -118,12 +118,15 @@ pub fn that_ask(home: str, plan: Plan, cap: str) -> Vec<str> needs { std.sys.Fs 
 
 /// Takes one mod off the shelf and out of any stale pack locks, so `stock` does not bring it back
 /// after it was removed from a pack without playing. Callers must verify no pack still uses `id`.
-/// Its files stay until somebody tidies. A pack's lock that cannot be read is passed over, as `stock`
-/// does, and left as it is.
-pub fn let_go(home: str, id: str) needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+/// Its files go with it unless something else is made of them, and what that freed is given back.
+/// A pack's lock that cannot be read is passed over, as `stock` does, and left as it is. It may name
+/// any file, so then all of them stay.
+pub fn let_go(home: str, id: str) -> u64 needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
     let turn = hold(home, { => () })?
     defer std.sys.Fs.close_quiet(move turn)
     let had = shelf(home)?
+    let gone: Vec<Layer> = []
+    for m in had.mods { if m.id == id { for l in m.layers { gone.push(l.clone()) } } }
     if had.mods.any({ m => m.id == id }) {
         put_lock(shelf_folder(home), Lock { mc: had.mc.clone(), mods: [m.clone() for m in had.mods if m.id != id] })?
     }
@@ -134,8 +137,19 @@ pub fn let_go(home: str, id: str) needs { std.sys.Fs, std.tasks.Tasks } fails { 
         let had: Option<Lock> = try { read_lock(path)? } catch { Error.BadLock { .. } => .None, e => fail e }
         let .Some(lock) = move had else { continue }
         if !lock.mods.any({ m => m.id == id }) { continue }
+        for m in lock.mods { if m.id == id { for l in m.layers { gone.push(l.clone()) } } }
         put_lock(path, Lock { mods: [m.clone() for m in lock.mods if m.id != id], ..lock })?
     }
+    let keep = used(home) ?? return 0
+    let freed: u64 = 0
+    for l in gone {
+        if keep.contains(l.blake3) || !is_sum(l.blake3) { continue }
+        // One that a game has open stays, for whoever tidies later.
+        let about = std.sys.Fs.stat(l.path(home)) ?? continue
+        std.sys.Fs.remove(l.path(home)) ?? continue
+        freed += about.len
+    }
+    freed
 }
 
 priv fn stock_of(home: str, m: Mod) -> Option<Stock> needs { std.sys.Fs } {
