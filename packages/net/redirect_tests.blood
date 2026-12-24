@@ -1,0 +1,111 @@
+namespace net
+
+const A: str = "https://a.example/start"
+
+priv fn moved(url: str, to: str, status: u64 = 302) -> Act {
+    Act { url: url.clone(), status, headers: [Header { name: "Location", value: to.clone() }] }
+}
+
+priv fn secret() -> Request {
+    Request { url: A, method: "POST", headers: [Header { name: "Authorization", value: "Bearer t" }], body: std.bytes.of_str("body") }
+}
+
+/// Sends `secret()` through `acts` and answers what came of it and what each host was asked.
+priv fn sent(acts: Vec<Act>, req: Request) -> (Result<Response, Fault>, Vec<Request>) needs { std.sys.Clock } {
+    let stage = scene(acts)
+    let got: Result<Response, Fault> = provide { Script(stage.share()), Net.Redirects } { try send(req) }
+    let (asked, left) = curtain(move stage)
+    assert left == 0
+    (move got, move asked)
+}
+
+test "a redirect to another host drops the caller's headers and body" {
+    provide { std.sys.Clock.Fixed } {
+        for status in [301u64, 302, 303, 307, 308] {
+            let (got, asked) = sent([moved(A, "https://b.example/next", status), Act { url: "https://b.example/next", body: "hello" }], secret())
+            assert got.is_ok()
+            assert asked.len() == 2
+            assert asked[0].headers.len() == 1
+            assert asked[1].headers.is_empty()
+            assert asked[1].body.is_empty()
+            assert asked[1].method == "GET"
+        }
+    }
+}
+
+test "another port is another host" {
+    provide { std.sys.Clock.Fixed } {
+        let (_, asked) = sent([moved(A, "https://a.example:8443/", 307), Act { url: "https://a.example:8443/" }], secret())
+        assert asked[1].headers.is_empty()
+    }
+}
+
+test "a redirect on the same host keeps the headers, and with 307 the body" {
+    provide { std.sys.Clock.Fixed } {
+        let (_, kept) = sent([moved(A, "/next", 307), Act { url: "https://a.example/next" }], secret())
+        assert kept[1].headers.len() == 1
+        assert kept[1].method == "POST"
+        assert kept[1].body.len() == 4
+        let (_, turned) = sent([moved(A, "/next", 303), Act { url: "https://a.example/next" }], secret())
+        assert turned[1].headers.len() == 1
+        assert turned[1].method == "GET"
+        assert turned[1].body.is_empty()
+    }
+}
+
+test "headers dropped on the way to another host do not come back with the first one" {
+    provide { std.sys.Clock.Fixed } {
+        let there = "https://b.example/"
+        let (_, asked) = sent([moved(A, there), moved(there, "https://a.example/end"), Act { url: "https://a.example/end" }], secret())
+        assert asked[2].headers.is_empty()
+    }
+}
+
+test "a redirect to http is refused before anything is sent there" {
+    provide { std.sys.Clock.Fixed } {
+        for to in ["http://a.example/", "http://127.0.0.1/", "file:///c:/x", "//:"] {
+            let (got, asked) = sent([moved(A, to)], secret())
+            assert got.err() == .Some(.Invalid)
+            assert asked.len() == 1
+        }
+    }
+}
+
+test "five redirects are followed and a sixth is refused" {
+    provide { std.sys.Clock.Fixed } {
+        let ring = [moved(A, A) for _ in 0..6]
+        let (got, asked) = sent(ring, Request { url: A })
+        assert got.err() == .Some(.Invalid)
+        assert asked.len() == 6
+        let five = [moved(A, A) for _ in 0..5]
+        five.push(Act { url: A, body: "done" })
+        let (done, _) = sent(five, Request { url: A })
+        assert done.is_ok()
+    }
+}
+
+test "a status that is no redirect is the answer itself" {
+    provide { std.sys.Clock.Fixed } {
+        let (got, asked) = sent([Act { url: A, status: 404, body: "gone" }], Request { url: A })
+        assert asked.len() == 1
+        let .Ok(r) = got else { fail Fault.Broken }
+        assert r.status == 404
+        assert r.body.len() == 4
+    }
+}
+
+test "an answer larger than the cap is refused and closed" {
+    let stage = scene([Act { url: A, body: "123456789" }, Act { url: A, body: "123456789" }])
+    provide { Script(stage.share()) } {
+        assert (try send(Request { url: A }, 8)).err() == .Some(.TooLarge)
+        assert (try send(Request { url: A }, 9)).is_ok()
+    }
+    let (_, left) = curtain(move stage)
+    assert left == 0
+}
+
+test "a header is found whatever its case" {
+    let headers: Vec<Header> = [Header { name: "Retry-After", value: "5" }]
+    assert header(headers, "retry-after") == .Some("5")
+    assert header(headers, "retry") is .None
+}

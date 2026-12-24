@@ -1,0 +1,44 @@
+namespace account
+
+const PORT: u16 = 51234
+
+priv fn head(first: str, rest: str = "Host: localhost:51234\r\n") -> str { "${first}\r\n${rest}\r\n" }
+
+/// Whether a request is taken for an answer to a sign-in.
+priv fn takes(text: str) -> bool {
+    let r: Result<Callback, NotOurs> = try read_callback(text, PORT)
+    r is .Ok(_)
+}
+
+test "the browser's answer is read whole, whatever order it comes in" {
+    let c = read_callback(head("GET /?state=s1&session_state=x&code=M.C5%21a HTTP/1.1", "User-Agent: x\r\nhost: localhost:51234\r\nCookie: a=b; c=d\r\n"), PORT)?
+    assert std.text.from_utf8_lossy(c.code) == "M.C5!a" && std.text.from_utf8_lossy(c.state) == "s1"
+}
+
+test "a refusal is an answer without a code" {
+    let c = read_callback(head("GET /?error=access_denied&error_description=The+user%0d%0asaid+no&state=s1 HTTP/1.1"), PORT)?
+    assert c.code.is_empty() && !c.state.is_empty()
+}
+
+test "a request that is not exactly right is not ours" {
+    let good: str = "GET /?code=c&state=s HTTP/1.1"
+    assert takes(head(good))
+    for first in ["POST /?code=c&state=s HTTP/1.1", "GET /favicon.ico HTTP/1.1", "GET / HTTP/1.1", "GET /? HTTP/1.1", "GET /x?code=c&state=s HTTP/1.1", "GET /?code=c&state=s HTTP/1.0", "GET http://localhost:51234/?code=c&state=s HTTP/1.1", "GET /?code=c HTTP/1.1", "GET /?state=s HTTP/1.1", "GET /?code=c&code=d&state=s HTTP/1.1", "GET /?code=c&state=s&state=t HTTP/1.1", "GET /?code=c&state=s&error=e HTTP/1.1", "GET /?code=%0d%0a&state=s HTTP/1.1", "GET /?code=%zz&state=s HTTP/1.1", "GET /?code&state=s HTTP/1.1", "GET /?code=c&state=s#x HTTP/1.1", "GET /?code=c &state=s HTTP/1.1", "GET /? HTTP/1.1?code=c&state=s", ""] { assert !takes(head(first)) }
+    for rest in ["", "Host: evil.example\r\n", "Host: 127.0.0.1:51234\r\n", "Host: localhost:51235\r\n", "Host: localhost:51234\r\nHost: localhost:51234\r\n", "Host: localhost:51234\r\nContent-Length: 5\r\n", "Host: localhost:51234\r\nTransfer-Encoding: chunked\r\n", "Host: localhost:51234\r\nno colon\r\n", "Host: localhost:51234\r\n folded: x\r\n"] { assert !takes(head(good, rest)) }
+}
+
+test "nothing is read past what a head may be" {
+    let long: str = ""
+    for _ in 0..2_000 { long.push("0123456789") }
+    assert !takes(head("GET /?code=${long}&state=s HTTP/1.1"))
+    assert !takes(head("GET /?code=c&state=s HTTP/1.1", "Host: localhost:51234\r\nCookie: ${long}\r\n"))
+    assert !takes("GET /?code=c&state=s HTTP/1.1\r\nHost: localhost:51234\r\n")
+}
+
+test "a page says how it went and loads nothing" {
+    let done = page(.Done)
+    assert done.starts_with("HTTP/1.1 200 OK\r\n") && done.contains("<p>You're signed in. Go back to Marrow.</p>")
+    assert done.contains("#0e0d0e") && done.contains("#ece2cd") && done.contains("default-src 'none'")
+    assert !done.contains("http://") && !done.contains("https://") && !done.contains("<script")
+    assert page(.Lost).starts_with("HTTP/1.1 404 ") && page(.Failed).contains("didn't work")
+}

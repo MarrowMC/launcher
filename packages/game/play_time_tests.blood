@@ -1,0 +1,38 @@
+namespace game
+
+test "finished games add up" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("p")?
+        assert play_time("p") == 0
+        for _ in 0..2 {
+            let p = begin_play("p", 1_000)
+            p.end("p", 1_100)
+        }
+        assert play_time("p") == 200
+    }
+}
+
+test "a launcher that died loses only the time since it last looked" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("p")?
+        let p = begin_play("p", 1_000)
+        p.beat("p", 1_010)
+        assert play_time("p") == 0
+        p.beat("p", 1_031)
+        p.beat("p", 1_050)
+        assert play_time("p") == 31
+        let next = begin_play("p", 9_000)
+        next.end("p", 9_009)
+        assert play_time("p") == 40
+    }
+}
+
+test "a clock set back never takes time away" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("p")?
+        let p = begin_play("p", 1_000)
+        p.beat("p", 1_040)
+        p.end("p", 500)
+        assert play_time("p") == 40
+    }
+}

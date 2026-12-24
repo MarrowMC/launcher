@@ -1,0 +1,32 @@
+/// Moments that take an account or a running game to reach, for pictures of the window
+/// (`--pose`). Nothing here runs when a player opens the launcher.
+namespace launcher
+
+const POSED: str = "00000000000000000000000000000001"
+
+pub fn State.pose(mut s: State, how: str) {
+    let me = account.Account { uuid: POSED, name: "Echo_Ridge" }
+    match how {
+        "browser" => s.entering = .Some(Entering { way: .Browser, step: .Some(.Browser { url: "https://login.live.com" }) })
+        "code" => s.entering = .Some(Entering { way: .Code, step: .Some(.Code { code: "FJC4VQ2B", url: "https://www.microsoft.com/link" }) })
+        "xbox" => s.entering = .Some(Entering { way: .Browser, step: .Some(.Xbox) })
+        "ready" => { s.renewal.can = .Yes; s.renewal.status = .Ready { version: "0.2.0" } }
+        "ahead" => { s.renewal.can = .Yes; s.settings.channel = "stable"; s.renewal.status = .Older { version: "0.0.9", can: true } }
+        "refused" => s.turned = .Some(.NotOwned)
+        _ => {
+            s.book = account.Book { chosen: POSED, accounts: [me] }
+            s.want_faces()
+            let .Some(ix) = s.at else { return }
+            let id = s.packs[ix].id.clone()
+            match how {
+                "getting" => s.playing = .Some(Playing { id, at: .Getting, got: game.Progress { step: .Downloading, done: 187_000_000, total: 512_000_000, speed: 24_000_000 } })
+                "running" => { s.playing = .Some(Playing { id, at: .Running, since: s.now - 1_500 }); s.want_print() }
+                "bringing" => s.playing = .Some(Playing { id, at: .Bringing, got: game.Progress { step: .Downloading, done: 18_000_000, total: 41_000_000 } })
+                "wary" => { s.playing = .Some(Playing { id }); s.hear(.Wary(["mekanism", "laserio"])) }
+                "stuck" => s.trouble = .Some(Trouble { id, said: "Minecraft ran out of memory.", todo: "Give this pack more memory, here or in its settings.", log: "x", fix: .MoreMemory })
+                "broken" => s.trouble = .Some(Trouble { id, said: "The mod Mekanism crashed the game.", todo: "Turn Mekanism off, or go back to a version of the pack without it.", log: "x", fix: .Without(["mekanism"]) })
+                _ => {}
+            }
+        }
+    }
+}

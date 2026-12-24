@@ -1,0 +1,120 @@
+/// The Java a version asks for. Mojang publishes one for nearly every machine, file by file. Where
+/// it has none, Eclipse Temurin's comes as one archive.
+namespace game
+
+enum Java {
+    Files { dir: str, exe: str, needs: Vec<Need>, runs: Vec<str>, links: Vec<(str, str)> }
+    Archive { dir: str, need: Need }
+}
+
+const JAVA_LIST: str = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json"
+
+/// What Mojang calls a machine in its list of Javas.
+priv fn mojang_key(on: Platform) -> str {
+    match on.os {
+        .Windows => if on.cpu == .X64 { "windows-x64" } else { "windows-arm64" }
+        .Mac => if on.cpu == .X64 { "mac-os" } else { "mac-os-arm64" }
+        .Linux => if on.cpu == .X64 { "linux" } else { "linux-arm64" }
+    }
+}
+
+/// The list of files in Mojang's Java for this machine, or nothing when there is none.
+fn find_java(list: [u8], component: str, on: Platform) -> Option<Need> fails { std.json.Bad, std.Malformed } {
+    let .Some(here) = std.json.Cursor.new(list).opt_field(mojang_key(on))? else { return .None }
+    let .Some(all) = here.opt_field(component)? else { return .None }
+    let .Some(first) = all.next_elem()? else { return .None }
+    let m = first.field("manifest")?
+    let version = first.field("version")?.field("name")?.as_str()?
+    .Some(read_need(m, "java/${component}-${version}.json")?)
+}
+
+/// `javaw` because graphics drivers know the game by it, and it never opens a console.
+priv fn is_exe(path: str, os: Os) -> bool {
+    match os {
+        .Windows => path == "bin/javaw.exe"
+        .Mac | .Linux => path == "bin/java" || path.ends_with("/bin/java")
+    }
+}
+
+/// Reads the list `find_java` found. `dir` is where that Java goes.
+fn read_java(list: [u8], dir: str, os: Os) -> Java fails { std.json.Bad, std.Malformed } {
+    let exe = ""
+    let needs: Vec<Need> = []
+    let runs: Vec<str> = []
+    let links: Vec<(str, str)> = []
+    let all = std.json.Cursor.new(list).field("files")?
+    while all.next_field()? is .Some(f) {
+        let path = f.key_str()?
+        if !is_inside(path) { fail std.Malformed { at: f.value.offset() } }
+        match f.value.field("type")?.as_str()? {
+            "file" => {
+                let to = "${dir}/${path}"
+                if is_exe(path, os) { exe = to.clone() }
+                if f.value.bool_or("executable", false)? { runs.push(to.clone()) }
+                needs.push(read_need(f.value.field("downloads")?.field("raw")?, to)?)
+            }
+            "link" => {
+                let target = f.value.field("target")?.as_str()?
+                if link_target(path, target) is .None { fail std.Malformed { at: f.value.offset() } }
+                links.push((path, target))
+            }
+            _ => {}
+        }
+    }
+    if exe.is_empty() { fail std.Malformed { at: 0 } }
+    .Files { dir: dir.clone(), exe, needs, runs, links }
+}
+
+/// Where Temurin says what its newest Java of a major version is.
+fn temurin_url(major: u64, on: Platform) -> str {
+    let cpu = match on.cpu { .X64 => "x64", .Arm64 => "aarch64" }
+    let os = match on.os { .Windows => "windows", .Mac => "mac", .Linux => "linux" }
+    "https://api.adoptium.net/v3/assets/latest/${major}/hotspot?architecture=${cpu}&image_type=jre&os=${os}"
+}
+
+fn read_temurin(answer: [u8]) -> Option<Java> fails { std.json.Bad, std.Malformed } {
+    let all = std.json.Cursor.new(answer)
+    let .Some(first) = all.next_elem()? else { return .None }
+    let file = first.field("binary")?.field("package")?
+    let name = first.field("release_name")?.as_str()?
+    let dir = "java/temurin-${name}"
+    let sha256 = file.field("checksum")?.as_str()?
+    let url = file.field("link")?.as_str()?
+    let end = if url.ends_with(".zip") { "zip" } else { "tar.gz" }
+    if !is_inside(dir) || !is_hex(sha256, 64) || !url.starts_with("https://") { fail std.Malformed { at: file.offset() } }
+    .Some(.Archive { need: Need { url, to: "${dir}.${end}", size: file.field("size")?.as_u64()?, digest: .Sha256(sha256) }, dir })
+}
+
+/// Every file under `dir`, as needs already met, for a Java that came as an archive.
+fn walk(store: str, dir: str) -> Vec<Need> needs { std.sys.Fs, Machine } {
+    let out: Vec<Need> = []
+    let open: Vec<str> = [dir.clone()]
+    while !open.is_empty() {
+        let at = open.pop() ?? ""
+        for f in Machine.files("${store}/${at}") { out.push(Need { url: "", to: "${at}/${f.name}", size: f.size, digest: .Sha256("") }) }
+        let inner: Vec<std.sys.DirEntry> = std.sys.Fs.list("${store}/${at}") ?? []
+        for e in inner { if e.kind is .Dir { open.push("${at}/${e.name}") } }
+    }
+    move out
+}
+
+/// Puts an archived Java in place whole: it is unpacked beside its folder and then renamed.
+fn place_archive(store: str, dir: str, need: Need, os: Os) -> (str, Vec<Need>) needs { std.sys.Fs, Machine } fails { Error } {
+    let from = "${store}/${need.to}"
+    let part = "${store}/${dir}.part"
+    let whole = "${store}/${dir}"
+    std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part }
+    let bytes = std.sys.Fs.read(from) ?? fail .Disk { path: from }
+    if need.to.ends_with(".zip") { let _ = unpack_zip(bytes.view_of(), part, [], 1)? } else { unpack_tar(bytes.view_of(), part, 1)? }
+    std.sys.Fs.remove_tree(whole) ?? fail .Disk { path: whole }
+    std.sys.Fs.rename(part, whole) ?? fail .Disk { path: whole }
+    std.sys.Fs.remove(from) ?? fail .Disk { path: from }
+    found_archive(store, dir, os)?
+}
+
+/// A Java that was unpacked before: the program to run and every file.
+fn found_archive(store: str, dir: str, os: Os) -> (str, Vec<Need>) needs { std.sys.Fs, Machine } fails { Error } {
+    let all = walk(store, dir)
+    for n in all { if is_exe(n.to[dir.len() + 1..], os) { return (n.to.clone(), move all) } }
+    fail .Bad { what: "Java" }
+}

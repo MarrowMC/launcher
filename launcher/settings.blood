@@ -1,0 +1,42 @@
+/// What a player may change about the launcher itself, in `<home>/launcher.json`.
+namespace launcher
+
+@derive(std.Json, Eq) pub struct Settings {
+    /// Memory for Minecraft. 0 lets Marrow choose from what the computer has.
+    memory_mb: u64 = 0
+    /// The launcher that opens `marrow://` links, or nothing. It is a path, so a launcher that has
+    /// moved knows it has to ask again.
+    links: str = ""
+    /// `stable` or `nightly`, or nothing until the player has chosen.
+    channel: str = ""
+}
+
+const SETTINGS_MAX: u64 = 65_536
+const GB: u64 = 1_024
+/// What the memory keys go through.
+const MEMORIES: [u64; 9] = [2_048, 3_072, 4_096, 5_120, 6_144, 8_192, 10_240, 12_288, 16_384]
+
+priv fn settings_path(home: str) -> str { "${home}/launcher.json" }
+
+pub fn read_settings(home: str) -> Settings needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(settings_path(home), SETTINGS_MAX) ?? return Settings {}
+    std.json.decode_bytes<Settings>(bytes.view_of()) ?? Settings {}
+}
+
+pub fn write_settings(home: str, s: Settings) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all(home)?; std.sys.Fs.write_atomic(settings_path(home), std.json.encode(s))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// The next amount up or down that this computer can spare. More than half of it would leave the
+/// rest of the computer too little.
+pub fn next_memory(now: u64, up: bool, ram_mb: u64) -> u64 {
+    let most = std.num.max(ram_mb / 2, MEMORIES[0])
+    let best = now
+    for m in MEMORIES {
+        if up && m > now && m <= most { return m }
+        if !up && m < now { best = m }
+    }
+    best
+}
+
+pub fn gigabytes(mb: u64) -> str { if mb % GB == 0 { "${mb / GB} GB" } else { "${mb / GB}.${(mb % GB) * 10 / GB} GB" } }

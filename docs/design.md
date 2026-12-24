@@ -1,0 +1,30 @@
+# Design
+
+What has been decided for the launcher. A change to one of these is a decision, not a cleanup.
+
+## What it is
+
+- It runs Marrow and nothing else. Making a pack never asks for a loader.
+- Mods, packs and Marrow's own releases come from the Marrow registry.
+- It does not build mods. It takes the build the registry has for this kind of computer, and leaves the source
+  where it is. If a mod has no such build, Play says so and offers to play without it.
+
+## The look
+
+- Big plain words in the dark on the left, one printed picture on the right, one main key, one quiet key.
+- Geist only. No pixel face, and no monospace as decoration.
+- The side has places with names: Play, Browse, Packs, then Settings and Account at the foot.
+- Mods and modpacks are lists: an icon, a name, who made it, a line about it, and filters beside the list.
+- A pack's world is printed in bone at rest. Full colour is for when the game is running.
+- Keys are raised, with a darker lower edge. Fields are the same idea turned over, cut into the page.
+- A choice opens over the page. Nothing on a page moves because something was pressed.
+
+## Sharing
+
+- A shared pack holds what is on. The picture and the link always agree.
+- A player's own screenshot leaves only in a picture they save themselves, never in a code or a link.
+- What a player turned off is not sent. When a shared pack comes back, those mods stay, turned off.
+
+## Releases
+
+- The launcher has its own releases, in two channels: stable and nightly.

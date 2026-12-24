@@ -1,0 +1,50 @@
+/// Mojang's rules: which libraries and arguments apply on which machine. Without rules everything
+/// applies. With them nothing does until the last rule that matches says so.
+namespace game
+
+pub struct Rule {
+    pub allow: bool
+    /// Empty when any system will do.
+    pub os: str = ""
+    pub arch: str = ""
+    /// The start of a release, from the pattern older versions use.
+    pub release: str = ""
+    /// The lowest release, and the first one that is too high.
+    pub from: str = ""
+    pub below: str = ""
+    pub features: Vec<(str, bool)> = []
+}
+
+/// What the player asked for that a version may have arguments for.
+const SIZED: str = "has_custom_resolution"
+const TO_WORLD: str = "is_quick_play_singleplayer"
+const TO_SERVER: str = "is_quick_play_multiplayer"
+
+/// Orders releases such as `10.0.17134` by number, a missing part counting as 0.
+fn is_before(a: str, b: str) -> bool {
+    let (left, right) = (a.split("."), b.split("."))
+    for i in 0..std.num.max(left.len(), right.len()) {
+        let x = if i < left.len() { std.num.parse_u64(left[i]) ?? 0 } else { 0 }
+        let y = if i < right.len() { std.num.parse_u64(right[i]) ?? 0 } else { 0 }
+        if x != y { return x < y }
+    }
+    false
+}
+
+priv fn Rule.matches(r: Rule, on: Platform, asked: Vec<str>) -> bool {
+    if !r.os.is_empty() && r.os != on.os.name() { return false }
+    let arch = match on.cpu { .X64 => "x64", .Arm64 => "arm64" }
+    if !r.arch.is_empty() && r.arch != arch && r.arch != on.cpu.name() { return false }
+    if !r.release.is_empty() && !on.release.starts_with(r.release) { return false }
+    if !r.from.is_empty() && is_before(on.release, r.from) { return false }
+    if !r.below.is_empty() && !is_before(on.release, r.below) { return false }
+    for (name, want) in r.features { if asked.contains(name) != want { return false } }
+    true
+}
+
+fn allows(rules: Vec<Rule>, on: Platform, asked: Vec<str>) -> bool {
+    if rules.is_empty() { return true }
+    let yes = false
+    for r in rules { if r.matches(on, asked) { yes = r.allow } }
+    yes
+}

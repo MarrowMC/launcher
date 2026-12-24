@@ -1,0 +1,106 @@
+/// One sign-in, from a click to an account on the list. It blocks for as long as the player takes,
+/// so it runs on a worker, and it says where it is as it goes.
+namespace account
+
+@derive(Copy, Eq)
+pub enum Way {
+    /// The player's own browser, which comes back by itself.
+    Browser
+    /// A short code typed on any device, for when the browser cannot come back.
+    Code
+}
+
+/// Where a sign-in is. Each is said once, in this order.
+@derive(Eq)
+pub enum Step {
+    /// Open this address in the player's browser now. It is for nobody else, so it is not logged.
+    Browser { url: str }
+    /// Show this code, and where to type it.
+    Code { code: str, url: str }
+    /// Microsoft said yes, and Xbox is being asked.
+    Xbox
+    /// Minecraft is being asked whether they own the game, and who they are.
+    Minecraft
+}
+
+const NAP_MS: i64 = 100
+
+/// Sleeps for `seconds` in short naps, so a cancel is felt at once.
+priv fn nap(seconds: u64, stopped: () -> bool) needs { std.sys.Clock } fails { Error } {
+    let until = std.sys.Clock.now() + seconds * 1_000_000_000
+    while std.sys.Clock.now() < until {
+        if stopped() { fail .Cancelled }
+        std.sys.Clock.sleep(std.time.millis(NAP_MS))
+    }
+}
+
+priv fn by_browser(client: Client, tell: Step -> (), stopped: () -> bool) -> Grant
+    needs { net.Net, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Error } {
+    let port = open_port()?
+    defer std.sys.Net.close_quiet(move port)
+    let a = Attempt.begin(client, std.sys.Net.local_port(port) ?? fail Error.Unknown(3))?
+    defer a.close()
+    tell(.Browser { url: a.url() })
+    let code = wait_for_code(port, a, stopped)?
+    defer wipe(mut code)
+    match move read_answer(ask(a.redeem(code))?)? {
+        .Granted { grant } => grant
+        .Waiting | .Slower => fail .Unknown(0)
+    }
+}
+
+/// One poll. A server that cannot be reached is asked again later.
+priv fn poll(client: Client, t: Ticket) -> Answer needs { net.Net } fails { Error } {
+    try { read_answer(ask(t.poll(client))?)? } catch {
+        Error.Offline => .Waiting
+        Error.Busy => .Slower
+        e => fail e
+    }
+}
+
+priv fn by_code(client: Client, tell: Step -> (), stopped: () -> bool) -> Grant needs { net.Net, std.sys.Clock } fails { Error } {
+    let t = read_ticket(ask(ask_ticket(client))?)?
+    defer t.close()
+    tell(.Code { code: t.code.clone(), url: t.url.clone() })
+    let until = std.sys.Clock.now() + t.lasts * 1_000_000_000
+    let every = if client.stands_in() { LIVE_POLL_S } else { t.every }
+    loop {
+        nap(every, stopped)?
+        if std.sys.Clock.now() >= until { fail .Expired }
+        match move poll(client, t)? {
+            .Granted { grant } => return grant
+            .Waiting => {}
+            .Slower => every = std.num.min(every + POLL_S, POLL_MAX_S)
+        }
+    }
+}
+
+/// Signs a player in and makes theirs the account that plays. `tell` hears each step, and `stopped`
+/// is asked many times a second whether the player gave up; a request already sent is waited for.
+/// An account that was here before is replaced, wherever it is on the list.
+pub fn sign_in(client: Client, home: str, way: Way, tell: Step -> (), stopped: () -> bool) -> Account
+    needs { Secrets, Turns, net.Net, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Error } {
+    client.check()?
+    // Better to hear about a broken list now than after signing in.
+    let _ = read_book(home)?
+    let grant = match way {
+        .Browser => by_browser(client, tell, stopped)?
+        .Code => by_code(client, tell, stopped)?
+    }
+    let Grant { access, refresh } = move grant
+    let Minted { token, lasts, profile } = try { run_chain(client, move access, tell, stopped)? } catch {
+        e => {
+            wipe(mut refresh)
+            fail e
+        }
+    }
+    let r = Record { client: client.id.clone(), refresh, token, until: clock() + lasts }
+    defer r.close()
+    let a = profile.account()
+    let uuid = a.uuid.clone()
+    hold(uuid)
+    defer Turns.give(uuid)
+    write_record(uuid, r)?
+    enlist(home, a, true)?
+    move a
+}

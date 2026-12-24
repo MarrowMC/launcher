@@ -1,0 +1,148 @@
+/// One file, whole or not at all: it grows beside its place as `.part`, is checked while it
+/// arrives, and takes its place only when every byte is the promised one.
+namespace net
+
+/// What the bytes must add up to, as lowercase hex.
+@derive(Eq) pub enum Digest { Sha1(str), Sha256(str), Sha512(str) }
+
+pub struct File {
+    pub url: str
+    /// Where it goes. Missing folders are made.
+    pub to: str
+    pub size: Option<u64> = .None
+    pub digest: Option<Digest> = .None
+}
+
+/// A server that answered, but not with the file. 404 and its like are not tried again.
+@derive(Copy, Eq, Show) pub struct Refused {
+    pub status: u64
+    /// Seconds the server asked to be left alone, or 0.
+    pub wait_s: u64 = 0
+}
+
+const TRIES: u64 = 3
+/// Silence after which a download counts as stuck.
+const STALL_MS: u64 = 15_000
+const WAIT_MAX_S: u64 = 60
+/// How often a pause asks whether it is still wanted.
+const NAP_MS: u64 = 100
+/// The most a file may be when nobody said how big it is.
+const UNSIZED_MAX: u64 = 4_294_967_296
+
+/// The three sums at once, of which only the one asked for is fed.
+priv struct Sum { sha1: std.crypto.Sha1, sha256: std.crypto.Sha256, sha512: std.crypto.Sha512 }
+
+priv fn new_sum() -> Sum {
+    Sum { sha1: std.crypto.Sha1.new(), sha256: std.crypto.Sha256.new(), sha512: std.crypto.Sha512.new() }
+}
+
+priv fn feed(mut s: Sum, want: Option<Digest>, bytes: [u8]) {
+    match want {
+        .Some(.Sha1(_)) => s.sha1.update(bytes)
+        .Some(.Sha256(_)) => s.sha256.update(bytes)
+        .Some(.Sha512(_)) => s.sha512.update(bytes)
+        .None => {}
+    }
+}
+
+priv fn adds_up(mut s: Sum, want: Option<Digest>) -> bool {
+    match want {
+        .Some(.Sha1(hex)) => std.enc.hex_str(s.sha1.finish()) == hex
+        .Some(.Sha256(hex)) => std.enc.hex_str(s.sha256.finish()) == hex
+        .Some(.Sha512(hex)) => std.enc.hex_str(s.sha512.finish()) == hex
+        .None => true
+    }
+}
+
+/// Whether the file already lies there and is the promised one. Without a digest it never is.
+pub fn present(file: File) -> bool needs { std.sys.Fs } {
+    if file.digest is .None { return false }
+    try {
+        let found = std.sys.Fs.stat(file.to)?
+        if file.size is .Some(size) && found.len != size { return false }
+        let fd = std.sys.Fs.open(file.to, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let sum = new_sum()
+        let part = std.bytes.Bytes.with_capacity(CHUNK)
+        while std.sys.Fs.read_some(fd, mut part)? > 0 {
+            feed(mut sum, file.digest, part)
+            part.clear()
+        }
+        adds_up(mut sum, file.digest)
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Pours the open body into `fd` and checks it on the way.
+priv fn pour(id: u64, file: File, fd: std.os.Fd, tell: u64 -> bool from { tell }) needs { Net, std.sys.Fs } fails { Fault } {
+    let sum = new_sum()
+    let got: u64 = 0
+    loop {
+        let part = Net.read(id, CHUNK)?
+        if part.is_empty() { break }
+        got += part.len()
+        if file.size is .Some(size) && got > size { fail .Mismatch }
+        if got > UNSIZED_MAX && file.size is .None { fail .TooLarge }
+        feed(mut sum, file.digest, part)
+        std.sys.Fs.write_all(fd, part) catch { std.sys.IoError { .. } => fail .Disk }
+        if !tell(got) { fail .Cancelled }
+    }
+    if file.size is .Some(size) && got != size { fail .Mismatch }
+    if !adds_up(mut sum, file.digest) { fail .Mismatch }
+}
+
+priv fn attempt(file: File, part: str, tell: u64 -> bool from { tell }) needs { Net, std.sys.Fs } fails { Fault, Refused } {
+    // The digest is of the file itself, so nothing on the way may pack it differently.
+    let plain = Header { name: "Accept-Encoding", value: "identity" }
+    let head = Net.open(Request { url: file.url.clone(), headers: [plain], timeout_ms: STALL_MS })?
+    defer Net.close(head.id)
+    if head.status != 200 {
+        let wait = header(head.headers, "retry-after") ?? ""
+        fail Refused { status: head.status, wait_s: std.num.parse_u64(wait) ?? 0 }
+    }
+    let fd = std.sys.Fs.open(part, .Truncate) catch { std.sys.IoError { .. } => fail .Disk }
+    defer std.sys.Fs.close_quiet(move fd)
+    pour(head.id, file, fd, tell)?
+}
+
+/// Whether a refusal may be different in a moment.
+priv fn passing(status: u64) -> bool { status == 408 || status == 429 || (status >= 500 && status < 600) }
+
+/// Half a second, then two, or what the server asked for.
+priv fn pause_ms(tried: u64, wait_s: u64) -> u64 {
+    if wait_s > 0 { return std.num.min(wait_s, WAIT_MAX_S) * 1_000 }
+    if tried == 1 { 500 } else { 2_000 }
+}
+
+/// Sleeps in short naps, so that a player who stops the download is not kept waiting.
+priv fn rest(ms: u64, tell: u64 -> bool from { tell }) needs { std.sys.Clock } fails { Fault } {
+    let left = ms
+    while left > 0 {
+        if !tell(0) { fail .Cancelled }
+        let nap = std.num.min(left, NAP_MS)
+        std.sys.Clock.sleep(std.time.millis(nap.to_i64()))
+        left -= nap
+    }
+}
+
+/// Fetches one file. `tell` hears how many bytes have arrived, starts over at 0 when a try is
+/// repeated, and stops the download by answering `false`.
+pub fn download(file: File, tell: u64 -> bool from { tell }) needs { Net, std.sys.Clock, std.sys.Fs } fails { Fault, Refused } {
+    let part = "${file.to}.part"
+    errdefer std.sys.Fs.remove(part) ?? ()
+    let dir = std.path.parent(file.to) ?? "."
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail .Disk }
+    let tried: u64 = 1
+    loop {
+        let wait_s: u64 = try {
+            attempt(file, part, tell)?
+            break
+        } catch {
+            Refused { status, wait_s } => if tried < TRIES && passing(status) { wait_s } else { fail Refused { status, wait_s } }
+            Fault.Offline | Fault.Timeout | Fault.Broken if tried < TRIES => 0
+            _ => ?
+        }
+        rest(pause_ms(tried, wait_s), tell)?
+        tried += 1
+    }
+    std.sys.Fs.rename(part, file.to) catch { std.sys.IoError { .. } => fail .Disk }
+}

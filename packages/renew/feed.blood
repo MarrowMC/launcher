@@ -1,0 +1,184 @@
+/// What the release service says, and whether to believe it.
+///
+/// Beside the program for each system it names two more files: `update-json`, a statement of what
+/// the release is, and `update-sig`, the Ed25519 signature over its exact bytes. The manifest itself is not signed, so nothing is taken from it
+/// that the statement does not say too, apart from where to fetch, how many should have it, and
+/// which versions were taken back. A forged manifest can only hold an update up.
+namespace renew
+
+const FEED_MAX: u64 = 131_072
+const STATEMENT_MAX: u64 = 65_536
+const SIGNATURE_LEN: u64 = 64
+pub const ARCHIVE_MAX: u64 = 268_435_456
+const ASK_MS: u64 = 15_000
+const STATEMENT: str = "update-json"
+const SIGNATURE: str = "update-sig"
+const VERSION_MAX: u64 = 64
+
+@derive(std.Json) pub struct Target { url: str, size: u64, sha256: str }
+
+@derive(std.Json) struct Release {
+    version: str
+    rollout_percent: u64 = 100
+    revoked_versions: Vec<str> = []
+    targets: Map<str, Target>
+}
+
+@derive(std.Json) struct Feed { schema: u64, app: str, artifact: str, channel: str, release: Release }
+
+/// The signed part. `files` is Marrow's own addition.
+@derive(std.Json) struct Statement {
+    app: str
+    artifact: str
+    channel: str
+    version: str
+    build: u64
+    files: u64 = 0
+    targets: Map<str, str>
+}
+
+/// A release that is what it says it is.
+pub struct Offer {
+    pub version: str
+    pub build: u64
+    pub files: u64
+    pub url: str
+    pub size: u64
+    pub sha256: str
+    /// Of a hundred players, how many should have it by now.
+    pub share: u64 = 100
+    pub revoked: Vec<str> = []
+}
+
+/// Why an answer is not used. Only tests tell these apart; the player hears that nobody answered.
+@derive(Copy, Eq, Show) pub enum Doubt { Silent, TooLarge, Shape, WrongApp, WrongChannel, Forged, Moved, NotHere }
+
+/// `windows-x64`, `macos-arm64` and so on, as the service names them.
+pub fn target_name() -> str {
+    let os = match std.os.target() { .Windows => "windows", .MacOs => "macos", _ => "linux" }
+    let arch = match std.os.host_cpu() { .Aarch64 => "arm64", .X86_64 => "x64" }
+    "${os}-${arch}"
+}
+
+/// `https` and a host, and nothing else. Plain `http` is for this computer talking to itself.
+pub fn is_origin(s: str) -> bool {
+    let u = std.url.parse(s) catch { std.Malformed { .. } => return false }
+    let local = u.scheme == "http" && u.host == "127.0.0.1"
+    (u.scheme == "https" || local) && !u.host.is_empty() && u.userinfo.is_empty() && s.split("/").len() == 3 && !s.contains("?") && !s.contains("#")
+}
+
+priv fn is_hex(s: str, len: u64) -> bool {
+    if s.len() != len { return false }
+    for i in 0..len {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+/// The key, or nothing while it is the empty one that stands there until there is a real one.
+pub fn read_key(hex: str) -> Option<[u8; 32]> {
+    if !is_hex(hex, 64) { return .None }
+    let raw = std.enc.hex_decode_vec(hex) ?? return .None
+    let key = [0u8; 32]
+    let any = false
+    for i in 0..32 {
+        key[i] = raw[i]
+        if raw[i] != 0u8 { any = true }
+    }
+    if any { .Some(key) } else { .None }
+}
+
+/// Whether there is anybody to ask, and a way to know them.
+pub fn Trust.is_live(t: Trust) -> bool { is_origin(t.origin) && read_key(t.key) is .Some(_) }
+
+/// Whether `a` is the newer version. A nightly of 0.2.0 comes after 0.1.0 and before 0.2.0.
+pub fn is_newer(a: str, than: str) -> bool {
+    let x = semver.Version.parse(a) ?? return false
+    let y = semver.Version.parse(than) ?? return false
+    x.cmp_precedence(y) is .Greater
+}
+
+/// A version that is one, and that its channel could have made.
+priv fn suits(version: str, c: Channel) -> bool {
+    if version.len() > VERSION_MAX { return false }
+    let v = semver.Version.parse(version) ?? return false
+    match c { .Stable => !v.is_prerelease(), .Nightly => version.contains("-nightly.") }
+}
+
+/// The service keeps files under their own hash. Any other address is not the service's.
+priv fn at_home(t: Trust, one: Target) -> bool {
+    let start = "${t.origin}/release/${t.app}/files/${one.sha256}/"
+    if !is_hex(one.sha256, 64) || !one.url.starts_with(start) { return false }
+    let name = one.url[start.len()..]
+    if name.is_empty() || name.len() > 128 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { return false }
+    }
+    true
+}
+
+priv fn get(url: str, most: u64) -> Vec<u8> needs { net.Net } fails { Doubt } {
+    let plain = net.Header { name: "Accept-Encoding", value: "identity" }
+    let r = try { net.send(net.Request { url: url.clone(), headers: [plain], timeout_ms: ASK_MS }, most)? } catch {
+        net.Fault.TooLarge => fail Doubt.TooLarge
+        _ => fail Doubt.Silent
+    }
+    // An answer that points somewhere else is no answer.
+    if r.status != 200 { fail Doubt.Silent }
+    r.body.clone()
+}
+
+priv fn get_target(t: Trust, one: Target, most: u64) -> Vec<u8> needs { net.Net } fails { Doubt } {
+    if !at_home(t, one) { fail Doubt.Moved }
+    if one.size == 0 || one.size > most { fail Doubt.TooLarge }
+    let b = get(one.url, most)?
+    if b.len() != one.size || std.enc.hex_str(std.crypto.sha256(b.view_of())) != one.sha256 { fail Doubt.Forged }
+    move b
+}
+
+/// Asks for the channel's newest release and checks everything about it that can be checked before
+/// the archive itself is here.
+pub fn ask(t: Trust, c: Channel) -> Offer needs { net.Net } fails { Doubt } {
+    let key = read_key(t.key) ?? fail Doubt.Forged
+    if !is_origin(t.origin) { fail Doubt.Moved }
+    let text = get("${t.origin}/release/${t.app}/desktop/${c.name()}.json", FEED_MAX)?
+    let feed = std.json.decode_bytes<Feed>(text.view_of()) ?? fail Doubt.Shape
+    if feed.schema != 1 || feed.release.rollout_percent > 100 { fail Doubt.Shape }
+    if feed.app != t.app || feed.artifact != "desktop" { fail Doubt.WrongApp }
+    if feed.channel != c.name() { fail Doubt.WrongChannel }
+    let said = feed.release.targets.lookup(STATEMENT) ?? fail Doubt.Forged
+    let mark = feed.release.targets.lookup(SIGNATURE) ?? fail Doubt.Forged
+    let bytes = get_target(t, said, STATEMENT_MAX)?
+    let sig = get_target(t, mark, SIGNATURE_LEN)?
+    if sig.len() != SIGNATURE_LEN || !(std.crypto.ed25519_verify_bytes(key, bytes.view_of(), sig.view_of()) is .Valid) { fail Doubt.Forged }
+    // From here on the words are the signer's own.
+    let s = std.json.decode_bytes<Statement>(bytes.view_of()) ?? fail Doubt.Shape
+    if s.app != t.app || s.artifact != "desktop" { fail Doubt.WrongApp }
+    if s.channel != c.name() || !suits(s.version, c) { fail Doubt.WrongChannel }
+    if s.version != feed.release.version || s.build == 0 { fail Doubt.Forged }
+    let here = target_name()
+    let sum = s.targets.lookup(here) ?? fail Doubt.NotHere
+    let file = feed.release.targets.lookup(here) ?? fail Doubt.NotHere
+    if sum != file.sha256 { fail Doubt.Forged }
+    if !at_home(t, file) { fail Doubt.Moved }
+    if file.size == 0 || file.size > ARCHIVE_MAX { fail Doubt.TooLarge }
+    Offer { version: s.version.clone(), build: s.build, files: s.files, url: file.url.clone(), size: file.size, sha256: file.sha256.clone(), share: feed.release.rollout_percent, revoked: feed.release.revoked_versions.clone() }
+}
+
+/// What to do about an offer.
+@derive(Copy, Eq, Show) pub enum Choice {
+    Take
+    Stay
+    /// It is older, so it is only taken when the player says so.
+    Older { can: bool }
+}
+
+/// `floor` is the highest build this copy has seen on the channel, so an old answer that somebody
+/// kept is not taken for a new one. `bucket` is this copy's place among a hundred.
+pub fn choose(me: Me, o: Offer, floor: u64, bucket: u64) -> Choice {
+    if o.build < floor || o.revoked.contains(o.version) { return .Stay }
+    if is_newer(o.version, me.version) { return if bucket < o.share && o.files >= me.files { .Take } else { .Stay } }
+    if is_newer(me.version, o.version) { .Older { can: o.files >= me.files } } else { .Stay }
+}

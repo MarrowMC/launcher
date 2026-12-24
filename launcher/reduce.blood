@@ -1,0 +1,591 @@
+/// The one place state changes. Pure: it never reads a clock, a file or a socket.
+namespace launcher
+
+const NOTICE_MS: i64 = 6_000
+/// Two presses closer than this are one double click.
+const HASTE_MS: i64 = 600
+/// How long a window keeps its size before it is drawn for it.
+const SETTLE_MS: i64 = 120
+
+priv fn say(mut s: State, mut cmds: ui.Cmds<Msg>, move text: str, move before: Option<Pack> = .None) {
+    s.serial += 1
+    s.notice = .Some(Notice { serial: s.serial, text, before })
+    cmds.after(std.time.millis(NOTICE_MS), .Expire(s.serial))
+}
+
+/// Pack ids name folders, so they stay unique for the life of the library and never change.
+priv fn pack_id(s: State) -> str {
+    let n = s.now
+    loop {
+        let id = "p${n}"
+        let taken = false
+        for p in s.packs { if p.id == id { taken = true } }
+        if !taken { return move id }
+        n += 1
+    }
+}
+
+priv fn make_pack(mut s: State) -> u64 {
+    s.keep_new(Pack { id: pack_id(s), name: fresh_name(s.packs, "New pack"), game: GAME_LATEST, art: WORLDS[s.packs.len() % WORLDS.len()].clone() })
+}
+
+/// Puts a pack at the end of the rail.
+priv fn State.keep_new(mut s: State, move p: Pack) -> u64 {
+    s.packs.push(move p)
+    let ix = s.packs.len() - 1
+    let art = s.packs[ix].art.clone()
+    s.want("${art}@icon")
+    s.touch(ix)
+    ix
+}
+
+/// Makes a pack the one that mods are added to, without leaving Browse.
+priv fn add_to(mut s: State, ix: u64, mut cmds: ui.Cmds<Msg>) {
+    if ix >= s.packs.len() { return }
+    s.show_pack(ix)
+    s.enter(.Browse)
+    cmds.focus(search_id())
+}
+
+priv fn into_new(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let made = make_pack(mut s)
+    add_to(mut s, made, mut cmds)
+    let name = s.packs[made].name.clone()
+    say(mut s, mut cmds, "Made ${name}. What you add now goes there.")
+}
+
+/// Adds a catalogue entry to the open pack, making a pack first when there is none.
+priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.catalogue.entries[entry].pack {
+        let e = s.catalogue.entries[entry].clone()
+        if e.mods.is_empty() { say(mut s, mut cmds, "What is in ${e.name} has not arrived yet. Try again in a moment."); return }
+        let pack = Pack { id: "", name: e.name.clone(), game: e.games[0].clone(), art: e.art.clone() }
+        for m in e.mods {
+            match s.catalogue.find(m.id) {
+                .Some(at) => { let _ = pack.add(s.catalogue, at) }
+                .None => pack.items.push(Item { id: m.id.clone(), name: m.id.clone(), version: m.version.clone() })
+            }
+            // The pack's maker tried it with exactly these.
+            if pack.index(m.id) is .Some(i) && !m.version.is_empty() { pack.items[i].version = m.version.clone() }
+        }
+        let shared = pack.shared()
+        if s.twin(shared) is .None { take(mut s, shared, mut cmds); return }
+        s.go(.Open)
+        s.show_offer(shared)
+        return
+    }
+    if !s.fits(entry) {
+        let e = s.catalogue.entries[entry].clone()
+        let game = match s.at { .Some(ix) => "${s.packs[ix].name} is on ${s.packs[ix].game}", .None => "new packs are on ${GAME_LATEST}" }
+        say(mut s, mut cmds, "${e.name} runs on Minecraft ${e.games[0]}, and ${game}.")
+        return
+    }
+    let ix = match s.at {
+        .Some(at) => at
+        .None => {
+            let made = make_pack(mut s)
+            s.at = .Some(made)
+            made
+        }
+    }
+    let before = s.packs[ix].clone()
+    let added = s.packs[ix].add(s.catalogue, entry)
+    if added.is_empty() { return }
+    s.just = if s.focus.is_none() { s.catalogue.entries[entry].id.clone() } else { "" }
+    if is_shader(s.catalogue.entries[entry].id) { say_shader(mut s, mut cmds, ix, entry, added, move before); return }
+    s.touch(ix)
+    s.remod(true)
+    let name = s.catalogue.entries[entry].name
+    let extra = added.len() - 1
+    let with = if extra == 0 { "" } else { " and ${count_of(extra, "mod it needs", "mods it needs")}" }
+    say(mut s, mut cmds, "Added ${name}${with} to ${s.packs[ix].name}.", .Some(move before))
+}
+
+/// Says what came with a shader. One does nothing without Bloodstream, so that is turned on again
+/// if the player had it off.
+priv fn say_shader(mut s: State, mut cmds: ui.Cmds<Msg>, ix: u64, entry: u64, added: Vec<str>, move before: Pack) {
+    let names: Vec<str> = [s.catalogue.entries[entry].name.clone()]
+    let woken: Vec<str> = []
+    for i in 0..s.packs[ix].items.len() {
+        let it = s.packs[ix].items[i].clone()
+        if it.id != s.catalogue.entries[entry].id && added.contains(it.id) { names.push(it.name.clone()) }
+        if !it.on && s.catalogue.entries[entry].needs.contains(it.id) { s.packs[ix].items[i].on = true; woken.push(it.name.clone()) }
+    }
+    s.touch(ix)
+    s.remod(true)
+    let also = if woken.is_empty() { "" } else { ", and turned ${together(woken)} on" }
+    say(mut s, mut cmds, "Added ${together(names)} to ${s.packs[ix].name}${also}.", .Some(move before))
+}
+
+/// What is left in a pack that needs a thing just taken out of it, if anything.
+priv fn still_needed(p: Pack, c: Catalogue, id: str) -> str {
+    let n = p.users(c, id)
+    if n == 0 { return "" }
+    let shaders: u64 = 0
+    for i in p.items { if i.on && is_shader(i.id) && c.find(i.id) is .Some(at) && c.entries[at].needs.contains(id) { shaders += 1 } }
+    " ${mods_and_shaders(n - shaders, shaders)} still ${if n == 1 { "needs" } else { "need" }} it."
+}
+
+priv fn remove(mut s: State, item: u64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(ix) = s.at else { return }
+    if item >= s.packs[ix].items.len() { return }
+    let before = s.packs[ix].clone()
+    let gone = s.packs[ix].items[item].clone()
+    s.packs[ix].remove(gone.id)
+    let why = still_needed(s.packs[ix], s.catalogue, gone.id)
+    s.touch(ix)
+    s.remod(true)
+    say(mut s, mut cmds, "Removed ${gone.name}.${why}", .Some(move before))
+}
+
+/// Makes a pack of one that was shared, with its first version already saved.
+priv fn take(mut s: State, shared: Shared, mut cmds: ui.Cmds<Msg>) {
+    let p = Pack { id: pack_id(s), name: fresh_name(s.packs, shared.name), game: shared.game.clone(), art: shared.art.clone() }
+    let missing: u64 = 0
+    for i in shared.items(s.catalogue) {
+        if s.catalogue.find(i.id) is .None { missing += 1 }
+        p.items.push(i.clone())
+    }
+    p.mark_got(s.now)
+    let name = p.name.clone()
+    let ix = s.keep_new(move p)
+    s.trail.clear()
+    s.pasted.set("")
+    s.offered = .None
+    s.tab = .Mods
+    s.play_pack(ix)
+    let but = if missing == 0 { "" } else { " ${count_of(missing, "mod is", "mods are")} no longer in the catalogue." }
+    say(mut s, mut cmds, "Added ${name}.${but}")
+}
+
+/// Brings the player's own copy of a shared pack up to it.
+priv fn renew(mut s: State, ix: u64, shared: Shared, mut cmds: ui.Cmds<Msg>) {
+    let before = s.packs[ix].clone()
+    s.packs[ix].take(shared, s.catalogue, s.now)
+    s.touch(ix)
+    s.trail.clear()
+    s.pasted.set("")
+    s.tab = .Mods
+    s.play_pack(ix)
+    say(mut s, mut cmds, "Updated ${before.name}. What you had is in its versions.", .Some(move before))
+}
+
+/// Undo writes the pack again, which brings its folder back.
+priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(ix) = s.at else { return }
+    let gone = s.packs.remove(ix) ?? return
+    s.unsaved = [id.clone() for id in s.unsaved if id != gone.id]
+    s.deleted.push(gone.id.clone())
+    s.trail.clear()
+    s.tab = .Mods
+    s.at = .None
+    s.page = .Home
+    if !s.packs.is_empty() {
+        s.show_pack(std.num.min(ix, s.packs.len() - 1))
+        s.enter(.Packs)
+    }
+    let text = "Deleted ${gone.name}."
+    say(mut s, mut cmds, text, .Some(move gone))
+}
+
+priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.playing is .Some(p) {
+        let name = ""
+        for q in s.packs { if q.id == p.id { name = q.name.clone() } }
+        if s.at is .Some(ix) && !s.runs(ix) { say(mut s, mut cmds, "${name} is being played. Close it first.") }
+        return
+    }
+    begin(mut s, .Menu, mut cmds)
+}
+
+/// Starts the open pack. For a moment after, a press on Stop is not meant.
+priv fn begin(mut s: State, move into: Into, mut cmds: ui.Cmds<Msg>) {
+    s.start(move into)
+    s.hasty = s.playing is .Some(_)
+    cmds.after(std.time.millis(HASTE_MS), .Steady)
+}
+
+/// The page before this one, or the pack to play when there is none.
+priv fn go_back(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    // A pasted pack goes back to where another can be pasted.
+    if s.page is .Open && s.offered is .Some(_) && !s.pasted.value.is_empty() {
+        s.offered = .None
+        s.pasted.set("")
+        cmds.focus(code_id())
+        return
+    }
+    s.enter(s.trail.pop() ?? .Home)
+    if s.page is .Browse { cmds.focus(search_id()) }
+    if s.page is .Open { cmds.focus(code_id()) }
+}
+
+priv fn undo(mut s: State) {
+    let .Some(n) = std.mem.take(mut s.notice) else { return }
+    let .Some(before) = n.before else { return }
+    if !s.packs.any({ p => p.id == before.id }) {
+        s.deleted = [id.clone() for id in s.deleted if id != before.id]
+        let ix = s.keep_new(before.clone())
+        s.play_pack(ix)
+        return
+    }
+    for i in 0..s.packs.len() {
+        if s.packs[i].id != before.id { continue }
+        s.packs[i] = before.clone()
+        s.touch(i)
+    }
+    s.remod(true)
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Window(info) => {
+            let was = s.win
+            s.win = info
+            if info.w != was.w || info.h != was.h {
+                s.sizes += 1
+                cmds.after(std.time.millis(SETTLE_MS), .Settled(s.sizes))
+                s.refit()
+            }
+            s.want_print()
+        }
+        .Home => {
+            s.trail.clear()
+            s.enter(.Home)
+        }
+        .Packs => {
+            s.trail.clear()
+            s.enter(.Packs)
+        }
+        .Account => {
+            s.trail.clear()
+            s.enter(.Account)
+        }
+        .SignIn(way) => {
+            // Asking for a code gives up on the browser.
+            if s.entering is .Some(_) { s.stop_entering = true }
+            s.turned = .None
+            s.entering = .Some(Entering { way })
+            s.knocks.push(.In(way))
+        }
+        .StayOut => {
+            s.stop_entering = true
+            s.entering = .None
+            s.bound = .None
+        }
+        .SignOut => if s.me() is .Some(i) { s.knocks.push(.Out(s.book.accounts[i].uuid.clone())) }
+        .PickAccount(i) => if i < s.book.accounts.len() { s.knocks.push(.Pick(s.book.accounts[i].uuid.clone())) }
+        .TakeKey => if s.entering is .Some(e) && e.step is .Some(.Code { code, url }) {
+            s.to_copy = .Some(code.clone())
+            // Microsoft fills the code in when the address carries it.
+            s.errands.push(.Visit("${url}?otc=${code}"))
+        }
+        .Settings => {
+            s.trail.clear()
+            s.enter(.Settings)
+        }
+        .Memory(up) => {
+            let now = if s.settings.memory_mb == 0 { game.usual_memory(s.ram_mb * 1_048_576) } else { s.settings.memory_mb }
+            s.settings.memory_mb = next_memory(now, up, s.ram_mb)
+            s.errands.push(.Settle(s.settings.clone()))
+        }
+        .PackMemory(up) => if s.at is .Some(ix) {
+            s.packs[ix].memory_mb = next_memory(s.memory_of(s.packs[ix]), up, s.ram_mb)
+            s.touch(ix)
+        }
+        .Rested => s.just = ""
+        .Kept => {}
+        .MarrowTo(version) => if s.at is .Some(ix) {
+            let before = s.packs[ix].clone()
+            s.packs[ix].use_marrow(version)
+            s.touch(ix)
+            say(mut s, mut cmds, "${before.name} plays with Marrow ${version} from now on.", .Some(move before))
+        }
+        .PackSetup => if s.at is .Some(ix) {
+            update(mut s, .EditPack, mut cmds)
+            update(mut s, .Show(.Setup), mut cmds)
+        }
+        .PackMemoryUsual => if s.at is .Some(ix) {
+            s.packs[ix].memory_mb = 0
+            s.touch(ix)
+        }
+        .MemoryUsual => {
+            s.settings.memory_mb = 0
+            s.errands.push(.Settle(s.settings.clone()))
+        }
+        .Links(on) => {
+            s.settings.links = if on { s.program.clone() } else { "" }
+            s.errands.push(.Link(on))
+            s.errands.push(.Settle(s.settings.clone()))
+        }
+        .Note(change) => { let _ = s.note.apply_change(change) }
+        .OpenFiles => if s.at is .Some(ix) { s.errands.push(.Reveal("${s.folder}/instances/${s.packs[ix].id}")) }
+        .OpenFolder => s.errands.push(.Reveal(s.folder.clone()))
+        .Steady => s.hasty = false
+        // The second half of a double click on Play lands here.
+        .Stop => if !s.hasty && s.playing is .Some(p) {
+            s.stop_game = true
+            s.playing = .Some(Playing { id: p.id.clone(), at: p.at, got: p.got, since: p.since, stopping: true })
+        }
+        .ReadLog => if s.trouble is .Some(t) && !t.log.is_empty() { s.errands.push(.Reveal(t.log.clone())) }
+        .Mend => {
+            let .Some(ix) = s.at else { return }
+            let .Some(t) = s.trouble else { return }
+            if s.packs[ix].id != t.id { return }
+            let fix = t.fix.clone()
+            let before = s.packs[ix].clone()
+            let said = s.mend(ix, fix)
+            play(mut s, mut cmds)
+            if !said.is_empty() { say(mut s, mut cmds, said, .Some(move before)) }
+        }
+        .Update => if s.at is .Some(ix) {
+            let before = s.packs[ix].clone()
+            let names: Vec<str> = []
+            for i in 0..before.items.len() {
+                let .Some(version) = before.items[i].update(s.catalogue, before.game) else { continue }
+                s.packs[ix].items[i].version = version.clone()
+                names.push(before.items[i].name.clone())
+            }
+            if names.is_empty() { return }
+            s.touch(ix)
+            say(mut s, mut cmds, "Updated ${together(names)}.", .Some(move before))
+        }
+        .Tidy => s.errands.push(.Tidy)
+        .Renew => s.renew_now()
+        .Channel(to) => s.follow_channel(to)
+        .EditPack => if s.at is .Some(_) { s.go(.Pack) }
+        .EditAt(ix) => if ix < s.packs.len() {
+            s.at = .Some(ix)
+            s.tab = .Mods
+            s.go(.Pack)
+        }
+        .PlayAt(ix) => if ix < s.packs.len() {
+            s.trail.clear()
+            s.play_pack(ix)
+            play(mut s, mut cmds)
+        }
+        .Browse => {
+            s.trail.clear()
+            s.show_browse()
+            cmds.focus(search_id())
+        }
+        .FindMods => {
+            // Adding to a pack means mods, not another pack.
+            if !(s.sort is .Mods) { s.sort = .Mods; s.kind = .None; s.refind() }
+            s.show_browse()
+            s.search.select_all()
+            cmds.focus(search_id())
+        }
+        .OpenPack(ix) => if ix < s.packs.len() {
+            s.trail.clear()
+            s.play_pack(ix)
+        }
+        .OpenMod(entry) => if entry < s.catalogue.entries.len() { s.go(.Mod(entry)) }
+        .OpenPointed => if s.moved && s.cursor < s.found.len() { s.go(.Mod(s.found[s.cursor])) }
+        .OpenMaker(entry) => if entry < s.catalogue.entries.len() { s.go(.Maker(entry)) }
+        .Back => go_back(mut s, mut cmds)
+        .NewPack => {
+            let ix = make_pack(mut s)
+            s.show_pack(ix)
+            s.name.select_all()
+            cmds.focus(name_id())
+        }
+        .Rename(change) => {
+            let .Some(ix) = s.at else { return }
+            let _ = s.name.apply_change(change)
+            let name = s.name.value.trim()
+            if !name.is_empty() && name != s.packs[ix].name {
+                s.packs[ix].name = name.clone()
+                s.touch(ix)
+            }
+        }
+        .Search(change) => {
+            let was = s.search.value.clone()
+            let _ = s.search.apply_change(change)
+            if s.search.value != was { s.refind() }
+        }
+        .Filter(kind) => {
+            s.kind = kind
+            s.refind()
+            cmds.focus(search_id())
+        }
+        .List(sort) => {
+            s.sort = sort
+            s.kind = .None
+            s.refind()
+            cmds.focus(search_id())
+        }
+        .Into => if s.into { s.into = false } else { s.open_choices() }
+        .AddTo(ix) => add_to(mut s, ix, mut cmds)
+        .IntoNew => into_new(mut s, mut cmds)
+        .StepChoice(by) => {
+            s.stepped = true
+            s.step_choice(by)
+        }
+        .TakeChoice => if s.into {
+            if s.choice < s.choices.len() { add_to(mut s, s.choices[s.choice], mut cmds) }
+            else { into_new(mut s, mut cmds) }
+        }
+        .Within(change) => {
+            let was = s.within.value.clone()
+            let _ = s.within.apply_change(change)
+            if s.within.value != was { s.remod(false) }
+        }
+        .Glide(dy) => {
+            // Turning the wheel the other way stops what is left of this way.
+            if dy * s.roll < 0.0 { s.roll = 0.0 }
+            s.roll += dy * WHEEL
+        }
+        .Sought(change) => {
+            let was = s.sought.value.clone()
+            let _ = s.sought.apply_change(change)
+            if s.sought.value != was { s.reshelve(false) }
+        }
+        .Settled(n) => s.settled = n == s.sizes
+        .Show(tab) => {
+            s.tab = tab
+            if s.at is .Some(ix) { s.show_pack(ix) }
+        }
+        .Picture(art) => if s.at is .Some(ix) {
+            s.packs[ix].art = move art
+            s.touch(ix)
+            s.show_pack(ix)
+        }
+        .DeletePack => delete_pack(mut s, mut cmds)
+        .CopyPack => if s.at is .Some(ix) {
+            let from = s.packs[ix].name.clone()
+            let p = s.packs[ix].clone()
+            p.id = pack_id(s)
+            p.name = fresh_name(s.packs, from)
+            p.played = 0
+            let name = p.name.clone()
+            let made = s.keep_new(move p)
+            s.tab = .Mods
+            s.show_pack(made)
+            s.name.select_all()
+            cmds.focus(name_id())
+            say(mut s, mut cmds, "Made ${name}. Worlds stay with ${from}.")
+        }
+        .SaveVersion => if s.at is .Some(ix) {
+            if !s.packs[ix].save_version(s.now, s.note.value.trim()) { return }
+            s.note.set("")
+            s.touch(ix)
+            say(mut s, mut cmds, "Saved version ${s.packs[ix].base}.")
+        }
+        .GoBack(n) => if s.at is .Some(ix) {
+            let before = s.packs[ix].clone()
+            if !s.packs[ix].go_back(n, s.now) { return }
+            s.touch(ix)
+            s.remod(false)
+            let kept = if s.packs[ix].versions.len() > before.versions.len() { " What you had is saved as version ${s.packs[ix].next_version() - 1}." } else { "" }
+            say(mut s, mut cmds, "Back to version ${n}.${kept}", .Some(move before))
+        }
+        .CopyVersion(n) => if s.at is .Some(ix) {
+            let .Some(i) = s.packs[ix].version(n) else { return }
+            let from = s.packs[ix].clone()
+            let p = Pack { id: pack_id(s), name: fresh_name(s.packs, from.name), game: from.game.clone(), art: from.art.clone(), items: from.versions[i].items.clone() }
+            let _ = p.save_version(s.now)
+            let name = p.name.clone()
+            let made = s.keep_new(move p)
+            s.tab = .Mods
+            s.show_pack(made)
+            s.name.select_all()
+            cmds.focus(name_id())
+            say(mut s, mut cmds, "Made ${name} from version ${n} of ${from.name}.")
+        }
+        .Share => if s.at is .Some(_) { s.go(.Share) }
+        .SaveCard => if s.at is .Some(ix) && !s.code.is_empty() {
+            s.errands.push(.Card { code: s.code.clone(), name: s.packs[ix].name.clone(), art: s.packs[ix].art.clone() })
+            say(mut s, mut cmds, "Saving the picture.")
+        }
+        .CopyCard => if s.at is .Some(ix) && !s.code.is_empty() {
+            s.errands.push(.Copy { code: s.code.clone(), art: s.packs[ix].art.clone() })
+            say(mut s, mut cmds, "Copying the picture.")
+        }
+        .CopyLink => if s.at is .Some(ix) {
+            s.to_copy = .Some(s.packs[ix].link())
+            say(mut s, mut cmds, "Link copied. It opens in any browser, and in Marrow.")
+        }
+        .OpenShared => {
+            s.offered = .None
+            s.pasted.set("")
+            s.go(.Open)
+            cmds.focus(code_id())
+        }
+        .Code(change) => {
+            let _ = s.pasted.apply_change(change)
+            let text = s.pasted.value.clone()
+            s.offer(text)
+        }
+        .PasteCode => s.to_paste = true
+        .TakeCode => {
+            let .Some(shared) = std.mem.take(mut s.offered) else { return }
+            take(mut s, shared, mut cmds)
+        }
+        .RenewCode => {
+            let .Some(shared) = std.mem.take(mut s.offered) else { return }
+            if s.twin(shared) is .Some(ix) { renew(mut s, ix, shared, mut cmds) }
+        }
+        .TakeFound(i) => if i < s.cards.len() {
+            let shared = s.cards[i].clone()
+            // One the player has already is a choice, so it is shown first.
+            if s.twin(shared) is .Some(_) { s.show_offer(shared) } else { take(mut s, shared, mut cmds) }
+        }
+        .Shot(i) => if s.page is .Mod(entry) && i < s.catalogue.entries[entry].shots.len() {
+            s.shot = i
+            let art = s.catalogue.entries[entry].shots[i].art.clone()
+            s.want("${art}@stage")
+        }
+        .Split { entry, at } => if entry < s.catalogue.entries.len() { s.splits.insert(s.catalogue.entries[entry].id.clone(), ui.clamp01(at)) }
+        .Visit(url) => s.errands.push(.Visit(move url))
+        .Escape => {
+            if s.page is .Browse && !s.search.value.is_empty() {
+                s.search.set("")
+                s.refind()
+            } else if s.page is .Pack && !s.within.value.is_empty() {
+                s.within.set("")
+                s.remod(false)
+            } else if s.page is .Packs && !s.sought.value.is_empty() {
+                s.sought.set("")
+                s.reshelve(false)
+            } else { go_back(mut s, mut cmds) }
+        }
+        .Scroll(dy) => if s.into {
+            let _ = s.menu.scroll_by(dy)
+            s.want_choices()
+        } else if s.page is .Browse {
+            let _ = s.list.scroll_by(dy)
+            s.show_found()
+        } else if s.page is .Packs {
+            let _ = s.racks.scroll_by(dy)
+            s.show_shelf()
+        } else { let _ = s.mods.scroll_by(dy) }
+        .Step(by) => {
+            if s.found.is_empty() { return }
+            let last = s.found.len().to_i64() - 1
+            // The first press only shows where the cursor is.
+            if s.moved { s.cursor = std.num.clamp(s.cursor.to_i64() + by, 0, last).to_u64() }
+            s.moved = true
+            s.reveal()
+            s.show_found()
+        }
+        .AddPointed => if s.moved && s.cursor < s.found.len() { add(mut s, s.found[s.cursor], mut cmds) }
+        .AddEntry(entry) => if entry < s.catalogue.entries.len() { add(mut s, entry, mut cmds) }
+        .LeaveOut(entry) => if s.at is .Some(ix) && entry < s.catalogue.entries.len() {
+            if s.packs[ix].index(s.catalogue.entries[entry].id) is .Some(item) { remove(mut s, item, mut cmds) }
+        }
+        .Remove(item) => remove(mut s, item, mut cmds)
+        .Toggle(item) => {
+            let .Some(ix) = s.at else { return }
+            if item >= s.packs[ix].items.len() { return }
+            s.packs[ix].items[item].on = !s.packs[ix].items[item].on
+            s.touch(ix)
+        }
+        .Undo => undo(mut s)
+        .Expire(serial) => {
+            let current = match s.notice { .Some(n) => n.serial == serial, .None => false }
+            if current { s.notice = .None }
+        }
+        .Play => play(mut s, mut cmds)
+        .Enter(i) => if i < s.worlds.len() && s.playing is .None { begin(mut s, s.worlds[i].way(), mut cmds) }
+    }
+}

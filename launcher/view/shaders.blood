@@ -1,0 +1,148 @@
+/// Shaders in Browse, and a shader's own page. A shader is how the game looks, so here the picture is
+/// large and is the thing to try: Vanilla to the left of the line, the shader to the right.
+namespace launcher
+
+const CARD_GUTTER: f32 = 32.0
+/// Between a card's picture and its words, and around both when the pointer is there.
+const CARD_GAP: f32 = 12.0
+const CARD_FOOT: f32 = 44.0
+/// Below a card.
+const CARD_AIR: f32 = 12.0
+
+/// Two cards beside each other, or one where two would be small.
+fn cards_across(win: ui.WindowInfo) -> u64 { if wide(win) { 2 } else { 1 } }
+
+/// The picture on a card.
+fn card_size(win: ui.WindowInfo) -> ui.Size {
+    let n = cards_across(win).to_f32()
+    let w = std.f32.floor((std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX) - CARD_GUTTER * (n - 1.0)) / n)
+    ui.Size { w, h: std.f32.floor(w * 0.5625) }
+}
+
+fn card_row_h(win: ui.WindowInfo) -> f32 { REACH + card_size(win).h + CARD_GAP + CARD_FOOT + REACH + CARD_AIR }
+
+/// A shader's two pictures, or as much of them as there is.
+priv fn look_at(mut v: ui.View<Msg>, s: State, entry: u64, size: ui.Size, k: Kit) {
+    let e = s.catalogue.entries[entry]
+    if e.art.is_empty() {
+        let ground = v.style(ui.Style { bg: .Some(k.look.raised) })
+        v.row("none", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), align: .Center, justify: .Center, style: ground }) { mut v => v.text("words", "No picture yet", k.soft) }
+        return
+    }
+    match e.before {
+        .Some(before) => compare(mut v, s, entry, before, e.art, ("Vanilla", e.name), size, k)
+        .None => v.image("whole", size, s.image(e.art, "@stage"))
+    }
+}
+
+priv fn shader_card(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit) {
+    let e = s.catalogue.entries[entry]
+    let size = card_size(s.win)
+    let ground = focal(mut v, v.scope_id().child("card"), ui.Style { radius: R_KEY, bg: if on { .Some(k.look.row_on) } else { .None }, hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on) })
+    v.col("card", ui.Box { w: .Fixed(size.w + 2.0 * REACH), gap: CARD_GAP, pad: ui.Insets.all(REACH), style: ground }) { mut v =>
+        v.on_click(.OpenMod(entry))
+        look_at(mut v, s, entry, size, k)
+        v.row("foot", ui.Box { h: .Fixed(CARD_FOOT), align: .Center, gap: 24.0 }) { mut v =>
+            v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
+                v.text("name", e.name, k.strong)
+                v.text_box("summary", if s.fits(entry) { e.summary.clone() } else { kin(s, e, false) }, .Fill, .Fixed(20.0), k.soft)
+            }
+            row_key(mut v, s, entry, on, k)
+        }
+    }
+    heed(mut v, k.focus, v.scope_id().child("card"))
+}
+
+/// Every shader that answers the search.
+fn shader_cards(mut v: ui.View<Msg>, s: State, k: Kit) {
+    let at = s.list.shown()
+    let n = s.across()
+    v.list("list", ui.Box { h: .Fill }, at) { mut v =>
+        for row in at.first..at.end {
+            v.row_ix(row, ui.Box { h: .Fixed(card_row_h(s.win)), gap: CARD_GUTTER - 2.0 * REACH }) { mut v =>
+                for i in row * n..std.num.min((row + 1) * n, s.found.len()) {
+                    v.col_at("at", i, ui.Box { w: .Hug }) { mut v => shader_card(mut v, s, s.found[i], i == s.cursor && s.moved, k) }
+                }
+            }
+        }
+    }
+}
+
+// A shader's own page.
+
+/// What stands above the picture, and how much of what follows it shows below.
+const SHADER_HEAD: f32 = 196.0
+const SHADER_PEEK: f32 = 96.0
+const SHADER_LEAST: f32 = 520.0
+
+/// As large as fits the window whole, so the line can be moved without scrolling.
+priv fn shader_size(win: ui.WindowInfo) -> ui.Size {
+    let room = std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX)
+    let tall = std.num.max((win.h - SHADER_HEAD - SHADER_PEEK) / 0.5625, SHADER_LEAST)
+    let w = std.f32.floor(std.num.min(room, tall))
+    ui.Size { w, h: std.f32.floor(w * 0.5625) }
+}
+
+/// The mods it needs that nobody can have yet.
+priv fn unreleased(s: State, e: Entry) -> Option<str> {
+    for id in e.needs { if s.catalogue.find(id) is .Some(at) && s.catalogue.entries[at].version().is_empty() { return .Some(s.catalogue.entries[at].name.clone()) } }
+    .None
+}
+
+priv fn shader_facts(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    v.col("side", ui.Box { w: .Fixed(SIDE_W), gap: 28.0 }) { mut v =>
+        v.col("facts", ui.Box { gap: 11.0 }) { mut v =>
+            fact(mut v, "game", "Minecraft", e.games[0], k)
+            fact(mut v, "side", "Needed by", "Only you", k)
+            if !e.license.is_empty() { fact(mut v, "license", "License", e.license, k) }
+        }
+        if !e.needs.is_empty() { needs(mut v, s, e, k) }
+        in_your_packs(mut v, s, e, k)
+    }
+}
+
+priv fn shader_story(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    v.col("story", ui.Box { gap: 34.0 }) { mut v =>
+        if unreleased(s, e) is .Some(name) { v.text("waits", "${name} is not released yet. This shader works once it is.", k.soft) }
+        if !e.releases.is_empty() { releases(mut v, e, k) }
+        let packs = s.catalogue.holding(e.id)
+        if !packs.is_empty() { short_list(mut v, s, "holding", "Suggested for", packs, k) }
+    }
+}
+
+fn shader_page(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
+    let e = s.catalogue.entries[entry]
+    let size = shader_size(s.win)
+    // Its name and its key stay while the rest rolls by.
+    v.col("top", ui.Box { max_w: size.w + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: 28.0, right: EDGE, bottom: 24.0 } }) { mut v =>
+            back(mut v, k)
+            v.row("who", ui.Box { align: .Center, gap: 24.0 }) { mut v =>
+                v.col("words", ui.Box { gap: 6.0, style: k.clip }) { mut v =>
+                    v.text("name", e.name, k.head)
+                    v.text("summary", e.summary, k.soft)
+                    v.row("facts", ui.Box { gap: 20.0, align: .Center }) { mut v =>
+                        link(mut v, k, "maker", "By ${e.author}", k.link_small, .OpenMaker(entry))
+                        v.text("version", if e.version().is_empty() { "Not released yet" } else { "Version ${e.version()}" }, k.small)
+                    }
+                }
+                add_key(mut v, s, entry, .Hug, PLAY_H, k)
+            }
+    }
+    v.scroll("mod", ui.Box { h: .Fill }) { mut v =>
+        v.col("all", ui.Box { max_w: size.w + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: EDGE } }) { mut v =>
+            look_at(mut v, s, entry, size, k)
+            v.spacer("air", .Fixed(1.0), .Fixed(4.0))
+            if wide(s.win) {
+                v.row("body", ui.Box { gap: COLUMN_GAP }) { mut v =>
+                    shader_story(mut v, s, e, k)
+                    shader_facts(mut v, s, e, k)
+                }
+            } else {
+                v.col("body", ui.Box { gap: 40.0 }) { mut v =>
+                    shader_story(mut v, s, e, k)
+                    shader_facts(mut v, s, e, k)
+                }
+            }
+        }
+    }
+}

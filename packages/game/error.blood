@@ -1,0 +1,55 @@
+/// Why a game cannot be made ready or started, and what a player can do about it.
+namespace game
+
+pub enum Error {
+    /// The player stopped it. Everything fetched so far is kept.
+    Stopped
+    /// Mojang lists no such version.
+    NoVersion { game: str }
+    /// Nobody publishes the Java this version needs for this machine.
+    NoJava { major: u64 }
+    Net(net.Fault)
+    /// A file or folder could not be read or written.
+    Disk { path: str }
+    /// What arrived was not what it should be.
+    Bad { what: str }
+    /// The same, for a file of Marrow's own.
+    MarrowNet(net.Fault)
+    /// Marrow itself is not on this machine yet.
+    NoMarrow
+    /// This Marrow does not run this version of Minecraft.
+    MarrowCannot { game: str }
+    /// One of the player's own Java arguments is the launcher's to set.
+    Argument { arg: str }
+    /// The system would not start Java.
+    NoStart { path: str }
+}
+
+/// One plain sentence about what happened and one thing to do.
+@derive(Eq, Show) pub struct Advice { pub said: str, pub todo: str }
+
+pub fn Error.advice(e: Error) -> Advice {
+    match e {
+        .Stopped => Advice { said: "Stopped.", todo: "Press Play to carry on where it left off." }
+        .NoVersion { game } => Advice { said: "There is no Minecraft ${game}.", todo: "Choose another version for this pack." }
+        .NoJava { major } => Advice { said: "There is no Java ${major} for this computer.", todo: "Choose a newer Minecraft version." }
+        .Net(f) => net_advice(f, "Mojang")
+        .MarrowNet(f) => net_advice(f, "GitHub, where Marrow is kept")
+        .Disk { path } => Advice { said: "Could not write ${path}.", todo: "Check free disk space, and that nothing else is using the folder." }
+        .Bad { what } => Advice { said: "${what} arrived damaged.", todo: "Try again in a few minutes." }
+        .NoMarrow => Advice { said: "Marrow is not installed yet.", todo: "Install Marrow, then press Play again." }
+        .MarrowCannot { game } => Advice { said: "This Marrow does not run Minecraft ${game}.", todo: "Update Marrow, or choose another version for this pack." }
+        .Argument { arg } => Advice { said: "The launcher sets ${arg} itself.", todo: "Remove it from this pack's Java arguments." }
+        .NoStart { path } => Advice { said: "Java would not start from ${path}.", todo: "Check that your antivirus is not blocking it." }
+    }
+}
+
+priv fn net_advice(f: net.Fault, who: str) -> Advice {
+    match f {
+        .Offline | .Timeout | .Broken => Advice { said: "Could not reach ${who}.", todo: "Check your connection and press Play again." }
+        .Untrusted => Advice { said: "Something on this network is pretending to be ${who}.", todo: "Try another network, or check your computer's clock." }
+        .Disk => Advice { said: "Could not write a download.", todo: "Check free disk space and press Play again." }
+        .Cancelled => Advice { said: "Stopped.", todo: "Press Play to carry on where it left off." }
+        .Invalid | .TooLarge | .Mismatch => Advice { said: "A download was not what it should be.", todo: "Try again in a few minutes." }
+    }
+}

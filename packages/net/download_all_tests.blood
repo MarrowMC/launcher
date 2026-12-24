@@ -1,0 +1,102 @@
+namespace net
+
+priv fn named(name: str, body: str) -> File {
+    File { url: "https://files.example/$name", to: "/g/$name", size: .Some(body.len()), digest: .Some(.Sha1(std.enc.hex_str(std.crypto.sha1(body)))) }
+}
+
+priv fn holds(name: str, body: str) -> Act { Act { url: "https://files.example/$name", body: body.clone() } }
+
+test "every file arrives once and progress ends at the total" {
+    let files = [named("f$i", "body $i") for i in 0..40]
+    // Two names for one place, as in Minecraft's asset index.
+    files.push(files[0].clone())
+    let stage = scene([holds("f$i", "body $i") for i in 0..40])
+    errdefer Shared.release_mutex(move stage)
+    let last = Progress { done: 0, total: 0 }
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.MemFs, Script(stage.share()) } {
+        download_all(files, 8) { p =>
+            last = p
+            true
+        }?
+        for i in 0..40 { assert std.sys.Fs.read_text("/g/f$i")? == "body $i" }
+    }
+    assert last.done == last.total
+    assert last.total == 10 * 6 + 30 * 7
+    let (asked, left) = curtain(move stage)
+    assert asked.len() == 40
+    assert left == 0
+}
+
+test "files already in place are counted and not asked for" {
+    let stage = scene([holds("b", "two")])
+    errdefer Shared.release_mutex(move stage)
+    let last = Progress { done: 0, total: 0 }
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.MemFs, Script(stage.share()) } {
+        std.sys.Fs.make_dir_all("/g")?
+        std.sys.write_text("/g/a", "one")?
+        std.sys.write_text("/g/b", "bad")?
+        download_all([named("a", "one"), named("b", "two")]) { p =>
+            last = p
+            true
+        }?
+        assert std.sys.Fs.read_text("/g/b")? == "two"
+    }
+    assert last.done == 6
+    let (asked, _) = curtain(move stage)
+    assert asked.len() == 1
+}
+
+test "the first file that cannot be had stops the rest and is named" {
+    let stage = scene([holds("big", "123456789"), Act { url: "https://files.example/gone", status: 404 }, holds("s", "1")])
+    errdefer Shared.release_mutex(move stage)
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.MemFs, Script(stage.share()) } {
+        let got = try download_all([named("s", "1"), named("gone", "1234"), named("big", "123456789")], 1) { _ => true }
+        assert got.err() == .Some(Failed { at: 1, why: .Refused(Refused { status: 404 }) })
+        assert std.sys.Fs.exists("/g/big")?
+        assert !std.sys.Fs.exists("/g/s")?
+        assert !std.sys.Fs.exists("/g/gone.part")?
+    }
+    let (asked, _) = curtain(move stage)
+    assert asked.len() == 2
+}
+
+test "the biggest files go first" {
+    let files: Vec<File> = [named("a", "1"), named("b", "333"), named("c", "22"), named("b", "333")]
+    assert in_order(files) == [1, 2, 0]
+}
+
+test "nothing to do is done at once" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.MemFs, Script(scene([])) } {
+        let calls: u64 = 0
+        download_all([]) { _ =>
+            calls += 1
+            true
+        }?
+        assert calls >= 1
+    }
+}
+
+test "files that were never begun when it stopped are not a success" {
+    let stage = scene([])
+    errdefer Shared.release_mutex(move stage)
+    provide { std.sys.Clock.Live, std.sys.MemFs, Script(stage.share()) } {
+        let tally = Tally { done: std.sync.Atomic.new(0), stop: std.sync.Atomic.new(true), failed: std.sync.Mutex.new(.None), over: std.sync.WaitFlag.new() }
+        take_turn([named("a", "1")], 0, tally)
+        let Tally { failed, .. } = move tally
+        assert std.sync.Mutex.into_inner(move failed) == .Some(Failed { at: 0, why: .Fault(.Cancelled) })
+    }
+    let (asked, _) = curtain(move stage)
+    assert asked.is_empty()
+}
+
+test "answering false stops everything" {
+    let stage = scene([Act { url: "https://files.example/f$i", fault: .Some(.Offline) } for i in 0..20])
+    errdefer Shared.release_mutex(move stage)
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.MemFs, Script(stage.share()) } {
+        let got = try download_all([named("f$i", "body") for i in 0..20], 4) { _ => false }
+        let .Some(f) = got.err() else { fail Fault.Broken }
+        assert f.why == .Fault(.Cancelled)
+    }
+    let (asked, _) = curtain(move stage)
+    assert asked.len() < 20
+}

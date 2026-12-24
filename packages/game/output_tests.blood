@@ -1,0 +1,25 @@
+namespace game
+
+const EVENT: str = "<log4j:Event logger=\"a\" timestamp=\"1\" level=\"INFO\" thread=\"Render thread\">\r\n  <log4j:Message><![CDATA[Hello\nthere]]></log4j:Message>\r\n</log4j:Event>\r\n"
+
+test "events become the lines a player knows, however they were cut" {
+    let want = ["[Render thread/INFO]: Hello", "there"]
+    let whole = Reader {}
+    assert whole.read(EVENT) == want
+    let cut = Reader {}
+    let got: Vec<str> = []
+    for i in 0..EVENT.len() { for l in cut.read(EVENT[i..i + 1]) { got.push(l.clone()) } }
+    assert got == want
+}
+
+test "plain lines are kept as they are, and an unfinished one waits" {
+    let r = Reader {}
+    assert r.read("Error: no\n  at a.b\n\nhal") == ["Error: no", "  at a.b"]
+    assert r.read("f\n") == ["half"]
+}
+
+test "the window's lines never grow past their number" {
+    let r = Ring {}
+    for i in 0..RING_MAX + 3 { r.push("${i}") }
+    assert r.len() == RING_MAX && r.line(0) == "3" && r.line(RING_MAX - 1) == "${RING_MAX + 2}"
+}

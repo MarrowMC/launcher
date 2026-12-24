@@ -1,0 +1,32 @@
+/// Which Marrow a pack plays with. A pack keeps the one it was first played with: a newer one can
+/// change how its mods run, so taking it is up to the player, and so is going back.
+namespace launcher
+
+/// The Marrow this pack is played with, or nothing when none is known yet.
+pub fn State.marrow_of(s: State, p: Pack) -> str { if p.marrow.is_empty() { s.newest.lookup(p.game) ?? "" } else { p.marrow.clone() } }
+
+/// A newer Marrow this pack could take, or nothing.
+pub fn State.marrow_next(s: State, p: Pack) -> str {
+    let v = s.newest.lookup(p.game) ?? return ""
+    if !p.marrow.is_empty() && game.is_newer(v, p.marrow) { v } else { "" }
+}
+
+pub fn Pack.use_marrow(mut p: Pack, version: str) {
+    if version.is_empty() || version == p.marrow { return }
+    p.marrow_was = p.marrow.clone()
+    p.marrow = version.clone()
+}
+
+/// What runs a pack, in one line.
+fn runs_on(s: State, p: Pack) -> str {
+    let v = s.marrow_of(p)
+    if v.is_empty() { "Minecraft ${p.game}" } else { "Minecraft ${p.game} with Marrow ${v}" }
+}
+
+/// What its settings say about it.
+fn about_marrow(s: State, p: Pack) -> str {
+    let next = s.marrow_next(p)
+    if p.marrow.is_empty() { return "It takes the newest when you first play it, and keeps that one." }
+    if next.is_empty() { return "The newest there is. It only changes when you say so." }
+    "Marrow ${next} is out. This pack stays on ${p.marrow} until you update it."
+}

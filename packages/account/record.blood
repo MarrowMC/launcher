@@ -1,0 +1,58 @@
+/// What the keychain holds for one player, under their uuid: one JSON object with a version.
+namespace account
+
+const RECORD: u64 = 1
+
+/// It ends in `close`, which wipes it. An empty `refresh` means the player has to sign in again.
+pub linear struct Record {
+    /// The client ID that made it. No other can use it.
+    priv client: str
+    priv refresh: Vec<u8>
+    priv token: Vec<u8>
+    /// Unix seconds when `token` stops working.
+    priv until: u64
+}
+
+pub fn Record.close(move r: Record) {
+    let Record { refresh, token, .. } = move r
+    wipe(mut refresh)
+    wipe(mut token)
+}
+
+priv fn encode_record(r: Record) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(256 + r.refresh.len() + r.token.len())
+    out.push_bytes("{\"v\":${RECORD},\"client\":\"${r.client}\",\"until\":${r.until},\"refresh\":\"")
+    out.push_bytes(r.refresh)
+    out.push_bytes("\",\"token\":\"")
+    out.push_bytes(r.token)
+    out.push_bytes("\"}")
+    move out
+}
+
+/// Tokens can be empty here, and only here.
+priv fn kept_token(c: std.json.Cursor, key: str) -> Vec<u8> fails { std.json.Bad, Error } {
+    if c.field(key)?.raw()?.len() == 2 { [] } else { read_token(c, key)? }
+}
+
+priv fn decode_record(bytes: [u8]) -> Record fails { std.json.Bad, Error } {
+    let c = std.json.Cursor.new(bytes)
+    if c.field("v")?.as_u64()? != RECORD { fail Error.SignInAgain }
+    let client = c.field("client")?.as_str()?
+    let until = c.field("until")?.as_u64()?
+    let refresh = kept_token(c, "refresh")?
+    let token = kept_token(c, "token")?
+    Record { client, refresh, token, until }
+}
+
+/// A record that is missing or cannot be read is a player who has to sign in again.
+priv fn read_record(uuid: str) -> Record needs { Secrets } fails { Error } {
+    let .Some(bytes) = Secrets.read(uuid) ?? fail Error.Keychain else { fail .SignInAgain }
+    defer wipe(mut bytes)
+    decode_record(bytes) ?? fail Error.SignInAgain
+}
+
+priv fn write_record(uuid: str, r: Record) needs { Secrets } fails { Error } {
+    let bytes = encode_record(r)
+    defer wipe(mut bytes)
+    Secrets.write(uuid, bytes) ?? fail Error.Keychain
+}

@@ -1,0 +1,76 @@
+/// `accounts.json`: who has signed in and who plays next. It can be read by anyone, so it holds
+/// nothing worth stealing. A file that cannot be read is reported and never written over.
+namespace account
+
+@derive(std.Json)
+pub struct Book {
+    pub version: u64 = 1
+    /// The uuid of the account that plays, or nothing.
+    pub chosen: str = ""
+    pub accounts: Vec<Account> = []
+}
+
+const BOOK: u64 = 1
+const BOOK_MAX: u64 = 1_048_576
+
+pub fn Book.index(b: Book, uuid: str) -> Option<u64> {
+    for i in 0..b.accounts.len() { if b.accounts[i].uuid == uuid { return .Some(i) } }
+    .None
+}
+
+priv fn book_path(home: str) -> str { "${home}/accounts.json" }
+
+pub fn read_book(home: str) -> Book needs { std.sys.Fs } fails { Error } {
+    let path = book_path(home)
+    if !(std.sys.Fs.exists(path) ?? fail Error.List) { return Book {} }
+    let bytes = std.sys.Fs.read_regular_bounded(path, BOOK_MAX) ?? fail Error.List
+    let b = std.json.decode_bytes<Book>(bytes) ?? fail Error.List
+    if b.version != BOOK { fail .List }
+    for a in b.accounts { if !is_uuid(a.uuid) || !is_shown(a.name, 32) { fail .List } }
+    move b
+}
+
+priv fn write_book(home: str, b: Book) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.make_dir_all(home) ?? fail Error.List
+    std.sys.Fs.write_atomic(book_path(home), std.json.encode(b)) ?? fail Error.List
+}
+
+/// Writes down how an account looks now. `choose` adds it and makes it the one that plays;
+/// without it, an account that has signed out stays out.
+priv fn enlist(home: str, a: Account, choose: bool) needs { Turns, std.sys.Clock, std.sys.Fs } fails { Error } {
+    hold(BOOK_TURN)
+    defer Turns.give(BOOK_TURN)
+    let b = read_book(home)?
+    match b.index(a.uuid) {
+        .Some(i) => {
+            if !choose && b.accounts[i] == a { return }
+            b.accounts[i] = a.clone()
+        }
+        .None => {
+            if !choose { return }
+            b.accounts.push(a.clone())
+        }
+    }
+    if choose { b.chosen = a.uuid.clone() }
+    write_book(home, b)?
+}
+
+/// Makes a signed-in account the one that plays.
+pub fn choose(home: str, uuid: str) needs { Turns, std.sys.Clock, std.sys.Fs } fails { Error } {
+    hold(BOOK_TURN)
+    defer Turns.give(BOOK_TURN)
+    let b = read_book(home)?
+    if b.index(uuid) is .None { fail .SignInAgain }
+    b.chosen = uuid.clone()
+    write_book(home, b)?
+}
+
+/// Takes an account off the list. If it was the one playing, the first one left plays next.
+priv fn strike(home: str, uuid: str) needs { Turns, std.sys.Clock, std.sys.Fs } fails { Error } {
+    hold(BOOK_TURN)
+    defer Turns.give(BOOK_TURN)
+    let b = read_book(home)?
+    b.accounts = [a.clone() for a in b.accounts if a.uuid != uuid]
+    if b.chosen == uuid { b.chosen = if b.accounts.is_empty() { "" } else { b.accounts[0].uuid.clone() } }
+    write_book(home, b)?
+}

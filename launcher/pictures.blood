@@ -1,0 +1,221 @@
+/// Pictures for the window, made on workers and uploaded by the host loop. A picture is named
+/// `<art>@icon`, `@stage` or `@card` for what it is used as, or `<art>:<w>x<h>@print`, in dots, for
+/// a world in Marrow's own inks and `@live` for one in its own colours. `marrow@bone` is Marrow's own
+/// and `<code>@band` is the pack in that code, as marrow.
+namespace launcher
+
+pub struct Picture { key: str, w: u64, h: u64, rgba: Vec<u8> }
+
+/// A picture to make. `dot` is how many texels a printed dot is wide on this screen.
+/// `host` is the window to wake when it is done.
+pub struct Ask { key: str, dot: u64, host: u64 }
+
+/// The window's own queue, which unlike the rest of its host may be used from a worker. A finished
+/// piece of work wakes the window with it, so nothing here ever polls.
+pub shareable extern service Bell {
+    fn ring(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+pub fn ring(host: u64) needs { Bell } {
+    if host != 0 { let _ = Bell.ring(host, ui.engine.EV_TICK.to_u64(), 0, 0, 0) }
+}
+
+/// A picture the window holds, ready to draw.
+pub struct Held { key: str, id: ui.ImageId }
+
+/// Pixels across one printed dot at a scale.
+pub fn dots(scale: f32) -> u64 { std.num.max((DOT * scale + 0.5).to_u64(), 1) }
+
+const CAPTURE_MAX: u64 = 8_388_608
+/// A screenshot from a very large screen is a large file.
+const SHOT_MAX: u64 = 67_108_864
+/// What a player's own screenshot is named by: `own/<pack>/<file>`, without its `.png`.
+pub const OWN: str = "own/"
+/// Marrow's captures carry a frame counter along the top. This much of the height leaves it out.
+const COUNTER: f32 = 0.075
+pub const STAGE: ui.Size = ui.Size { w: 1280.0, h: 720.0 }
+/// Points across one printed dot, and the bone's size in points.
+pub const DOT: f32 = 2.0
+pub const BONE_SIZE: ui.Size = ui.Size { w: 800.0, h: 760.0 }
+pub const BONE: str = "marrow@bone"
+/// Dots across a player's face, 28 to each of its own, and its size in points.
+const HEAD_DOTS: u64 = 224
+pub const HEAD_SIZE: ui.Size = ui.Size { w: 688.0, h: 448.0 }
+/// Dark dots left of a face, for its print to fall away in.
+const HEAD_AIR: u64 = 120
+const ICON_PX: u32 = 128
+/// Texels each corner of a card loses.
+const NOTCH: u64 = 4
+
+pub const CARD: ui.Size = ui.Size { w: 640.0, h: 360.0 }
+
+/// How many of each large kind the window keeps at once. Icons are small and all stay.
+pub const LARGE_MAX: u64 = 32
+pub const PRINTS_MAX: u64 = 3
+pub const STAGES_MAX: u64 = 12
+
+/// The largest middle part of `src` with the shape of `to`, below the counter if it has one.
+fn crop(src: image.Image, to: ui.Size, counter: bool = true) -> image.Image {
+    let top = if counter { (src.h.to_f32() * COUNTER).to_u64() } else { 0 }
+    let w = src.w.to_u64()
+    let h = src.h.to_u64() - top
+    let shape = to.w / to.h
+    let cw = std.num.min(w, (h.to_f32() * shape).to_u64())
+    let ch = std.num.min(h, (w.to_f32() / shape).to_u64())
+    let left = (w - cw) / 2
+    let down = top + (h - ch) / 2
+    let out = [0u8 for _ in 0..cw * ch * 4]
+    for y in 0..ch {
+        let from = ((down + y) * w + left) * 4
+        out.copy_from_slice(y * cw * 4, src.pixels.view_of(), from, cw * 4)
+    }
+    image.Image { w: cw.to_u32(), h: ch.to_u32(), pixels: out }
+}
+
+priv fn load(path: str) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, SHOT_MAX)?
+    image.decode(bytes.view_of(), image.Caps {})?
+}
+
+/// Prints each texel as a square of `dot`, so dots stay whole pixels on every screen.
+fn enlarge(src: image.Image, dot: u64) -> image.Image {
+    let (w, h) = (src.w.to_u64(), src.h.to_u64())
+    let across = w * dot
+    let out = [0u8 for _ in 0..across * h * dot * 4]
+    for y in 0..h * dot {
+        for x in 0..across {
+            let from = ((y / dot) * w + x / dot) * 4
+            let at = (y * across + x) * 4
+            for c in 0..4 { out[at + c] = src.pixels[from + c] }
+        }
+    }
+    image.Image { w: across.to_u32(), h: (h * dot).to_u32(), pixels: out }
+}
+
+/// The same picture with `air` dark texels on its left.
+priv fn beside(src: image.Image, air: u64) -> image.Image {
+    let (w, h) = (src.w.to_u64(), src.h.to_u64())
+    let out = [0u8 for _ in 0..(w + air) * h * 4]
+    for y in 0..h { out.copy_from_slice((y * (w + air) + air) * 4, src.pixels.view_of(), y * w * 4, w * 4) }
+    image.Image { w: (w + air).to_u32(), h: h.to_u32(), pixels: out }
+}
+
+/// Cuts the corners, as the emblem's are.
+priv fn notch(mut rgba: Vec<u8>, w: u64, h: u64) {
+    for y in 0..NOTCH {
+        for x in 0..NOTCH - y {
+            for row in [y, h - 1 - y] {
+                rgba[(row * w + x) * 4 + 3] = 0u8
+                rgba[(row * w + w - 1 - x) * 4 + 3] = 0u8
+            }
+        }
+    }
+}
+
+/// The file behind a player's own picture, if `art` is one and could be.
+fn own_path(home: str, art: str) -> Option<str> {
+    if !art.starts_with(OWN) { return .None }
+    let parts = [p.clone() for p in art.split("/")]
+    if parts.len() != 3 || !is_id(parts[1]) || !is_shot(parts[2]) { return .None }
+    .Some("${home}/instances/${parts[1]}/screenshots/${parts[2]}.png")
+}
+
+/// Whether the game would name a screenshot this: digits, `-`, `_` and `.`, as in
+/// `2026-12-24_00.30.11_2`.
+pub fn is_shot(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || !(name.byte(0) >= '0' && name.byte(0) <= '9') { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.') { return false }
+    }
+    true
+}
+
+/// Where a capture lies: with the launcher, kept from the site, or in a pack of the player's. One of
+/// theirs that is gone gives way to one of ours.
+priv fn capture_path(dirs: Dirs, art: str) -> str needs { std.sys.Fs } {
+    if world_path(dirs.home, art) is .Some(path) { return path.clone() }
+    if own_path(dirs.home, art) is .Some(path) { return if std.sys.Fs.exists(path) ?? false { path.clone() } else { "${dirs.art}/${WORLDS[0]}.webp" } }
+    let ours = "${dirs.art}/${art}.webp"
+    if std.sys.Fs.exists(ours) ?? false { ours } else { "${dirs.kept}/${art}.webp" }
+}
+
+/// Brings a capture over from Marrow's site, the only one pictures come from. A page's maker cannot
+/// have a player's launcher call on a server of their own.
+priv fn bring(dirs: Dirs, art: str) -> bool needs { net.Net, std.sys.Clock, std.sys.Fs } {
+    if !is_id(art) { return false }
+    let got = true
+    try { net.download(net.File { url: "${MEDIA}${art}.webp", to: "${dirs.kept}/${art}.webp" }) { n => n <= CAPTURE_MAX }? } catch { _ => got = false }
+    got
+}
+
+/// Folders of the captures that ship with the launcher, and of those brought over since.
+pub struct Dirs { art: str, kept: str, home: str }
+
+pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound, image.Error } {
+    let key = ask.key
+    let dir = dirs.art
+    let cut = key.find("@")?
+    let art = key[0..cut]
+    let marked = !key.starts_with(OWN) && !key.starts_with(PLACE)
+    if key.ends_with("@icon") {
+        let cut = "${dir}/${art}-icon.png"
+        let i = if std.sys.Fs.exists(cut)? { load(cut)? } else {
+            image.resize(crop(load(capture_path(dirs, art))?, ui.Size { w: 1.0, h: 1.0 }, marked), ICON_PX, ICON_PX)?
+        }
+        return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
+    }
+    if key.ends_with("@face") || key.ends_with("@head") {
+        let png = std.sys.Fs.read(skin_path(dirs.home, art))?
+        let large = key.ends_with("@head")
+        let small = account.face(png.view_of(), if large { HEAD_DOTS } else { ICON_PX.to_u64() }) ?? fail std.NotFound {}
+        let i = if large { print(beside(small, HEAD_AIR), ask.dot, true) } else { move small }
+        return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
+    }
+    if key.ends_with("@band") {
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(art[CODE.len()..]).view_of(), .UrlNoPad) ?? fail std.NotFound {}
+        let i = enlarge(band(bytes), ask.dot)
+        return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
+    }
+    let live = key.ends_with("@live")
+    if live || key.ends_with("@print") {
+        // `<art>:<w>x<h>`, in dots.
+        let colon = key.find(":")?
+        let size = [std.num.parse_u64(n) ?? 1 for n in "${key[colon + 1..cut]}".split("x")]
+        let to = ui.Size { w: size[0].to_f32(), h: size[1].to_f32() }
+        let i = print(image.resize(crop(load(capture_path(dirs, "${key[0..colon]}"))?, to, marked), to.w.to_u32(), to.h.to_u32())?, ask.dot, live)
+        return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
+    }
+    if key == BONE {
+        let i = enlarge(load("${dir}/bone.png")?, ask.dot)
+        return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
+    }
+    let to = if key.ends_with("@stage") { STAGE } else { CARD }
+    let whole = load(capture_path(dirs, art))?
+    let fit = image.resize(crop(whole, to, marked), to.w.to_u32(), to.h.to_u32())?
+    notch(mut fit.pixels, fit.w.to_u64(), fit.h.to_u64())
+    Picture { key: key.clone(), w: fit.w.to_u64(), h: fit.h.to_u64(), rgba: fit.pixels }
+}
+
+/// The capture a key is made from.
+priv fn art_named(key: str) -> str {
+    let end = key.find(":") ?? key.find("@") ?? key.len()
+    key[0..end].clone()
+}
+
+/// Answers every key it takes, with an empty picture when there is none to show. One whose capture
+/// is not on this machine is passed on to `far`, so a slow server never holds up the rest. The
+/// worker behind `far` is the one that `fetches`.
+pub fn paint_pictures(dirs: Dirs, asks: std.sync.Channel<Ask>, far: std.sync.Sink<Ask>, fetches: bool, done: std.sync.Sink<Picture>)
+    needs { net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } {
+    loop {
+        let ask = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let art = art_named(ask.key)
+        let ours = ask.key.starts_with(CODE) || ask.key == BONE || ask.key.ends_with("@face") || ask.key.ends_with("@head") || ask.key.starts_with(PLACE) || (std.sys.Fs.exists(capture_path(dirs, art)) ?? false)
+        if !ours && fetches { let _ = bring(dirs, art) }
+        if !ours && !fetches && far.send(Ask { key: ask.key.clone(), dot: ask.dot, host: ask.host }) is .Ok(_) { continue }
+        let made: Option<Picture> = try picture(dirs, ask)
+        if done.send(made ?? Picture { key: ask.key.clone(), w: 0, h: 0, rgba: [] }) is .Err(_) { return }
+        ring(ask.host)
+    }
+}

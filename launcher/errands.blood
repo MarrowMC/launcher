@@ -1,0 +1,274 @@
+/// Slow things the window asks for and does not wait on: saving a card, finding cards that were
+/// downloaded, opening a link. They run one at a time on a worker.
+namespace launcher
+
+pub enum Errand {
+    /// Draw the pack in `code` as a card and leave it in Downloads.
+    Card { code: str, name: str, art: str }
+    /// Draw the same card, ready to paste into a chat.
+    Copy { code: str, art: str }
+    /// Look for a pack in a picture that was copied, or in the picture at a path.
+    Held
+    Picture(str)
+    /// Look for the worlds in this pack.
+    Worlds(str)
+    /// Look for screenshots taken in this pack.
+    Shots(str)
+    /// Look in Downloads for cards other people made.
+    Find
+    Visit(str)
+    /// Show a file or a folder where it lies.
+    Reveal(str)
+    /// Keep the launcher's own settings.
+    Settle(Settings)
+    /// Have the system open `marrow://` links here, or no longer.
+    Link(bool)
+    /// Add up the files no pack uses any more, or delete them.
+    Weigh
+    Tidy
+    /// Ask the registry what is new, or for one entry in full.
+    Refresh
+    Detail { id: str, pack: bool }
+}
+
+pub enum News {
+    Say(str)
+    /// The pack in a picture somebody pasted or opened.
+    Handed(Shared)
+    Found(Vec<Shared>)
+    Lives { id: str, worlds: Vec<World> }
+    /// Screenshots taken in a pack, newest first, as pictures.
+    Took { id: str, shots: Vec<str> }
+    /// Files no pack uses, and what deleting them freed.
+    Weighed(store.Spare)
+    Tidied(store.Spare)
+    /// Everything in the registry, or one entry of it in full.
+    Fresh(Vec<Entry>)
+    Told { entry: Entry, more: bool }
+    /// The newest Marrow there is, by version of Minecraft.
+    Marrows(Map<str, str>)
+    /// The registry answered with nothing new, or did not answer.
+    Quiet { reached: bool }
+}
+
+const CARD_MAX: u64 = 16_777_216
+/// Cards worth offering, newest first.
+const FOUND_MAX: u64 = 4
+/// Screenshots to choose a pack's picture from, as many as Marrow has worlds.
+pub const SHOTS_MAX: u64 = 5
+const CARD_NS: u64 = 60_000_000_000
+
+/// Where the player's browser and chat apps save files. `MARROW_DOWNLOADS` overrides it.
+fn downloads() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("MARROW_DOWNLOADS") is .Some(dir) { return dir.clone() }
+    let home = std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? "."
+    "${home}/Downloads"
+}
+
+/// Opens a folder, or shows a file where it lies, in the system's own file window.
+priv fn reveal(path: str) needs { std.sys.Fs, std.sys.Process } {
+    let folder = try { std.sys.Fs.stat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => return }
+    let cmd = if std.os.windows() {
+        let c = std.sys.command("explorer.exe")
+        c.raw_win_args = .Some("${if folder { "" } else { "/select," }}\"${path.replace("/", "\\")}\"")
+        move c
+    } else if std.os.macos() { std.sys.argv_command(if folder { ["open", path.clone()] } else { ["open", "-R", path.clone()] }) }
+    else { std.sys.argv_command(["xdg-open", if folder { path.clone() } else { std.path.parent(path) ?? "." }]) }
+    let _ = std.sys.Process.run_status(cmd) ?? return
+}
+
+priv fn visit(url: str) needs { std.sys.Process } {
+    if !url.starts_with("https://") || url.contains("\"") || url.contains(" ") { return }
+    let cmd = std.sys.argv_command(if std.os.windows() { ["rundll32.exe", "url.dll,FileProtocolHandler", url.clone()] } else { [if std.os.macos() { "open" } else { "xdg-open" }, url.clone()] })
+    let _ = std.sys.Process.run_status(cmd) ?? return
+}
+
+/// Draws the card in a second, hidden launcher, so it is the same card at one size on every screen.
+/// The file itself is the proof that it worked, and it must read back.
+priv fn draw_card(path: str, code: str, art: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command([std.sys.Process.self_path()?, "--card", code.clone(), "--art", art.clone(), "--shot", path.clone()])
+    std.sys.timeout(mut cmd, CARD_NS)
+    let _ = std.sys.Process.run_status(cmd)?
+    std.sys.Fs.exists(path)? && read_file(path) is .Some(_)
+}
+
+priv fn copy_card(home: str, code: str, art: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Clip } {
+    let path = "${home}/copied.png"
+    defer std.sys.Fs.remove(path) ?? ()
+    let drawn = try { draw_card(path, code, art)? } catch { std.sys.IoError { .. } => false }
+    if !drawn { return false }
+    let bytes = std.sys.Fs.read_regular_bounded(path, CARD_MAX) ?? return false
+    copy_png(bytes.view_of())
+}
+
+/// The pack in what was copied: a picture out of a chat, or a picture's file. Nothing is said when
+/// no picture was copied at all.
+priv fn copied() -> News needs { std.sys.Clock, std.sys.Fs, Clip } {
+    if copied_file() is .Some(path) && path.ends_with(".png") { return handed(read_file(path)) }
+    match copied_png(CARD_MAX) { .Some(bytes) => handed(read_picture(bytes)), .None => .Say("") }
+}
+
+priv fn handed(found: Option<Shared>) -> News {
+    match found { .Some(s) => .Handed(s.clone()), .None => .Say("There is no Marrow pack in that picture. Ask for the original, or for the link.") }
+}
+
+priv fn save_card(dir: str, code: str, name: str, art: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let base = file_name(name)
+    let path = "${dir}/${base}.marrow.png"
+    let n: u64 = 2
+    while std.sys.Fs.exists(path)? {
+        path = "${dir}/${base} ${n}.marrow.png"
+        n += 1
+    }
+    if draw_card(path, code, art)? { move path } else { "" }
+}
+
+priv fn read_file(path: str) -> Option<Shared> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, CARD_MAX) ?? return .None
+    read_picture(bytes.view_of())
+}
+
+priv fn read_picture(bytes: [u8]) -> Option<Shared> {
+    let i = image.decode(bytes, image.Caps {}) ?? return .None
+    let s: Option<Shared> = try read_card(i)
+    move s
+}
+
+/// The newest cards in Downloads that still read. Only files named as cards are opened.
+fn find_cards(dir: str) -> Vec<Shared> needs { std.sys.Fs } {
+    let names: Vec<(i64, str)> = []
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for f in all {
+        if !f.name.contains(".marrow") || !f.name.ends_with(".png") { continue }
+        let path = "${dir}/${f.name}"
+        let at: i64 = try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+        names.push((at, path))
+    }
+    names.sort_by { (a: (i64, str), b: (i64, str)) -> std.Ordering => b.0.cmp(a.0) }
+    let out: Vec<Shared> = []
+    for (_, path) in names {
+        if out.len() == FOUND_MAX { break }
+        let .Some(s) = read_file(path) else { continue }
+        // The same card saved twice is still one pack.
+        let known = false
+        for o in out { if o == s { known = true } }
+        if !known { out.push(s.clone()) }
+    }
+    move out
+}
+
+/// The newest screenshots of a pack. The game names them by date and time, so their names sort.
+fn find_shots(home: str, id: str) -> Vec<str> needs { std.sys.Fs } {
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list("${home}/instances/${id}/screenshots") ?? []
+    let names: Vec<str> = []
+    for f in all {
+        if !f.name.ends_with(".png") { continue }
+        let name = f.name[0..f.name.len() - 4].clone()
+        if is_shot(name) { names.push("${OWN}${id}/${name}") }
+    }
+    names.sort_by { (a: str, b: str) -> std.Ordering => b.cmp(a) }
+    names.truncate(SHOTS_MAX)
+    move names
+}
+
+/// An errand, and the window to wake once it is done.
+pub struct Sent { host: u64, errand: Errand }
+
+priv fn refresh(home: str, host: u64, done: std.sync.Sink<News>) -> News needs { net.Net, std.sys.Fs, std.tasks.Tasks, Bell } {
+    if ask_registry(home, "runtime.json") is .Fresh(t) {
+        let _ = done.send(.Marrows(game.read_newest(t)))
+        ring(host)
+    }
+    match ask_registry(home, "index.json") {
+        .Fresh(text) => {
+            let feed: Option<Feed> = try read_feed(text)
+            match feed { .Some(f) => .Fresh(f.entries()), .None => .Quiet { reached: false } }
+        }
+        .Same => .Quiet { reached: true }
+        .Silent => .Quiet { reached: false }
+    }
+}
+
+priv fn told(text: str, id: str, pack: bool, more: bool) -> News {
+    match if is_shader(id) { read_shader(text) } else { read_entry(text, pack) } { .Some(e) => .Told { entry: e.clone(), more }, .None => .Say("") }
+}
+
+/// The rest of an entry's page. What is known from before is shown at once, and the registry is
+/// asked behind it.
+priv fn detail(home: str, id: str, pack: bool, host: u64, done: std.sync.Sink<News>) -> News needs { net.Net, std.sys.Fs, std.tasks.Tasks, Bell } {
+    let name = "${if pack { "packs" } else if is_shader(id) { "shaders" } else { "mods" }}/${bare_id(id)}.json"
+    if last_answer(home, name) is .Some(t) && told(t, id, pack, true) is .Told { entry, more } {
+        let _ = done.send(.Told { entry: entry.clone(), more })
+        ring(host)
+    }
+    match ask_registry(home, name) { .Fresh(t) => told(t, id, pack, false), _ => .Say("") }
+}
+
+/// Carries out errands one at a time. Several of these share one queue, so a slow server holds up
+/// nothing else.
+pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Clip } {
+    loop {
+        let Sent { host, errand } = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let news: News = match errand {
+            .Card { code, name, art } => {
+                let path = try { save_card(dir, code, name, art)? } catch { std.sys.IoError { .. } => "" }
+                if path.is_empty() { .Say("Could not save the picture. Check free disk space, or copy the code.") } else {
+                    reveal(path)
+                    .Say("Saved to Downloads. Send it to anyone with Marrow.")
+                }
+            }
+            .Worlds(id) => .Lives { id: id.clone(), worlds: find_places(home, id) }
+            .Shots(id) => .Took { id: id.clone(), shots: find_shots(home, id) }
+            .Copy { code, art } => .Say(if copy_card(home, code, art) { "Picture copied. Paste it into a chat." } else { "Could not copy the picture. Save it instead." })
+            .Held => copied()
+            .Picture(path) => handed(read_file(path))
+            .Find => .Found(find_cards(dir))
+            .Visit(url) => {
+                visit(url)
+                .Say("")
+            }
+            .Reveal(path) => {
+                reveal(path)
+                .Say("")
+            }
+            .Settle(s) => .Say(if write_settings(home, s) { "" } else { "Could not save your settings. Check free disk space." })
+            .Link(on) => .Say(if open_links(on) { "" } else { "The system did not let Marrow open its links." })
+            .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
+            .Tidy => try { .Tidied(store.tidy(home)?) } catch { e => { let a = e.advice(); .Say("${a.said} ${a.todo}") } }
+            .Refresh => refresh(home, host, done)
+            .Detail { id, pack } => detail(home, id, pack, host, done)
+        }
+        if done.send(move news) is .Err(_) { return }
+        ring(host)
+    }
+}
+
+/// Has Windows or Linux hand `marrow://` links to this program, for this player only. On a Mac the
+/// app says so itself.
+priv fn open_links(on: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if std.os.macos() { return true }
+    let me = std.sys.Process.self_path() ?? return false
+    if std.os.windows() {
+        let key: str = "HKCU\\Software\\Classes\\marrow"
+        if !on { return registry(["delete", key, "/f"]) }
+        return registry(["add", key.clone(), "/ve", "/d", "URL:Marrow", "/f"]) && registry(["add", key.clone(), "/v", "URL Protocol", "/d", "", "/f"])
+            && registry(["add", "${key}\\shell\\open\\command", "/ve", "/d", "\"${me.replace("/", "\\")}\" \"%1\"", "/f"])
+    }
+    let user = std.sys.Env.var_non_empty("HOME") ?? return false
+    let dir = "${std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "${user}/.local/share"}/applications"
+    let file = "${dir}/marrow-links.desktop"
+    try {
+        if !on { if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }; return true }
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(file, "[Desktop Entry]\nType=Application\nName=Marrow\nExec=\"${me}\" %u\nNoDisplay=true\nMimeType=x-scheme-handler/marrow;\n")?
+        std.sys.Process.run_status(std.sys.argv_command(["xdg-mime", "default", "marrow-links.desktop", "x-scheme-handler/marrow"]))?.status is .Code { code: 0 }
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn registry(args: Vec<str>) -> bool needs { std.sys.Process } {
+    let all: Vec<str> = ["reg.exe"]
+    for a in args { all.push(a.clone()) }
+    let out = std.sys.Process.run_status(std.sys.argv_command(all)) ?? return false
+    out.status is .Code { code: 0 }
+}

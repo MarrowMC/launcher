@@ -1,0 +1,119 @@
+/// The servers in a pack's own list, which the game keeps in `servers.dat`: named tags inside each
+/// other, not compressed. Everything in it was typed or accepted by the player, but it is still
+/// read as a file anybody could have written.
+namespace launcher
+
+const SERVERS_MAX: u64 = 4_194_304
+/// Tags inside tags. The game's own list needs three.
+const DEPTH_MAX: u64 = 16
+const ADDRESS_MAX: u64 = 253
+/// What the game calls a server nobody named, which tells nobody anything.
+const UNNAMED: str = "Minecraft Server"
+
+/// Reads numbers and words off the front of a file.
+priv struct Tags { raw: Vec<u8>, at: u64 = 0 }
+
+priv enum Bad { Bad }
+
+priv fn Tags.number(mut t: Tags, bytes: u64) -> u64 fails { Bad } {
+    if t.at + bytes > t.raw.len() { fail .Bad }
+    let n: u64 = 0
+    for i in 0..bytes { n = n * 256 + t.raw[t.at + i].to_u64() }
+    t.at += bytes
+    n
+}
+
+priv fn Tags.skip(mut t: Tags, bytes: u64) fails { Bad } {
+    if bytes > t.raw.len() - t.at { fail .Bad }
+    t.at += bytes
+}
+
+priv fn Tags.words(mut t: Tags) -> str fails { Bad } {
+    let len = t.number(2)?
+    let from = t.at
+    t.skip(len)?
+    let text = std.text.from_utf8_slice(t.raw[from..from + len]) ?? return ""
+    "${text}"
+}
+
+/// Passes over a tag of a kind that is not wanted.
+priv fn Tags.pass(mut t: Tags, kind: u64, depth: u64) fails { Bad } {
+    if depth > DEPTH_MAX { fail .Bad }
+    match kind {
+        1 => t.skip(1)?
+        2 => t.skip(2)?
+        3 | 5 => t.skip(4)?
+        4 | 6 => t.skip(8)?
+        7 => { let n = t.number(4)?; t.skip(n)? }
+        8 => { let n = t.number(2)?; t.skip(n)? }
+        9 => {
+            let of = t.number(1)?
+            let n = t.number(4)?
+            // A list of nothing takes no room, however long it says it is.
+            if of == 0 { return }
+            for _ in 0..n { t.pass(of, depth + 1)? }
+        }
+        10 => loop {
+            let of = t.number(1)?
+            if of == 0 { return }
+            let _ = t.words()?
+            t.pass(of, depth + 1)?
+        }
+        11 => { let n = t.number(4)?; t.skip(n * 4)? }
+        12 => { let n = t.number(4)?; t.skip(n * 8)? }
+        _ => fail .Bad
+    }
+}
+
+/// An address goes to the game as one word of its own, and must not look like an order to it.
+fn is_address(a: str) -> bool {
+    if a.is_empty() || a.len() > ADDRESS_MAX || a.starts_with("-") { return false }
+    for c in a.chars() { if c <= ' ' || c == '"' || c == '\\' || c == '/' || c == '\u{7f}' { return false } }
+    true
+}
+
+priv fn Tags.servers(mut t: Tags) -> Vec<World> fails { Bad } {
+    let out: Vec<World> = []
+    if t.number(1)? != 10 { fail .Bad }
+    let _ = t.words()?
+    loop {
+        let kind = t.number(1)?
+        if kind == 0 { return out }
+        let name = t.words()?
+        if kind != 9 || name != "servers" { t.pass(kind, 1)?; continue }
+        let of = t.number(1)?
+        let n = t.number(4)?
+        if of != 10 { return out }
+        for _ in 0..n {
+            let (called, address, hidden) = ("", "", false)
+            loop {
+                let of = t.number(1)?
+                if of == 0 { break }
+                match t.words()? {
+                    "name" if of == 8 => called = t.words()?
+                    "ip" if of == 8 => address = t.words()?
+                    "hidden" if of == 1 => hidden = t.number(1)? != 0
+                    _ => t.pass(of, 2)?
+                }
+            }
+            // The one hidden entry is where "Direct Connection" last went.
+            if hidden || !is_address(address) { continue }
+            let plain = called.trim().is_empty() || called == UNNAMED
+            out.push(World { name: if plain { address.clone() } else { called.clone() }, server: address.clone() })
+        }
+        return out
+    }
+    out
+}
+
+/// The servers in the list, in the player's own order.
+fn read_servers(move raw: Vec<u8>) -> Vec<World> {
+    let t = Tags { raw }
+    let found: Vec<World> = try { t.servers()? } catch { _ => [] }
+    move found
+}
+
+fn find_servers(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded("${home}/instances/${pack}/servers.dat", SERVERS_MAX) ?? return []
+    read_servers([b for b in raw.view_of()])
+}

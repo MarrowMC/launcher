@@ -1,0 +1,104 @@
+/// Keeping a player signed in without asking them again.
+namespace account
+
+/// A token with less than this left is replaced, so it outlasts an evening of playing.
+const KEEP_S: u64 = 21_600
+/// The least a token may have left when a new one cannot be had.
+const SPARE_S: u64 = 600
+
+/// Runs the chain to its end. `stopped` is asked before each step.
+priv fn run_chain(client: Client, move access: Vec<u8>, tell: Step -> (), stopped: () -> bool) -> Minted needs { net.Net } fails { Error } {
+    let c = Chain.begin(client, move access)
+    let ran: Result<(), Error> = try {
+        while c.ask() is .Some(req) {
+            if stopped() { fail .Cancelled }
+            if c.at == .Xbox { tell(.Xbox) }
+            if c.at == .Minecraft { tell(.Minecraft) }
+            c.take(ask(req)?)?
+        }
+    }
+    if ran is .Err(e) {
+        c.close()
+        fail e
+    }
+    c.finish()
+}
+
+/// Trades the refresh token for a new Minecraft token. The new refresh token is saved before
+/// anything else can go wrong, because the old one may already be spent.
+priv fn replace(client: Client, uuid: str, mut r: Record) -> Account needs { Secrets, net.Net, std.sys.Clock } fails { Error } {
+    let grant = match move read_answer(ask(renew(client, r.refresh))?)? {
+        .Granted { grant } => grant
+        .Waiting | .Slower => fail .Unknown(0)
+    }
+    let Grant { access, refresh } = move grant
+    wipe(mut r.refresh)
+    r.refresh = refresh
+    let saved: Result<(), Error> = try write_record(uuid, r)
+    if saved is .Err(e) {
+        wipe(mut access)
+        fail e
+    }
+    let Minted { token, lasts, profile } = run_chain(client, move access, { _ => () }, { => false })?
+    wipe(mut r.token)
+    r.token = token
+    r.until = clock() + lasts
+    // The same Microsoft account always has the same player.
+    if profile.uuid != uuid { fail .Unknown(2) }
+    write_record(uuid, r)?
+    profile.account()
+}
+
+/// A Minecraft token good for launching, made new when the old one is running out. It blocks
+/// while it asks, and only one caller asks for an account at a time.
+///
+/// When the servers cannot be reached, a token that still works is handed out as it is.
+pub fn fresh(client: Client, home: str, uuid: str) -> std.crypto.Secret<Vec<u8>>
+    needs { Secrets, Turns, net.Net, std.sys.Clock, std.sys.Fs } fails { Error } {
+    client.check()?
+    if !is_uuid(uuid) { fail .SignInAgain }
+    hold(uuid)
+    defer Turns.give(uuid)
+    let r = read_record(uuid)?
+    defer r.close()
+    if r.refresh.is_empty() || r.client != client.id { fail .SignInAgain }
+    let now = clock()
+    // A clock that was set back makes a token look younger than any can be.
+    let left = if r.token.is_empty() || r.until <= now || r.until > now + DAY_S { 0 } else { r.until - now }
+    if left >= KEEP_S { return std.crypto.Secret.new(r.token.clone()) }
+    let got: Result<Account, Error> = try replace(client, uuid, mut r)
+    match got {
+        .Ok(a) => {
+            // The list only shows the name, so a file in the way does not stop anyone playing.
+            try { enlist(home, a, false)? } catch { e => { let _ = e } }
+        }
+        .Err(e) => {
+            if e == .SignInAgain {
+                wipe(mut r.refresh)
+                r.refresh = []
+                write_record(uuid, r)?
+            }
+            if !((e == .Offline || e == .Busy) && left >= SPARE_S) { fail e }
+        }
+    }
+    std.crypto.Secret.new(r.token.clone())
+}
+
+/// Whether an account can be used without the player signing in again. It asks only the keychain.
+pub fn is_kept(client: Client, uuid: str) -> bool needs { Secrets } fails { Error } {
+    let r = try { read_record(uuid)? } catch {
+        Error.SignInAgain => return false
+        e => fail e
+    }
+    let kept = !r.refresh.is_empty() && r.client == client.id
+    r.close()
+    kept
+}
+
+/// Forgets an account: its secret first, and then its name.
+pub fn sign_out(home: str, uuid: str) needs { Secrets, Turns, std.sys.Clock, std.sys.Fs } fails { Error } {
+    hold(uuid)
+    defer Turns.give(uuid)
+    Secrets.delete(uuid) ?? fail Error.Keychain
+    strike(home, uuid)?
+}

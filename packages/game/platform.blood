@@ -1,0 +1,33 @@
+/// The machine a game is prepared for. Everything that depends on it takes one, so every platform's
+/// answers can be tested from any other.
+namespace game
+
+@derive(Copy, Eq, Show) pub enum Os { Windows, Mac, Linux }
+@derive(Copy, Eq, Show) pub enum Cpu { X64, Arm64 }
+
+pub struct Platform {
+    pub os: Os
+    pub cpu: Cpu
+    /// Compared with the ranges in a version's rules.
+    pub release: str = ""
+}
+
+/// The oldest Windows the launcher itself starts on, which is newer than any rule asks about.
+const WINDOWS_RELEASE: str = "10.0.19045"
+
+pub fn Platform.here() -> Platform {
+    let cpu: Cpu = match std.os.host_cpu() { .X86_64 => .X64, .Aarch64 => .Arm64 }
+    match std.os.target() {
+        .Windows => Platform { os: .Windows, cpu, release: WINDOWS_RELEASE }
+        .MacOs => Platform { os: .Mac, cpu }
+        .Linux | .Wasm => Platform { os: .Linux, cpu }
+    }
+}
+
+/// What Mojang calls it in rules.
+pub fn Os.name(os: Os) -> str { match os { .Windows => "windows", .Mac => "osx", .Linux => "linux" } }
+
+pub fn Cpu.name(cpu: Cpu) -> str { match cpu { .X64 => "x86_64", .Arm64 => "arm64" } }
+
+/// Between two entries of a classpath.
+pub fn Os.separator(os: Os) -> str { if os == .Windows { ";" } else { ":" } }

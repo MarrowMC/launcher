@@ -1,0 +1,109 @@
+/// Many files at once. A game is thousands of small files, and waiting for each before asking for
+/// the next is what makes other launchers slow.
+namespace net
+
+/// 400 of Minecraft's own assets, 26 MB, over Wi-Fi: 3.1 s with 8 workers, 1.5 s with 16, 1.4 s
+/// with 32 and 1.2 s with 64, which is as many as run at once.
+pub const WORKERS: u64 = 16
+/// How often the caller hears about progress.
+const TICK_NS: u64 = 50_000_000
+
+/// Bytes in place out of all that were asked for. Files of unknown size are not in `total`.
+@derive(Copy, Eq, Show) pub struct Progress { pub done: u64, pub total: u64 }
+
+@derive(Copy, Eq, Show) pub enum Reason { Fault(Fault), Refused(Refused) }
+
+/// The first file that could not be had, by its place in the list, and why.
+@derive(Copy, Eq, Show) pub struct Failed { pub at: u64, pub why: Reason }
+
+/// What the workers share.
+priv struct Tally {
+    priv done: std.sync.Atomic<u64>
+    priv stop: std.sync.Atomic<bool>
+    priv failed: std.sync.Mutex<Option<Failed>>
+    priv over: std.sync.WaitFlag
+}
+
+/// The order to fetch in: biggest first, so that no large file is left to run alone at the end,
+/// and each place on disk once, since two names in a game often share one file.
+priv fn in_order(files: Vec<File>) -> Vec<u64> {
+    let order = [i for i in 0..files.len()]
+    order.sort_by { (a: u64, b: u64) -> Ordering => files[a].to.cmp(files[b].to) }
+    let once: Vec<u64> = []
+    for i in order {
+        if once.len() > 0 && files[once[once.len() - 1]].to == files[i].to { continue }
+        once.push(i)
+    }
+    once.sort_by { (a: u64, b: u64) -> Ordering => (files[b].size ?? 0).cmp(files[a].size ?? 0) }
+    move once
+}
+
+priv fn total_of(files: Vec<File>, order: Vec<u64>) -> u64 {
+    let sum: u64 = 0
+    for i in order { sum += files[i].size ?? 0 }
+    sum
+}
+
+/// Fetches one file unless it is there, and counts its bytes as they come.
+priv fn fetch(file: File, tally: Tally) -> Option<Reason> needs { Net, std.sys.Clock, std.sys.Fs } {
+    if present(file) {
+        let _ = tally.done.fetch_add(file.size ?? 0, .Relaxed)
+        return .None
+    }
+    let counted: u64 = 0
+    try {
+        download(file) { got =>
+            // A repeated try starts over at 0 and takes its bytes back.
+            if file.size is .Some(_) {
+                if got >= counted { let _ = tally.done.fetch_add(got - counted, .Relaxed) }
+                else { let _ = tally.done.fetch_sub(counted - got, .Relaxed) }
+                counted = got
+            }
+            !tally.stop.load(.Relaxed)
+        }?
+        .None
+    } catch {
+        Refused { status, wait_s } => .Some(.Refused(Refused { status, wait_s }))
+        e => .Some(.Fault(e))
+    }
+}
+
+priv fn take_turn(files: Vec<File>, at: u64, tally: Tally) needs { Net, std.sys.Clock, std.sys.Fs } {
+    // A file that is never begun is missing all the same, and must not pass for a success.
+    let left: Option<Reason> = if tally.stop.load(.Acquire) { .Some(.Fault(.Cancelled)) } else { fetch(files[at], tally) }
+    let .Some(why) = left else { return }
+    // The others stop because of this one, so only the first has anything to say.
+    tally.failed.with { mut f => if f is .None { f = .Some(Failed { at, why }) } }
+    tally.stop.store(true, .Release)
+}
+
+priv fn work(files: Vec<File>, order: Vec<u64>, workers: u64, tally: Tally) needs { Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    std.tasks.for_n_unordered(order.len(), workers) { turn => take_turn(files, order[turn], tally) }
+    tally.over.notify_all()
+}
+/// Fetches every file that is not already in place, `workers` at a time. The first that cannot be
+/// had stops the rest. What did arrive stays and is not fetched again next time.
+///
+/// `tell` is called about twenty times a second on the calling thread, and stops everything by
+/// answering `false`.
+pub fn download_all(files: Vec<File>, workers: u64 = WORKERS, tell: Progress -> bool from { tell })
+    needs { Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { Failed } {
+    let order = in_order(files)
+    let total = total_of(files, order)
+    let tally = Tally {
+        done: std.sync.Atomic.new(0)
+        stop: std.sync.Atomic.new(false)
+        failed: std.sync.Mutex.new(.None)
+        over: std.sync.WaitFlag.new()
+    }
+    scope {
+        let crew = fork { work(files, order, std.num.max(workers, 1), tally) }
+        while !tally.over.wait_timeout(TICK_NS) {
+            if !tell(Progress { done: tally.done.load(.Relaxed), total }) { tally.stop.store(true, .Relaxed) }
+        }
+        std.tasks.Task.join_ok(move crew)
+    }
+    let _ = tell(Progress { done: tally.done.load(.Relaxed), total })
+    let Tally { failed, .. } = move tally
+    if std.sync.Mutex.into_inner(move failed) is .Some(f) { fail f }
+}

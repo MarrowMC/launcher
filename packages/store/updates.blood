@@ -1,0 +1,30 @@
+/// Which mods of a pack have something newer. Only ever says so: a player decides.
+namespace store
+
+pub struct Update {
+    pub id: str
+    pub from: str
+    pub to: str
+    /// Whether the new version reaches outside the game, which the old one may not have done.
+    pub needs_pc_access: bool
+}
+
+priv fn newer(home: str, m: Mod, game: str, schema: str, silent: std.sync.Atomic<bool>) -> Option<Update> needs { Direct, std.sys.Fs } {
+    if std.tasks.scope_cancelled() { return .None }
+    let Told { entry, .. } = look_up(home, m.id, silent) ?? return .None
+    let had = entry.versions.find_index({ r => r.version == m.version }) ?? return .None
+    let best = entry.choose("", game, schema) ?? return .None
+    if best <= had { return .None }
+    let new = entry.mod_at(best, schema)
+    .Some(Update { id: m.id.clone(), from: m.version.clone(), to: new.version.clone(), needs_pc_access: new.needs_pc_access })
+}
+
+/// The mods of `lock` with a newer version for the same Minecraft and a Marrow that has `schema`.
+/// Goes by what the registry last said, and asks it again first when told to `refresh`.
+pub fn updates(home: str, lock: Lock, refresh: bool, schema: str = "") -> Vec<Update> needs { Direct, std.sys.Fs, std.tasks.Tasks } {
+    let silent = std.sync.Atomic.new(!refresh)
+    let all = std.tasks.for_n_bounded(lock.mods.len(), ASKS, { i => newer(home, lock.mods[i], lock.mc, schema, silent) })
+    let out: Vec<Update> = []
+    for u in move all { if move u is .Some(new) { out.push(new) } }
+    move out
+}

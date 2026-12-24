@@ -1,0 +1,196 @@
+/// Marrow's own bone, the one from the emblem: a chamfered vessel with a forked head and marrow
+/// laid in its hollow. It is sculpted from distances, lit by one low light and printed as dots, so
+/// it stands out of the dark without ever being drawn whole.
+namespace art
+
+@derive(Copy)
+struct V3 { x: f32, y: f32, z: f32 }
+
+@inline priv fn dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline priv fn far(a: V3, by: V3, t: f32) -> V3 { V3 { x: a.x + by.x * t, y: a.y + by.y * t, z: a.z + by.z * t } }
+@inline priv fn more(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline priv fn less(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline priv fn unit(v: f32) -> f32 { less(more(v, 0.0), 1.0) }
+@inline priv fn ease(a: f32, b: f32, v: f32) -> f32 {
+    let t = unit((v - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The outline of the bone's face, along x and across y. The shaft runs off to the left.
+const EDGES: u64 = 17
+const OUTLINE: [[f32; 2]; 17] = [
+    [-16.0, -1.00], [1.7, -1.00], [3.1, -1.55], [3.9, -2.45], [5.0, -2.90], [6.2, -2.70], [6.95, -1.85], [6.75, -0.80], [6.0, 0.05]
+    [7.15, 0.75], [7.75, 1.75], [7.30, 2.75], [6.2, 3.20], [4.7, 2.85], [3.5, 1.75], [1.9, 1.00], [-16.0, 1.00]
+]
+
+/// Signed distance from the outline, below 0 inside it.
+priv fn outline(x: f32, y: f32) -> f32 {
+    let best: f32 = 1.0e9
+    let inside = false
+    let j = EDGES - 1
+    for i in 0..EDGES {
+        let (ax, ay, bx, by) = (OUTLINE[i][0], OUTLINE[i][1], OUTLINE[j][0], OUTLINE[j][1])
+        let (ex, ey, wx, wy) = (bx - ax, by - ay, x - ax, y - ay)
+        let t = unit((wx * ex + wy * ey) / (ex * ex + ey * ey))
+        let (dx, dy) = (wx - ex * t, wy - ey * t)
+        best = less(best, dx * dx + dy * dy)
+        if (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax { inside = !inside }
+        j = i
+    }
+    let d = std.f32.sqrt(best)
+    if inside { 0.0 - d } else { d }
+}
+
+/// Half the bone's thickness, its cut corners, the width of its wall and how deep the hollow is.
+const THICK: f32 = 1.05
+const CUT: f32 = 0.26
+const WALL: f32 = 0.50
+const DEEP: f32 = 0.62
+/// The side of one cell of marrow.
+const CELL: f32 = 0.44
+
+/// The marrow cell under a point: its height above the hollow's floor, and how warm it is, 0 to 1.
+priv fn cell(x: f32, y: f32) -> (f32, f32) {
+    // The cells run on the diagonal, as they do in the emblem.
+    let u = std.f32.floor((x + y) * 0.70711 / CELL).to_i64() + 64
+    let w = std.f32.floor((x - y) * 0.70711 / CELL).to_i64() + 64
+    let h = (((u * 73 + w * 151 + u * w * 7) % 17 + 17) % 17).to_f32() / 16.0
+    (0.04 + h * 0.30, h)
+}
+
+@derive(Copy) struct Near { d: f32, marrow: bool }
+
+priv fn solid(p: V3) -> Near {
+    let face = outline(p.x, p.y)
+    let deep = std.f32.abs(p.z) - THICK
+    let shell = more(more(face, deep), (face + deep + CUT) * 0.70711)
+    let hollow = more(face + WALL, (THICK - DEEP) - p.z)
+    let bone = more(shell, 0.0 - hollow)
+    let (rise, _) = cell(p.x, p.y)
+    let marrow = more(face + WALL - 0.02, p.z - (THICK - DEEP) - rise)
+    // One cell has come loose, and hangs beside the head.
+    let (lx, ly, lz) = (std.f32.abs(p.x - 8.9) - 0.20, std.f32.abs(p.y + 0.85) - 0.20, std.f32.abs(p.z - 0.6) - 0.20)
+    let live = less(more(marrow, 0.0 - p.z - THICK), more(lx, more(ly, lz)))
+    if live < bone { Near { d: live, marrow: true } } else { Near { d: bone, marrow: false } }
+}
+
+priv fn normal(p: V3) -> V3 {
+    let e: f32 = 0.012
+    let at = solid(p).d
+    let n = V3 { x: solid(V3 { x: p.x + e, ..p }).d - at, y: solid(V3 { y: p.y + e, ..p }).d - at, z: solid(V3 { z: p.z + e, ..p }).d - at }
+    let l = std.f32.sqrt(dot(n, n)) + 0.000001
+    V3 { x: n.x / l, y: n.y / l, z: n.z / l }
+}
+
+/// How the bone lies: its lean on the page, then how far it turns away from the eye.
+struct Pose { right: V3, up: V3, back: V3 }
+
+priv fn pose(lean: f32, turn: f32, tip: f32) -> Pose {
+    let (sl, cl) = std.f32.sin_cos(lean)
+    let (st, ct) = std.f32.sin_cos(turn)
+    let (sp, cp) = std.f32.sin_cos(tip)
+    // The eye's axes, written in the bone's own.
+    let r = V3 { x: ct, y: 0.0, z: st }
+    let u = V3 { x: st * sp, y: cp, z: 0.0 - ct * sp }
+    let b = V3 { x: 0.0 - st * cp, y: sp, z: ct * cp }
+    Pose { right: spun(r, sl, cl), up: spun(u, sl, cl), back: spun(b, sl, cl) }
+}
+
+priv fn spun(v: V3, sin: f32, cos: f32) -> V3 { V3 { x: v.x * cos + v.y * sin, y: v.y * cos - v.x * sin, z: v.z } }
+
+/// What one dot sees: how bright it is, 0 to 1, and whether it is marrow.
+priv fn see(q: Pose, sx: f32, sy: f32) -> (f32, bool) {
+    let from = V3 {
+        x: q.right.x * sx + q.up.x * sy + q.back.x * 20.0
+        y: q.right.y * sx + q.up.y * sy + q.back.y * 20.0
+        z: q.right.z * sx + q.up.z * sy + q.back.z * 20.0
+    }
+    let look = V3 { x: 0.0 - q.back.x, y: 0.0 - q.back.y, z: 0.0 - q.back.z }
+    // Only the slab the bone lies in is worth walking.
+    let t = (from.z - THICK - 0.75) / q.back.z
+    let end = (from.z + THICK + 0.05) / q.back.z
+    let hit = false
+    let live = false
+    for _ in 0..110 {
+        let n = solid(far(from, look, t))
+        if n.d < 0.006 { hit = true; live = n.marrow; break }
+        t += n.d * 0.82
+        if t > end { break }
+    }
+    if !hit { return (0.0, false) }
+    let p = far(from, look, t)
+    // Light dies away down the shaft, so the bone is never seen whole.
+    let fade = ease(-9.5, 4.5, p.x)
+    if live {
+        let (_, warm) = cell(p.x, p.y)
+        let loose = p.x > 8.3
+        let n = normal(p)
+        let top = 0.45 + 0.55 * unit(n.z)
+        if loose { return (0.30 + 0.55 * unit(n.z), true) }
+        // It burns in the head and dies down the shaft, with a few cells hotter than the rest.
+        let (hx, hy) = (p.x - 4.6, p.y - 0.4)
+        let heat = 1.0 / (1.0 + (hx * hx * 0.10 + hy * hy * 0.22))
+        let hot = if warm > 0.93 { 0.34 } else { 0.0 }
+        return ((0.05 + 0.52 * heat + 0.16 * (warm - 0.5) + hot * (0.3 + 0.7 * heat)) * top * (0.06 + 0.94 * ease(-13.0, 3.0, p.x)), true)
+    }
+    let n = normal(p)
+    let sun = V3 {
+        x: q.right.x * -0.52 + q.up.x * 0.66 + q.back.x * 0.54
+        y: q.right.y * -0.52 + q.up.y * 0.66 + q.back.y * 0.54
+        z: q.right.z * -0.52 + q.up.z * 0.66 + q.back.z * 0.54
+    }
+    let lit = more(dot(n, sun), 0.0)
+    // Walk toward the light for shadow, with a soft edge.
+    let open: f32 = 1.0
+    let s: f32 = 0.08
+    for _ in 0..28 {
+        let d = solid(far(p, sun, s)).d
+        open = less(open, unit(d * 9.0 / s + 0.05))
+        s += more(d, 0.05)
+        if s > 6.0 || open < 0.06 { break }
+    }
+    // The marrow warms the walls of the hollow, which reads as a little extra light there.
+    let inner = if outline(p.x, p.y) < 0.0 - WALL + 0.05 && p.z < THICK - 0.06 { 0.16 } else { 0.0 }
+    let v = 0.035 + lit * lit * 0.95 * open + inner
+    (unit(v) * (0.03 + 0.97 * fade * fade), false)
+}
+
+/// The order dots light in, on an 8 by 8 tile.
+priv fn threshold(x: u64, y: u64) -> f32 {
+    let v: u64 = 0
+    let (a, b) = (x ^ y, y)
+    for bit in 0u64..3 {
+        v = v * 4 + (((a >> bit) & 1) * 2 + ((b >> bit) & 1))
+    }
+    (v.to_f32() + 0.5) / 64.0
+}
+
+// Bone stays warm into its shadows, and marrow is oxblood until it burns.
+const IVORY: [u32; 4] = [0x000000, 0x54493c, 0xa8987e, 0xf3e7cd]
+const CRIMSON: [u32; 4] = [0x2b0a10, 0x651423, 0xc01c34, 0xf4846a]
+
+/// The bone, `w` by `h` RGBA on a clear ground, one texel to a dot.
+pub fn bone_art(w: u64, h: u64) -> Vec<u8> {
+    let out = [0u8 for _ in 0..w * h * 4]
+    let q = pose(0.93, 0.42, -0.30)
+    let scale = 19.0 / w.to_f32()
+    for j in 0..h {
+        for i in 0..w {
+            let sx = (i.to_f32() + 0.5) * scale - 11.0
+            let sy = (h.to_f32() * 0.5 - j.to_f32() - 0.5) * scale + 1.6
+            let (v, live) = see(q, sx, sy)
+            if v <= 0.004 { continue }
+            let level = unit(v) * 3.0
+            let low = std.num.min(level.to_u64(), 2)
+            let step = if level - low.to_f32() > threshold(i, j) { low + 1 } else { low }
+            if step == 0 && !live { continue }
+            let ink = if live { CRIMSON[step] } else { IVORY[step] }
+            let at = (j * w + i) * 4
+            out[at] = ((ink >> 16u32) & 0xffu32).to_u8()
+            out[at + 1] = ((ink >> 8u32) & 0xffu32).to_u8()
+            out[at + 2] = (ink & 0xffu32).to_u8()
+            out[at + 3] = 255u8
+        }
+    }
+    move out
+}

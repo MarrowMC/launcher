@@ -1,0 +1,196 @@
+/// A pack to hand to someone. It is a picture whose foot is a band of marrow, and the cells of that
+/// band are the pack. The same bytes can travel as text. It holds names and versions, never files,
+/// so opening one can only ever add mods from Marrow's own catalogue.
+namespace launcher
+
+/// One mod. Names are short because every letter is a cell.
+@derive(std.Json, Eq)
+pub struct SharedMod { i: str, v: str, on: bool = true }
+
+@derive(std.Json, Eq)
+pub struct Shared {
+    name: str
+    game: str
+    art: str = "dusk"
+    mods: Vec<SharedMod> = []
+    /// Shaders, by the ids the registry has for them. A launcher from before them passes this over.
+    shaders: Vec<SharedMod> = []
+}
+
+/// The mod as a pack holds it. One we do not know goes by its id.
+pub fn SharedMod.item(m: SharedMod, c: Catalogue) -> Item {
+    let name = match c.find(m.i) { .Some(at) => c.entries[at].name.clone(), .None => m.i.clone() }
+    Item { id: m.i.clone(), name, version: m.v.clone(), on: m.on }
+}
+
+/// Everything in it, mods first.
+pub fn Shared.items(s: Shared, c: Catalogue) -> Vec<Item> {
+    let out = [m.item(c) for m in s.mods]
+    for l in s.shaders { out.push((SharedMod { i: "${SHADER}${l.i}", v: l.v.clone() }).item(c)) }
+    move out
+}
+
+pub struct NotAPack {}
+
+pub const CODE: str = "marrow:"
+const FORMAT: u8 = 1u8
+/// `MW`, the format, two bytes of length and four of checksum.
+const HEAD: u64 = 9
+const BODY_MAX: u64 = 16_384
+const TEXT_MAX: u64 = 262_144
+const MODS_MAX: u64 = 2_000
+const NAME_MAX: u64 = 64
+
+pub fn Pack.shared(p: Pack) -> Shared {
+    Shared { name: p.name.clone(), game: p.game.clone(), art: if p.art.starts_with(OWN) { WORLDS[0].clone() } else { p.art.clone() }, mods: [SharedMod { i: m.id.clone(), v: m.version.clone(), on: true } for m in p.items if m.on && !is_shader(m.id)], shaders: [SharedMod { i: bare_id(m.id), v: m.version.clone() } for m in p.items if m.on && is_shader(m.id)] }
+}
+
+/// The pack as bytes, or nothing when it is too large to hand over this way.
+pub fn Shared.bytes(s: Shared) -> Option<Vec<u8>> {
+    let text = std.json.encode(s)
+    let body = std.compress.deflate.deflate_level(std.bytes.of_str(text).view_of(), 9u8)
+    if body.len() > BODY_MAX { return .None }
+    let sum = std.hash.crc32(body.view_of())
+    let out: Vec<u8> = ['M', 'W', FORMAT, (body.len() >> 8).to_u8(), (body.len() & 0xff).to_u8()]
+    for by in [24u32, 16u32, 8u32, 0u32] { out.push(((sum >> by) & 0xffu32).to_u8()) }
+    for b in body { out.push(b) }
+    .Some(move out)
+}
+
+/// Only what a pack may be called: no control characters, and not too long.
+priv fn tidy(text: str, most: u64) -> bool {
+    if text.is_empty() || text.len() > most { return false }
+    for i in 0..text.len() { if text.byte(i) < 32u8 || text.byte(i) == 127u8 { return false } }
+    true
+}
+
+/// Ids become file names, so they are held to letters, digits and dashes.
+priv fn is_id(text: str) -> bool {
+    if text.is_empty() || text.len() > NAME_MAX { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !(b >= 'a' && b <= 'z') && !(b >= '0' && b <= '9') && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+/// Reads a pack from bytes a stranger may have made. Anything past its end is ignored.
+pub fn Shared.read(bytes: Vec<u8>) -> Shared fails { NotAPack } {
+    if bytes.len() < HEAD || bytes[0] != 'M' || bytes[1] != 'W' || bytes[2] != FORMAT { fail NotAPack {} }
+    let len = bytes[3].to_u64() * 256 + bytes[4].to_u64()
+    if len > BODY_MAX || bytes.len() < HEAD + len { fail NotAPack {} }
+    let sum = 0u32
+    for i in 5..HEAD { sum = (sum << 8u32) | bytes[i].to_u32() }
+    let body = [b for b in bytes[HEAD..HEAD + len]]
+    if std.hash.crc32(body.view_of()) != sum { fail NotAPack {} }
+    let text = std.compress.deflate.inflate_raw(body.view_of(), TEXT_MAX) ?? fail NotAPack {}
+    let words = text.to_str() ?? fail NotAPack {}
+    let s = std.json.decode<Shared>(words) ?? fail NotAPack {}
+    if !tidy(s.name, NAME_MAX) || !tidy(s.game, 16) || s.mods.len() + s.shaders.len() > MODS_MAX { fail NotAPack {} }
+    // A mod may have no version yet.
+    for m in s.mods { if !is_id(m.i) || (!m.v.is_empty() && !tidy(m.v, 32)) { fail NotAPack {} } }
+    for l in s.shaders { if !is_id(l.i) || (!l.v.is_empty() && !tidy(l.v, 32)) { fail NotAPack {} } }
+    let known = false
+    for w in WORLDS { if s.art == w { known = true } }
+    if !known { s.art = WORLDS[0].clone() }
+    move s
+}
+
+pub fn code_of(bytes: Vec<u8>) -> str { "${CODE}${std.enc.base64_str(bytes.view_of(), .UrlNoPad)}" }
+
+/// The pack in a message, wherever in it the code is.
+pub fn read_code(text: str) -> Shared fails { NotAPack } {
+    let at = (text.find(CODE) ?? fail NotAPack {}) + CODE.len()
+    let end = at
+    loop {
+        if end >= text.len() { break }
+        let b = text.byte(end)
+        if !(b >= 'a' && b <= 'z') && !(b >= 'A' && b <= 'Z') && !(b >= '0' && b <= '9') && b != '-' && b != '_' { break }
+        end += 1
+    }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text[at..end]).view_of(), .UrlNoPad) ?? fail NotAPack {}
+    Shared.read(bytes)?
+}
+
+/// Names a pack's file may have. Everything else becomes a dash.
+pub fn file_name(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let bad = b < 32u8 || b == '<' || b == '>' || b == ':' || b == '"' || b == '/' || b == '\\' || b == '|' || b == '?' || b == '*' || b == '.' || b == '%'
+        out.push_byte(if bad { '-' } else { b })
+    }
+    let clean = out.to_str() ?? ""
+    if clean.trim().is_empty() { "Pack" } else { clean.trim().clone() }
+}
+
+// The band. Its first cell is at the bottom left, and it is read along each row and then up.
+
+/// Cells across a card.
+pub const CELLS: u64 = 300
+const ROWS_MIN: u64 = 8
+/// Rows above the pack that only fade into the dark.
+const ROWS_FADE: u64 = 7
+/// A cell whose red is at least this is lit.
+const LIT: u8 = 92u8
+
+const HOT: [u32; 3] = [0x9c1830, 0xd0203a, 0xf4846a]
+const COLD: [u32; 2] = [0x12060a, 0x2b0a10]
+
+pub fn band_rows(len: u64) -> u64 { std.num.max((len * 8 + CELLS - 1) / CELLS, ROWS_MIN) + ROWS_FADE }
+
+/// A little order for the cells that carry nothing.
+@inline priv fn scatter(x: u64, y: u64) -> u64 { ((x * 2_654_435_761 + y * 40_503 * 65_537) >> 7) % 97 }
+
+/// The band, one texel to a cell. Its heat drifts along it, which is only for looks.
+pub fn band(bytes: Vec<u8>) -> image.Image {
+    let rows = band_rows(bytes.len())
+    let out = [0u8 for _ in 0..CELLS * rows * 4]
+    for row in 0..rows {
+        for x in 0..CELLS {
+            let bit = row * CELLS + x
+            let s = scatter(x, row)
+            let fade = row + ROWS_FADE >= rows
+            let lit = if bit < bytes.len() * 8 { (bytes[bit / 8] >> (7 - bit % 8).to_u8()) & 1u8 == 1u8 }
+                else if fade { s < (rows - row) * 48 / (ROWS_FADE + 1) }
+                else { s < 48 }
+            let wave = std.f32.sin(x.to_f32() * 0.021 + 0.6) + std.f32.sin(x.to_f32() * 0.057 + row.to_f32() * 0.35) * 0.5
+            let warm = wave * 34.0 + s.to_f32()
+            let clear = fade && !lit
+            let ink = if lit { HOT[if warm > 96.0 { 2 } else if warm > 34.0 { 1 } else { 0 }] } else { COLD[if s > 60 { 1 } else { 0 }] }
+            let at = ((rows - 1 - row) * CELLS + x) * 4
+            out[at] = ((ink >> 16u32) & 0xffu32).to_u8()
+            out[at + 1] = ((ink >> 8u32) & 0xffu32).to_u8()
+            out[at + 2] = (ink & 0xffu32).to_u8()
+            out[at + 3] = if clear { 0u8 } else { 255u8 }
+        }
+    }
+    image.Image { w: CELLS.to_u32(), h: rows.to_u32(), pixels: out }
+}
+
+/// The pack in a card. The card may have been saved again at another size, as long as its cells
+/// can still be told apart.
+pub fn read_card(i: image.Image) -> Shared fails { NotAPack } {
+    let (w, h) = (i.w.to_u64(), i.h.to_u64())
+    let side = w.to_f32() / CELLS.to_f32()
+    if side < 1.0 { fail NotAPack {} }
+    let out: Vec<u8> = []
+    let want = HEAD
+    let n: u64 = 0
+    loop {
+        if n >= want { break }
+        let byte = 0u8
+        for k in 0..8 {
+            let bit = n * 8 + k
+            let x = (((bit % CELLS).to_f32() + 0.5) * side).to_u64()
+            let up = (((bit / CELLS).to_f32() + 0.5) * side).to_u64() + 1
+            if x >= w || up > h { fail NotAPack {} }
+            byte = (byte << 1u8) | (if i.pixels[((h - up) * w + x) * 4] >= LIT { 1u8 } else { 0u8 })
+        }
+        out.push(byte)
+        n += 1
+        if n == 3 && (out[0] != 'M' || out[1] != 'W' || out[2] != FORMAT) { fail NotAPack {} }
+        if n == HEAD { want = HEAD + std.num.min(out[3].to_u64() * 256 + out[4].to_u64(), BODY_MAX) }
+    }
+    Shared.read(out)?
+}

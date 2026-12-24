@@ -1,0 +1,52 @@
+/// How long a pack has been played. While a game runs its file says since when and until when it
+/// was last seen, so a launcher that dies loses at most the time since then.
+namespace game
+
+@derive(std.Json, Copy)
+struct Played {
+    /// Seconds of finished games.
+    total: u64 = 0
+    /// Unix seconds of the running game, or 0.
+    began: u64 = 0
+    seen: u64 = 0
+}
+
+const BEAT_S: u64 = 30
+const PLAYED_MAX: u64 = 4_096
+
+priv fn played_path(dir: str) -> str { "${dir}/played.json" }
+
+fn wall_seconds() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+
+priv fn Played.sum(p: Played) -> u64 { p.total + (if p.seen > p.began { p.seen - p.began } else { 0 }) }
+
+priv fn read_played(dir: str) -> Played needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(played_path(dir), PLAYED_MAX) ?? return Played {}
+    std.json.decode_bytes<Played>(bytes.view_of()) ?? Played {}
+}
+
+/// Play time is never worth stopping a game for, so a full disk only loses some of it.
+priv fn write_played(dir: str, p: Played) needs { std.sys.Fs } {
+    std.sys.Fs.write_atomic(played_path(dir), std.json.encode(p)) ?? return
+}
+
+/// Seconds this pack has been played.
+pub fn play_time(dir: str) -> u64 needs { std.sys.Fs } { read_played(dir).sum() }
+
+fn begin_play(dir: str, now: u64) -> Played needs { std.sys.Fs } {
+    let p = Played { total: play_time(dir), began: now, seen: now }
+    write_played(dir, p)
+    move p
+}
+
+/// Notes that the game is still running, no more than twice a minute.
+fn Played.beat(mut p: Played, dir: str, now: u64) needs { std.sys.Fs } {
+    if now < p.seen + BEAT_S { return }
+    p.seen = now
+    write_played(dir, p)
+}
+
+fn Played.end(mut p: Played, dir: str, now: u64) needs { std.sys.Fs } {
+    p.seen = std.num.max(p.seen, now)
+    write_played(dir, Played { total: p.sum() })
+}

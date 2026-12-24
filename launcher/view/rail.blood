@@ -1,0 +1,54 @@
+/// The side: the places the launcher has, each by its mark and its name. The vessel stands beside
+/// the one that is open.
+namespace launcher
+
+priv fn place(mut v: ui.View<Msg>, key: str, m: Mark, words: str, on: bool, k: Kit, move msg: Msg, news: bool = false) {
+    let ink = if on { k.look.bone } else { k.look.faint }
+    let st = v.style(ui.Style { hover_color: .Some(k.look.bone), inherit_hover: true, ..type_st(FACE_STRONG, PT_SMALL, ink) })
+    let ground = focal(mut v, v.scope_id().child(key), ui.Style { hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on) })
+    v.stack(key, ui.Box { h: .Fixed(68.0), style: ground }) { mut v =>
+        v.on_click(move msg)
+        if on { v.row("open", ui.Box { h: .Fill, align: .Center }) { mut v => vessel(mut v, "vessel", k, 28.0) } }
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+            mark(mut v, "mark", m, ink)
+            v.text("name", words, st)
+        }
+        // Something waits there. It has no size of its own, so nothing makes room for it.
+        if news { v.row("news", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: 30.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { radius: 3.0, bg: .Some(k.look.marrow_hover) }) }) } }
+    }
+    heed(mut v, k.focus, v.scope_id().child(key))
+}
+
+/// Whoever is playing, by their own face, or the way to sign in.
+priv fn person(mut v: ui.View<Msg>, s: State, on: bool, k: Kit) {
+    let .Some(i) = s.me() else { place(mut v, "account", .Account, "Sign in", on, k, .Account); return }
+    let a = s.book.accounts[i]
+    let ink = if on { k.look.bone } else { k.look.faint }
+    let st = v.style(ui.Style { hover_color: .Some(k.look.bone), inherit_hover: true, ..type_st(FACE_STRONG, PT_SMALL, ink) })
+    let ground = focal(mut v, v.scope_id().child("account"), ui.Style { hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on), clip_children: true })
+    v.stack("account", ui.Box { h: .Fixed(68.0), style: ground }) { mut v =>
+        v.on_click(.Account)
+        if on { v.row("open", ui.Box { h: .Fill, align: .Center }) { mut v => vessel(mut v, "vessel", k, 28.0) } }
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
+            v.image("block", ui.Size { w: 24.0, h: 24.0 }, s.image(a.uuid, "@face"))
+            v.decorative()
+            v.text("name", if a.name.len() > 11 { "${a.name[0..10]}\u{2026}" } else { a.name.clone() }, st)
+        }
+    }
+    heed(mut v, k.focus, v.scope_id().child("account"))
+}
+
+fn rail(mut v: ui.View<Msg>, s: State, k: Kit) {
+    let ground = v.style(ui.Style { bg: .Some(k.look.rail), clip_children: true })
+    let playing = s.page is .Home
+    let picking = s.page is .Browse || s.page is .Mod(_) || s.page is .Maker(_)
+    let account = s.page is .Account || s.page is .Settings
+    v.col("rail", ui.Box { w: .Fixed(RAIL_W), h: .Fill, pad: ui.Insets.xy(0.0, 24.0), style: ground }) { mut v =>
+        place(mut v, "play", .Play, "Play", playing, k, .Home)
+        place(mut v, "browse", .Browse, "Browse", picking, k, .Browse)
+        place(mut v, "packs", .Packs, "Packs", !playing && !picking && !account, k, .Packs)
+        v.space()
+        place(mut v, "settings", .Settings, "Settings", s.page is .Settings, k, .Settings, s.update_ready() is .Some(_))
+        person(mut v, s, s.page is .Account, k)
+    }
+}

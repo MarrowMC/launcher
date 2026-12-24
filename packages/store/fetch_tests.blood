@@ -1,0 +1,241 @@
+namespace store
+
+/// A plan for one mod called `one` with these layers.
+priv fn plan_for(layers: Vec<Layer>) -> Plan needs { std.sys.Fs, std.tasks.Tasks } {
+    plan_of("m", Lock { mc: GAME, mods: [Mod { id: "one", version: "0.0.1", layers: layers.clone() }] })
+}
+
+priv fn moved(to: str) -> Page { Page { status: 302, headers: [net.Header { name: "Location", value: to.clone() }] } }
+
+priv fn parts() -> u64 needs { std.sys.Fs } { (std.sys.Fs.list("m/store/v1/tmp") ?? []).len() }
+
+const DEPOT: str = "https://release-assets.githubusercontent.com/x?sig=1"
+
+test "what is missing arrives, is checked, and is not asked for twice" {
+    provide { Stage, std.sys.MemFs } {
+        let bytes = code("one", 5_000)
+        let layers: Vec<Layer> = [offer("a", bytes), offer("b", code("b", 1)), offer("c", code("c", 1))]
+        let p = plan_for(layers)
+        let (end, heard) = fetched("m", p)
+        assert end is .None
+        for l in layers { assert std.sys.Fs.read(l.path("m"))?.len() == l.size }
+        assert std.sys.Fs.read(layers[0].path("m"))? == bytes
+        assert layers[0].path("m") == "m/store/v1/layers/${layers[0].blake3[0..2]}/${layers[0].blake3}"
+        let last = heard[heard.len() - 1]
+        assert last.done == p.left && last.total == p.left
+        assert parts() == 0 && Script.left_open() == 0 && Script.asked().len() == 3
+        assert plan_for(layers).left == 0
+        assert fetched("m", p).0 is .None && Script.asked().is_empty()
+    }
+}
+
+test "a file that is damaged, short, long or gone never gets a name" {
+    provide { Stage, std.sys.MemFs } {
+        let whole = code("one", 500)
+        let l = layer_of("a", whole)
+        let damaged = whole.clone()
+        damaged[100] ^= 1u8
+        let long = whole.clone()
+        long.push(0)
+        for body in [damaged, whole.slice(0, whole.len() - 1), long, []] {
+            Script.put(home_of("a"), Page { body: body.clone() })
+            assert fetched("m", plan_for([l.clone()])).0 == .Some(.Wrong { id: "one" })
+            assert !(std.sys.Fs.exists(l.path("m"))?) && parts() == 0
+        }
+        Script.put(home_of("a"), Page { status: 404, body: whole.clone() })
+        assert fetched("m", plan_for([l.clone()])).0 == .Some(.Gone { id: "one" })
+        assert Script.left_open() == 0
+    }
+}
+
+test "a registry that lies about a size is caught" {
+    provide { Stage, std.sys.MemFs } {
+        let l = offer("a", code("one", 500))
+        for size in [l.size - 1, l.size + 1] {
+            assert fetched("m", plan_for([Layer { size, ..l.clone() }])).0 == .Some(.Wrong { id: "one" })
+        }
+        assert fetched("m", plan_for([l.clone(), Layer { size: 5, ..l.clone() }])).0 == .Some(.Wrong { id: "one" })
+        assert !(std.sys.Fs.exists(l.path("m"))?)
+    }
+}
+
+test "a file the game cannot load is not kept, though its digest is right" {
+    provide { Stage, std.sys.MemFs } {
+        for bytes in ["MZ and the rest of a program", "PK", "CLOTIMG1"] {
+            let l = offer("a", std.bytes.of_str(bytes))
+            assert fetched("m", plan_for([l.clone()])).0 == .Some(.NotAMod { id: "one" })
+            assert !(std.sys.Fs.exists(l.path("m"))?) && parts() == 0
+        }
+    }
+}
+
+test "GitHub may send us to where it keeps releases, and asks again for the part that is missing" {
+    provide { Stage, std.sys.MemFs } {
+        let bytes = code("one", 2_000)
+        let l = layer_of("a", bytes)
+        Script.put(home_of("a"), moved(DEPOT))
+        Script.put(DEPOT, Page { body: bytes.clone(), cuts: 1, cut_at: 700 })
+        assert fetched("m", plan_for([l.clone()])).0 is .None
+        let asked = Script.asked()
+        assert [r.url.clone() for r in asked] == [home_of("a"), DEPOT, home_of("a"), DEPOT]
+        assert net.header(asked[3].headers, "range") == .Some("bytes=700-")
+        for r in asked { assert net.header(r.headers, "accept-encoding") == .Some("identity") }
+        assert std.sys.Fs.read(l.path("m"))? == bytes
+    }
+}
+
+test "a redirect to any other place is refused before anything is asked there" {
+    provide { Stage, std.sys.MemFs } {
+        let bytes = code("one", 100)
+        let l = layer_of("a", bytes)
+        for to in ["https://evil.example/a", "http://github.com/a", "http://127.0.0.1/a", "file:///c:/a", "https://github.com:444/a", "https://raw.githubusercontent.com/a"] {
+            Script.put(home_of("a"), moved(to))
+            Script.put(to, Page { body: bytes.clone() })
+            assert fetched("m", plan_for([l.clone()])).0 == .Some(.Elsewhere { id: "one" })
+            assert [r.url.clone() for r in Script.asked()] == [home_of("a")]
+        }
+        // By way of an allowed place, and round in circles.
+        Script.put(home_of("a"), moved(DEPOT))
+        Script.put(DEPOT, moved("https://evil.example/a"))
+        assert fetched("m", plan_for([l.clone()])).0 == .Some(.Elsewhere { id: "one" })
+        Script.put(home_of("a"), moved(home_of("a")))
+        assert fetched("m", plan_for([l.clone()])).0 == .Some(.Gone { id: "one" })
+        let own = Layer { urls: ["https://evil.example/a"], ..l.clone() }
+        let _ = Script.asked()
+        assert fetched("m", plan_for([own])).0 == .Some(.Elsewhere { id: "one" }) && Script.asked().is_empty()
+        assert Script.left_open() == 0
+    }
+}
+
+test "a second address is tried when the first is no good" {
+    provide { Stage, std.sys.MemFs } {
+        let bytes = code("one", 1_000)
+        let l = Layer { urls: [home_of("gone"), home_of("bad"), home_of("cut"), home_of("good")], ..layer_of("a", bytes) }
+        Script.put(home_of("bad"), Page { body: Vec.filled(bytes.len(), 7) })
+        Script.put(home_of("cut"), Page { body: bytes.clone(), cuts: 9, cut_at: 300 })
+        Script.put(home_of("good"), Page { body: bytes.clone() })
+        assert fetched("m", plan_for([l.clone()])).0 is .None
+        let asked = Script.asked()
+        assert asked.len() == 4 && net.header(asked[3].headers, "range") == .Some("bytes=300-")
+        assert std.sys.Fs.read(l.path("m"))? == bytes
+    }
+}
+
+test "a server that cannot start in the middle is asked for all of it" {
+    provide { Stage, std.sys.MemFs } {
+        let bytes = code("one", 1_000)
+        let l = layer_of("a", bytes)
+        Script.put(home_of("a"), Page { body: bytes.clone(), cuts: 1, cut_at: 300, ranges: false })
+        assert fetched("m", plan_for([l.clone()])).0 is .None
+        assert std.sys.Fs.read(l.path("m"))? == bytes
+    }
+}
+
+test "what an earlier try left is used if it is good, and only then" {
+    provide { Stage, std.sys.MemFs } {
+        let bytes = code("one", 1_000)
+        let l = offer("a", bytes)
+        let part = "m/store/v1/tmp/${l.blake3}.launcher.part"
+        let bad: Vec<u8> = Vec.filled(400, 1)
+        let long: Vec<u8> = Vec.filled(9_000, 1)
+        let wrong: Vec<u8> = Vec.filled(bytes.len(), 1)
+        // How often the server is asked: a whole file needs nobody, and a bad half costs one more.
+        for (left, asks) in [(bytes.slice(0, 400), 1u64), (bytes.clone(), 0), (bad, 2), (long, 1), (wrong, 1)] {
+            std.sys.Fs.make_dir_all("m/store/v1/tmp")?
+            std.sys.Fs.write(part, left)?
+            let (end, heard) = fetched("m", plan_for([l.clone()]))
+            assert end is .None && Script.asked().len() == asks
+            assert std.sys.Fs.read(l.path("m"))? == bytes && parts() == 0
+            assert heard[heard.len() - 1].done == l.size
+            std.sys.Fs.remove(l.path("m"))?
+        }
+    }
+}
+
+test "stopping half way is answered at once, and the next try carries on" {
+    provide { Site.Live, Direct.Live, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.MemFs } {
+        let bytes = code("one", 1_000)
+        let l = layer_of("a", bytes)
+        Script.put(home_of("a"), Page { body: bytes.clone(), stuck: true, cut_at: 500 })
+        let small = offer("b", code("b", 1))
+        let p = plan_for([l.clone(), small.clone()])
+        let began = std.sys.Clock.now()
+        let end = scope {
+            let run = fork { fetched("m", p) }
+            while !Script.quiet() || !small.is_here("m") { a_moment() }
+            began = std.sys.Clock.now()
+            std.tasks.scope_token().cancel()
+            std.tasks.Task.join_ok(move run).0
+        }
+        let took = (std.sys.Clock.now() - began) / 1_000_000
+        assert end == .Some(.Stopped) && took < 500
+        assert !(std.sys.Fs.exists(l.path("m"))?) && parts() == 1 && Script.left_open() == 0
+        Script.put(home_of("a"), Page { body: bytes.clone() })
+        let _ = Script.asked()
+        assert fetched("m", p).0 is .None
+        let asked = Script.asked()
+        assert asked.len() == 1 && net.header(asked[0].headers, "range") == .Some("bytes=500-")
+        assert std.sys.Fs.read(l.path("m"))? == bytes
+    }
+}
+
+test "stopping at any moment ends it, and leaves nothing wrong" {
+    provide { Site.Live, Direct.Live, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.MemFs } {
+        let bodies = [code("f${i}", 3_000) for i in 0..12]
+        let p = plan_for([offer("f${i}", bodies[i]) for i in 0..12])
+        for turn in 0..100 {
+            let end = scope {
+                let run = fork { fetched("m", p) }
+                let from = std.sys.Clock.now()
+                while std.sys.Clock.now() - from < turn * 20_000 {}
+                std.tasks.scope_token().cancel()
+                std.tasks.Task.join_ok(move run).0
+            }
+            assert end is .None || end == .Some(.Stopped)
+            for i in 0..12 {
+                let path = p.mods[0].mod.layers[i].path("m")
+                if std.sys.Fs.exists(path)? {
+                    assert std.sys.Fs.read(path)? == bodies[i]
+                    std.sys.Fs.remove(path)?
+                }
+            }
+        }
+        assert Script.left_open() == 0
+    }
+}
+
+test "a file of the wrong size in the store is replaced" {
+    provide { Stage, std.sys.MemFs } {
+        let l = offer("a", code("one", 100))
+        std.sys.Fs.make_dir_all(std.path.parent(l.path("m"))?)?
+        std.sys.Fs.write(l.path("m"), [1u8])?
+        assert plan_for([l.clone()]).left == l.size
+        assert fetched("m", plan_for([l.clone()])).0 is .None && std.sys.Fs.read(l.path("m"))?.len() == l.size
+    }
+}
+
+test "a connection that never comes back is given up on, and what arrived is kept" {
+    provide { Stage, std.sys.MemFs } {
+        let l = offer("a", code("one", 1_000))
+        Script.put(home_of("a"), Page { body: code("one", 1_000), cuts: 99, cut_at: 300 })
+        assert fetched("m", plan_for([l.clone()])).0 == .Some(.Net(.Broken))
+        assert Script.asked().len() == 3 && parts() == 1
+        Script.put(home_of("a"), Page { status: 503 })
+        assert fetched("m", plan_for([l.clone()])).0 == .Some(.Net(.Broken)) && parts() == 1
+    }
+}
+
+test "two packs fetching at once on a real disk both end up whole" {
+    provide { Site.Live, Direct.Live, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-store")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        let shared = offer("s", code("s", 300_000))
+        let one = plan_of(home, Lock { mods: [Mod { id: "one", version: "1.0.0", layers: [shared.clone(), offer("a", code("a", 10))] }] })
+        let two = plan_of(home, Lock { mods: [Mod { id: "two", version: "1.0.0", layers: [shared.clone(), offer("b", code("b", 10))] }] })
+        let (a, b) = all { fetched(home, one), fetched(home, two) }
+        assert a.0 is .None && b.0 is .None
+        assert [r.url.clone() for r in Script.asked() if r.url == home_of("s")].len() == 1
+        assert sum_of(std.sys.Fs.read(shared.path(home))?) == shared.blake3
+    }
+}

@@ -1,0 +1,64 @@
+/// The player as Minecraft knows them: a name, a skin and capes.
+namespace account
+
+@derive(Eq)
+pub struct Skin { pub url: str, pub slim: bool }
+
+@derive(Eq)
+pub struct Cape { pub id: str, pub name: str, pub url: str, pub worn: bool }
+
+pub struct Profile {
+    pub uuid: str = ""
+    pub name: str = ""
+    /// The one being worn, if the player ever chose one.
+    pub skin: Option<Skin> = .None
+    pub capes: Vec<Cape> = []
+}
+
+const TEXTURES: str = "textures.minecraft.net/texture/"
+const CAPES_MAX: u64 = 256
+
+pub fn Profile.account(p: Profile) -> Account {
+    match p.skin {
+        .Some(s) => Account { uuid: p.uuid.clone(), name: p.name.clone(), skin: s.url.clone(), slim: s.slim }
+        .None => Account { uuid: p.uuid.clone(), name: p.name.clone() }
+    }
+}
+
+/// Minecraft still writes its texture addresses as `http`. Nothing else is ever fetched.
+priv fn texture(url: str) -> str {
+    let hash: str = ""
+    for start in ["http://", "https://"] {
+        let whole = "${start}${TEXTURES}"
+        if url.starts_with(whole) { hash = url[whole.len()..] }
+    }
+    if hash.is_empty() || hash.len() > 64 || !std.enc.is_lower_hex(hash) { return "" }
+    "https://${TEXTURES}${hash}"
+}
+
+priv fn is_cape_id(id: str) -> bool {
+    if id.len() != 36 { return false }
+    for i in 0..id.len() { if id.byte(i) != '-' && std.enc.hex_nibble(id.byte(i)) is .None { return false } }
+    true
+}
+
+priv fn read_profile(c: std.json.Cursor) -> Profile fails { std.json.Bad, Error } {
+    let p = Profile { uuid: c.field("id")?.as_str()?, name: c.field("name")?.as_str()? }
+    if !is_uuid(p.uuid) || !is_shown(p.name, 32) { fail Error.Unknown(0) }
+    if c.opt_field("skins")? is .Some(found) {
+        let skins = found
+        while skins.next_elem()? is .Some(s) {
+            if s.str_or("state", "")? != "ACTIVE" { continue }
+            let url = texture(s.str_or("url", "")?)
+            if !url.is_empty() { p.skin = .Some(Skin { url, slim: s.str_or("variant", "")? == "SLIM" }) }
+        }
+    }
+    if c.opt_field("capes")? is .Some(found) {
+        let capes = found
+        while capes.next_elem()? is .Some(s) {
+            let cape = Cape { id: s.str_or("id", "")?, name: s.str_or("alias", "")?, url: texture(s.str_or("url", "")?), worn: s.str_or("state", "")? == "ACTIVE" }
+            if p.capes.len() < CAPES_MAX && is_cape_id(cape.id) && is_shown(cape.name, 64) { p.capes.push(move cape) }
+        }
+    }
+    move p
+}

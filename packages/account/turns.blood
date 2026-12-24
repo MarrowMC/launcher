@@ -1,0 +1,32 @@
+/// One at a time for each thing that must not happen twice at once. Microsoft replaces a refresh
+/// token when it is used, so two refreshes of one account would race to save the loser.
+namespace account
+
+pub shareable service Turns {
+    /// Whether `name` was free and is now the caller's.
+    fn take(name: str) -> bool
+    fn give(name: str)
+}
+
+/// Every caller has to be under the same one, so the launcher provides it once.
+pub layer Turns.Live: Turns {
+    let held: Shared<Mutex<Vec<str>>> = Shared.new_mutex<Vec<str>>([])
+    fn take(name: str) -> bool {
+        held.with_mutex { mut names =>
+            let free = !names.contains(name)
+            if free { names.push(name.clone()) }
+            free
+        }
+    }
+    fn give(name: str) {
+        held.with_mutex { mut names => names.retain { n => n != name } }
+    }
+}
+
+const BOOK_TURN: str = "accounts.json"
+const TURN_MS: i64 = 20
+
+/// Waits for a turn. The one before it always ends, because every request it makes does.
+priv fn hold(name: str) needs { Turns, std.sys.Clock } {
+    while !Turns.take(name) { std.sys.Clock.sleep(std.time.millis(TURN_MS)) }
+}

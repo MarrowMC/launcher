@@ -1,0 +1,334 @@
+/// Finding a release, believing it, fetching it and unpacking it. Changing places with real programs
+/// is `scripts/update-trial.ps1`, since it takes two of them.
+namespace renew
+
+const OLD: str = "0.1.0"
+
+priv fn me(version: str = OLD, files: u64 = 1) -> Me { Me { version: version.clone(), build: 5, files } }
+
+priv fn asked_of(channel: Channel, files: str -> Vec<Served> from { files }, key: str = "") -> str
+    needs { net.Net, std.sys.Net, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let said = ""
+    let _ = with_desk(files) { origin =>
+        let t = trust(origin)
+        if !key.is_empty() { t.key = key.clone() }
+        said = try { let o = ask(t, channel)?; "${o.version} ${o.build}" } catch { d => "$d" }
+    }?
+    move said
+}
+
+priv fn stable_with(zip: Vec<u8>, w: Wrong) -> str needs { net.Net, std.sys.Net, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    asked_of(.Stable, { at => release(at, "stable", "0.2.0", 9, zip, w) })?
+}
+
+test "an honest release is believed, and every other kind is not" {
+    provide { Bench } {
+        let zip = pack_up([("a", "b")])
+        assert stable_with(zip, Wrong {})? == "0.2.0 9"
+        assert stable_with(zip, Wrong { tampered: true })? == "Doubt.Forged"
+        assert stable_with(zip, Wrong { signer: 8u8 })? == "Doubt.Forged"
+        assert stable_with(zip, Wrong { other_sum: true })? == "Doubt.Forged"
+        assert stable_with(zip, Wrong { says_version: "0.3.0" })? == "Doubt.Forged"
+        assert stable_with(zip, Wrong { says_channel: "nightly" })? == "Doubt.WrongChannel"
+        assert stable_with(zip, Wrong { host: "https://elsewhere.example" })? == "Doubt.Moved"
+        // A nightly is not a stable release, whoever signed it.
+        assert asked_of(.Stable, { at => release(at, "stable", "0.2.0-nightly.20261224.1", 9, zip) })? == "Doubt.WrongChannel"
+        assert asked_of(.Nightly, { at => release(at, "nightly", "0.2.0", 9, zip) })? == "Doubt.WrongChannel"
+        assert asked_of(.Nightly, { at => release(at, "nightly", "0.2.0-nightly.20261224.1", 9, zip) })? == "0.2.0-nightly.20261224.1 9"
+        assert asked_of(.Nightly, { at =>
+            let files = release(at, "stable", "0.2.0", 9, zip)
+            files[0].path = "/release/marrow/desktop/nightly.json"
+            move files
+        })? == "Doubt.WrongChannel"
+        assert asked_of(.Stable, { at => [] })? == "Doubt.Silent"
+        assert asked_of(.Stable, { at => [Served { path: "/release/marrow/desktop/stable.json", bytes: [0x20u8 for _ in 0..200_000] }] })? == "Doubt.TooLarge"
+        assert asked_of(.Stable, { at => [Served { path: "/release/marrow/desktop/stable.json", bytes: std.bytes.of_str("{\"schema\":2}") }] })? == "Doubt.Shape"
+    }
+}
+
+test "without a real key and address nothing is ever asked" {
+    let good = public_key()
+    assert (Trust { origin: "https://a.example", key: good.clone(), app: "marrow" }).is_live()
+    for (origin, key) in [("", good.clone()), ("https://a.example", ""), ("https://a.example", "00".repeat(32)), ("http://a.example", good.clone()), ("https://a.example/x", good.clone()), ("https://me@a.example", good.clone()), ("https://a.example", "zz".repeat(32))] {
+        assert !(Trust { origin: origin.clone(), key: key.clone(), app: "marrow" }).is_live()
+    }
+    provide { Bench } {
+        let place = Place { root: room("unset"), program: "p", needs: [] }
+        let said: u64 = 0
+        let asked = with_desk({ at => [] }) { origin =>
+            let orders = std.sync.Channel.new<Order>(1)
+            let _ = orders.try_send(.Look)
+            watch(Watch { trust: Trust { origin: origin.clone(), key: "", app: "marrow" }, me: me(), place: place.clone(), channel: .Stable, first_ns: 0 }, orders) { _ => said += 1 }
+            watch(Watch { trust: trust(origin), me: Me { build: 0, ..me() }, place: place.clone(), channel: .Stable, first_ns: 0 }, orders) { _ => said += 1 }
+            let _ = std.sync.Channel.into_vec(move orders)
+        }?
+        assert said == 0 && asked.is_empty()
+    }
+}
+
+test "nightlies stand between the versions they lead from and to" {
+    for (a, b) in [("0.2.0", "0.1.0"), ("0.2.0-nightly.20261224.1", "0.1.0"), ("0.2.0", "0.2.0-nightly.20261224.1"), ("0.2.0-nightly.20261224.2", "0.2.0-nightly.20261224.1"), ("0.2.0-nightly.20261225.1", "0.2.0-nightly.20261224.12"), ("0.2.0-nightly.20261224.10", "0.2.0-nightly.20261224.9"), ("0.10.0", "0.9.9")] {
+        assert is_newer(a, b)
+        assert !is_newer(b, a)
+    }
+    assert !is_newer("0.2.0", "0.2.0")
+    assert !is_newer("later", "0.2.0")
+}
+
+priv fn offer(version: str, build: u64) -> Offer { Offer { version: version.clone(), build, files: 1, url: "", size: 1, sha256: "" } }
+
+test "an older or taken back release is left alone, and going back is only ever offered" {
+    assert choose(me(), offer("0.2.0", 9), 9, 0) is .Take
+    assert choose(me(), offer("0.1.0", 9), 0, 0) is .Stay
+    // Somebody kept an old answer, and gives it out again.
+    assert choose(me(), offer("0.2.0", 8), 9, 0) is .Stay
+    assert choose(me(), Offer { revoked: ["0.2.0"], ..offer("0.2.0", 9) }, 0, 0) is .Stay
+    assert choose(me(), Offer { share: 30, ..offer("0.2.0", 9) }, 0, 29) is .Take
+    assert choose(me(), Offer { share: 30, ..offer("0.2.0", 9) }, 0, 30) is .Stay
+    let nightly = "0.2.0-nightly.20261224.1"
+    assert choose(me(nightly), offer("0.1.0", 9), 0, 0) == .Older { can: true }
+    assert choose(me(nightly, 2), offer("0.1.0", 9), 0, 0) == .Older { can: false }
+    assert choose(me(nightly), offer("0.2.0", 9), 0, 0) is .Take
+}
+
+test "it looks every hour, more often for nightlies, and never more often after a failure" {
+    let minute: u64 = 60_000_000_000
+    assert pause_ns(.Stable, 0) == 60 * minute && pause_ns(.Stable, 5) == 60 * minute
+    assert [pause_ns(.Nightly, n) / minute for n in 0..5] == [10, 20, 40, 60, 60]
+}
+
+test "a download that was cut off goes on where it stopped" {
+    provide { Bench } {
+        let zip = pack_up([("a", "words that do not pack well: 8c1f0b7e2d")])
+        for ranges in [true, false] {
+            let to = "${room("cut")}/a.zip"
+            let said: Vec<str> = []
+            let asked = with_desk({ at => release(at, "stable", "0.2.0", 9, zip, Wrong { cut_at: 40, ranges }) }) { origin =>
+                let o = ask(trust(origin), .Stable) ?? return
+                for _ in 0..2 { said.push(try { fetch(o, to) { _ => true }?; "whole" } catch { m => "$m" }) }
+            }?
+            assert said == ["Miss.Cut", "whole"]
+            assert std.sys.Fs.read(to)? == zip
+            assert asked[asked.len() - 1].contains("Range: bytes=40-\r\n")
+            assert !exists("${to}.part")
+        }
+    }
+}
+
+priv fn fetched(zip: Vec<u8>, to: str, w: Wrong, go: bool) -> str needs { net.Net, std.sys.Net, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let said = ""
+    let _ = with_desk({ at => release(at, "stable", "0.2.0", 9, zip, w) }) { origin =>
+        let o = ask(trust(origin), .Stable) ?? return
+        said = try { fetch(o, to) { have => go || have == 0 }?; "whole" } catch { m => "$m" }
+    }?
+    move said
+}
+
+test "the wrong bytes are thrown away, and a stopped download is kept" {
+    provide { Bench } {
+        let zip = pack_up([("a", "b")])
+        let to = "${room("wrong")}/a.zip"
+        let forged = [0x41u8 for _ in 0..zip.len()]
+        assert fetched(zip, to, Wrong { sends: std.text.from_utf8_lossy(forged) }, true)? == "Miss.Wrong"
+        assert !exists("${to}.part") && !exists(to)
+        assert fetched(zip, to, Wrong { sends: "${std.text.from_utf8_lossy(forged)}more" }, true)? == "Miss.Wrong"
+        assert !exists("${to}.part") && !exists(to)
+        assert fetched(zip, to, Wrong {}, false)? == "Miss.Stopped"
+        assert exists("${to}.part") && !exists(to)
+        assert fetched(zip, to, Wrong {}, true)? == "whole"
+    }
+}
+
+test "a name in an archive stays in the folder" {
+    for name in ["Marrow.exe", "art/marrow.ico", "art/", "a b/c.d", "a..b", "console.txt"] { assert is_safe(name) }
+    for name in ["", "/a", "../a", "a/../b", "a/./b", "a//b", "\\a", "a\\..\\b", "C:/a", "a:b", "con", "art/NUL.txt", "com1", "lpt9.x", "a.", "a ", "a/ ", ".update/ready.json", ".UPDATE/x", "a\nb", "é", "a*"] {
+        assert !is_safe(name)
+    }
+}
+
+priv fn unpacked(dir: str, bytes: Vec<u8>, wants: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("${dir}/a.zip", bytes.clone())?
+    try { unpack("${dir}/a.zip", "${dir}/new", wants, "p")?; "ok" } catch { f => "$f" }
+}
+
+test "hostile archives leave nothing behind" {
+    provide { Bench } {
+        let dir = room("hostile")
+        let to = "${dir}/new"
+        assert unpacked(dir, pack_up([("../out", "x"), ("p", "x")]), ["p"])? == "Flaw.Unsafe"
+        assert unpacked(dir, pack_up([("p", "x"), ("P", "y")]), ["p"])? == "Flaw.Unsafe"
+        assert unpacked(dir, pack_up([("p", "x")]), ["p", "art/marrow.ico"])? == "Flaw.Unwhole"
+        assert unpacked(dir, std.bytes.of_str("not a zip"), ["p"])? == "Flaw.Unreadable"
+        // One name that is also a folder.
+        assert unpacked(dir, pack_up([("p", "x"), ("p/q", "y")]), ["p"])? == "Flaw.Disk"
+        let link = zip.Archive.new()
+        link.put_entry(zip.Entry { path: "p", method: .Stored, crc32: std.hash.crc32(std.bytes.of_str("/etc")), uncompressed_size: 4, raw_compressed: std.bytes.of_str("/etc"), version_made_by: 0x0314u16, external_attrs: 0xa1ff_0000u32 })?
+        assert unpacked(dir, link.to_bytes(), ["p"])? == "Flaw.Unsafe"
+        let broken = pack_up([("p", "some words, some words, some words")])
+        broken[40] = broken[40] ^ 0xffu8
+        assert unpacked(dir, broken, ["p"])? == "Flaw.Unreadable"
+        assert !exists(to) && !exists("${dir}/out")
+        assert unpacked(dir, pack_up([("p", "x"), ("art/b", "y")]), ["p", "art/b"])? == "ok"
+        assert std.sys.Fs.read_text("${to}/art/b")? == "y"
+    }
+}
+
+/// Follows a copy of the launcher for as long as it takes to say `until`, giving `first` on the way.
+priv fn follow(w: Watch, first: Option<Order>, until: Status -> bool from { until }) -> Vec<Status>
+    needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let orders = std.sync.Channel.new<Order>(4)
+    if first is .Some(o) { let _ = orders.try_send(o) }
+    let all: Vec<Status> = []
+    watch(w, orders) { said =>
+        if said is .Now(status) {
+            all.push(status.clone())
+            if until(status) { orders.close() }
+        }
+    }
+    let _ = std.sync.Channel.into_vec(move orders)
+    move all
+}
+
+priv fn installed(name: str) -> Place needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let place = Place { root: room(name), program: "p", needs: ["p", "art/b"] }
+    std.sys.Fs.write("${place.root}/p", std.bytes.of_str("old"))?
+    move place
+}
+
+priv fn watch_of(origin: str, place: Place) -> Watch { Watch { trust: trust(origin), me: me(), place: place.clone(), channel: .Stable, first_ns: 0 } }
+
+/// What it came to rest on, and whether anything lies ready then.
+priv fn rest_of(w: Watch, first: Option<Order>) -> (Status, bool)
+    needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let all = follow(w, first, rests)
+    (all[all.len() - 1].clone(), staged(w.place) is .Some(_))
+}
+
+priv fn rests(s: Status) -> bool { !(s is .Looking) && !(s is .Fetching { .. }) && !(s is .Idle) }
+
+test "a new release ends up lying ready, and nothing installed is touched" {
+    provide { Bench } {
+        let zip = pack_up([("p", "new"), ("art/b", "y")])
+        let place = installed("ready")?
+        let all: Vec<Status> = []
+        let again: Vec<Status> = []
+        let asked = with_desk({ at => release(at, "stable", "0.2.0", 9, zip) }) { origin =>
+            all = follow(watch_of(origin, place), .None, rests)
+            again = follow(Watch { first_ns: FIRST_NS, ..watch_of(origin, place) }, .None, rests)
+        }?
+        assert all[all.len() - 1] == Status.Ready { version: "0.2.0" }
+        // The next start knows without asking, and does not fetch it again.
+        assert again == [Status.Ready { version: "0.2.0" }]
+        assert asked.len() == 4
+        assert std.sys.Fs.read_text("${place.root}/p")? == "old" && !exists("${place.root}/art")
+        assert std.sys.Fs.read_text("${place.fresh()}/p")? == "new"
+    }
+}
+
+test "switching channels drops what was fetched, offers the other's, and only goes back when pressed" {
+    provide { Bench } {
+        let nightly = "0.2.0-nightly.20261224.1"
+        let zip = pack_up([("p", "new"), ("art/b", "y")])
+        let older = pack_up([("p", "stable"), ("art/b", "y")])
+        let place = installed("switch")?
+        let came: Vec<(Status, bool)> = []
+        let _ = with_desk({ at =>
+            let all = release(at, "nightly", nightly, 9, zip)
+            for f in release(at, "stable", "0.1.0", 5, older) { all.push(Served { path: f.path.clone(), bytes: f.bytes.clone() }) }
+            move all
+        }) { origin =>
+            let later = Watch { first_ns: FIRST_NS, ..watch_of(origin, place) }
+            let inside = Watch { me: me(nightly), ..watch_of(origin, place) }
+            // Stable has nothing newer. Nightly has.
+            came.push(rest_of(watch_of(origin, place), .None))
+            came.push(rest_of(later, .Some(.Follow(.Nightly))))
+            // Back again before it went in: it is dropped.
+            let back = follow(Watch { channel: .Nightly, ..watch_of(origin, place) }, .Some(.Follow(.Stable))) { s => s is .Newest }
+            came.push((back[back.len() - 1].clone(), staged(place) is .Some(_)))
+            // The same from inside the nightly: stable is older, and nothing happens by itself.
+            came.push(rest_of(inside, .None))
+            came.push(rest_of(inside, .Some(.GoBack)))
+            unstage(place)
+            // This nightly has written files that 0.1.0 does not know.
+            came.push(rest_of(Watch { me: me(nightly, 2), ..watch_of(origin, place) }, .Some(.GoBack)))
+        }?
+        assert came == [(.Newest, false), (.Ready { version: nightly.clone() }, true), (.Newest, false), (.Older { version: "0.1.0", can: true }, false), (.Ready { version: "0.1.0" }, true), (.Older { version: "0.1.0", can: false }, false)]
+    }
+}
+test "two launchers at once: one looks after updates, and the other leaves it alone" {
+    provide { Bench } {
+        let place = installed("two")?
+        let zip = pack_up([("p", "new"), ("art/b", "y")])
+        let all: Vec<Status> = []
+        let asked = with_desk({ at => release(at, "stable", "0.2.0", 9, zip) }) { origin =>
+            let .Some(fd) = hold(place, 0) else { return }
+            all = follow(watch_of(origin, place), .None, rests)
+            std.sys.Fs.close_quiet(move fd)
+        }?
+        assert all == [Status.Elsewhere] && asked.is_empty()
+    }
+}
+
+test "a folder that is not ours to change is left alone" {
+    provide { Bench } {
+        for dir in ["C:\\Users\\a\\scoop\\apps\\marrow\\current", "/nix/store/x-marrow/bin", "/opt/homebrew/Cellar/marrow/1"] { assert is_managed(dir) }
+        assert !is_managed("C:/Users/a/Downloads/Marrow")
+        // The folder's own place is taken by a file, so nothing can be made in it.
+        let dir = room("locked")
+        std.sys.Fs.write("${dir}/Marrow", std.bytes.of_str("x"))?
+        let place = Place { root: "${dir}/Marrow", program: "p", needs: [] }
+        let all: Vec<Status> = []
+        let asked = with_desk({ at => [] }) { origin => all = follow(watch_of(origin, place), .None, rests) }?
+        assert all == [Status.Locked] && asked.is_empty()
+    }
+}
+
+/// A disk that is full.
+priv layer Full: std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } { fail std.sys.io(.Other { code: 28 }, "") }
+    ..
+}
+
+test "a full disk is said, and leaves nothing half done" {
+    provide { Bench } {
+        let place = installed("full")?
+        let (said, flaw, named) = ("", "", true)
+        let zip = pack_up([("p", "new"), ("art/b", "y")])
+        let _ = with_desk({ at => release(at, "stable", "0.2.0", 9, zip) }) { origin =>
+            let o = ask(trust(origin), .Stable) ?? return
+            let to = "${place.work()}/a.zip"
+            std.sys.Fs.make_dir_all(place.work()) ?? ()
+            said = provide { Full } { try { fetch(o, to) { _ => true }?; "whole" } catch { m => "$m" } }
+            named = exists(to)
+            std.sys.Fs.write(to, zip.clone()) ?? ()
+            flaw = provide { Full } { try { unpack(to, place.fresh(), place.needs, "p")?; "ok" } catch { f => "$f" } }
+        }?
+        assert said == "Miss.Disk" && !named && flaw == "Flaw.Disk" && !exists(place.fresh())
+    }
+}
+
+priv fn put(root: str, path: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent("${root}/${path}") ?? root)?
+    std.sys.Fs.write("${root}/${path}", std.bytes.of_str(words))?
+}
+
+test "a change that was cut off anywhere is undone or finished by the next start" {
+    provide { Bench } {
+        // How far it got: nothing moved, half of one, one whole, and everything but the program.
+        for step in 0..4 {
+            let place = Place { root: room("cut-${step}"), program: "p", needs: [] }
+            let r = place.root.clone()
+            put(r, "p", "old")?
+            put(r, ".update/new/p", "new")?
+            put(r, if step == 0 { "art/b" } else { ".update/old/art/b" }, "old")?
+            put(r, if step < 2 { ".update/new/art/b" } else { "art/b" }, "new")?
+            // `more` is new in this release.
+            put(r, if step < 3 { ".update/new/more" } else { "more" }, "new")?
+            std.sys.Fs.make_dir_all("${r}/.update/old")?
+            assert write_note(place.swap_note(), std.json.encode(Swap { from: OLD, to: "0.2.0", build: 9, names: ["art", "more"], had: ["art"] }))
+            assert begin(place, me(), [])
+            assert std.sys.Fs.read_text("${r}/p")? == "old" && std.sys.Fs.read_text("${r}/art/b")? == "old"
+            assert !exists("${r}/more") && !exists(place.swap_note())
+        }
+    }
+}

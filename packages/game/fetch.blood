@@ -1,0 +1,44 @@
+/// Brings a list of files into the store, each checked against its digest before it gets its name.
+namespace game
+
+const TRIES: u64 = 3
+const WAIT_MS: u64 = 10_000
+
+/// A small file kept in memory, such as one of Mojang's lists.
+fn fetch_text(url: str) -> Vec<u8> needs { net.Net } fails { Error } {
+    let tries: u64 = 1
+    loop {
+        if std.tasks.scope_cancelled() { fail .Stopped }
+        let got: Result<net.Response, net.Fault> = try net.send(net.Request { url: url.clone(), timeout_ms: WAIT_MS })
+        match got {
+            .Ok(r) if r.status == 200 => return r.body.clone()
+            .Ok(r) => if tries == TRIES || r.status < 500 { fail .Net(.Broken) }
+            .Err(f) => if tries == TRIES { fail .Net(f) }
+        }
+        tries += 1
+    }
+}
+
+priv fn Digest.for_net(d: Digest) -> net.Digest {
+    match d { .Sha1(hex) => .Sha1(hex.clone()), .Sha256(hex) => .Sha256(hex.clone()) }
+}
+
+/// Bytes a second since the start, which settles where a figure for each moment would jump.
+fn speed(done: u64, ns: u64) -> u64 { done * 1_000 / (ns / 1_000_000 + 1) }
+
+/// Fetches files that are missing. What did arrive stays when it fails or is stopped.
+fn fetch(store: str, needs: Vec<Need>, tell: std.sync.Sink<Progress>) needs { net.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let files = [net.File { url: n.url.clone(), to: "${store}/${n.to}", size: .Some(n.size), digest: .Some(n.digest.for_net()) } for n in needs]
+    let began = std.sys.Clock.now()
+    try {
+        net.download_all(files) { p =>
+            let _ = tell.try_send(Progress { step: .Downloading, done: p.done, total: p.total, speed: speed(p.done, std.sys.Clock.now() - began) })
+            !std.tasks.scope_cancelled()
+        }?
+    } catch {
+        net.Failed { why: .Fault(.Cancelled), .. } => fail .Stopped
+        net.Failed { why: .Fault(f), .. } => fail .Net(f)
+        net.Failed { why: .Refused(_), .. } => fail .Net(.Broken)
+    }
+    if std.tasks.scope_cancelled() { fail .Stopped }
+}

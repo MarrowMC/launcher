@@ -1,0 +1,324 @@
+/// Changing places. A program cannot replace itself while it runs, so a copy of the installed one,
+/// the keeper, does it once the window is closed:
+///
+/// 1. the new one is started where it lies, and has to draw a frame nobody sees;
+/// 2. everything beside the program is moved, and then the program itself, in one step;
+/// 3. the old ones stay in `old` until the new one has drawn its window, and are put back when it
+///    does not.
+///
+/// `swap.json` is written before the first move and says how to finish or undo all of it, so a power
+/// cut in the middle is put right by whichever program starts next. The program moves last and in
+/// one step, so there always is one to start.
+namespace renew
+
+/// A release that lies unpacked and is ready to go in.
+@derive(std.Json) pub struct Staged { version: str, build: u64 }
+
+@derive(std.Json) struct Swap {
+    from: str
+    to: str
+    build: u64
+    /// Whether everything has been moved, and how often the new one has been started since.
+    moved: bool = false
+    starts: u64 = 0
+    /// What goes in beside the program, and which of it was there before.
+    names: Vec<str>
+    had: Vec<str>
+}
+
+/// What the launcher is started with to do this work.
+pub const SWAP: str = "--swap"
+pub const PROOF: str = "--proof"
+/// The keeper is told to open the new one when it is done.
+pub const OPEN: str = "--open"
+
+const PROOF_NS: u64 = 60_000_000_000
+/// How long the old one may take to be gone, and the new one to draw.
+const LEAVE_NS: u64 = 20_000_000_000
+const DRAW_NS: u64 = 120_000_000_000
+const NAP_NS: u64 = 50_000_000
+/// A new one that was started this often and never drew does not get another go.
+const STARTS_MAX: u64 = 2
+
+fn Place.staged_note(p: Place) -> str { "${p.work()}/ready.json" }
+fn Place.swap_note(p: Place) -> str { "${p.work()}/swap.json" }
+priv fn Place.spoiled_note(p: Place) -> str { "${p.work()}/spoiled.json" }
+priv fn Place.keeper(p: Place) -> str { "${p.work()}/${if std.os.windows() { "keeper.exe" } else { "keeper" }}" }
+priv fn Place.aside(p: Place) -> str { "${p.work()}/aside" }
+
+priv fn read_swap(p: Place) -> Option<Swap> needs { std.sys.Fs } {
+    if !exists(p.swap_note()) { return .None }
+    let s = std.json.decode<Swap>(read_note(p.swap_note())) ?? return .None
+    for n in s.names { if !is_safe(n) || n.contains("/") { return .None } }
+    .Some(move s)
+}
+
+/// What is ready to go in, if anything is.
+pub fn staged(p: Place) -> Option<Staged> needs { std.sys.Fs } {
+    if !exists(p.staged_note()) || !exists("${p.fresh()}/${p.program}") { return .None }
+    let s = std.json.decode<Staged>(read_note(p.staged_note())) ?? return .None
+    .Some(move s)
+}
+
+pub fn unstage(p: Place) needs { std.sys.Fs } {
+    sweep(p.staged_note())
+    sweep(p.fresh())
+}
+
+/// Builds that did not start here. They are not tried again.
+pub fn spoiled(p: Place) -> Vec<u64> needs { std.sys.Fs } { std.json.decode<Vec<u64>>(read_note(p.spoiled_note())) ?? [] }
+
+priv fn spoil(p: Place, build: u64) needs { std.sys.Fs } {
+    let all = spoiled(p)
+    if all.contains(build) { return }
+    all.push(build)
+    let _ = write_note(p.spoiled_note(), std.json.encode(all))
+}
+
+/// Takes the one lock on this copy of the launcher, for as long as the descriptor is open. The
+/// system lets go of it if the program dies.
+pub fn hold(p: Place, wait_ns: u64) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Clock } {
+    std.sys.Fs.make_dir_all(p.work()) ?? return .None
+    let fd = std.sys.Fs.open("${p.work()}/lock", .ReadWriteCreate) ?? return .None
+    let until = std.sys.Clock.now() + wait_ns
+    loop {
+        let got = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
+        if got { return .Some(move fd) }
+        if std.sys.Clock.now() >= until { break }
+        std.sys.Clock.sleep(std.time.nanos(NAP_NS))
+    }
+    std.sys.Fs.close_quiet(move fd)
+    .None
+}
+
+/// Whether the new program starts and draws, tried where it lies and before anything is moved.
+priv fn proves_itself(p: Place) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["${p.fresh()}/${p.program}", PROOF])
+    std.sys.timeout(mut cmd, PROOF_NS)
+    let out = std.sys.Process.run_status(cmd) ?? return false
+    out.status is .Code { code: 0 }
+}
+
+/// Windows lets nobody write to a program that is running, in this window or in another.
+priv fn is_free(p: Place) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !std.os.windows() { return true }
+    let until = std.sys.Clock.now() + LEAVE_NS
+    loop {
+        let free = try {
+            let fd = std.sys.Fs.open(p.exe(), .ReadWrite)?
+            std.sys.Fs.close_quiet(move fd)
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if free { return true }
+        if std.sys.Clock.now() >= until { return false }
+        std.sys.Clock.sleep(std.time.nanos(NAP_NS))
+    }
+}
+
+/// A scanner may have a file that just arrived open for a moment.
+priv fn shift(from: str, to: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for _ in 0..40 {
+        let done = try { std.sys.Fs.rename(from, to)?; true } catch { std.sys.IoError { .. } => false }
+        if done { return }
+        std.sys.Clock.sleep(std.time.nanos(NAP_NS))
+    }
+    std.sys.Fs.rename(from, to)?
+}
+
+/// Puts the new program where the old one is, in one step, and keeps the old one.
+priv fn place_core(p: Place) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let core = p.core()
+    let (now, new, old) = ("${p.root}/${core}", "${p.fresh()}/${core}", "${p.kept()}/${core}")
+    if core != p.program {
+        // A Mac app's folder changes places with the new one.
+        std.sys.Fs.exchange(new, now)?
+        shift(new, old)?
+        return
+    }
+    let _ = std.sys.Fs.copy_file(now, old)?
+    shift(new, now)?
+}
+
+/// Moves everything, or nothing.
+priv fn move_in(p: Place, from: str, s: Staged) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let core = p.core()
+    try {
+        let names = [e.name.clone() for e in std.sys.Fs.list(p.fresh())? if e.name != core]
+        let had = [n.clone() for n in names if exists("${p.root}/${n}")]
+        sweep(p.kept())
+        std.sys.Fs.make_dir_all(p.kept())?
+        let w = Swap { from: from.clone(), to: s.version.clone(), build: s.build, names, had }
+        if !write_note(p.swap_note(), std.json.encode(w)) { return false }
+        let done = try {
+            for n in w.names {
+                if w.had.contains(n) { shift("${p.root}/${n}", "${p.kept()}/${n}")? }
+                shift("${p.fresh()}/${n}", "${p.root}/${n}")?
+            }
+            place_core(p)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !done {
+            let _ = put_back(p, w)
+            return false
+        }
+        w.moved = true
+        let _ = write_note(p.swap_note(), std.json.encode(w))
+        unstage(p)
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Puts the old one back from wherever the change stopped. Doing it twice does no harm.
+priv fn put_back(p: Place, w: Swap) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let core = p.core()
+    try {
+        std.sys.Fs.make_dir_all(p.fresh())?
+        for n in w.names {
+            let (now, new, old) = ("${p.root}/${n}", "${p.fresh()}/${n}", "${p.kept()}/${n}")
+            let was = w.had.contains(n)
+            // Its turn never came.
+            if exists(new) && (exists(old) || !was) == false { continue }
+            if exists(now) && !exists(new) { shift(now, new)? }
+            if was && exists(old) { shift(old, now)? }
+        }
+        let (now, new, old) = ("${p.root}/${core}", "${p.fresh()}/${core}", "${p.kept()}/${core}")
+        if exists(old) && !exists(new) {
+            if core != p.program { std.sys.Fs.exchange(old, now)? } else {
+                // The one that is running can be moved out of the way, and not written over.
+                let over = try { std.sys.Fs.rename(old, now)?; true } catch { std.sys.IoError { .. } => false }
+                if !over {
+                    sweep(p.aside())
+                    shift(now, p.aside())?
+                    shift(old, now)?
+                }
+            }
+        }
+        std.sys.Fs.remove(p.swap_note())?
+        sweep(p.kept())
+        unstage(p)
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Starts the installed program on its own.
+priv fn start(p: Place, args: Vec<str>) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let cmd = std.sys.command(p.exe())
+    for a in args { std.sys.arg(mut cmd, a) }
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let c = std.sys.spawn_io(cmd, how) ?? return .None
+    .Some(move c)
+}
+
+priv fn let_go(move c: std.sys.IoChild) needs { std.sys.Process } {
+    match c.detach() {
+        .Ok(_) => {}
+        .Err(e) => {
+            let std.sys.IoDetachError { child, .. } = move e
+            child.abort()
+        }
+    }
+}
+
+priv fn open_alone(p: Place, args: Vec<str>) needs { std.sys.Process } {
+    if start(p, args) is .Some(c) { let_go(move c) }
+}
+
+/// Puts in what is ready, in a process of its own. Answers whether the new one is in.
+pub fn change(p: Place, from: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let .Some(fd) = hold(p, LEAVE_NS) else { return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    if exists(p.swap_note()) { return false }
+    let .Some(s) = staged(p) else { return false }
+    if !proves_itself(p) {
+        spoil(p, s.build)
+        unstage(p)
+        return false
+    }
+    is_free(p) && move_in(p, from, s)
+}
+
+/// The keeper's whole life. With `open` it starts the launcher when it is done and stays until the
+/// new one has drawn, or puts the old one back.
+pub fn keep(p: Place, from: str, open: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let changed = change(p, from)
+    if !open { return }
+    let .Some(c) = start(p, []) else {
+        if changed { give_up(p); open_alone(p, []) }
+        return
+    }
+    if !changed { let_go(move c); return }
+    let until = std.sys.Clock.now() + DRAW_NS
+    loop {
+        // The new one takes the note away once it has drawn.
+        if !exists(p.swap_note()) { let_go(move c); return }
+        let ended = c.wait_within(NAP_NS) ?? .Some(.Unknown)
+        // It found a window that was open already, and left the rest to it.
+        if ended is .Some(.Code { code: 0 }) { let_go(move c); return }
+        if ended is .Some(_) || std.sys.Clock.now() >= until { break }
+    }
+    c.abort()
+    if !exists(p.swap_note()) { return }
+    give_up(p)
+    open_alone(p, [])
+}
+
+priv fn give_up(p: Place) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(fd) = hold(p, LEAVE_NS) else { return }
+    defer std.sys.Fs.close_quiet(move fd)
+    let .Some(w) = read_swap(p) else { return }
+    spoil(p, w.build)
+    let _ = is_free(p)
+    let _ = put_back(p, w)
+}
+
+/// Called before anything else of the program's is read. Finishes or undoes a change that was cut
+/// off, and counts a new one's starts. `false` means the old one was put back and is starting now
+/// with `args`, so this one should leave.
+pub fn begin(p: Place, me: Me, args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if !exists(p.swap_note()) { return true }
+    let .Some(fd) = hold(p, LEAVE_NS) else { return true }
+    defer std.sys.Fs.close_quiet(move fd)
+    // It may have been finished while this one waited.
+    let .Some(w) = read_swap(p) else { sweep(p.swap_note()); return true }
+    if me.version != w.to {
+        // Moved means somebody has put another version here since, by hand.
+        if w.moved { sweep(p.swap_note()) } else { let _ = put_back(p, w) }
+        return true
+    }
+    // The program goes in last, so if this one runs, everything else is in.
+    w.moved = true
+    if w.starts >= STARTS_MAX {
+        spoil(p, w.build)
+        if !put_back(p, w) { return true }
+        open_alone(p, args)
+        return false
+    }
+    w.starts += 1
+    let _ = write_note(p.swap_note(), std.json.encode(w))
+    true
+}
+
+/// The window has been drawn: the new one works, and the old one can go.
+pub fn drew(p: Place, me: Me) needs { std.sys.Fs } {
+    if read_swap(p) is .Some(w) && w.to == me.version { sweep(p.swap_note()) }
+}
+
+/// Clears what earlier changes left. The lock has to be held.
+fn tidy(p: Place) needs { std.sys.Fs } {
+    if exists(p.swap_note()) { return }
+    for path in [p.kept(), p.aside(), p.keeper()] { sweep(path) }
+    if staged(p) is .None { unstage(p) }
+}
+
+/// Leaves a keeper behind to put in what is ready. This program should end now.
+pub fn hand_off(p: Place, me: Me, open: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if staged(p) is .None || exists(p.swap_note()) { return false }
+    let keeper = p.keeper()
+    let copied = try { sweep(keeper); let _ = std.sys.Fs.copy_file(p.exe(), keeper)?; true } catch { std.sys.IoError { .. } => false }
+    if !copied { return false }
+    let cmd = std.sys.argv_command([keeper, SWAP, p.exe(), me.version.clone(), if open { OPEN } else { "" }])
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let c = std.sys.spawn_io(cmd, how) ?? return false
+    let_go(move c)
+    true
+}

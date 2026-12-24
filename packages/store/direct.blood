@@ -1,0 +1,28 @@
+/// One request and one answer, with a redirect handed back as it came.
+///
+/// `net.Net.Redirects` follows a redirect to any host. A mod's files may only come from a few, so
+/// each step has to be looked at before it is taken, which can only be done from below that layer.
+namespace store
+
+pub shareable service Direct {
+    fn ask(req: net.Request) -> net.Reply fails { net.Fault }
+    /// The next bytes, at most `max`. Empty at the end of the body.
+    fn take(id: u64, max: u64) -> Vec<u8> fails { net.Fault }
+    /// Never fails, and wakes whoever waits for this body.
+    fn hang_up(id: u64)
+}
+
+/// The bare network for this package, and the one that follows redirects for everybody else. They
+/// are one layer because layers in a bundle do not stand in the order they are written: on its own,
+/// `Direct` could end up above the redirects and never see one.
+pub layer Direct.Live: Direct, net.Net needs { net.Net, std.sys.Clock } {
+    fn ask(req: net.Request) -> net.Reply fails { net.Fault } { net.Net.open(req)? }
+    fn take(id: u64, max: u64) -> Vec<u8> fails { net.Fault } { net.Net.read(id, max)? }
+    fn hang_up(id: u64) { net.Net.close(id) }
+    fn open(req: net.Request) -> net.Reply fails { net.Fault } { provide { net.Net.Redirects } { net.Net.open(req)? } }
+    fn read(id: u64, max: u64) -> Vec<u8> fails { net.Fault } { net.Net.read(id, max)? }
+    fn close(id: u64) { net.Net.close(id) }
+}
+
+/// What a program provides instead of `net.Host`.
+pub bundle Host = { net.Native, net.Net.System, Direct.Live }

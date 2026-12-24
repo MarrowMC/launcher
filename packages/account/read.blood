@@ -1,0 +1,39 @@
+/// Reading answers. Tokens are copied out of JSON into bytes that can be wiped, never into text.
+namespace account
+
+const TOKEN_MAX: u64 = 16_384
+
+/// Whether `bytes` can stand in a header and in quotes as they are.
+priv fn is_plain(bytes: [u8]) -> bool {
+    for b in bytes { if b <= ' ' || b >= 127 || b == '"' || b == '\\' { return false } }
+    bytes.len() > 0 && bytes.len() <= TOKEN_MAX
+}
+
+priv fn read_token(c: std.json.Cursor, key: str) -> Vec<u8> fails { std.json.Bad, Error } {
+    let at: u64 = 0
+    let text = std.json.get_str_bytes(c.field(key)?.raw()?, mut at)?
+    let out = std.bytes.Bytes.into_vec(move text)
+    if !is_plain(out) {
+        wipe(mut out)
+        fail Error.Unknown(0)
+    }
+    move out
+}
+
+/// Text for a window: no control characters, and no more of it than fits.
+priv fn is_shown(text: str, most: u64) -> bool {
+    if text.is_empty() || text.len() > most { return false }
+    for i in 0..text.len() { if text.byte(i) < ' ' || text.byte(i) == 127 { return false } }
+    true
+}
+
+priv fn is_uuid(text: str) -> bool { text.len() == 32 && std.enc.is_lower_hex(text) }
+
+/// Puts a token between two pieces of a request without it ever being text.
+priv fn wrap(before: str, token: [u8], after: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(before.len() + token.len() + after.len())
+    out.push_bytes(before)
+    out.push_bytes(token)
+    out.push_bytes(after)
+    move out
+}

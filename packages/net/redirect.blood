@@ -1,0 +1,57 @@
+/// Redirects, followed here and not by the system so that what they may carry is one rule for
+/// every platform: a token goes to the host it was meant for and to no other.
+namespace net
+
+const HOPS_MAX: u64 = 5
+
+/// The value of a header, whatever the case of its name.
+pub fn header(headers: Vec<Header>, name: str) -> Option<str> {
+    for h in headers { if h.name.eq_ignore_ascii_case(name) { return .Some(h.value.clone()) } }
+    .None
+}
+
+priv fn location(head: Reply) -> Option<str> {
+    match head.status {
+        301 | 302 | 303 | 307 | 308 => header(head.headers, "location")
+        _ => .None
+    }
+}
+
+/// The request that follows `req` to `to`. Another host gets a bare question: no headers, no body.
+priv fn follow(req: Request, status: u64, to: str) -> Request fails { Fault } {
+    let from = std.url.parse(req.url) catch { std.Malformed { .. } => fail .Invalid }
+    let next = from.resolve(to) catch { std.Malformed { .. } => fail .Invalid }
+    if next.scheme != "https" { fail .Invalid }
+    let same = next.scheme == from.scheme && next.host == from.host && next.port == from.port
+    let keeps = same && (status == 307 || status == 308 || req.method == "GET" || req.method == "HEAD")
+    Request {
+        url: next.text.clone()
+        method: if keeps || req.method == "HEAD" { req.method.clone() } else { "GET" }
+        headers: if same { req.headers.clone() } else { [] }
+        body: if keeps { req.body.clone() } else { [] }
+        timeout_ms: req.timeout_ms
+    }
+}
+
+/// Follows up to five redirects within the time the request allows, from `https` to `https` only.
+pub layer Net.Redirects: Net needs { Net, std.sys.Clock } {
+    fn open(req: Request) -> Reply fails { Fault } {
+        let head = Net.open(req)?
+        if location(head) is .None { return head }
+        let began = std.sys.Clock.now()
+        let now = req.clone()
+        for _ in 0..HOPS_MAX {
+            let .Some(to) = location(head) else { return head }
+            Net.close(head.id)
+            now = follow(now, head.status, to)?
+            let spent = (std.sys.Clock.now() - began) / 1_000_000
+            if spent >= req.timeout_ms { fail .Timeout }
+            now.timeout_ms = req.timeout_ms - spent
+            head = Net.open(now)?
+        }
+        if location(head) is .None { return head }
+        Net.close(head.id)
+        fail .Invalid
+    }
+    ..
+}

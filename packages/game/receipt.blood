@@ -1,0 +1,122 @@
+/// What an install put on disk and checked: every file's size, time and digest. While the disk
+/// still agrees with it there is nothing to fetch or hash, and Play goes straight to Java.
+namespace game
+
+struct Kept { pub name: str, pub size: u64, pub at: i64, pub digest: str = "" }
+
+/// Files that share a folder, because a folder is what gets looked at.
+struct Folder { pub path: str, pub files: Vec<Kept> = [] }
+
+struct Receipt {
+    /// The Java to run, inside the store.
+    pub java: str
+    pub folders: Vec<Folder> = []
+}
+
+/// The format's own mark. Any other is a receipt to make again.
+const MARK: u32 = 0x3152_574du32
+const RECEIPT_MAX: u64 = 67_108_864
+
+priv fn put_text(mut w: std.bytes.Writer, text: str) {
+    w.push_u16_le(text.len().to_u16())
+    w.push_bytes(text)
+}
+
+priv fn take_text(mut r: std.bytes.Reader) -> Option<str> {
+    let n = r.u16_le()?
+    let bytes = r.take(n.to_u64())?
+    let text = std.bytes.to_str(bytes) ?? return .None
+    .Some(text)
+}
+
+fn Receipt.encode(r: Receipt) -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    w.push_u32_le(MARK)
+    put_text(mut w, r.java)
+    w.push_u32_le(r.folders.len().to_u32())
+    for f in r.folders {
+        put_text(mut w, f.path)
+        w.push_u32_le(f.files.len().to_u32())
+        for k in f.files {
+            put_text(mut w, k.name)
+            w.push_u64_le(k.size)
+            w.push_u64_le(k.at.to_u64())
+            put_text(mut w, k.digest)
+        }
+    }
+    let sum = std.hash.crc32(w.view_of())
+    w.push_u32_le(sum)
+    std.bytes.Writer.into_vec(move w)
+}
+
+fn Receipt.decode(bytes: [u8]) -> Option<Receipt> {
+    if bytes.len() < 8 { return .None }
+    let end = bytes.len() - 4
+    if std.hash.crc32(bytes[0..end]) != std.bytes.load_u32_le(bytes, end) { return .None }
+    let r = std.bytes.Reader.new(bytes[0..end])
+    if r.u32_le()? != MARK { return .None }
+    let out = Receipt { java: take_text(mut r)? }
+    for _ in 0..r.u32_le()? {
+        let folder = Folder { path: take_text(mut r)? }
+        for _ in 0..r.u32_le()? {
+            let name = take_text(mut r)?
+            let size = r.u64_le()?
+            let at = r.u64_le()?.to_i64()
+            folder.files.push(Kept { name, size, at, digest: take_text(mut r)? })
+        }
+        out.folders.push(move folder)
+    }
+    .Some(move out)
+}
+
+/// Sorts `needs` into folders. The disk says the rest when `look` asks it.
+fn Receipt.of(java: str, needs: Vec<Need>) -> Receipt {
+    let r = Receipt { java: java.clone() }
+    let at: Map<str, u64> = Map.new()
+    for n in needs {
+        let dir = folder_of(n.to)
+        let i = at.lookup(dir) ?? r.folders.len()
+        if i == r.folders.len() {
+            at.insert(dir.clone(), i)
+            r.folders.push(Folder { path: dir.clone() })
+        }
+        r.folders[i].files.push(Kept { name: n.to[dir.len() + 1..].clone(), size: n.size, at: 0, digest: n.digest.hex() })
+    }
+    move r
+}
+
+/// Whether every file of a folder is there and has not been touched since.
+priv fn Folder.holds(f: Folder, store: str) -> bool needs { Machine } {
+    let seen: Map<str, (u64, i64)> = Map.new()
+    for s in Machine.files("${store}/${f.path}") { seen.insert(s.name.clone(), (s.size, s.at)) }
+    for k in f.files {
+        let .Some((size, at)) = seen.lookup(k.name) else { return false }
+        if size != k.size || at != k.at { return false }
+    }
+    true
+}
+
+fn Receipt.holds(r: Receipt, store: str) -> bool needs { Machine, std.tasks.Tasks } {
+    for ok in std.tasks.par_map(r.folders.view_of(), { f => f.holds(store) }) { if !ok { return false } }
+    true
+}
+
+/// Writes down each file's time as the disk has it now. Fails with a file that is gone or has
+/// another size.
+fn Receipt.look(mut r: Receipt, store: str) needs { Machine } fails { Error } {
+    for f in mut r.folders {
+        let seen: Map<str, (u64, i64)> = Map.new()
+        for s in Machine.files("${store}/${f.path}") { seen.insert(s.name.clone(), (s.size, s.at)) }
+        for i in 0..f.files.len() {
+            let path = "${f.path}/${f.files[i].name}"
+            let .Some((size, at)) = seen.lookup(f.files[i].name) else { fail .Disk { path } }
+            if size != f.files[i].size { fail .Disk { path } }
+            f.files[i].at = at
+        }
+    }
+}
+
+fn read_receipt(path: str) -> Option<Receipt> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, RECEIPT_MAX) ?? return .None
+    Receipt.decode(bytes.view_of())
+}

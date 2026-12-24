@@ -1,0 +1,82 @@
+namespace game
+
+const TOKEN: str = "eyJ.secret.token"
+
+priv fn alex() -> Player { Player { name: "Alex", uuid: "01234567-89ab-cdef-0123-456789abcdef", token: TOKEN.clone() } }
+
+priv fn ready(json: str, os: Os, cpu: Cpu) -> Ready fails { std.json.Bad, std.Malformed } {
+    Ready { store: if os == .Windows { "C:/store" } else { "/store" }, on: Platform { os, cpu, release: "10.0.19045" }, version: Version.parse(json)?, java: "java/x/bin/java" }
+}
+
+priv fn setup(os: Os) -> Setup { Setup { dir: if os == .Windows { "C:/packs/Ember One" } else { "/packs/Ember One" } } }
+
+priv fn marrow(os: Os) -> Option<Marrow> { if os == .Windows { .Some(Marrow { agent: "C:/m/marrow-agent-core.jar", library: "C:/m/marrow.dll" }) } else { .Some(Marrow { agent: "/m/marrow-agent-core.jar", library: "/m/libmarrow" }) } }
+
+const RAM: u64 = 17_179_869_184
+
+priv fn line(json: str, os: Os, cpu: Cpu) -> str fails { std.json.Bad, std.Malformed, Error } {
+    let c = command(ready(json, os, cpu)?, setup(os), alex(), marrow(os), RAM)?
+    std.text.join(c.shown(), "\n")
+}
+
+test "the whole command on Windows" { assert line(NEW, .Windows, .X64)? == WINDOWS_LINE }
+
+test "the whole command on a Mac" { assert line(NEW, .Mac, .Arm64)? == MAC_LINE }
+
+test "the whole command on Linux" { assert line(NEW, .Linux, .X64)? == LINUX_LINE }
+
+test "the whole command of an old version" { assert line(OLD, .Windows, .X64)? == OLD_LINE }
+
+test "the token reaches the game and never what we show" {
+    let c = command(ready(NEW, .Windows, .X64)?, setup(.Windows), alex(), marrow(.Windows), RAM)?
+    assert c.args.contains(TOKEN) && !std.text.join(c.shown(), " ").contains(TOKEN)
+    assert hide("--accessToken ${TOKEN}", TOKEN) == "--accessToken <token>"
+}
+
+test "a player's own arguments replace the suggestions, and not what is ours" {
+    let s = setup(.Windows)
+    s.args = ["-XX:+UseZGC", "-Dfoo=1"]
+    s.memory_mb = 5_000
+    let c = command(ready(NEW, .Windows, .X64)?, s, alex(), marrow(.Windows), RAM)?
+    assert c.args[0] == "-XX:+UseZGC" && c.args[1] == "-Dfoo=1" && c.args[2] == "-Xmx5000M" && !c.args.contains("-XX:+AlwaysPreTouch")
+    for bad in ["-Xmx4G", "-Dmarrow.gamedir=x", "-cp", "net.Evil", "-Da=$${auth_access_token}", "@file"] {
+        s.args = [bad.clone()]
+        assert (try command(ready(NEW, .Windows, .X64)?, s, alex(), marrow(.Windows), RAM)) is .Err(.Argument { arg }) && arg == bad
+    }
+}
+
+test "without Marrow nothing starts, unless a developer asked for that" {
+    let s = setup(.Linux)
+    assert (try command(ready(NEW, .Linux, .X64)?, s, alex(), .None, RAM)) is .Err(.NoMarrow)
+    s.without_marrow = true
+    let c = command(ready(NEW, .Linux, .X64)?, s, alex(), marrow(.Linux), RAM)?
+    assert !std.text.join(c.args, " ").contains("marrow-agent")
+}
+
+test "Marrow is given a folder of its own only when there is one" {
+    let s = setup(.Linux)
+    let plain = command(ready(NEW, .Linux, .X64)?, s, alex(), marrow(.Linux), RAM)?.args
+    assert !plain.any({ a => a.starts_with("-Dmarrow.home") })
+    s.marrow_home = "/packs/Ember One/bloodstream"
+    let c = command(ready(NEW, .Linux, .X64)?, s, alex(), marrow(.Linux), RAM)?.args
+    assert c.any({ a => a == "-Dmarrow.home=/packs/Ember One/bloodstream" }) && c.len() == plain.len() + 1
+}
+
+test "a window size, a world and a server become the game's own arguments" {
+    let s = setup(.Linux)
+    s.size = .Some((1_280, 720))
+    s.world = "New World"
+    let all = std.text.join(command(ready(NEW, .Linux, .X64)?, s, alex(), marrow(.Linux), RAM)?.args, " ")
+    assert all.contains("--width 1280 --height 720 --quickPlaySingleplayer New World") && !all.contains("--demo")
+    s.server = "play.example.org:25566"
+    let new = std.text.join(command(ready(NEW, .Linux, .X64)?, s, alex(), marrow(.Linux), RAM)?.args, " ")
+    assert new.ends_with("--quickPlayMultiplayer play.example.org:25566") && !new.contains("Singleplayer")
+    let old = std.text.join(command(ready(OLD, .Linux, .X64)?, s, alex(), marrow(.Linux), RAM)?.args, " ")
+    assert old.ends_with("--server play.example.org --port 25566")
+}
+
+test "memory is a quarter of the machine's, within reason" {
+    let gb: u64 = 1_073_741_824
+    let cases: [(u64, u64); 5] = [(0, 2_048), (3 * gb, 1_536), (8 * gb, 2_048), (16 * gb, 4_096), (64 * gb, 6_144)]
+    for (ram, mb) in cases { assert usual_memory(ram) == mb }
+}

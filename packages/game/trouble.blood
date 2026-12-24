@@ -1,0 +1,85 @@
+/// Says why a game ended badly, in one sentence, from what it left behind. When nothing is
+/// recognised it says so: a wrong reason costs a player more time than none.
+namespace game
+
+/// What would set it right, when the launcher can do that itself.
+@derive(Eq, Show) pub enum Cure { Unknown, MoreMemory, LessMemory, Without { id: str } }
+
+pub struct Trouble { pub advice: Advice, pub cure: Cure = .Unknown, pub known: bool, pub log: str }
+
+pub struct Reason { pub advice: Advice, pub cure: Cure }
+
+/// The end of a log is where the reason is.
+const TAIL: u64 = 262_144
+
+priv struct Sign { any: Vec<str>, said: str, todo: str, cure: Cure = .Unknown }
+
+/// The first that fits is the answer, so the surest come first.
+priv fn signs() -> Vec<Sign> {
+    [
+        Sign { any: ["HostCoreAgent.premain failed"], said: "Marrow could not attach to Minecraft.", todo: "Update Marrow, then press Play again." }
+        Sign { any: ["java.lang.OutOfMemoryError: Java heap space", "OutOfMemoryError: GC overhead"], said: "Minecraft ran out of memory.", todo: "Give this pack more memory, here or in its settings.", cure: .MoreMemory }
+        Sign { any: ["Could not reserve enough space", "insufficient memory for the Java Runtime", "unable to create native thread", "Native memory allocation (m"], said: "This computer ran out of memory.", todo: "Close other programs, or give this pack less memory.", cure: .LessMemory }
+        Sign { any: ["UnsupportedClassVersionError", "compiled by a more recent version of the Java Runtime"], said: "Part of the game needs another Java.", todo: "Press Play again. If it stays, update Marrow." }
+        Sign { any: ["Unrecognized option:", "Unrecognized VM option", "Conflicting collector combinations", "Multiple garbage collectors selected", "Invalid maximum heap size"], said: "Java did not accept this pack's Java arguments.", todo: "Clear them in the pack's settings." }
+        Sign { any: ["Pixel format not accelerated", "GLFW error 65542", "GLFW error 65543", "does not support OpenGL", "VK_ERROR_DEVICE_LOST", "VK_ERROR_INCOMPATIBLE_DRIVER", "Failed to create window", "nvoglv64.dll", "atio6axx.dll", "atidxx64.dll", "amdvlk64.dll", "nvoglv32.dll", "ig9icd64.dll", "ig11icd64.dll", "igxelpicd64.dll", "igvk64.dll"], said: "The graphics driver stopped the game.", todo: "Update your graphics driver, then restart the computer." }
+        Sign { any: ["No space left on device", "There is not enough space on the disk"], said: "The disk is full.", todo: "Free some space, then press Play again." }
+        Sign { any: ["Could not find or load main class", "Error opening zip file or JAR manifest missing", "Unable to access jarfile", "NoClassDefFoundError: net/minecraft", "NoClassDefFoundError: com/mojang", "NoClassDefFoundError: org/lwjgl", "zip END header not found"], said: "A file of the game is missing or damaged.", todo: "Press Play again. The launcher will check every file." }
+    ]
+}
+
+/// The mod whose own library was running when Java died, from a line such as
+/// `# C  [ember.bmod.dll+0x1a2b]`.
+priv fn blamed_mod(text: str) -> Option<str> {
+    let at = text.find("# Problematic frame:") ?? return .None
+    let end = std.num.min(text.floor_char_boundary(at + 400), text.len())
+    let near = text[at..end]
+    let from = (near.find("[") ?? return .None) + 1
+    let to = near.find_from(".bmod.", from) ?? return .None
+    let name = near[from..to].clone()
+    if name.contains("\n") || name.is_empty() { .None } else { .Some(name) }
+}
+
+/// The reason in `text`, if it is one we know.
+pub fn read_trouble(text: str) -> Option<Reason> {
+    if blamed_mod(text) is .Some(name) { return .Some(Reason { advice: Advice { said: "The mod ${name} crashed the game.", todo: "Turn ${name} off, or go back to a version of the pack without it." }, cure: .Without { id: name.clone() } }) }
+    for s in signs() { for word in s.any { if text.contains(word) { return .Some(Reason { advice: Advice { said: s.said.clone(), todo: s.todo.clone() }, cure: s.cure.clone() }) } } }
+    .None
+}
+
+priv fn tail(path: str) -> str needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) ?? return ""
+    let size = std.sys.Fs.size(fd) ?? 0
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, if size > TAIL { size - TAIL } else { 0 }, TAIL, mut bytes) ?? 0
+    std.sys.Fs.close_quiet(move fd)
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// The newest file in `dir` made since `since` whose name starts and ends so, or nothing.
+priv fn newest(dir: str, start: str, end: str, since: i64) -> str needs { std.sys.Fs } {
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    let best = ""
+    let best_at = since
+    for e in all {
+        if !e.name.starts_with(start) || !e.name.ends_with(end) { continue }
+        let at = try { std.sys.Fs.stat("${dir}/${e.name}")?.modified.ns } catch { std.sys.IoError { .. } => continue }
+        if at >= best_at { best = "${dir}/${e.name}"; best_at = at }
+    }
+    move best
+}
+
+/// Looks at what a game that began at `since`, in unix seconds, left in the pack's folder. A crash
+/// report says more than the log, and Java's own says most.
+pub fn explain(dir: str, since: u64) -> Trouble needs { std.sys.Fs } {
+    let from = since.to_i64() * 1_000_000_000
+    let game_log = "${dir}/logs/latest.log"
+    let files = [newest(dir, "hs_err_pid", ".log", from), newest("${dir}/crash-reports", "", ".txt", from), output_path(dir), game_log.clone()]
+    for path in files {
+        if path.is_empty() { continue }
+        if read_trouble(tail(path)) is .Some(r) { return Trouble { advice: Advice { said: r.advice.said.clone(), todo: r.advice.todo.clone() }, cure: r.cure.clone(), known: true, log: path.clone() } }
+    }
+    let log = output_path(dir)
+    for path in files { if !path.is_empty() && (std.sys.Fs.exists(path) ?? false) { log = path.clone(); break } }
+    Trouble { advice: Advice { said: "The game stopped, and we could not tell why.", todo: "Open the log, or send it to whoever made the pack." }, known: false, log }
+}

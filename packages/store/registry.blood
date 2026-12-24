@@ -1,0 +1,82 @@
+/// Asking the registry about one mod. The answer is kept where the `marrow` command keeps its own,
+/// and asked for again only if it has changed, so most asks are empty. When nobody answers, the last
+/// answer stands.
+namespace store
+
+const REGISTRY: str = "https://marrowmc.com/registry/v1"
+const ANSWER_MAX: u64 = 4_194_304
+const ASK_MS: u64 = 10_000
+const PIECE: u64 = 65_536
+
+/// What the registry says, and whether it said so just now.
+struct Told { pub entry: Entry, pub fresh: bool }
+
+priv fn cached(home: str, id: str) -> str { "${home}/registry/v1/mods/${id}.json" }
+
+priv fn last_told(home: str, id: str) -> Option<Entry> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = std.sys.Fs.read(cached(home, id)) ?? return .None
+    read_entry(bytes.view_of(), id)
+}
+
+/// The mark the answer in the cache came with, unless it could not be sent back as it is.
+priv fn last_tag(home: str, id: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = std.sys.Fs.read("${cached(home, id)}.etag") ?? return .None
+    let tag = (bytes.to_str() ?? return .None).trim()
+    for i in 0..tag.len() { if tag.byte(i) < ' ' || tag.byte(i) > '~' { return .None } }
+    if tag.is_empty() { .None } else { .Some(tag) }
+}
+
+/// Keeps an answer for the next time. The tag goes last, so it never stands beside an older answer.
+/// Not being able to costs a download next time and nothing else.
+priv fn remember(home: str, id: str, body: [u8], tag: str) -> bool needs { std.sys.Fs } {
+    let path = cached(home, id)
+    try {
+        std.sys.Fs.make_dir_all("${home}/registry/v1/mods")?
+        std.sys.Fs.write_atomic(path, body)?
+        std.sys.Fs.write_atomic("${path}.etag", "${tag}\n")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// A whole answer. A redirect is not one: the registry has a single address.
+priv fn send(req: net.Request) -> net.Response needs { Direct } fails { net.Fault } {
+    let head = Direct.ask(req)?
+    defer Direct.hang_up(head.id)
+    let body: Vec<u8> = []
+    loop {
+        let part = Direct.take(head.id, PIECE)?
+        if part.is_empty() { break }
+        if body.len() + part.len() > ANSWER_MAX { fail .TooLarge }
+        body.push_bytes(part.view_of())
+    }
+    net.Response { status: head.status, headers: head.headers.clone(), body }
+}
+
+/// What is known about a mod with a sound `id`. `silent` starts out true when nobody is to be asked,
+/// and becomes true once the registry cannot be reached, so that one wait is enough for all.
+fn look_up(home: str, id: str, silent: std.sync.Atomic<bool>) -> Told needs { Direct, std.sys.Fs } fails { Why } {
+    let last = last_told(home, id)
+    if silent.load(.Relaxed) { return Told { entry: move last ?? fail .Unseen, fresh: false } }
+    let req = net.Request { url: "${REGISTRY}/mods/${id}.json", headers: [net.Header { name: "Accept", value: "application/json" }], timeout_ms: ASK_MS }
+    if last is .Some(_) && last_tag(home, id) is .Some(tag) {
+        req.headers.push(net.Header { name: "If-None-Match", value: tag.clone() })
+    }
+    let got: Result<net.Response, net.Fault> = try send(req)
+    match got {
+        .Ok(r) => {
+            if r.status == 200 {
+                let entry = read_entry(r.body.view_of(), id)
+                if entry is .None { return Told { entry: move last ?? fail .Damaged, fresh: false } }
+                let _ = remember(home, id, r.body, net.header(r.headers, "etag") ?? "")
+                return Told { entry: move entry ?? fail .Damaged, fresh: true }
+            }
+            if r.status == 404 { fail .Unknown }
+            let same = r.status == 304
+            Told { entry: move last ?? fail .Unseen, fresh: same }
+        }
+        .Err(f) => {
+            if f is .Offline | .Timeout | .Untrusted { silent.store(true, .Relaxed) }
+            Told { entry: move last ?? fail .Unseen, fresh: false }
+        }
+    }
+}

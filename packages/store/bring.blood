@@ -1,0 +1,228 @@
+/// One file, brought from wherever its author keeps it. It grows in the store's own `tmp` and gets
+/// its name only once it is whole, right and allowed, so whatever has a name can be trusted.
+namespace store
+
+const HOPS_MAX: u64 = 5
+const TRIES: u64 = 3
+/// Silence after which a download counts as stuck.
+const STALL_MS: u64 = 15_000
+const WAIT_MAX_S: u64 = 60
+/// How often a pause asks whether it is still wanted.
+const NAP_MS: u64 = 100
+
+/// Why a try did not bring the file.
+@derive(Copy)
+priv enum Miss {
+    Stopped
+    Disk
+    /// May be different in a moment, or after the seconds the server asked for.
+    Passing { fault: net.Fault, wait_s: u64 }
+    Net(net.Fault)
+    Gone
+    Wrong
+    Elsewhere
+    NotAMod
+}
+
+/// The answers that are being read now, so that stopping can cut them off instead of waiting for
+/// each to say something more.
+struct Live { priv ids: std.sync.Mutex<Vec<u64>> }
+
+fn Live.add(l: Live, id: u64) { l.ids.with { mut ids => ids.push(id) } }
+
+fn Live.drop(l: Live, id: u64) { l.ids.with { mut ids => ids.retain { i => i != id } } }
+
+fn Live.hang_up(l: Live) needs { Direct } {
+    for id in l.ids.with({ mut ids => ids.clone() }) { Direct.hang_up(id) }
+}
+
+/// How much of a file is on disk, and the digest of just that much.
+priv struct Half { got: u64, sum: std.hash.Blake3 }
+
+priv fn miss_of(f: net.Fault) -> Miss {
+    match f {
+        .Offline | .Timeout | .Broken => .Passing { fault: f, wait_s: 0 }
+        .Cancelled => .Stopped
+        .Disk => .Disk
+        .Invalid | .Untrusted | .TooLarge | .Mismatch => .Net(f)
+    }
+}
+
+priv fn miss_of_status(head: net.Reply) -> Miss {
+    let s = head.status
+    if s == 408 || s == 429 || (s >= 500 && s < 600) {
+        let wait = net.header(head.headers, "retry-after") ?? ""
+        return .Passing { fault: .Broken, wait_s: std.num.parse_u64(wait) ?? 0 }
+    }
+    .Gone
+}
+
+/// Where an answer sends us, if it does.
+priv fn sent_to(head: net.Reply, from: str) -> Option<str> {
+    match head.status {
+        301 | 302 | 303 | 307 | 308 => {
+            let to = net.header(head.headers, "location") ?? return .None
+            let here = std.url.parse(from) ?? return .None
+            let there = here.resolve(to) ?? return .None
+            .Some(there.text.clone())
+        }
+        _ => .None
+    }
+}
+
+/// Asks for the file from byte `skip` on. Every step of the way has to be an allowed one, and is
+/// looked at before anything is sent there.
+priv fn reach(url: str, skip: u64) -> net.Reply needs { Direct } fails { Miss } {
+    let now = url.clone()
+    for hop in 0..=HOPS_MAX {
+        if !may_ask(now, hop > 0) { fail .Elsewhere }
+        // The digest is of the file itself, so nothing on the way may pack it differently.
+        let headers: Vec<net.Header> = [net.Header { name: "Accept-Encoding", value: "identity" }]
+        if skip > 0 { headers.push(net.Header { name: "Range", value: "bytes=${skip}-" }) }
+        let head = Direct.ask(net.Request { url: now.clone(), headers, timeout_ms: STALL_MS }) catch { f => fail miss_of(f) }
+        let .Some(to) = sent_to(head, now) else { return head }
+        Direct.hang_up(head.id)
+        now = to.clone()
+    }
+    fail .Gone
+}
+
+/// Forgets what is there, to begin again.
+priv fn start_over(mut h: Half, fd: std.os.Fd) needs { std.sys.Fs } fails { Miss } {
+    std.sys.Fs.truncate(fd, 0) catch { std.sys.IoError { .. } => fail .Disk }
+    h.got = 0
+    h.sum.reset()
+}
+
+/// Takes up what an earlier try left behind.
+priv fn read_back(mut h: Half, fd: std.os.Fd, size: u64) needs { std.sys.Fs } fails { Miss } {
+    let part = std.bytes.Bytes.with_capacity(PIECE)
+    try {
+        if std.sys.Fs.size(fd)? > size { std.sys.Fs.truncate(fd, 0)? }
+        while std.sys.Fs.read_at(fd, h.got, PIECE, mut part)? > 0 {
+            h.sum.update(part)
+            h.got += part.len()
+            part.clear()
+        }
+    } catch { std.sys.IoError { .. } => fail .Disk }
+}
+
+/// Pours an answer into the file. `tell` hears how much of it is here and says whether to go on.
+priv fn pour(mut h: Half, id: u64, size: u64, fd: std.os.Fd, tell: u64 -> bool from { tell }) needs { Direct, std.sys.Fs } fails { Miss } {
+    loop {
+        let part = Direct.take(id, PIECE) catch { f => fail miss_of(f) }
+        if part.is_empty() { return }
+        if h.got + part.len() > size { fail .Wrong }
+        let _ = std.sys.Fs.write_at(fd, h.got, part) catch { std.sys.IoError { .. } => fail .Disk }
+        h.sum.update(part)
+        h.got += part.len()
+        if !tell(h.got) { fail .Stopped }
+    }
+}
+
+/// One try at one address, going on from what is there.
+priv fn attempt(mut h: Half, url: str, size: u64, fd: std.os.Fd, live: Live, tell: u64 -> bool from { tell }) needs { Direct, std.sys.Fs } fails { Miss } {
+    let head = reach(url, h.got)?
+    live.add(head.id)
+    defer {
+        live.drop(head.id)
+        Direct.hang_up(head.id)
+    }
+    if !tell(h.got) { fail .Stopped }
+    if h.got > 0 && (head.status == 200 || head.status == 206 || head.status == 416) {
+        let goes_on = head.status == 206 && (net.header(head.headers, "content-range") ?? "").starts_with("bytes ${h.got}-")
+        // Not every server can start in the middle. One that sends the whole file instead is as
+        // good, and one that sends some other part is asked again from the beginning.
+        if !goes_on { start_over(mut h, fd)? }
+        if !goes_on && head.status != 200 { fail .Passing { fault: .Broken, wait_s: 0 } }
+    } else if head.status != 200 { fail miss_of_status(head) }
+    pour(mut h, head.id, size, fd, tell)?
+    if h.got < size { fail .Wrong }
+}
+
+/// Half a second, then two, or what the server asked for, in naps short enough to be stopped.
+priv fn rest(tried: u64, wait_s: u64, h: Half, tell: u64 -> bool from { tell }) needs { std.sys.Clock } fails { Miss } {
+    let left = if wait_s > 0 { std.num.min(wait_s, WAIT_MAX_S) * 1_000 } else if tried == 1 { 500 } else { 2_000 }
+    while left > 0 {
+        if !tell(h.got) { fail .Stopped }
+        let nap = std.num.min(left, NAP_MS)
+        std.sys.Clock.sleep(std.time.millis(nap.to_i64()))
+        left -= nap
+    }
+}
+
+/// Whether every byte is there and is the promised one.
+priv fn is_right(h: Half, l: Layer) -> bool { h.got == l.size && std.enc.hex_32(h.sum.finish()) == l.blake3 }
+
+/// Fills the file open as `fd` from the first address that has it, and checks it.
+priv fn fill(l: Layer, fd: std.os.Fd, live: Live, tell: u64 -> bool from { tell }) needs { Direct, std.sys.Clock, std.sys.Fs } fails { Miss } {
+    let h = Half { got: 0, sum: std.hash.Blake3.new() }
+    read_back(mut h, fd, l.size)?
+    let tried: u64 = 1
+    // Whatever was left behind may be whole already, or be wrong.
+    if h.got == l.size && !is_right(h, l) { start_over(mut h, fd)? }
+    while !is_right(h, l) {
+        let wait_s: u64 = 0
+        let last: Option<net.Fault> = .None
+        let why: Miss = .Gone
+        for url in l.urls {
+            let began = h.got
+            try {
+                attempt(mut h, url, l.size, fd, live, tell)?
+                if is_right(h, l) { break }
+                fail Miss.Wrong
+            } catch {
+                Miss.Stopped => fail .Stopped
+                Miss.Disk => fail .Disk
+                Miss.Passing { fault, wait_s: s } => {
+                    last = .Some(fault)
+                    wait_s = std.num.max(wait_s, s)
+                }
+                Miss.Wrong => {
+                    start_over(mut h, fd)?
+                    // It may have been the part from before that was damaged.
+                    if began > 0 { last = .Some(.Mismatch) } else { why = .Wrong }
+                }
+                e => why = e
+            }
+        }
+        if is_right(h, l) { break }
+        let .Some(fault) = last else { fail why }
+        if tried == TRIES { fail .Net(fault) }
+        rest(tried, wait_s, h, tell)?
+        tried += 1
+    }
+    try {
+        if !is_built(fd, l.size)? { fail .NotAMod }
+        // A size is all that is looked at later, so the bytes must be down before the name is.
+        std.sys.Fs.sync(fd, .Ordered)?
+    } catch {
+        std.sys.IoError { .. } => fail .Disk
+        e => fail e
+    }
+}
+
+/// Brings one layer into the store. Only whoever holds the store may call this. What did arrive
+/// stays for the next time, unless it was wrong.
+priv fn bring(home: str, l: Layer, live: Live, tell: u64 -> bool from { tell }) needs { Direct, std.sys.Clock, std.sys.Fs } fails { Miss } {
+    let to = layer_path(home, l.blake3)
+    // The `marrow` command calls its own `<digest>.part`, and may be fetching the same file now.
+    let part = "${store_folder(home)}/tmp/${l.blake3}.launcher.part"
+    try {
+        std.sys.Fs.make_dir_all("${store_folder(home)}/tmp")?
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? home)?
+    } catch { std.sys.IoError { .. } => fail .Disk }
+    try {
+        let fd = std.sys.Fs.open(part, .ReadWriteCreate) catch { std.sys.IoError { .. } => fail .Disk }
+        defer std.sys.Fs.close_quiet(move fd)
+        fill(l, fd, live, tell)?
+    } catch {
+        e => {
+            if e is .Wrong | .NotAMod | .Disk | .Gone | .Elsewhere { std.sys.Fs.remove(part) ?? () }
+            fail e
+        }
+    }
+    // The command may have been faster. Its file is as good, and may be in use.
+    if l.is_here(home) { std.sys.Fs.remove(part) ?? (); return }
+    std.sys.Fs.rename(part, to) catch { std.sys.IoError { .. } => if !l.is_here(home) { fail .Disk } }
+}

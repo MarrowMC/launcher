@@ -1,0 +1,73 @@
+/// What the launcher's own profile page does: look at the player, and change what they wear. Every
+/// change answers with the player as Minecraft has them afterwards.
+namespace account
+
+/// A form with the picture in it. Its boundary is the picture's own hash, which it cannot hold.
+priv fn skin_request(token: [u8], png: [u8], slim: bool) -> net.Request {
+    let sum = std.crypto.sha256(png)
+    let edge = "marrow${std.enc.hex_str(sum)}"
+    let variant = if slim { "slim" } else { "classic" }
+    let req = as_player("POST", "/minecraft/profile/skins", token)
+    req.headers.push(net.Header { name: "Content-Type", value: "multipart/form-data; boundary=${edge}" })
+    req.body = wrap("--${edge}\r\nContent-Disposition: form-data; name=\"variant\"\r\n\r\n${variant}\r\n--${edge}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skin.png\"\r\nContent-Type: image/png\r\n\r\n", png, "\r\n--${edge}--\r\n")
+    move req
+}
+
+priv fn cape_request(token: [u8], id: str) -> net.Request fails { Error } {
+    if id.is_empty() { return as_player("DELETE", "/minecraft/profile/capes/active", token) }
+    if !is_cape_id(id) { fail .Unknown(0) }
+    let req = as_player("PUT", "/minecraft/profile/capes/active", token)
+    req.headers.push(net.Header { name: "Content-Type", value: "application/json" })
+    req.body = wrap("{\"capeId\":\"${id}\"}", [], "")
+    move req
+}
+
+/// Sends one request as the player. A token Minecraft no longer takes means signing in again.
+priv fn send_as(move req: net.Request) -> net.Response needs { net.Net } fails { Error } {
+    let r = ask(move req)?
+    if r.status == 401 { fail .SignInAgain }
+    if r.status == 429 || r.status >= 500 { fail .Busy }
+    move r
+}
+
+priv fn see(home: str, token: [u8]) -> Profile needs { Turns, net.Net, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let r = send_as(as_player("GET", "/minecraft/profile", token))?
+    if r.status == 404 { fail .NoName }
+    if r.status != 200 { fail .Unknown(r.status) }
+    let p = read_profile(std.json.Cursor.new(r.body)) ?? fail Error.Unknown(0)
+    enlist(home, p.account(), false)?
+    move p
+}
+
+priv fn change(home: str, token: [u8], move req: net.Request) -> Profile needs { Turns, net.Net, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let r = send_as(move req)?
+    if r.status != 200 && r.status != 204 { fail .Unknown(r.status) }
+    see(home, token)?
+}
+
+pub fn look(client: Client, home: str, uuid: str) -> Profile needs { Secrets, Turns, net.Net, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let key = fresh(client, home, uuid)?
+    defer std.crypto.Secret.wipe(move key)
+    see(home, key.expose_bytes())?
+}
+
+/// Wears the cape with this id, or none when it is empty.
+pub fn wear_cape(client: Client, home: str, uuid: str, id: str) -> Profile needs { Secrets, Turns, net.Net, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let key = fresh(client, home, uuid)?
+    defer std.crypto.Secret.wipe(move key)
+    change(home, key.expose_bytes(), cape_request(key.expose_bytes(), id)?)?
+}
+
+pub fn wear_skin(client: Client, home: str, uuid: str, png: [u8], slim: bool) -> Profile needs { Secrets, Turns, net.Net, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let _ = read_skin(png)?
+    let key = fresh(client, home, uuid)?
+    defer std.crypto.Secret.wipe(move key)
+    change(home, key.expose_bytes(), skin_request(key.expose_bytes(), png, slim))?
+}
+
+/// Back to the skin Minecraft gives everyone.
+pub fn reset_skin(client: Client, home: str, uuid: str) -> Profile needs { Secrets, Turns, net.Net, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let key = fresh(client, home, uuid)?
+    defer std.crypto.Secret.wipe(move key)
+    change(home, key.expose_bytes(), as_player("DELETE", "/minecraft/profile/skins/active", key.expose_bytes()))?
+}

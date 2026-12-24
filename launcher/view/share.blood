@@ -1,0 +1,132 @@
+/// Handing a pack to someone, and opening one that was handed to you. Both show the same card, and
+/// the saved picture is this very view drawn alone.
+namespace launcher
+
+const CARD_W: f32 = 600.0
+const CARD_WORLD: f32 = 300.0
+const CARD_STRIP: f32 = 68.0
+const CARD_ICON: f32 = 32.0
+const CARD_ICONS: u64 = 11
+
+fn card_h(len: u64) -> f32 { CARD_WORLD + CARD_STRIP + band_h(len) }
+
+/// A cell is one printed dot wide, so the band and the bone are made of the same thing.
+priv fn band_h(len: u64) -> f32 { band_rows(len).to_f32() * CARD_W / CELLS.to_f32() }
+
+fn card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
+    let ground = v.style(ui.Style { bg: .Some(k.look.rail), clip_children: true })
+    v.col("card", ui.Box { w: .Fixed(CARD_W), h: .Fixed(card_h(s.code_len)), style: ground }) { mut v =>
+        v.stack("top", ui.Box { h: .Fixed(CARD_WORLD), style: k.clip }) { mut v =>
+            v.image("world", cover(STAGE, CARD_W, CARD_WORLD), s.image(if s.own_art.is_empty() { p.art } else { s.own_art }, "@stage"))
+            v.decorative()
+            let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x090809, 0.0), to: k.look.rail, vertical: true }) })
+            v.col("shade", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                v.rect("fade", ui.Box { h: .Fixed(210.0), style: fade })
+                v.decorative()
+            }
+            v.row("words", ui.Box { h: .Fill, align: .End, gap: 16.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 12.0 } }) { mut v =>
+                v.col("who", ui.Box { gap: 4.0, style: k.clip }) { mut v =>
+                    v.text("name", p.name, k.head)
+                    v.text("facts", "Minecraft ${p.game}   ${mods_and_shaders(p.mods.len(), p.shaders.len())}", k.link_small)
+                }
+                v.text("from", "marrowmc.com", k.small)
+            }
+        }
+        v.row("mods", ui.Box { h: .Fixed(CARD_STRIP), align: .Center, gap: 10.0, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+            for i in 0..std.num.min(p.mods.len(), CARD_ICONS) {
+                if s.catalogue.find(p.mods[i].i) is .Some(at) {
+                    v.row_at("mod", i, ui.Box { w: .Hug }) { mut v => icon(mut v, "block", s, s.catalogue.entries[at], CARD_ICON, k) }
+                }
+            }
+            if p.mods.len() > CARD_ICONS { v.text("more", "+${p.mods.len() - CARD_ICONS}", k.small) }
+        }
+        v.image("band", ui.Size { w: CARD_W, h: band_h(s.code_len) }, s.image(s.code, "@band"))
+        v.decorative()
+    }
+}
+
+fn share_page(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
+    v.scroll("share", ui.Box { h: .Fill }) { mut v =>
+        v.col("all", ui.Box { gap: 22.0, pad: ui.Insets { left: EDGE, top: TOP, right: EDGE, bottom: 32.0 } }) { mut v =>
+            back(mut v, k)
+            v.col("head", ui.Box { gap: 8.0, max_w: CARD_W }) { mut v =>
+                v.text("title", "Share ${s.packs[ix].name}", k.head)
+                v.text("how", "The link opens in any browser, and as a pack in Marrow. Marrow reads the picture too: its red cells are the mods.", k.soft)
+                let shaders = [i.clone() for i in s.packs[ix].items if i.on && is_shader(i.id)]
+                if shaders.len() > 1 { v.text("shaders", "A link has room for one shader, so it takes the first, ${shaders[0].name}.${if s.code.is_empty() { "" } else { " The picture holds them all." }}", k.soft) }
+            }
+            if !s.code.is_empty() { card(mut v, s, s.packs[ix].shared(), k) }
+            v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
+                press(mut v, "link", "Copy link", .Hug, PLAY_H, k.bone, .CopyLink, .Some(.Share))
+                if !s.code.is_empty() {
+                    if can_copy_picture() { press(mut v, "copy", "Copy picture", .Hug, PLAY_H, k.quiet, .CopyCard) }
+                    press(mut v, "save", "Save picture", .Hug, PLAY_H, k.quiet, .SaveCard)
+                }
+            }
+        }
+    }
+}
+
+priv fn found_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
+    let c = s.cards[i]
+    v.row_at("found", i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 14.0 }) { mut v =>
+        block(mut v, "block", s, c.art, 36.0)
+        v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
+            v.text("name", c.name, k.strong)
+            v.text("facts", "Minecraft ${c.game}   ${mods_and_shaders(c.mods.len(), c.shaders.len())}", k.small)
+        }
+        press(mut v, "take", "Add", .Fixed(64.0), KEY_H, k.quiet, .TakeFound(i))
+    }
+}
+
+/// A pack somebody shared, with the choice about it first. One the player has already can be brought
+/// up to it instead of standing beside it.
+priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
+    let mine = s.twin(shared)
+    let what = match mine { .Some(ix) => changes(s.packs[ix].items, s.packs[ix].after(shared, s.catalogue)), .None => "" }
+    let lost: u64 = 0
+    for m in shared.mods { if s.catalogue.find(m.i) is .None { lost += 1 } }
+    v.col("head", ui.Box { gap: 8.0, max_w: CARD_W }) { mut v =>
+        v.text("title", shared.name, k.head)
+        let line = if mine is .None { "Somebody shared this pack with you." } else if what.is_empty() { "You have this pack, just as it is here." } else { "You have this pack, and this one is different. ${what}" }
+        v.text("how", line, k.soft)
+        if lost > 0 { v.text("lost", "${count_of(lost, "of its mods is", "of its mods are")} not in the catalogue, and will not play yet.", k.soft) }
+    }
+    v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
+        match mine {
+            .None => press(mut v, "take", "Add pack", .Hug, PLAY_H, k.bone, .TakeCode, .Some(.Plus))
+            .Some(ix) => {
+                if what.is_empty() { press(mut v, "show", "Show mine", .Hug, PLAY_H, k.bone, .OpenPack(ix)) } else { press(mut v, "renew", "Update mine", .Hug, PLAY_H, k.bone, .RenewCode) }
+                press(mut v, "take", "Add as a new pack", .Hug, PLAY_H, k.quiet, .TakeCode)
+            }
+        }
+    }
+    card(mut v, s, shared, k)
+}
+
+/// Somewhere to paste a link, and the pack pictures that were downloaded.
+priv fn ask(mut v: ui.View<Msg>, s: State, k: Kit) {
+    v.col("head", ui.Box { gap: 8.0, max_w: PROSE_W }) { mut v =>
+        v.text("title", "Open a shared pack", k.head)
+        v.text("how", "Paste the link or the picture someone sent you. A pack picture saved in Downloads shows up here by itself.", k.soft)
+    }
+    let bare = field(mut v, s.pasted, k)
+    well(mut v, "find", .Fixed(CARD_W), PLAY_H, k) { mut v =>
+        v.text_field("code", "Paste it here", s.pasted, ui.FieldSpec { h: .Fixed(24.0), style: bare }) { move c => .Code(move c) }
+    }
+    if !s.pasted.value.is_empty() { v.text("not", "That is not a link to a Marrow pack. Copy it again, all of it.", k.soft) }
+    if s.cards.is_empty() { return }
+    v.col("found", ui.Box { w: .Fixed(CARD_W), gap: 4.0 }) { mut v =>
+        v.text("label", "In Downloads", k.small)
+        for i in 0..s.cards.len() { found_row(mut v, s, i, k) }
+    }
+}
+
+fn open_page(mut v: ui.View<Msg>, s: State, k: Kit) {
+    v.scroll("open", ui.Box { h: .Fill }) { mut v =>
+        v.col("all", ui.Box { gap: 22.0, pad: ui.Insets { left: EDGE, top: TOP, right: EDGE, bottom: 32.0 } }) { mut v =>
+            back(mut v, k)
+            if s.offered is .Some(shared) { offer(mut v, s, shared, k) } else { ask(mut v, s, k) }
+        }
+    }
+}

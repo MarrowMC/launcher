@@ -1,0 +1,148 @@
+namespace account
+
+/// The token `fresh` hands out, or why it does not.
+priv fn try_fresh() -> Result<str, Error> needs { Secrets, Turns, net.Net, std.sys.Clock, std.sys.Fs } {
+    try { .Ok(seen(fresh(nobody(), HOME, ALEX)?)) } catch { e => .Err(e) }
+}
+
+test "a token with time left is handed out without asking anyone" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.MemFs } {
+        keep(KEEP_S + 60)?
+        assert try_fresh() == .Ok("mc-0") && Script.heard().is_empty()
+    }
+}
+
+test "a token running out is replaced, and the list learns the new name" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.MemFs } {
+        keep(KEEP_S + 60)?
+        std.sys.Clock.Test.advance(std.time.seconds(120))
+        Script.say("/token", 200, tokens(1))
+        say_rest(1)
+        assert try_fresh() == .Ok("mc-1")
+        assert Script.heard()[0].contains("grant_type=refresh_token&refresh_token=ms-refresh-0")
+        assert kept()?.contains("\"until\":86520") && kept()?.contains("ms-refresh-1") && !kept()?.contains("ms-refresh-0")
+        assert read_book(HOME)?.accounts[0].name == "Alex"
+        // The new one is good for the rest of the day.
+        assert try_fresh() == .Ok("mc-1") && Script.heard().len() == 6
+    }
+}
+
+test "a new refresh token is saved even when a later step fails" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.MemFs } {
+        keep(0)?
+        Script.say("/token", 200, tokens(1))
+        Script.say("user.auth.xboxlive.com", 503, "")
+        assert try_fresh() == .Err(.Busy)
+        assert kept()?.contains("ms-refresh-1") && !kept()?.contains("ms-refresh-0")
+        Script.say("/token", 200, tokens(2))
+        say_rest(2)
+        assert try_fresh() == .Ok("mc-2")
+    }
+}
+
+test "a token that still works is used when nobody can be reached" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.MemFs } {
+        keep(3_600)?
+        assert try_fresh() == .Ok("mc-0")
+        keep(60)?
+        assert try_fresh() == .Err(.Offline)
+    }
+}
+
+test "a player Microsoft has forgotten stays on the list and signs in again" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.MemFs } {
+        keep(3_600)?
+        assert is_kept(nobody(), ALEX)?
+        Script.say("/token", 400, "{\"error\":\"invalid_grant\"}")
+        assert try_fresh() == .Err(.SignInAgain)
+        assert !is_kept(nobody(), ALEX)? && read_book(HOME)?.accounts.len() == 1
+        assert try_fresh() == .Err(.SignInAgain) && Script.heard().len() == 1
+    }
+}
+
+test "a game that is no longer owned does not start on an old token" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.MemFs } {
+        keep(3_600)?
+        Script.say("/token", 200, tokens(1))
+        Script.say("user.auth.xboxlive.com", 200, xbox("xbl-1"))
+        Script.say("xsts.auth.xboxlive.com", 200, xbox("xsts-1"))
+        Script.say("login_with_xbox", 200, "{\"access_token\":\"mc-1\",\"expires_in\":86400}")
+        Script.say("entitlements", 200, "{\"items\":[]}")
+        assert try_fresh() == .Err(.NotOwned)
+        assert !kept()?.contains("mc-1")
+    }
+}
+
+test "a secret made by another client ID, or none, means signing in again" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.MemFs } {
+        assert try_fresh() == .Err(.SignInAgain)
+        keep(KEEP_S + 60)?
+        assert !is_kept(Client { id: "11111111-0000-4000-8000-000000000000" }, ALEX)?
+        Secrets.write(ALEX, "{\"v\":2}")?
+        assert try_fresh() == .Err(.SignInAgain) && kept()? == "{\"v\":2}"
+    }
+}
+
+test "a locked keychain is not a player who signed out" {
+    provide { Secrets.Locked, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.MemFs } {
+        assert try_fresh() == .Err(.Keychain)
+        let r: Result<bool, Error> = try is_kept(nobody(), ALEX)
+        assert r == .Err(.Keychain)
+    }
+}
+
+test "two callers at once are one refresh" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Live, std.sys.MemFs, std.tasks.PoolTasks } {
+        keep(0)?
+        Script.say("/token", 200, tokens(1))
+        say_rest(1)
+        let (a, b) = all { try_fresh(), try_fresh() }
+        assert a == .Ok("mc-1") && b == .Ok("mc-1")
+        assert Script.heard().len() == 6
+    }
+}
+
+test "signing out forgets the secret, and the next account plays" {
+    provide { Secrets.Memory, Turns.Live, std.sys.Clock.Test, std.sys.MemFs } {
+        keep(3_600)?
+        let steve = Account { uuid: "ffffffffffffffffffffffffffffffff", name: "Steve" }
+        enlist(HOME, steve, true)?
+        choose(HOME, ALEX)?
+        sign_out(HOME, ALEX)?
+        let b = read_book(HOME)?
+        assert b.accounts == [steve.clone()] && b.chosen == steve.uuid
+        assert Secrets.read(ALEX)? is .None
+        // Something that was still running does not bring them back.
+        enlist(HOME, Account { uuid: ALEX, name: "Alex" }, false)?
+        assert read_book(HOME)?.accounts.len() == 1
+    }
+}
+
+test "a list that cannot be read is reported and left alone" {
+    provide { Turns.Live, std.sys.Clock.Test, std.sys.MemFs } {
+        assert read_book(HOME)?.accounts.is_empty()
+        for text in ["{\"accounts\":[{", "{\"version\":2}", "{\"accounts\":[{\"uuid\":\"../x\",\"name\":\"a\"}]}"] {
+            std.sys.Fs.make_dir_all(HOME)?
+            std.sys.Fs.write("${HOME}/accounts.json", std.bytes.of_str(text))?
+            let r: Result<(), Error> = try enlist(HOME, Account { uuid: ALEX, name: "Alex" }, true)
+            assert r is .Err(.List) && std.sys.Fs.read_text("${HOME}/accounts.json")? == text
+        }
+    }
+}
+
+test "the profile page sees, wears and takes off" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.MemFs } {
+        keep(KEEP_S + 60)?
+        for _ in 0..4 { Script.say("minecraft/profile", 200, PROFILE) }
+        let p = wear_cape(nobody(), HOME, ALEX, "5af20372-79e0-4e1f-80f8-6bd8e3135995")?
+        assert p.name == "Alex" && p.capes[0].worn
+        let _ = wear_cape(nobody(), HOME, ALEX, "")?
+        let heard = Script.heard()
+        assert heard[0].starts_with("PUT https://api.minecraftservices.com/minecraft/profile/capes/active\n") && heard[0].contains("Authorization: Bearer mc-0\n")
+        assert heard[0].ends_with("{\"capeId\":\"5af20372-79e0-4e1f-80f8-6bd8e3135995\"}")
+        assert heard[1].starts_with("GET ") && heard[2].starts_with("DELETE ")
+        Script.say("minecraft/profile", 401, "")
+        let r: Result<Profile, Error> = try look(nobody(), HOME, ALEX)
+        assert r is .Err(.SignInAgain)
+    }
+}

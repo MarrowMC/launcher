@@ -1,0 +1,32 @@
+/// What the pointer looks like over a thing: a hand where a press does something, a bar where
+/// there is text to edit, and arrows on the line between two pictures.
+namespace launcher
+
+/// Things that only roll under a wheel, or that close what floats over them. They hear the pointer
+/// and are nothing to press.
+priv fn is_ground(id: ui.Id) -> bool {
+    let body = ui.key("root").child("body")
+    let page = page_id()
+    for plain in [body, page, page.child("body"), page.child("packs"), page.child("mods"), ui.key("root").child("choices").child("away"), ui.key("root").child("choices").child("place").child("panel")] { if id == plain { return true } }
+    false
+}
+
+priv fn is_field(id: ui.Id) -> bool {
+    for f in [search_id(), sought_id(), within_id(), code_id(), name_id(), note_id()] { if id == f { return true } }
+    false
+}
+
+/// The two pictures of a mod's page, wide and narrow, and of a shader's, with a line to drag.
+priv fn is_compare(id: ui.Id) -> bool {
+    let page = page_id()
+    for at in [page.child("about").child("mod"), page.child("mod")] { if id == at.child("body").child("story").child("stage").child("compare") { return true } }
+    id == page.child("mod").child("all").child("compare")
+}
+
+/// `on` is what the pointer is over, or none.
+pub fn pointer_for(on: ui.Id) -> ui.PointerCursor {
+    if on.is_none() || is_ground(on) { return .Default }
+    if is_field(on) { return .Text }
+    if is_compare(on) { return .ResizeEW }
+    .Pointer
+}

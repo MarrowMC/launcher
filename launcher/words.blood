@@ -1,0 +1,245 @@
+/// What the two long workers say, the one at the door and the one with the game, and what the window
+/// shows for it.
+namespace launcher
+
+pub enum Word {
+    /// Everyone who has signed in, as it is now.
+    Known(account.Book)
+    Entering(account.Step)
+    /// Nobody was let in, or an account may no longer play.
+    Turned(account.Error)
+    Getting(game.Progress)
+    /// The pack's mods are arriving.
+    Bringing(store.Progress)
+    /// The versions a pack was put together from, by mod.
+    Pinned { id: str, mods: Vec<(str, str)> }
+    /// The Marrow a pack turned out to be played with.
+    With { id: str, marrow: str }
+    /// These mods may reach outside Minecraft, and the player has not said they may.
+    Wary(Vec<str>)
+    Starting
+    Started
+    /// The game has begun to load.
+    Speaking
+    Closed
+    /// It could not start, or it broke. `log` is a file to read, or nothing.
+    Stuck { said: str, todo: str, log: str, fix: Fix }
+    /// The launcher was opened again, with a link or with nothing.
+    Called(str)
+    /// What became of looking for a newer launcher.
+    Renewed(renew.Said)
+}
+
+/// A pack on its way to being played, or being played.
+@derive(Copy, Eq, Show) pub enum Stage { Checking, Getting, Bringing, Starting, Running }
+
+pub struct Playing {
+    id: str
+    at: Stage = .Checking
+    got: game.Progress = game.Progress { step: .Looking }
+    since: u64 = 0
+    /// The player has asked it to stop.
+    stopping: bool = false
+}
+
+/// Why the last try to play a pack came to nothing.
+pub struct Trouble { id: str, said: str, todo: str, log: str, fix: Fix = .Nothing }
+
+/// What would let the pack be played, when one press can do it. The lists are ids of mods.
+pub enum Fix {
+    Nothing
+    /// Let these reach outside Minecraft.
+    Allow(Vec<str>)
+    /// Take the newest of these, whichever that is.
+    Newest(Vec<str>)
+    /// Turn these off.
+    Without(Vec<str>)
+    MoreMemory
+    LessMemory
+    /// Go back to the Marrow it had before.
+    OldMarrow
+}
+
+/// What the key that fixes it says, or nothing when no key can.
+pub fn State.cure(s: State, p: Pack, f: Fix) -> str {
+    match f {
+        .Nothing => ""
+        .Allow(_) => "Allow and play"
+        .Newest(ids) => if ids.len() == 1 { "Play with the newest" } else { "Play with the newest ones" }
+        .Without(ids) => {
+            if ids.len() != 1 { return "Play without them" }
+            match p.index(ids[0]) { .Some(i) => "Play without ${p.items[i].name}", .None => "" }
+        }
+        .MoreMemory | .LessMemory => {
+            let (now, up) = (s.memory_of(p), f is .MoreMemory)
+            let next = next_memory(now, up, s.ram_mb)
+            if next == now { "" } else { "Play with ${gigabytes(next)}" }
+        }
+        .OldMarrow => if p.marrow_was.is_empty() { "" } else { "Play with Marrow ${p.marrow_was}" }
+    }
+}
+
+/// Does what stands in the way of the pack at `ix`, and says what that was, or nothing for a yes.
+pub fn State.mend(mut s: State, ix: u64, f: Fix) -> str {
+    match f {
+        .Nothing => {}
+        .Allow(ids) => for id in ids { if !s.packs[ix].trusted.contains(id) { s.packs[ix].trusted.push(id.clone()) } }
+        .Newest(ids) => for id in ids { if s.packs[ix].index(id) is .Some(i) { s.packs[ix].items[i].version = "" } }
+        .Without(ids) => {
+            let names: Vec<str> = []
+            for id in ids {
+                let .Some(i) = s.packs[ix].index(id) else { continue }
+                s.packs[ix].items[i].on = false
+                names.push(s.packs[ix].items[i].name.clone())
+            }
+            s.touch(ix)
+            return if names.is_empty() { "" } else { "Turned off ${together(names)}." }
+        }
+        .MoreMemory | .LessMemory => {
+            let next = next_memory(s.memory_of(s.packs[ix]), f is .MoreMemory, s.ram_mb)
+            s.packs[ix].memory_mb = next
+            s.touch(ix)
+            return "${s.packs[ix].name} gets ${gigabytes(next)} from now on."
+        }
+        .OldMarrow => {
+            let was = s.packs[ix].marrow_was.clone()
+            s.packs[ix].use_marrow(was)
+            s.touch(ix)
+            return "${s.packs[ix].name} is back on Marrow ${was}."
+        }
+    }
+    s.touch(ix)
+    ""
+}
+
+/// A sign-in under way. `step` is empty until Microsoft has been asked.
+pub struct Entering { way: account.Way, step: Option<account.Step> = .None }
+
+/// The account that plays, if anyone has signed in.
+pub fn State.me(s: State) -> Option<u64> { s.book.index(s.book.chosen) }
+
+/// What a pack gets when it is played.
+pub fn State.memory_of(s: State, p: Pack) -> u64 {
+    if p.memory_mb > 0 { p.memory_mb } else if s.settings.memory_mb > 0 { s.settings.memory_mb } else { game.usual_memory(s.ram_mb * 1_048_576) }
+}
+
+/// Whether this pack is the one being played.
+pub fn State.runs(s: State, ix: u64) -> bool { match s.playing { .Some(p) => p.id == s.packs[ix].id, .None => false } }
+
+pub fn State.hear(mut s: State, move w: Word) {
+    match move w {
+        .Renewed(said) => s.hear_renewal(said)
+        .Known(book) => {
+            let came = s.entering is .Some(_)
+            // They are still looking at the browser.
+            if came { s.forward = true }
+            s.entering = .None
+            s.turned = .None
+            s.book = move book
+            s.want_faces()
+            // Whoever signed in on the way to a game is still on the way to it.
+            if came && s.bound is .Some(ix) && ix < s.packs.len() {
+                s.play_pack(ix)
+                s.start(std.mem.replace(mut s.bound_for, .Menu))
+            }
+            s.bound = .None
+        }
+        .Entering(step) => {
+            if step is .Browser { url } { s.errands.push(.Visit(url.clone())) }
+            if s.entering is .Some(e) { s.entering = .Some(Entering { way: e.way, step: .Some(step) }) }
+        }
+        .Turned(e) => {
+            // The page already moved on when the player called it off, perhaps to the next try.
+            if e is .Cancelled && s.playing is .None { return }
+            s.entering = .None
+            s.playing = .None
+            s.turned = if e is .Cancelled { .None } else { .Some(e) }
+            s.want_print()
+            if s.turned is .Some(_) && !(s.page is .Account) { s.go(.Account) }
+        }
+        .Getting(p) => s.advance(.Getting, p)
+        .Bringing(p) => s.advance(.Bringing, game.Progress { step: if p.step is .Waiting { .Waiting } else { .Downloading }, done: p.done, total: p.total })
+        .Pinned { id, mods } => {
+            let had: Map<str, str> = Map.new()
+            for (mod, version) in mods { had.insert(mod.clone(), version.clone()) }
+            for i in 0..s.packs.len() {
+                if s.packs[i].id != id { continue }
+                s.packs[i].pin(had)
+                s.touch(i)
+            }
+        }
+        .With { id, marrow } => for i in 0..s.packs.len() {
+            if s.packs[i].id != id || s.packs[i].marrow == marrow { continue }
+            s.packs[i].use_marrow(marrow)
+            s.touch(i)
+        }
+        .Wary(ids) => {
+            if s.playing is .Some(p) {
+                let names = [match s.catalogue.find(id) { .Some(at) => s.catalogue.entries[at].name.clone(), .None => id.clone() } for id in ids]
+                s.trouble = .Some(Trouble { id: p.id.clone(), said: "${together(names)} can reach outside Minecraft.", todo: "Allow that only for mods you trust. Marrow asks once for each.", log: "", fix: .Allow(ids.clone()) })
+            }
+            s.playing = .None
+            s.want_print()
+        }
+        .Starting => s.advance(.Starting, game.Progress { step: .Ready })
+        .Started => {
+            let .Some(p) = s.playing else { return }
+            for i in 0..s.packs.len() { if s.packs[i].id == p.id { s.packs[i].played = s.now; s.touch(i) } }
+        }
+        .Speaking => {
+            s.advance(.Running, game.Progress { step: .Ready })
+            s.want_print()
+        }
+        .Called(link) => {
+            s.forward = true
+            s.follow(link)
+        }
+        .Closed => {
+            s.playing = .None
+            if s.page is .Home && s.at is .Some(ix) { s.errands.push(.Worlds(s.packs[ix].id.clone())) }
+            s.want_print()
+        }
+        .Stuck { said, todo, log, fix } => {
+            if s.playing is .Some(p) {
+                // The game broke for no reason it gives, and this pack has a new Marrow.
+                let newly = fix is .Nothing && !log.is_empty() && s.packs.any({ q => q.id == p.id && !q.marrow_was.is_empty() && game.is_newer(q.marrow, q.marrow_was) })
+                s.trouble = .Some(Trouble { id: p.id.clone(), said, todo, log, fix: if newly { .OldMarrow } else { fix.clone() } })
+            }
+            s.playing = .None
+            s.want_print()
+        }
+    }
+}
+
+/// Opens whatever a link leads to. One that leads nowhere changes nothing.
+pub fn State.follow(mut s: State, link: str) {
+    if link.is_empty() { return }
+    if link.ends_with(".png") { s.errands.push(.Picture(link.clone())); return }
+    s.offer(link)
+    if s.offered is .Some(_) { s.go(.Open) }
+}
+
+priv fn State.advance(mut s: State, at: Stage, got: game.Progress) {
+    let .Some(p) = s.playing else { return }
+    s.playing = .Some(Playing { id: p.id.clone(), at, got, since: if p.at == at { p.since } else { s.now }, stopping: p.stopping })
+}
+
+/// Sends the open pack off to be played, by way of the account page when nobody has signed in.
+pub fn State.start(mut s: State, move into: Into = .Menu) {
+    let .Some(ix) = s.at else { return }
+    s.trouble = .None
+    let .Some(who) = s.me() else {
+        s.bound = .Some(ix)
+        s.bound_for = move into
+        s.go(.Account)
+        return
+    }
+    s.playing = .Some(Playing { id: s.packs[ix].id.clone(), since: s.now })
+    s.starts.push(Start { host: 0, id: s.packs[ix].id.clone(), game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted: s.packs[ix].trusted.clone(), into })
+}
+
+/// Asks for every account's face, and for the one that plays at the size its page shows it.
+pub fn State.want_faces(mut s: State) {
+    for a in s.book.accounts { s.want("${a.uuid}@face") }
+    if s.me() is .Some(i) { s.want("${s.book.accounts[i].uuid}@head") }
+}

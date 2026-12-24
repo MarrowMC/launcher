@@ -1,0 +1,30 @@
+/// Marrow itself: the pieces that attach it to Minecraft, wherever they were put.
+namespace game
+
+pub struct Runtime { pub dir: str }
+
+/// A runtime that was looked at and has everything.
+pub struct Marrow { pub agent: str, pub library: str }
+
+/// Which versions a runtime attaches to. Nothing in Marrow's own files says so, so it is written in
+/// `runtime.json` beside them when they are put in place.
+@derive(std.Json)
+pub struct Supports { pub games: Vec<str> = [] }
+
+const AGENT: str = "marrow-agent-core.jar"
+const BRIDGE: str = "marrow-bridge-core.jar"
+const SUPPORTS_MAX: u64 = 65_536
+
+priv fn library_name(os: Os) -> str { match os { .Windows => "marrow.dll", .Mac => "libmarrow.dylib", .Linux => "libmarrow.so" } }
+
+/// The agent finds the bridge beside itself, so the bridge only has to be there.
+pub fn Runtime.check(r: Runtime, game: str, on: Platform) -> Marrow needs { std.sys.Fs } fails { Error } {
+    let library = library_name(on.os)
+    for name in [AGENT, BRIDGE, library.clone()] {
+        if !(std.sys.Fs.exists("${r.dir}/${name}") ?? false) { fail .NoMarrow }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded("${r.dir}/runtime.json", SUPPORTS_MAX) ?? fail .MarrowCannot { game: game.clone() }
+    let says = std.json.decode_bytes<Supports>(bytes.view_of()) ?? fail .MarrowCannot { game: game.clone() }
+    if !says.games.contains(game) { fail .MarrowCannot { game: game.clone() } }
+    Marrow { agent: "${r.dir}/${AGENT}", library: "${r.dir}/${library}" }
+}

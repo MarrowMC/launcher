@@ -1,0 +1,75 @@
+/// The bone's own print: light broken into square dots of a few inks. A pack's world is printed in
+/// bone, and only what glows in it is marrow. While the game runs it is printed in its own colours.
+namespace launcher
+
+const BONE_INK: [u32; 4] = [0x0e0d0e, 0x54493c, 0xa8987e, 0xf3e7cd]
+const PULP: [u32; 4] = [0x3a0b15, 0x7a1628, 0xc01c34, 0xf4846a]
+
+/// The order dots light in, on an 8 by 8 tile, from 0 to 1.
+@inline priv fn order(x: u64, y: u64) -> f32 {
+    let v: u64 = 0
+    let (a, b) = (x ^ y, y)
+    for bit in 0u64..3 { v = v * 4 + (((a >> bit) & 1) * 2 + ((b >> bit) & 1)) }
+    (v.to_f32() + 0.5) / 64.0
+}
+
+@inline priv fn ease(a: f32, b: f32, v: f32) -> f32 {
+    let t = ui.clamp01((v - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The light that all but the brightest few dots stay under, so one sun does not wash out a sky.
+priv fn white(light: [f32]) -> f32 {
+    let counts = [0u64 for _ in 0..256]
+    for l in light { counts[std.num.min((l * 255.0).to_u64(), 255)] += 1 }
+    let left = light.len() / 32
+    let at: u64 = 255
+    while at > 32 && counts[at] <= left { left -= counts[at]; at -= 1 }
+    at.to_f32() / 255.0
+}
+
+/// Prints `src` a texel to a dot, `dot` pixels wide. It falls away into the dark toward its lower
+/// left, along the bone's own slant, which is where the words stand.
+pub fn print(src: image.Image, dot: u64, live: bool) -> image.Image {
+    let (w, h) = (src.w.to_u64(), src.h.to_u64())
+    let light = [src.pixels[i * 4].to_f32() * 0.00118 + src.pixels[i * 4 + 1].to_f32() * 0.00231 + src.pixels[i * 4 + 2].to_f32() * 0.00043 for i in 0..w * h]
+    let top = white(light.view_of())
+    let wide = w * dot
+    let out = [0u8 for _ in 0..wide * h * dot * 4]
+    for y in 0..h {
+        let slant = (1.0 - y.to_f32() / h.to_f32()) * 0.42
+        for x in 0..w {
+            let i = y * w + x
+            let at = order(x, y)
+            let across = x.to_f32() / w.to_f32()
+            let shown = ease(0.30, 0.86, across * 0.92 + slant) * ease(0.0, 0.3, across) * (0.7 + 0.6 * light[i])
+            if shown <= at { continue }
+            let (r, g, b) = (src.pixels[i * 4].to_f32() / 255.0, src.pixels[i * 4 + 1].to_f32() / 255.0, src.pixels[i * 4 + 2].to_f32() / 255.0)
+            let ink: u32 = 0
+            if live {
+                for c in [r, g, b] {
+                    let step = c * 4.0
+                    let low = std.f32.floor(step)
+                    let level = std.num.min(low + (if step - low > at { 1.0 } else { 0.0 }), 4.0)
+                    ink = ink * 256u32 + (level * 63.75).to_u32()
+                }
+            } else {
+                let step = std.num.min(std.f32.pow(light[i] / top, 1.25) * 0.86, 1.0) * 3.0
+                let low = std.num.min(step.to_u64(), 2)
+                let level = if step - low.to_f32() > at { low + 1 } else { low }
+                let glows = r > b + 0.25 && r > 0.36 && g < r * 0.68
+                ink = if glows { PULP[level] } else { BONE_INK[level] }
+            }
+            for py in y * dot..(y + 1) * dot {
+                for px in x * dot..(x + 1) * dot {
+                    let to = (py * wide + px) * 4
+                    out[to] = ((ink >> 16u32) & 0xffu32).to_u8()
+                    out[to + 1] = ((ink >> 8u32) & 0xffu32).to_u8()
+                    out[to + 2] = (ink & 0xffu32).to_u8()
+                    out[to + 3] = 255u8
+                }
+            }
+        }
+    }
+    image.Image { w: wide.to_u32(), h: (h * dot).to_u32(), pixels: out }
+}

@@ -1,0 +1,75 @@
+namespace game
+
+const SAID: str = r#"{"schema":1,"mc":"26.4.1","latest":{"stable":"0.3.2"},"releases":[{"tag":"v0.3.2","version":"0.3.2","channel":"stable","mc":"26.4.1","jdk":25}]}"#
+
+priv fn told_of(all: Vec<(str, str, str)>) -> str {
+    let out = [ "{\"version\":\"${v}\",\"channel\":\"${c}\",\"mc\":\"${m}\"}" for (v, c, m) in all ]
+    "{\"releases\":[${std.text.join(out, ",")}]}"
+}
+
+test "the newest release that works is offered" {
+    assert read_offer(SAID, "26.4.1") == .Broken("0.3.2") && read_offer(SAID, "1.12.2") == .Nothing && read_offer("no", "26.4.1") == .Nothing
+    let all: Vec<(str, str, str)> = [("0.3.9", "stable", "26.4.1"), ("0.3.10", "stable", "26.4.1"), ("0.4.0", "nightly", "26.4.1"), ("0.5.0", "stable", "27.1"), ("../0.9.0", "stable", "26.4.1")]
+    assert read_offer(told_of(all), "26.4.1") == .Newest("0.3.10") && read_offer(told_of(all), "27.1") == .Newest("0.5.0")
+    let each = read_newest(told_of(all))
+    assert (each.lookup("26.4.1") ?? "") == "0.3.10" && (each.lookup("27.1") ?? "") == "0.5.0" && read_newest(SAID).lookup("26.4.1") is .None
+    let built = SAID.replace("\"jdk\":25", "\"sdk_schema_hash\":\"0xAB\"")
+    assert read_schema(built, "0.3.2") == "0xAB" && read_schema(built, "0.3.3") == "" && read_schema(SAID, "0.3.2") == "" && read_schema("no", "0.3.2") == ""
+    assert is_newer("0.3.10", "0.3.9") && !is_newer("0.3.9", "0.3.9") && is_newer("0.3.9", "") && !is_newer("", "")
+}
+
+/// Serves a release for this Windows, with one file that is not what the list says if `wrong`.
+priv fn publish(version: str, wrong: str) needs { Script } fails { zip.Error } {
+    let a = zip.Archive.new()
+    a.put("bin/marrow.exe", "tool", .Deflated)?
+    a.put("lib/marrow.dll", "library ${version}", .Deflated)?
+    let native = "marrow-v${version}-windows-x86_64.zip"
+    let files: Vec<(str, Vec<u8>)> = [(native, a.to_bytes()), ("marrow-agent-core.jar", std.bytes.of_str("agent")), ("marrow-bridge-core.jar", std.bytes.of_str("bridge"))]
+    let list = ""
+    for (name, bytes) in files {
+        list.push("${std.enc.hex_str(std.crypto.sha256(if name == wrong { std.bytes.of_str("other").view_of() } else { bytes.view_of() }))}  ${name}\n")
+        Script.put("${RELEASES}/v${version}/${name}", bytes)
+    }
+    Script.put("${RELEASES}/v${version}/SHA256SUMS", std.bytes.of_str(list))
+}
+
+test "a release is put in place whole, beside the one before it" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        assert marrow_here("r", "26.4.1", here()) is .None
+        publish("0.3.3", "")?
+        get_marrow("r", "0.3.3", "26.4.1", here())?
+        assert marrow_here("r", "26.4.1", here()) == .Some("0.3.3") && marrow_here("r", "1.12.2", here()) is .None
+        assert std.sys.Fs.read_text("r/0.3.3/marrow.dll")? == "library 0.3.3"
+        assert !(std.sys.Fs.exists("r/0.3.3/native")?) && !(std.sys.Fs.exists("r/0.3.3.part")?)
+        publish("0.3.10", "")?
+        get_marrow("r", "0.3.10", "26.4.1", here())?
+        assert marrow_here("r", "26.4.1", here()) == .Some("0.3.10") && std.sys.Fs.exists("r/0.3.3/marrow.dll")?
+    }
+}
+
+test "a release with a wrong or missing file is not installed" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        for name in ["marrow-v0.3.3-windows-x86_64.zip", "marrow-agent-core.jar", "marrow-bridge-core.jar"] {
+            publish("0.3.3", name)?
+            assert (try get_marrow("r", "0.3.3", "26.4.1", here())) is .Err(.MarrowNet(.Mismatch))
+            assert marrow_here("r", "26.4.1", here()) is .None
+        }
+        publish("0.3.3", "")?
+        Script.drop("${RELEASES}/v0.3.3/marrow-bridge-core.jar")
+        assert (try get_marrow("r", "0.3.3", "26.4.1", here())) is .Err(.MarrowNet(.Broken))
+        assert (try get_marrow("r", "..", "26.4.1", here())) is .Err(.Bad { .. })
+        assert marrow_here("r", "26.4.1", here()) is .None
+    }
+}
+
+/// Needs `MARROW_LIVE`, a version that GitHub has. Without it there is nothing to test.
+test "a real release is put in place" {
+    provide { std.sys.Env.Snapshot, std.sys.SystemFs, net.Native, net.Net.System, net.Net.Redirects, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let version = std.sys.Env.var("MARROW_LIVE") ?? return
+        let dir = "${std.sys.Env.var("TEMP") ?? "/tmp"}/marrow-live-${version}"
+        defer std.sys.Fs.remove_tree(dir)?
+        let got: Result<(), Error> = try get_marrow(dir, version, "26.4.1", Platform.here())
+        if got is .Err(e) { assert e.advice().said == "" }
+        assert marrow_here(dir, "26.4.1", Platform.here()) == .Some(version)
+    }
+}

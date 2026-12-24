@@ -1,0 +1,75 @@
+/// One mod as the registry describes it, and which of its versions a pack gets.
+namespace store
+
+const RELEASES_MAX: u64 = 1_023
+
+@derive(std.Json)
+struct Release {
+    pub version: str
+    /// What the `marrow` command takes an entry without one to mean.
+    pub mc: str = "26.4.1"
+    pub yanked: bool = false
+    pub needs_pc_access: bool = false
+    /// What its built files expect of Marrow, unless one says otherwise.
+    pub sdk_schema_hash: str = ""
+    pub layers: Vec<Layer>
+}
+
+/// The file of this release that loads here, in a Marrow that has `schema`.
+priv fn Release.built(r: Release, schema: str) -> Option<Layer> { built_for_here(r.layers, r.sdk_schema_hash, schema) }
+
+/// Why none of its files does.
+priv fn Release.unbuilt(r: Release) -> Why { if r.built("") is .None { .NoBuild } else { .OtherMarrow } }
+
+@derive(std.Json)
+struct Entry {
+    pub schema: u64
+    pub id: str
+    pub needs_pc_access: bool = false
+    /// In the order they were published, newest last.
+    pub versions: Vec<Release>
+}
+
+/// Reads `mods/<id>.json`. Nothing of it is used unless all of it is sound.
+fn read_entry(bytes: [u8], id: str) -> Option<Entry> {
+    let e = std.json.decode_bytes<Entry>(bytes) ?? return .None
+    if e.schema != 1 || e.id != id || e.versions.len() > RELEASES_MAX { return .None }
+    for r in e.versions {
+        if !is_version(r.version) || r.layers.is_empty() || !all_sound(r.layers) { return .None }
+    }
+    .Some(e)
+}
+
+/// Which release a pack for `game` gets, with a Marrow that has `schema`. Without a `version` that is
+/// the newest that was built for both and not taken back.
+fn Entry.choose(e: Entry, version: str, game: str, schema: str) -> u64 fails { Why } {
+    if e.versions.is_empty() { fail .NoRelease }
+    if !version.is_empty() {
+        let at = e.versions.find_index({ r => r.version == version }) ?? fail .NoVersion
+        let r: view Release = e.versions[at]
+        if r.yanked { fail .Yanked }
+        if r.mc != game { fail .OtherGame { game: r.mc.clone() } }
+        if r.built(schema) is .None { fail r.unbuilt() }
+        return at
+    }
+    let other: Option<u64> = .None
+    let unbuilt: Option<Why> = .None
+    let i = e.versions.len()
+    while i > 0 {
+        i -= 1
+        if e.versions[i].yanked { continue }
+        if e.versions[i].mc == game {
+            if e.versions[i].built(schema) is .Some(_) { return i }
+            if !(unbuilt is .Some(.OtherMarrow)) { unbuilt = .Some(e.versions[i].unbuilt()) }
+        }
+        if other is .None { other = .Some(i) }
+    }
+    if unbuilt is .Some(why) { fail why }
+    match other { .Some(at) => fail .OtherGame { game: e.versions[at].mc.clone() }, .None => fail .Yanked }
+}
+
+fn Entry.mod_at(e: Entry, at: u64, schema: str) -> Mod {
+    let r: view Release = e.versions[at]
+    let layers: Vec<Layer> = match r.built(schema) { .Some(l) => [l.clone()], .None => [] }
+    Mod { id: e.id.clone(), version: r.version.clone(), needs_pc_access: e.needs_pc_access || r.needs_pc_access, layers }
+}

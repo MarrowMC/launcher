@@ -1,0 +1,137 @@
+namespace account
+
+/// Says one thing to the port, as a browser would, and answers with what came back.
+priv fn knock(port: u16, text: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, text)?
+    let back = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut back, 4_096)? > 0 {}
+    std.text.from_utf8_lossy(back)
+}
+
+/// A player with a browser: it opens the address, is troubled by strangers, and comes back.
+priv fn browse(links: std.sync.Channel<str>, says: str) -> Vec<str> needs { std.sys.Net } {
+    let pages: Vec<str> = []
+    let _: Result<(), Error> = try {
+        let url = links.recv() ?? fail Error.Cancelled
+        let query = url[(url.find("?") ?? 0) + 1..]
+        let back = std.url.query_param(query, "redirect_uri") ?? ""
+        let state = std.url.query_param(query, "state") ?? ""
+        let port = (std.num.parse_u64(back[17..back.len() - 1]) ?? 0).to_u16()
+        for target in ["/favicon.ico", "/?code=stolen&state=${state[1..]}x", "/?${says}&state=${state}"] {
+            pages.push(knock(port, "GET ${target} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n") ?? "")
+        }
+    }
+    move pages
+}
+
+priv fn name_of(s: Step) -> str {
+    match s {
+        .Browser { .. } => "browser"
+        .Code { code, url } => "${code} ${url}"
+        .Xbox => "xbox"
+        .Minecraft => "minecraft"
+    }
+}
+
+priv fn try_sign_in(way: Way, links: std.sync.Channel<str>, polls: u64) -> (Result<Account, Error>, str)
+    needs { Secrets, Turns, net.Net, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let told: str = ""
+    let asked: u64 = 0
+    let r: Result<Account, Error> = try sign_in(nobody(), HOME, way, { s =>
+        told.push("${name_of(s)}, ")
+        if s is .Browser { url } { let _ = links.send(url.clone()) }
+    }, { =>
+        asked += 1
+        asked > polls
+    })
+    (move r, told)
+}
+
+test "a player signs in through the browser, and strangers at the port change nothing" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Random.Live, std.sys.MemFs, std.tasks.PoolTasks } {
+        Script.say("/token", 200, tokens(1))
+        say_rest(1)
+        let links: std.sync.Channel<str> = std.sync.Channel.new(1)
+        let ((r, told), pages) = all { try_sign_in(.Browser, links, 2_000), browse(links, "code=M.good") }
+        std.sync.Channel.release(move links)
+        assert r == .Ok(Account { uuid: ALEX, name: "Alex", skin: "https://textures.minecraft.net/texture/1a4af718455d4aab", slim: true })
+        assert told == "browser, xbox, minecraft, "
+        assert pages.len() == 3 && pages[0].contains(" 404 ") && pages[1].contains(" 404 ")
+        assert pages[2].contains("You're signed in. Go back to Marrow.")
+        let heard = Script.heard()
+        assert heard.len() == 6 && heard[0].contains("&code=M.good&")
+        // The system's client says who is asking, and refuses a request that tries to.
+        for h in heard { assert !h.contains("User-Agent") }
+        // Tokens are in the keychain and nowhere else.
+        assert kept()?.contains("mc-1") && kept()?.contains("ms-refresh-1") && !kept()?.contains("ms-access")
+        let list = std.sys.Fs.read_text("${HOME}/accounts.json")?
+        assert read_book(HOME)?.chosen == ALEX && !list.contains("mc-1") && !list.contains("ms-")
+        assert seen(fresh(nobody(), HOME, ALEX)?) == "mc-1" && Script.heard().len() == 6
+    }
+}
+
+test "saying no in the browser ends the sign-in and keeps nothing" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Random.Live, std.sys.MemFs, std.tasks.PoolTasks } {
+        let links: std.sync.Channel<str> = std.sync.Channel.new(1)
+        let ((r, _), pages) = all { try_sign_in(.Browser, links, 2_000), browse(links, "error=access_denied") }
+        std.sync.Channel.release(move links)
+        assert r == .Err(.Refused) && pages[2].contains("didn't work")
+        assert Script.heard().is_empty() && Secrets.read(ALEX)? is .None
+    }
+}
+
+test "giving up closes the port, and waiting ends after five minutes" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Random.Live, std.sys.MemFs, std.tasks.PoolTasks } {
+        let links: std.sync.Channel<str> = std.sync.Channel.new(2)
+        assert try_sign_in(.Browser, links, 3).0 == .Err(.Cancelled)
+        assert try_sign_in(.Browser, links, std.u64.MAX).0 == .Err(.Expired)
+        std.sync.Channel.release(move links)
+    }
+}
+
+const TICKET: str = "{\"device_code\":\"dev-1\",\"user_code\":\"ABCD1234\",\"verification_uri\":\"https://www.microsoft.com/link\",\"expires_in\":900,\"interval\":5}"
+const PENDING: str = "{\"error\":\"authorization_pending\"}"
+
+test "a code is polled as often as Microsoft allows until it is typed" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Random.Live, std.sys.MemFs, std.tasks.PoolTasks } {
+        Script.say("/devicecode", 200, TICKET)
+        Script.say("/token", 400, PENDING)
+        Script.say("/token", 400, "{\"error\":\"slow_down\"}")
+        Script.say("/token", 503, "")
+        Script.say("/token", 200, tokens(1))
+        say_rest(1)
+        let links: std.sync.Channel<str> = std.sync.Channel.new(1)
+        let (r, told) = try_sign_in(.Code, links, std.u64.MAX)
+        std.sync.Channel.release(move links)
+        assert r is .Ok(_) && told == "ABCD1234 https://www.microsoft.com/link, xbox, minecraft, "
+        // 5, 5, then 10 after being told to slow down, then 15 after a busy server.
+        let took = std.sys.Clock.Test.reading() / 1_000_000_000
+        assert took == 35
+        assert Script.heard()[1].contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=dev-1")
+    }
+}
+
+test "a code nobody types runs out, and can be given up on" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Random.Live, std.sys.MemFs, std.tasks.PoolTasks } {
+        let links: std.sync.Channel<str> = std.sync.Channel.new(1)
+        Script.say("/devicecode", 200, TICKET)
+        for _ in 0..200 { Script.say("/token", 400, PENDING) }
+        assert try_sign_in(.Code, links, std.u64.MAX).0 == .Err(.Expired)
+        Script.say("/devicecode", 200, TICKET)
+        assert try_sign_in(.Code, links, 10).0 == .Err(.Cancelled)
+        std.sync.Channel.release(move links)
+    }
+}
+
+test "without a client ID or a readable list nothing is opened" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Random.Live, std.sys.MemFs } {
+        let r: Result<Account, Error> = try sign_in(Client { id: "" }, HOME, .Browser, { _ => () }, { => false })
+        assert r == .Err(.NoClient)
+        std.sys.Fs.make_dir_all(HOME)?
+        std.sys.Fs.write("${HOME}/accounts.json", std.bytes.of_str("{"))?
+        r = try sign_in(nobody(), HOME, .Browser, { _ => () }, { => false })
+        assert r == .Err(.List) && Script.heard().is_empty()
+    }
+}

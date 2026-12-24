@@ -1,0 +1,150 @@
+namespace net
+
+const URL: str = "https://files.example/a"
+const TO: str = "/game/objects/a"
+const HELLO1: str = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
+const HELLO256: str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+const HELLO512: str = "9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca72323c3d99ba5c11d7c7acc6e14b8c5da0c4663475c2e5c3adef46f73bcdec043"
+
+priv fn hello(digest: Digest) -> File {
+    File { url: URL, to: TO, size: .Some(5), digest: .Some(digest.clone()) }
+}
+
+/// What a download through `acts` came to, how often it asked, and what lies on the disk after.
+priv struct Outcome { said: str, asked: u64, there: str, part: bool, ms: u64 }
+
+/// What else happens: bytes after which the player stops it, and what lay in its place before.
+priv struct How { stop_at: u64 = std.u64.MAX, before: str = "" }
+
+priv fn run(acts: Vec<Act>, file: File, how: How = How {}) -> Outcome {
+    let stage = scene(acts)
+    let out = provide { std.sys.Clock.Test, std.sys.MemFs, Script(stage.share()) } {
+        if !how.before.is_empty() {
+            std.sys.Fs.make_dir_all("/game/objects") ?? ()
+            std.sys.write_text(file.to, how.before) ?? ()
+        }
+        let began = std.sys.Clock.now()
+        let said = try {
+            download(file) { got => got < how.stop_at }?
+            "ok"
+        } catch {
+            Refused { status, .. } => "refused $status"
+            f => "$f"
+        }
+        Outcome {
+            said
+            asked: 0
+            there: std.sys.Fs.read_text(file.to) ?? ""
+            part: std.sys.Fs.exists("${file.to}.part") ?? true
+            ms: (std.sys.Clock.now() - began) / 1_000_000
+        }
+    }
+    let (asked, left) = curtain(move stage)
+    assert left == 0
+    Outcome { asked: asked.len(), ..out }
+}
+
+test "a file with the promised size and digest takes its place" {
+    for digest in [Digest.Sha1(HELLO1), Digest.Sha256(HELLO256), Digest.Sha512(HELLO512)] {
+        let r = run([Act { url: URL, body: "hello" }], hello(digest))
+        assert r.said == "ok"
+        assert r.there == "hello"
+        assert !r.part
+    }
+}
+
+test "a wrong digest leaves nothing behind and is not tried again" {
+    let r = run([Act { url: URL, body: "jello" }, Act { url: URL, body: "hello" }], hello(.Sha1(HELLO1)))
+    assert r.said == "Fault.Mismatch"
+    assert r.there == ""
+    assert !r.part
+    assert r.asked == 1
+}
+
+test "a file that is too long or too short is refused" {
+    for body in ["hello world", "hell"] {
+        let r = run([Act { url: URL, body: body.clone() }], File { url: URL, to: TO, size: .Some(5) })
+        assert r.said == "Fault.Mismatch"
+        assert r.there == ""
+        assert !r.part
+    }
+}
+
+test "a failed download leaves the old file as it was" {
+    let r = run([Act { url: URL, body: "jello" }], hello(.Sha1(HELLO1)), before: "old")
+    assert r.said == "Fault.Mismatch"
+    assert r.there == "old"
+}
+
+test "a finished download replaces the old file" {
+    let r = run([Act { url: URL, body: "hello" }], hello(.Sha1(HELLO1)), before: "old and longer")
+    assert r.there == "hello"
+}
+
+test "a connection that breaks is tried again from the start" {
+    let r = run([Act { url: URL, body: "hel", broken: true }, Act { url: URL, fault: .Some(.Timeout) }, Act { url: URL, body: "hello" }], hello(.Sha1(HELLO1)))
+    assert r.said == "ok"
+    assert r.there == "hello"
+    assert r.asked == 3
+}
+
+test "three tries are all it gets" {
+    let r = run([Act { url: URL, fault: .Some(.Offline) } for _ in 0..4], hello(.Sha1(HELLO1)))
+    assert r.said == "Fault.Offline"
+    assert r.asked == 3
+}
+
+test "a busy server is tried again and a missing file is not" {
+    for status in [408u64, 429, 500, 503] {
+        let r = run([Act { url: URL, status }, Act { url: URL, body: "hello" }], hello(.Sha1(HELLO1)))
+        assert r.said == "ok"
+        assert r.asked == 2
+    }
+    for status in [204u64, 304, 401, 403, 404, 410] {
+        let r = run([Act { url: URL, status }, Act { url: URL, body: "hello" }], hello(.Sha1(HELLO1)))
+        assert r.said == "refused $status"
+        assert r.asked == 1
+    }
+}
+
+test "an untrusted server is not asked twice" {
+    let r = run([Act { url: URL, fault: .Some(.Untrusted) }, Act { url: URL, body: "hello" }], hello(.Sha1(HELLO1)))
+    assert r.said == "Fault.Untrusted"
+    assert r.asked == 1
+}
+
+test "Retry-After is waited for, up to a minute" {
+    for (asks, ms) in [("7", 7_000u64), ("3600", 60_000), ("soon", 500)] {
+        let busy = Act { url: URL, status: 503, headers: [Header { name: "Retry-After", value: asks.clone() }] }
+        let r = run([busy, Act { url: URL, body: "hello" }], hello(.Sha1(HELLO1)))
+        assert r.said == "ok"
+        assert r.ms == ms
+    }
+}
+
+test "a download that is stopped leaves nothing behind" {
+    let r = run([Act { url: URL, body: "hello" }], hello(.Sha1(HELLO1)), stop_at: 4)
+    assert r.said == "Fault.Cancelled"
+    assert r.there == ""
+    assert !r.part
+}
+
+test "a stopped download does not wait for its next try" {
+    let r = run([Act { url: URL, fault: .Some(.Offline) }], hello(.Sha1(HELLO1)), stop_at: 0)
+    assert r.said == "Fault.Cancelled"
+    assert r.ms == 0
+}
+
+test "only a file with the right size and digest counts as present" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/game/objects")?
+        assert !present(hello(.Sha1(HELLO1)))
+        std.sys.write_text(TO, "hello")?
+        assert present(hello(.Sha1(HELLO1)))
+        assert present(hello(.Sha512(HELLO512)))
+        assert !present(File { size: .None, ..hello(.Sha1(HELLO256)) })
+        assert !present(File { url: URL, to: TO, size: .Some(5) })
+        std.sys.write_text(TO, "jello")?
+        assert !present(hello(.Sha1(HELLO1)))
+    }
+}
