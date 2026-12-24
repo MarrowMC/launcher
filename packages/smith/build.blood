@@ -1,0 +1,123 @@
+/// Builds a mod into a file the game can load. Nothing is ever written into the mod's own folder:
+/// what comes of it is kept in the launcher's, and the last build that worked stays until a newer
+/// one does.
+namespace smith
+
+const LOCK_WAIT_MS: i64 = 100
+
+/// A mod the game can load.
+@derive(Eq, Show) pub struct Clot {
+    pub path: str
+    /// When it was built, in nanoseconds since 1970.
+    pub at: i64
+    /// How long that took, or 0 when nothing had changed since.
+    pub ms: u64 = 0
+}
+
+/// A build that did not work, and the last one that did, if there is one for this Marrow and this
+/// Minecraft. It can still be played, as long as the page says so.
+@derive(Eq, Show) pub struct Failed { pub why: Error, pub last: Option<Clot> = .None }
+
+/// What is written down of the last build that worked.
+@derive(std.Json) priv struct Last { priv clot: str = "", priv marrow: str = "", priv game: str = "", priv at: i64 = 0 }
+
+/// Where the builds of a mod are kept. Two folders can hold a mod of the same id.
+priv fn made_dir(home: str, m: Made) -> str {
+    let sum = std.enc.hex_str(std.crypto.sha256(same_name(m.dir)))
+    "${plain(home)}/made/${cut(m.id, 32)}-${sum[0..10]}"
+}
+
+/// The last build of a mod that worked with this release of Marrow and this Minecraft.
+pub fn last_good(home: str, m: Made, marrow: str, game: str) -> Option<Clot> needs { std.sys.Fs } {
+    let dir = made_dir(home, m)
+    let l = std.json.decode<Last>(read_small("${dir}/last.json", MANIFEST_MAX)) ?? return .None
+    let path = "${dir}/${l.clot}.clot"
+    if l.clot.is_empty() || l.clot.contains("/") || l.clot.contains("\\") || l.marrow != marrow || l.game != game || !is_there(path) { return .None }
+    .Some(Clot { path, at: l.at })
+}
+
+/// Holds a mod's folder while it is built, so that two builds of it follow each other.
+priv fn hold(dir: str) -> std.os.Fd needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let path = "${dir}/lock"
+    std.sys.Fs.make_dir_all(dir) ?? fail .Disk { path }
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) ?? fail .Disk { path }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    loop {
+        let got = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { false } else { fail .Disk { path } } }
+        if got { break }
+        std.tasks.sleep(std.time.millis(LOCK_WAIT_MS)) ?? fail .Stopped
+    }
+    fd
+}
+
+priv fn fuse_args(t: Tools, m: Made, game: str, trusted: bool, dir: str) -> Vec<str> {
+    let out: Vec<str> = ["fuse", "--compile", source_of(m), "-o", "${dir}/new.clot", "--mc", game.clone(), "--sdk", t.sdk.clone(), "--db", "${dir}/db", "--dev", "--json"]
+    if trusted { out.push("--allow-host-caps") }
+    move out
+}
+
+/// Runs the build once. Its answer is the file, or the reason in the compiler's own words.
+priv fn fuse(t: Tools, m: Made, game: str, trusted: bool, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
+    let scratch = "${dir}/tmp"
+    std.sys.Fs.remove_tree(scratch) ?? fail .Disk { path: scratch }
+    std.sys.Fs.make_dir_all(scratch) ?? fail .Disk { path: scratch }
+    // A stopped build leaves copies of the whole SDK there.
+    defer { std.sys.Fs.remove_tree(scratch) ?? () }
+    let (said, wept) = run(t.marrow, fuse_args(t, m, game, trusted, dir), dir, tool_env(t, scratch))?
+    let a = std.json.decode<Answer>(answer_in(said)) ?? fail .Silent { whole: cut("${said}\n${wept}".trim(), WHOLE_MAX) }
+    if !a.ok { fail .Mistake(read_mistake(a.error, m)) }
+    if !is_there("${dir}/new.clot") { fail .Disk { path: dir.clone() } }
+}
+
+/// Removes the builds before the one called `kept`. A game that still runs one keeps it, on Windows
+/// because the system refuses, and it goes the next time.
+priv fn sweep(dir: str, kept: str) needs { std.sys.Fs } {
+    for e in list(dir) { if e.name.ends_with(".clot") && e.name != "${kept}.clot" { std.sys.Fs.remove("${dir}/${e.name}") ?? continue } }
+}
+
+priv fn build_held(t: Tools, m: Made, game: str, trusted: bool, dir: str, tidy_up: bool) -> Clot needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
+    let source = source_of(m)
+    if !is_there(source) { fail .Gone { dir: m.dir.clone() } }
+    let name = fingerprint(t, m, game)
+    let path = "${dir}/${name}.clot"
+    let took: u64 = 0
+    if !is_there(path) {
+        let began = std.sys.Clock.now()
+        let had = is_there("${dir}/db")
+        let r: Result<(), Error> = try fuse(t, m, game, trusted, dir)
+        // What the compiler remembers can be what is broken. A mistake in the mod has a place in it.
+        if had && r is .Err(.Mistake(x)) && x.file.is_empty() && x.whole.starts_with("blood build") {
+            std.sys.Fs.remove_tree("${dir}/db") ?? fail .Disk { path: "${dir}/db" }
+            r = try fuse(t, m, game, trusted, dir)
+        }
+        match r { .Ok(_) => {}, .Err(e) => fail e.clone() }
+        std.sys.Fs.rename("${dir}/new.clot", path) ?? fail .Disk { path }
+        took = std.num.max((std.sys.Clock.now() - began) / 1_000_000, 1)
+    }
+    let known: Last = std.json.decode<Last>(read_small("${dir}/last.json", MANIFEST_MAX)) ?? Last {}
+    let at = if took == 0 && known.clot == name { known.at } else { std.sys.Clock.wall().ns }
+    if known.clot != name {
+        let text = std.json.encode(Last { clot: name.clone(), marrow: t.version.clone(), game: game.clone(), at })
+        std.sys.Fs.write_atomic("${dir}/last.json", text) ?? fail .Disk { path: "${dir}/last.json" }
+    }
+    if tidy_up { sweep(dir, name) }
+    Clot { path, at, ms: took }
+}
+
+priv fn build_at(home: str, t: Tools, m: Made, game: str, trusted: bool, tidy_up: bool) -> Clot
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    if !m.outside().is_empty() && !trusted { fail .Outside { name: m.name.clone(), caps: m.outside() } }
+    let dir = made_dir(home, m)
+    let lock = hold(dir)?
+    defer std.sys.Fs.close_quiet(move lock)
+    build_held(t, m, game, trusted, dir, tidy_up)?
+}
+
+/// Builds a mod for a version of Minecraft, unless nothing changed since the last time. Marrow has
+/// to be told that a mod may reach outside the game, so `trusted` is for those the player allowed.
+/// Belongs on a worker. Cancelling its task stops the build and all it started.
+pub fn build(home: str, t: Tools, m: Made, game: str, trusted: bool = false) -> Clot
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
+    let r: Result<Clot, Error> = try build_at(home, t, m, game, trusted, true)
+    match r { .Ok(c) => c.clone(), .Err(e) => fail Failed { why: e.clone(), last: last_good(home, m, t.version, game) } }
+}

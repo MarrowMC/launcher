@@ -90,35 +90,96 @@ priv fn find_sum(list: str, name: str) -> Option<str> {
 /// Marrow's own files come from elsewhere than Minecraft's, and so does the blame.
 priv fn blame(e: Error) -> Error { match e { .Net(f) => .MarrowNet(f), .Stopped => .Stopped, .Disk { path } => .Disk { path: path.clone() }, _ => .Bad { what: "Marrow" } } }
 
-priv fn bring_marrow(dir: str, version: str, game: str, on: Platform) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
+/// Fetches files of a release into `part`, each checked against the list beside them.
+priv fn bring_files(part: str, version: str, names: Vec<str>, tell: std.sync.Sink<Progress>) needs { net.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
     let from = "${RELEASES}/v${version}"
-    let part = "${dir}/${version}.part"
-    let whole = "${dir}/${version}"
-    std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part }
+    std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part.clone() }
     let list = fetch_text("${from}/SHA256SUMS")?
     let sums = list.to_str() ?? fail .Bad { what: "Marrow" }
-    let native = native_name(version, on)
     let files: Vec<net.File> = []
-    for name in [AGENT, BRIDGE, native.clone()] {
+    for name in names {
         let sum = find_sum(sums, name) ?? fail .Bad { what: "Marrow" }
         files.push(net.File { url: "${from}/${name}", to: "${part}/${name}", digest: .Some(.Sha256(sum)) })
     }
-    try { net.download_all(files) { p => !std.tasks.scope_cancelled() }? } catch {
+    let began = std.sys.Clock.now()
+    try {
+        net.download_all(files) { p =>
+            let _ = tell.try_send(Progress { step: .Downloading, done: p.done, total: p.total, speed: speed(p.done, std.sys.Clock.now() - began) })
+            !std.tasks.scope_cancelled()
+        }?
+    } catch {
         net.Failed { why: .Fault(.Cancelled), .. } => fail .Stopped
         net.Failed { why: .Fault(f), .. } => fail .Net(f)
         net.Failed { why: .Refused(_), .. } => fail .Net(.Broken)
     }
-    let bytes = std.sys.Fs.read("${part}/${native}") ?? fail .Disk { path: part }
-    if on.os == .Windows { let _ = unpack_zip(bytes.view_of(), "${part}/native", [], 0)? } else { unpack_tar(bytes.view_of(), "${part}/native", 0)? }
+}
+
+/// Unpacks `${part}/${name}` into `into`, and removes it.
+priv fn open_up(part: str, name: str, into: str) needs { std.sys.Fs, Machine } fails { Error } {
+    let path = "${part}/${name}"
+    let bytes = std.sys.Fs.read(path) ?? fail .Disk { path }
+    if name.ends_with(".zip") { let _ = unpack_zip(bytes.view_of(), into, [], 0)? } else { unpack_tar(bytes.view_of(), into, 0)? }
+    std.sys.Fs.remove(path) ?? fail .Disk { path }
+}
+
+/// The last step, after which it is there.
+priv fn put_whole(part: str, whole: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.remove_tree(whole) ?? fail .Disk { path: whole.clone() }
+    std.sys.Fs.rename(part, whole) ?? fail .Disk { path: whole.clone() }
+}
+
+priv fn bring_marrow(dir: str, version: str, game: str, on: Platform) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
+    let part = "${dir}/${version}.part"
+    let native = native_name(version, on)
+    let steps = std.sync.Channel.new<Progress>(1)
+    let tell = steps.sink()
+    let got: Result<(), Error> = try bring_files(part, version, [AGENT, BRIDGE, native.clone()], tell)
+    tell.release()
+    steps.release()
+    if got is .Err(e) { fail e }
+    open_up(part, native, "${part}/native")?
     let library = library_name(on.os)
     std.sys.Fs.rename("${part}/native/lib/${library}", "${part}/${library}") ?? fail .Bad { what: "Marrow" }
     std.sys.Fs.remove_tree("${part}/native") ?? fail .Disk { path: part }
-    std.sys.Fs.remove("${part}/${native}") ?? fail .Disk { path: part }
     std.sys.Fs.write("${part}/runtime.json", std.bytes.of_str(std.json.encode(Supports { games: [game.clone()] }))) ?? fail .Disk { path: part }
-    std.sys.Fs.remove_tree(whole) ?? fail .Disk { path: whole }
-    std.sys.Fs.rename(part, whole) ?? fail .Disk { path: whole }
+    put_whole(part, "${dir}/${version}")?
 }
 
+/// Marrow's own command and what mods are built against, as one release has them.
+@derive(Eq, Show) pub struct Workshop { pub marrow: str, pub sdk: str }
+
+/// The workshop of a release in `dir`, if it is there. It only gets its name once it is whole.
+pub fn workshop_here(dir: str, version: str, on: Platform) -> Option<Workshop> needs { std.sys.Fs } {
+    if !is_plain(version) { return .None }
+    let marrow = "${dir}/${version}/bin/${if on.os == .Windows { "marrow.exe" } else { "marrow" }}"
+    let sdk = "${dir}/${version}/sdk"
+    for path in [marrow.clone(), "${sdk}/packages/sdk/package.blood"] { if !(std.sys.Fs.exists(path) ?? false) { return .None } }
+    .Some(Workshop { marrow, sdk })
+}
+
+priv fn bring_workshop(dir: str, version: str, on: Platform, tell: std.sync.Sink<Progress>) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
+    let part = "${dir}/${version}.part"
+    let native = native_name(version, on)
+    let sdk = "marrow-sdk-v${version}.${if on.os == .Windows { "zip" } else { "tar.gz" }}"
+    let _ = tell.try_send(Progress { step: .Looking })
+    bring_files(part, version, [native.clone(), sdk.clone()], tell)?
+    let _ = tell.try_send(Progress { step: .Unpacking })
+    open_up(part, native, part)?
+    if std.tasks.scope_cancelled() { fail .Stopped }
+    open_up(part, sdk, "${part}/sdk")?
+    if std.tasks.scope_cancelled() { fail .Stopped }
+    put_whole(part, "${dir}/${version}")?
+}
+
+/// Puts what it takes to build mods for a release into a folder of its own in `dir`, whole or not at
+/// all. Cancelling its task stops it.
+pub fn get_workshop(dir: str, version: str, on: Platform, tell: std.sync.Sink<Progress>) -> Workshop needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
+    if !is_plain(version) { fail .Bad { what: "Marrow" } }
+    if workshop_here(dir, version, on) is .Some(w) { return w }
+    let r: Result<(), Error> = try bring_workshop(dir, version, on, tell)
+    if r is .Err(e) { fail blame(e) }
+    workshop_here(dir, version, on) ?? fail .Bad { what: "Marrow" }
+}
 /// Puts a release into a folder of its own in `dir`, whole or not at all.
 pub fn get_marrow(dir: str, version: str, game: str, on: Platform) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
     if !is_plain(version) { fail .Bad { what: "Marrow" } }

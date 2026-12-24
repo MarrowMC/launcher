@@ -62,6 +62,58 @@ test "a release with a wrong or missing file is not installed" {
     }
 }
 
+priv fn publish_workshop(version: str, sdk_file: str) needs { Script } fails { zip.Error } {
+    publish(version, "")?
+    let a = zip.Archive.new()
+    a.put(sdk_file, "Package {}", .Deflated)?
+    let name = "marrow-sdk-v${version}.zip"
+    let list = "${std.enc.hex_str(std.crypto.sha256(a.to_bytes().view_of()))}  ${name}\n"
+    Script.put("${RELEASES}/v${version}/${name}", a.to_bytes())
+    let b = zip.Archive.new()
+    b.put("bin/marrow.exe", "tool", .Deflated)?
+    let native = "marrow-v${version}-windows-x86_64.zip"
+    list.push("${std.enc.hex_str(std.crypto.sha256(b.to_bytes().view_of()))}  ${native}\n")
+    Script.put("${RELEASES}/v${version}/${native}", b.to_bytes())
+    Script.put("${RELEASES}/v${version}/SHA256SUMS", std.bytes.of_str(list))
+}
+
+test "what builds mods is fetched once, and whole" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let steps = std.sync.Channel.new<Progress>(64)
+        defer steps.release()
+        let tell = steps.sink()
+        defer tell.release()
+        publish_workshop("0.3.3", "packages/sdk/package.blood")?
+        assert workshop_here("t", "0.3.3", here()) is .None
+        let w = get_workshop("t", "0.3.3", here(), tell)?
+        assert w == Workshop { marrow: "t/0.3.3/bin/marrow.exe", sdk: "t/0.3.3/sdk" } && workshop_here("t", "0.3.3", here()) == .Some(w)
+        assert !(std.sys.Fs.exists("t/0.3.3.part")?) && !(std.sys.Fs.exists("t/0.3.3/marrow-sdk-v0.3.3.zip")?)
+        let _ = Script.asked()
+        let _ = get_workshop("t", "0.3.3", here(), tell)?
+        assert Script.asked().is_empty()
+        // An archive that is the promised one and holds something else.
+        publish_workshop("0.3.4", "readme.txt")?
+        assert (try get_workshop("t", "0.3.4", here(), tell)) is .Err(.Bad { .. })
+        assert (try get_workshop("t", "0.3.5", here(), tell)) is .Err(.MarrowNet(_))
+        assert (try get_workshop("t", "../up", here(), tell)) is .Err(.Bad { .. })
+    }
+}
+
+test "a cancelled workshop is not there" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let steps = std.sync.Channel.new<Progress>(64)
+        defer steps.release()
+        let tell = steps.sink()
+        defer tell.release()
+        publish_workshop("0.3.3", "packages/sdk/package.blood")?
+        let got = scope {
+            std.tasks.scope_token().cancel()
+            (try get_workshop("t", "0.3.3", here(), tell)) is .Err(.Stopped)
+        }
+        assert got && workshop_here("t", "0.3.3", here()) is .None
+    }
+}
+
 /// Needs `MARROW_LIVE`, a version that GitHub has. Without it there is nothing to test.
 test "a real release is put in place" {
     provide { std.sys.Env.Snapshot, std.sys.SystemFs, net.Native, net.Net.System, net.Net.Redirects, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {

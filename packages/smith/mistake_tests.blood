@@ -1,0 +1,53 @@
+namespace smith
+
+priv fn coords() -> Made { Made { dir: "C:/work/coords", id: "coords", name: "Coords", version: "1", about: "", games: ["26.4.1"], kind: .Mod } }
+
+priv fn vessel() -> Made { Made { dir: "w", id: "vessel", name: "Vessel", version: "1", about: "", games: ["26.4.1"], kind: .Several } }
+
+/// What the released command printed for a real mistake.
+const REAL: str = "blood build fused_pack --cdylib failed (exit 1): [check] rejected type_mismatch: expected `u64`, found `str` (coords.on_client_tick) at mods/coords/lib.blood:6:8 (expr 5)\n --> mods/coords/lib.blood:6:8\n  |\n6 |     if tick != \"x\" {\nerror: 1 definition(s) refused"
+
+test "a mistake has its message, its file and its line" {
+    provide { std.sys.MemFs } {
+        let x = read_mistake(REAL, coords())
+        assert x.message == "expected `u64`, found `str`" && x.file == "lib.blood" && x.line == 6 && x.whole == REAL
+        assert Error.Mistake(x).advice().todo == "Fix lib.blood, line 6, and save."
+        let deep = read_mistake("blood build fused_pack --cdylib failed (exit 1): [load] rejected syntax_error: unclosed `{`; close it (packages) at mods/coords/gui/a_b.blood:120:1", coords())
+        assert deep.file == "gui/a_b.blood" && deep.line == 120 && deep.message == "unclosed `{`; close it (packages)"
+    }
+}
+
+test "a mistake in one of several mods names the folder it is in" {
+    provide { std.sys.MemFs } {
+        save("w/mods/fast-chunks/package.blood", "Package {\n    name: \"fast_chunks\"\n}", 1)?
+        let said = "blood build x failed (exit 1): [check] rejected a: b at mods/fast_chunks/lib.blood:2:1"
+        assert read_mistake(said, vessel()).file == "mods/fast-chunks/lib.blood"
+        assert read_mistake(said.replace("mods/fast_chunks", "mods/other"), vessel()).file == "mods/other/lib.blood"
+    }
+}
+
+test "a mistake in a manifest names it" {
+    provide { std.sys.MemFs } {
+        let x = read_mistake("C:\\work\\coords/marrow.blood: unknown Mod field 'nme' at line 3 (valid: id, name)", coords())
+        assert x.file == "marrow.blood" && x.line == 3 && x.message == "unknown Mod field 'nme' at line 3 (valid: id, name)"
+        let p = read_mistake("C:/work/coords/package.blood: dependency 'jei' was not found", coords())
+        assert p.file == "package.blood" && p.line == 0 && Error.Mistake(p).advice().todo == "Fix package.blood and save."
+    }
+}
+
+test "whatever else is said is passed on as it is" {
+    provide { std.sys.MemFs } {
+        for said in ["pack solve failed: coords needs echo", "", " ", "mods/", "mods/a", "mods/a.blood:", "mods/a.blood:x", "[", "[x", "rejected", "blood build", "(", ")", "a.b)", "(a.b)", "marrow.blood: ", "mods/\nx.blood:3", "marrow.blood: at line "] {
+            let x = read_mistake(said, coords())
+            assert x.line == 0 && x.whole == said
+        }
+        assert read_mistake("pack solve failed: coords needs echo", coords()).message == "pack solve failed: coords needs echo"
+        let long = "é"
+        while long.len() < WHOLE_MAX * 2 { long.push(long.clone()) }
+        assert read_mistake("x${long}", coords()).whole.len() <= WHOLE_MAX
+    }
+}
+
+test "the answer is the last line that is one" {
+    assert answer_in("fetching\n{\"ok\":true}\r\n{\"ok\":false}\n\n") == "{\"ok\":false}" && answer_in("no") == ""
+}

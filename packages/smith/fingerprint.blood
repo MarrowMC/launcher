@@ -1,0 +1,65 @@
+/// Whether a mod changed since it was built. Reading every file would take longer than it is worth
+/// each time somebody presses Play, so their names, sizes and times stand for them.
+namespace smith
+
+const SOURCES_MAX: u64 = 50_000
+const DEEP_MAX: u64 = 24
+
+/// A file that goes into a mod. `path` is inside the folder `marrow` is given.
+@derive(Eq, Show) priv struct Source { priv path: str, priv size: u64, priv at: i64 }
+
+/// What `marrow` and other tools put beside sources, which would make every build look like a change.
+const PRODUCTS: [str; 3] = ["build", "target", "node_modules"]
+
+priv fn add_sources(top: str, rel: str, deep: u64, mut out: Vec<Source>) needs { std.sys.Fs } {
+    for e in list(if rel.is_empty() { top.clone() } else { join(top, rel) }) {
+        if out.len() >= SOURCES_MAX { return }
+        if e.name.starts_with(".") { continue }
+        let path = if rel.is_empty() { e.name.clone() } else { "${rel}/${e.name}" }
+        if e.kind is .Dir {
+            if deep < DEEP_MAX && !is_any(e.name, PRODUCTS) { add_sources(top, path, deep + 1, mut out) }
+        } else if e.kind is .File {
+            let st = std.sys.Fs.stat(join(top, path)) ?? continue
+            out.push(Source { path, size: st.len, at: st.modified.ns })
+        }
+    }
+}
+
+/// Every file of the mod in `top`, by name.
+priv fn sources(top: str) -> Vec<Source> needs { std.sys.Fs } {
+    let out: Vec<Source> = []
+    add_sources(top, "", 0, mut out)
+    out.sort_by { (a: Source, b: Source) -> Ordering => a.path.cmp(b.path) }
+    move out
+}
+
+/// Folders elsewhere that a `package.blood` takes code from: `source: .Path { path: "../shared" }`.
+priv fn borrowed(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let from = text.find_from(".Path", at) ?? break
+        let open = text.find_from("\"", from) ?? break
+        let shut = text.find_from("\"", open + 1) ?? break
+        out.push(text[open + 1..shut].clone())
+        at = shut + 1
+    }
+    move out
+}
+
+/// All that decides what a build gives, as 32 digits.
+priv fn fingerprint(t: Tools, m: Made, game: str) -> str needs { std.sys.Fs } {
+    let top = source_of(m)
+    let h = std.hash.Blake3.new()
+    h.update(std.bytes.of_str("${t.version}\n${t.blood}\n${t.clang}\n${game}\n").view_of())
+    // A compiler that was updated has the same name.
+    if (try std.sys.Fs.stat(t.blood)) is .Ok(st) { h.update(std.bytes.of_str("${st.len} ${st.modified.ns}\n").view_of()) }
+    let tops: Vec<str> = [top.clone()]
+    for s in sources(top) {
+        if name_of(s.path) != "package.blood" { continue }
+        let folder = join(top, s.path[0..s.path.len() - "package.blood".len()].clone())
+        for path in borrowed(read_small(join(top, s.path), MANIFEST_MAX)) { tops.push(std.path.normalize(std.path.join(folder, path))) }
+    }
+    for dir in tops { for s in sources(dir) { h.update(std.bytes.of_str("${s.path}|${s.size}|${s.at}\n").view_of()) } }
+    std.enc.hex_str(h.finish())[0..32].clone()
+}

@@ -1,0 +1,57 @@
+/// Why a mod cannot be built or tried, and what its maker can do about it.
+namespace smith
+
+/// Where Blood comes from, for whoever has to get it.
+pub const BLOOD_PAGE: str = "https://github.com/anomalyco/blood"
+/// Where clang comes from.
+pub const CLANG_PAGE: str = "https://releases.llvm.org"
+
+/// A mistake in a mod, as the compiler tells it.
+@derive(Eq, Show) pub struct Mistake {
+    /// What is wrong, in one line.
+    pub message: str
+    /// The file inside the mod's folder, or nothing when it is not about one.
+    pub file: str = ""
+    /// Counted from 1, or 0.
+    pub line: u64 = 0
+    /// Everything that was printed, for people who want to read it.
+    pub whole: str = ""
+}
+
+/// What stopped a build before or while it ran.
+@derive(Eq, Show) pub enum Error {
+    Stopped
+    /// The Blood compiler is not on this computer.
+    NoBlood
+    /// Blood needs clang, and it is not on this computer.
+    NoClang
+    /// Marrow's own command could not be fetched. The reason is in its advice.
+    NoTools(game.Advice)
+    /// It wants out of the game, and nobody has said that it may.
+    Outside { name: str, caps: Vec<str> }
+    /// Its folder is gone, or no mod any more.
+    Gone { dir: str }
+    Mistake(Mistake)
+    /// A file or folder of the launcher could not be written.
+    Disk { path: str }
+    /// The system would not start a program.
+    NoStart { path: str }
+    /// The command ended without saying anything that makes sense.
+    Silent { whole: str }
+}
+
+/// One plain sentence about what happened, and one thing to do.
+pub fn Error.advice(e: Error) -> game.Advice {
+    match e {
+        .Stopped => game.Advice { said: "Stopped.", todo: "Press Play to build it again." }
+        .NoBlood => game.Advice { said: "The Blood compiler is not on this computer.", todo: "Install Blood from ${BLOOD_PAGE}, then try again." }
+        .NoClang => game.Advice { said: "Blood needs clang, and it is not on this computer.", todo: "Install LLVM 16 or newer from ${CLANG_PAGE}, then try again. If you have it, set BLOOD_CC to its clang." }
+        .NoTools(a) => game.Advice { said: a.said.clone(), todo: a.todo.clone() }
+        .Outside { name, caps } => game.Advice { said: "${name} wants to reach outside Minecraft: ${std.text.join(caps, ", ")}.", todo: "Allow it if you know who made it." }
+        .Gone { dir } => game.Advice { said: "There is no mod in ${dir} any more.", todo: "If you moved it, look for it where it is now." }
+        .Mistake(m) => game.Advice { said: m.message.clone(), todo: if m.file.is_empty() { "Fix it and save." } else if m.line == 0 { "Fix ${m.file} and save." } else { "Fix ${m.file}, line ${m.line}, and save." } }
+        .Disk { path } => game.Advice { said: "Could not write ${path}.", todo: "Check free disk space, and that nothing else is using the folder." }
+        .NoStart { path } => game.Advice { said: "Could not start ${path}.", todo: "Check that your antivirus is not blocking it." }
+        .Silent { .. } => game.Advice { said: "Marrow's build command ended without an answer.", todo: "Try again. If it stays like this, send its output to the Marrow project." }
+    }
+}

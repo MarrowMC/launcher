@@ -1,0 +1,107 @@
+/// What it takes to build a mod. Marrow's own command and SDK are fetched for the very release a
+/// pack plays with. Blood and clang are the maker's own: they are looked for, and never fetched.
+namespace smith
+
+/// Everything there is to build with, for one release of Marrow.
+@derive(Eq, Show) pub struct Tools {
+    /// The release of Marrow, such as `0.3.3`.
+    pub version: str
+    pub marrow: str
+    pub sdk: str
+    pub blood: str
+    pub clang: str
+}
+
+/// Where the tools are kept, a folder for each release.
+priv fn tools_dir(home: str) -> str { "${home}/tools" }
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// A program named by an environment variable, if it exists.
+priv fn named(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var(name) ?? return .None
+    if !path.is_empty() && is_there(path) { .Some(plain(path)) } else { .None }
+}
+
+priv fn first_there(paths: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for p in paths { if is_there(p) { return .Some(p.clone()) } }
+    .None
+}
+
+priv fn on_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.which(name, .BinaryOnly) { .Some(p) => .Some(plain(p)), .None => .None }
+}
+
+/// `9.0` comes before `21.1.8`.
+priv fn is_older(a: str, b: str) -> bool {
+    let (x, y) = (a.split("."), b.split("."))
+    for i in 0..std.num.max(x.len(), y.len()) {
+        let m: u64 = if i < x.len() { std.num.parse_u64(x[i]) ?? 0 } else { 0 }
+        let n: u64 = if i < y.len() { std.num.parse_u64(y[i]) ?? 0 } else { 0 }
+        if m != n { return m < n }
+    }
+    false
+}
+
+/// The compiler that answers to `blood` in the maker's own terminal, or the one its installer puts
+/// down. A launcher that was open during the install does not have the new `PATH` yet.
+priv fn find_blood(on: game.Platform) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if named("MARROW_BLOOD") is .Some(p) { return .Some(p) }
+    let win = on.os == .Windows
+    if on_path(if win { "blood.exe" } else { "blood" }) is .Some(p) { return .Some(p) }
+    if win { return first_there(["${plain(std.sys.Env.var("LOCALAPPDATA") ?? return .None)}/Programs/Blood/bin/blood.exe"]) }
+    let home = std.sys.Env.var("HOME") ?? return .None
+    first_there(["${home}/.blood/bin/blood", "${home}/.local/blood/blood"])
+}
+
+/// The newest clang in `dir`, which has a folder for each version.
+priv fn newest_clang(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let best = ""
+    for e in list(dir) {
+        if e.kind is .Dir && is_there("${dir}/${e.name}/bin/clang.exe") && (best.is_empty() || is_older(best, e.name)) { best = e.name.clone() }
+    }
+    if best.is_empty() { .None } else { .Some("${dir}/${best}/bin/clang.exe") }
+}
+
+priv fn find_clang(on: game.Platform) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if named("BLOOD_CC") is .Some(p) { return .Some(p) }
+    if on.os != .Windows { return on_path("clang") }
+    if std.sys.Env.var("LOCALAPPDATA") is .Some(local) {
+        if newest_clang("${plain(local)}/Programs/Blood-LLVM") is .Some(p) { return .Some(p) }
+    }
+    if on_path("clang.exe") is .Some(p) { return .Some(p) }
+    first_there(["${plain(std.sys.Env.var("ProgramFiles") ?? return .None)}/LLVM/bin/clang.exe"])
+}
+
+/// The maker's own compilers, which nothing works without.
+priv fn compilers(on: game.Platform) -> (str, str) needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let blood = match find_blood(on) { .Some(p) => p.clone(), .None => fail .NoBlood }
+    let clang = match find_clang(on) { .Some(p) => p.clone(), .None => fail .NoClang }
+    (blood, clang)
+}
+
+/// The tools for a release of Marrow if all of them are here, or nothing when Marrow's part has to
+/// be fetched first. Asks no network.
+pub fn tools_here(home: str, version: str, on: game.Platform) -> Option<Tools> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let (blood, clang) = compilers(on)?
+    let w = match game.workshop_here(tools_dir(plain(home)), version, on) { .Some(w) => w.clone(), .None => return .None }
+    .Some(Tools { version: version.clone(), marrow: w.marrow.clone(), sdk: w.sdk.clone(), blood, clang })
+}
+
+/// Finds the tools for a release of Marrow, and fetches Marrow's part, about 15 MB, if it is not
+/// here yet. Belongs on a worker, and cancelling its task stops it.
+pub fn get_tools(home: str, version: str, on: game.Platform, tell: std.sync.Sink<game.Progress>) -> Tools
+    needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    // Before the download, so nobody waits for tools that would be of no use.
+    if tools_here(home, version, on)? is .Some(t) { return t }
+    let got: Result<game.Workshop, game.Error> = try game.get_workshop(tools_dir(plain(home)), version, on, tell)
+    match got {
+        .Ok(_) => {}
+        .Err(.Stopped) => fail .Stopped
+        .Err(e) => fail .NoTools(tools_advice(e.advice()))
+    }
+    match tools_here(home, version, on)? { .Some(t) => t.clone(), .None => fail .Disk { path: tools_dir(home) } }
+}
+
+/// The same advice where there is no Play to press again.
+priv fn tools_advice(a: game.Advice) -> game.Advice { game.Advice { said: a.said.clone(), todo: a.todo.replace("press Play again", "try again") } }

@@ -139,8 +139,17 @@ priv fn read_made(dir: str, all: Vec<std.sys.DirEntry>, m: Manifest) -> Made nee
     for e in all { if e.kind is .File && e.name.eq_ignore_ascii_case("readme.md") { about = first_words(read_small(join(dir, e.name), README_MAX)) } }
     let left = EDITED_MAX
     let edited = last_edit(dir, all, true, mut left)
-    if kind == .Several { edited = std.num.max(edited, last_edit("${dir}/mods", list("${dir}/mods"), true, mut left)) }
-    Made { dir: dir.clone(), id: m.id.clone(), name: if m.name.is_empty() { m.id.clone() } else { m.name.clone() }, version: m.version.clone(), about, games: m.games.clone(), kind, caps: m.caps.clone(), edited }
+    let caps = m.caps.clone()
+    if kind == .Several {
+        let inside = list("${dir}/mods")
+        edited = std.num.max(edited, last_edit("${dir}/mods", inside, true, mut left))
+        // What one of them may do, the file they are built into may do.
+        for e in inside {
+            let one = read_manifest(read_small("${dir}/mods/${e.name}/${MANIFEST}", MANIFEST_MAX)) ?? Manifest { head: "" }
+            for c in one.caps { if !caps.contains(c) { caps.push(c.clone()) } }
+        }
+    }
+    Made { dir: dir.clone(), id: m.id.clone(), name: if m.name.is_empty() { m.id.clone() } else { m.name.clone() }, version: m.version.clone(), about, games: m.games.clone(), kind, caps, edited }
 }
 
 /// The manifest of the folder `dir`, which holds `all`.

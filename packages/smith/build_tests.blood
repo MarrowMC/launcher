@@ -1,0 +1,120 @@
+namespace smith
+
+priv fn some_tools() -> Tools { Tools { version: "0.3.3", marrow: "m", sdk: "s", blood: "b", clang: "c" } }
+
+test "a mod that did not change has the same fingerprint" {
+    provide { std.sys.MemFs } {
+        let m = coords()
+        m.dir = "w"
+        save("w/package.blood", "Package { deps: [Dep { name: \"x\", source: .Path { path: \"../x\" } }] }", 1)?
+        save("w/lib.blood", "one", 1)?
+        save("x/lib.blood", "x", 1)?
+        let first = fingerprint(some_tools(), m, "26.4.1")
+        assert first.len() == 32 && fingerprint(some_tools(), m, "26.4.1") == first
+        // What tools leave behind is no change.
+        for path in ["w/.git/HEAD", "w/build/a.dll", "w/.blood/x", "w/target/y"] { save(path, "x", 9)? }
+        assert fingerprint(some_tools(), m, "26.4.1") == first
+        let seen: Set<str> = Set.new()
+        assert seen.insert(first)
+        save("w/lib.blood", "two", 2)?
+        assert seen.insert(fingerprint(some_tools(), m, "26.4.1"))
+        save("w/lib.blood", "three", 2)?
+        assert seen.insert(fingerprint(some_tools(), m, "26.4.1"))
+        save("w/assets/w/a.png", "", 1)?
+        assert seen.insert(fingerprint(some_tools(), m, "26.4.1"))
+        std.sys.Fs.rename("w/assets/w/a.png", "w/assets/w/b.png")?
+        assert seen.insert(fingerprint(some_tools(), m, "26.4.1"))
+        // Code it takes from a folder beside it counts as its own.
+        save("x/lib.blood", "x", 5)?
+        assert seen.insert(fingerprint(some_tools(), m, "26.4.1"))
+        assert seen.insert(fingerprint(some_tools(), m, "26.5"))
+        let t = some_tools()
+        t.version = "0.3.4"
+        assert seen.insert(fingerprint(t, m, "26.4.1"))
+        std.sys.Fs.remove_tree("w")?
+        assert seen.insert(fingerprint(some_tools(), m, "26.4.1"))
+    }
+}
+
+test "the last good build is one for this Marrow and this Minecraft" {
+    provide { std.sys.MemFs } {
+        let m = coords()
+        assert last_good("h", m, "0.3.3", "26.4.1") is .None
+        let dir = made_dir("h", m)
+        assert dir.starts_with("h/made/coords-") && dir != made_dir("h", vessel())
+        save("${dir}/aa.clot", "x", 1)?
+        save("${dir}/last.json", std.json.encode(Last { clot: "aa", marrow: "0.3.3", game: "26.4.1", at: 7 }), 1)?
+        assert last_good("h", m, "0.3.3", "26.4.1") == .Some(Clot { path: "${dir}/aa.clot", at: 7 })
+        assert last_good("h", m, "0.3.4", "26.4.1") is .None && last_good("h", m, "0.3.3", "26.5") is .None
+        for odd in ["", "{", "{\"clot\":\"../aa\",\"marrow\":\"0.3.3\",\"game\":\"26.4.1\"}", "{\"clot\":\"bb\",\"marrow\":\"0.3.3\",\"game\":\"26.4.1\"}"] {
+            save("${dir}/last.json", odd, 1)?
+            assert last_good("h", m, "0.3.3", "26.4.1") is .None
+        }
+    }
+}
+
+test "a build that fails gives the last one that worked" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let top = temp("kept")
+        std.sys.Fs.remove_tree(top)?
+        defer std.sys.Fs.remove_tree(top)?
+        save("${top}/w/marrow.blood", mod_text("coords"), 1)?
+        let m = look("${top}/w")[0].clone()
+        // A tool that prints something, and no answer.
+        let t = some_tools()
+        t.marrow = if std.os.windows() { "C:\\Windows\\System32\\whoami.exe" } else { "/bin/echo" }
+        assert (try build("${top}/h", t, m, "26.4.1")) is .Err(Failed { why: .Silent { .. }, last: .None })
+        let dir = made_dir("${top}/h", m)
+        save("${dir}/aa.clot", "x", 1)?
+        save("${dir}/last.json", std.json.encode(Last { clot: "aa", marrow: "0.3.3", game: "26.4.1", at: 7 }), 1)?
+        let r = try build("${top}/h", t, m, "26.4.1")
+        assert r is .Err(f) && f.why is .Silent { .. } && f.last == .Some(Clot { path: "${dir}/aa.clot", at: 7 })
+        assert !is_there("${dir}/tmp")
+        // One whose fingerprint is there is not built again, and takes the place of the one before.
+        let name = fingerprint(t, m, "26.4.1")
+        save("${dir}/${name}.clot", "y", 1)?
+        let c = build("${top}/h", t, m, "26.4.1")?
+        assert c.ms == 0 && c.path == "${dir}/${name}.clot" && !is_there("${dir}/aa.clot")
+        assert last_good("${top}/h", m, "0.3.3", "26.4.1") == .Some(c.clone()) && build("${top}/h", t, m, "26.4.1")? == c
+        assert (try build("${top}/h", t, m, "26.5")) is .Err(Failed { last: .None, .. })
+        t.marrow = "${top}/nothing"
+        save("${top}/w/lib.blood", "new", 1)?
+        let gone = try build("${top}/h", t, m, "26.4.1")
+        assert gone is .Err(f) && f.why is .NoStart { .. } && f.last == .Some(c)
+        m.dir = "${top}/away"
+        assert (try build("${top}/h", t, m, "26.4.1")) is .Err(Failed { why: .Gone { .. }, .. })
+        m.caps = ["Render", "Fs"]
+        assert (try build("${top}/h", t, m, "26.4.1")) is .Err(Failed { why: .Outside { .. }, .. })
+    }
+}
+
+priv fn temp(name: str) -> str needs { std.sys.Env } { "${plain(std.sys.Env.var("TEMP") ?? std.sys.Env.var("TMPDIR") ?? "/tmp")}/marrow-smith-${name}" }
+
+priv fn run_long() -> bool needs { std.sys.Env, std.sys.Process } {
+    let (program, args): (str, Vec<str>) = if std.os.windows() { ("C:\\Windows\\System32\\PING.EXE", ["-n", "60", "127.0.0.1"]) } else { ("/bin/sleep", ["60"]) }
+    let env = [ "${n}=${v}" for (n, v) in std.sys.Env.vars() ]
+    (try run(program, args, "", env)) is .Err(.Stopped)
+}
+
+test "a stopped build ends its program at once" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let began = std.sys.Clock.now()
+        let stopped = scope {
+            std.tasks.scope_token().cancel()
+            run_long()
+        }
+        assert stopped && std.sys.Clock.now() - began < 5_000_000_000
+    }
+}
+
+test "the tools get a clean environment" {
+    let vars = std.sys.EnvMap.from([("Path", "p"), ("BLOOD_DB", "mine"), ("BLOOD_CC", "old"), ("TEMP", "far"), ("KEEP", "this")])?
+    provide { std.sys.Env.Fixed(vars) } {
+        let t = some_tools()
+        t.blood = "/x/bin/blood"
+        let env = tool_env(t, "scratch")
+        assert env.contains("KEEP=this") && env.contains("BLOOD_CC=c") && env.contains("MARROW_BLOOD=/x/bin/blood") && env.contains("TEMP=scratch")
+        assert !env.contains("BLOOD_DB=mine") && !env.contains("BLOOD_CC=old") && !env.contains("TEMP=far") && !env.contains("Path=p")
+        assert env.contains("PATH=/x/bin${if std.os.windows() { ";" } else { ":" }}p")
+    }
+}
