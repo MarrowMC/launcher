@@ -66,10 +66,10 @@ fn downloads() -> str needs { std.sys.Env } {
 }
 
 /// Opens a folder, or shows a file where it lies, in the system's own file window.
-priv fn reveal(path: str) needs { std.sys.Fs, std.sys.Process } {
+priv fn reveal(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let folder = try { std.sys.Fs.stat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => return }
     let cmd = if std.os.windows() {
-        let c = std.sys.command("explorer.exe")
+        let c = std.sys.command(game.windows_program("explorer.exe") ?? return)
         c.raw_win_args = .Some("${if folder { "" } else { "/select," }}\"${path.replace("/", "\\")}\"")
         move c
     } else if std.os.macos() { std.sys.argv_command(if folder { ["open", path.clone()] } else { ["open", "-R", path.clone()] }) }
@@ -77,9 +77,21 @@ priv fn reveal(path: str) needs { std.sys.Fs, std.sys.Process } {
     let _ = std.sys.Process.run_status(cmd) ?? return
 }
 
-priv fn visit(url: str) needs { std.sys.Process } {
-    if !url.starts_with("https://") || url.contains("\"") || url.contains(" ") { return }
-    let cmd = std.sys.argv_command(if std.os.windows() { ["rundll32.exe", "url.dll,FileProtocolHandler", url.clone()] } else { [if std.os.macos() { "open" } else { "xdg-open" }, url.clone()] })
+/// What opens a page in the player's browser, or nothing when it is not a plain `https` address. It
+/// is handed on as it was understood here, so nobody reads it another way.
+priv fn browser_for(url: str) -> Option<std.sys.Command> needs { std.sys.Env } {
+    let u = std.url.parse(url) ?? return .None
+    if u.scheme != "https" || u.host.is_empty() || !u.userinfo.is_empty() { return .None }
+    if std.os.windows() {
+        let run = game.windows_program("rundll32.exe") ?? return .None
+        let dll = game.windows_program("url.dll") ?? return .None
+        return .Some(std.sys.argv_command([run, "${dll},FileProtocolHandler", u.text.clone()]))
+    }
+    .Some(std.sys.argv_command([if std.os.macos() { "open" } else { "xdg-open" }, u.text.clone()]))
+}
+
+priv fn visit(url: str) needs { std.sys.Env, std.sys.Process } {
+    let cmd = browser_for(url) ?? return
     let _ = std.sys.Process.run_status(cmd) ?? return
 }
 
@@ -266,8 +278,8 @@ priv fn open_links(on: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Pr
     } catch { std.sys.IoError { .. } => false }
 }
 
-priv fn registry(args: Vec<str>) -> bool needs { std.sys.Process } {
-    let all: Vec<str> = ["reg.exe"]
+priv fn registry(args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process } {
+    let all: Vec<str> = [game.windows_program("reg.exe") ?? return false]
     for a in args { all.push(a.clone()) }
     let out = std.sys.Process.run_status(std.sys.argv_command(all)) ?? return false
     out.status is .Code { code: 0 }

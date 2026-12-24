@@ -11,15 +11,30 @@ test "ids and versions that are not file names are refused" {
 
 test "files come only from the places the registry allows" {
     for url in ["https://github.com/a/b", "https://codeberg.org/a", "https://gitlab.com/a", "https://GitHub.com/a"] {
-        assert may_ask(url, false) && may_ask(url, true)
+        assert may_ask("code", url, false) && may_ask("code", url, true) && !may_ask("clot-windows-x86_64", url, false)
     }
     for url in ["https://release-assets.githubusercontent.com/x?y=z", "https://objects.githubusercontent.com/x"] {
-        assert !may_ask(url, false) && may_ask(url, true)
+        for kind in ["code", "clot-windows-x86_64"] { assert !may_ask(kind, url, false) && may_ask(kind, url, true) }
     }
     for url in [
         "http://github.com/a", "https://github.com.evil.example/a", "https://evil.example/github.com", "https://u@github.com/a", "https://github.com:8443/a",
         "https://raw.githubusercontent.com/a", "https://marrowmc.com/a", "file:///c:/a", "https://github.com@evil.example/", "", "//github.com/a"
-    ] { assert !may_ask(url, false) && !may_ask(url, true) }
+    ] { for kind in ["code", "clot-windows-x86_64"] { assert !may_ask(kind, url, false) && !may_ask(kind, url, true) } }
+}
+
+test "a built file comes only from the registry's own releases" {
+    let from: str = "https://github.com/MarrowMC/registry/releases/download/"
+    for kind in ["clot-windows-x86_64", "clot-macos-arm64"] {
+        assert may_ask(kind, "${from}clots-jei-0.0.2-8609cd4896c8/jei-0.0.2-windows-x86_64.clot", false)
+        for url in [
+            "https://github.com/MarrowMC/registry/releases/downloads/a", "https://github.com/MarrowMC/registry2/releases/download/a", "https://github.com/marrowmc/registry/releases/download/a"
+            "${from}../../../../evil/x/releases/download/a", "${from}a/%2e%2e/%2E%2e/b", "${from}..%2f..%2fb", "${from}a%2fb", "${from}a\\..\\b", "${from}a\tb", "${from}a?b", "${from}a#b"
+            "https://u@github.com/MarrowMC/registry/releases/download/a", "https://github.com:443/MarrowMC/registry/releases/download/a", "http://github.com/MarrowMC/registry/releases/download/a"
+            "https://github.com@evil.example/MarrowMC/registry/releases/download/a", " ${from}a/b", "https://codeberg.org/MarrowMC/registry/releases/download/a/b"
+            from.clone(), "${from}a", "${from}a/", "${from}/a", "${from}a//b", "${from}a/b/", "${from}a/b/c", "${from}./b", "${from}a/.", "${from}../b", "${from}a/.."
+        ] { assert !may_ask(kind, url, false) && !may_ask(kind, url, true) }
+        assert !may_ask(kind, "${from}a/b", true)
+    }
 }
 
 test "BLAKE3 agrees with its authors' own vectors, however the bytes arrive" {

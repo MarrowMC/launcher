@@ -1,0 +1,44 @@
+/// Where the releases of Marrow lie: `<home>/runtimes/<version>`, which the `marrow` command uses as
+/// well. The launcher had a folder of its own before, `<home>/runtime`, and what is in that moves.
+namespace launcher
+
+priv fn runtimes(home: str) -> str { "${home}/runtimes" }
+priv fn old_runtimes(home: str) -> str { "${home}/runtime" }
+/// Where the old folder is on its way. One that is found here was left by a launcher that stopped.
+priv fn moving_runtimes(home: str) -> str { "${home}/runtime.moving" }
+
+/// A link is not one, so a symlink at the old path is never moved as a folder.
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+/// The folder in use. It is the old one for as long as that could not be moved, so nothing in it has
+/// to be downloaded again.
+priv fn runtime_dir(home: str) -> str needs { std.sys.Fs } { if is_folder(old_runtimes(home)) { old_runtimes(home) } else { runtimes(home) } }
+
+/// Puts the files of one release beside what is in `to` already.
+priv fn move_release(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for f in std.sys.Fs.list(from)? { if !(std.sys.Fs.exists("${to}/${f.name}")?) { std.sys.Fs.rename("${from}/${f.name}", "${to}/${f.name}")? } }
+}
+
+priv fn finish_move(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (from, to) = (moving_runtimes(home), runtimes(home))
+    if !is_folder(from) { return }
+    if !(std.sys.Fs.exists(to)?) { return std.sys.Fs.rename(from, to)? }
+    // A download that was never finished is not worth keeping.
+    for v in std.sys.Fs.list(from)? { if v.kind is .Dir && !v.name.ends_with(".part") { move_release("${from}/${v.name}", "${to}/${v.name}")? } }
+    std.sys.Fs.remove_tree(from)?
+}
+
+/// Moves the old folder, once, before anything uses it. Windows moves no folder while a game holds a
+/// file in it; then the old one stays in use, and the next start tries again. Other systems keep a
+/// running game's open files across the rename, so no link is left behind.
+priv fn move_runtimes(home: str) needs { std.sys.Fs } {
+    try {
+        finish_move(home)?
+        if !is_folder(old_runtimes(home)) { return }
+        std.sys.Fs.rename(old_runtimes(home), moving_runtimes(home))?
+        finish_move(home)?
+    } catch { std.sys.IoError { .. } => {} }
+}

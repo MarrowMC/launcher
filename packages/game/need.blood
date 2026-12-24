@@ -30,6 +30,20 @@ fn is_hex(text: str, len: u64) -> bool {
     true
 }
 
+/// Names Windows gives to devices, in whatever folder and with whatever ending.
+priv const DEVICES: [str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"]
+
+/// Whether Windows would open a device and not a file for `part` of a path. It looks only at what
+/// is before the first dot, without the spaces there.
+priv fn is_device(part: str) -> bool {
+    let name = std.text.ascii_lower_str(part[0..part.find(".") ?? part.len()].trim())
+    for d in DEVICES { if name == d { return true } }
+    if !name.starts_with("com") && !name.starts_with("lpt") { return false }
+    // Windows takes the small raised digits for digits too.
+    for n in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "\u{b9}", "\u{b2}", "\u{b3}"] { if name[3..] == n { return true } }
+    false
+}
+
 /// Whether a path someone else wrote stays in the folder it is joined to, on every system.
 fn is_inside(path: str) -> bool {
     if path.is_empty() || path.len() > 1_024 { return false }
@@ -39,7 +53,7 @@ fn is_inside(path: str) -> bool {
     }
     for part in path.split("/") {
         // Windows drops a trailing dot or space, which would make two names one file.
-        if part.is_empty() || part.ends_with(".") || part.ends_with(" ") { return false }
+        if part.is_empty() || part.ends_with(".") || part.ends_with(" ") || is_device(part) { return false }
     }
     true
 }

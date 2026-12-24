@@ -55,7 +55,9 @@ priv fn jobs_of(home: str, plan: Plan) -> Vec<Job> needs { std.sys.Fs } fails { 
     let jobs: Vec<Job> = []
     for f in plan.mods {
         for l in f.mod.layers {
-            // Whatever made the plan, only a digest may become a path.
+            // Whatever made the plan, only allowed hosts and a sound digest may be used, even when
+            // the bytes are already in the store.
+            for u in l.urls { if !may_ask(l.kind, u, false) { fail .Elsewhere { id: f.mod.id.clone() } } }
             if !l.is_sound() { fail .Wrong { id: f.mod.id.clone() } }
             if sizes.get_view(l.blake3) is .Some(size) {
                 // One digest cannot be of two sizes, so somebody is wrong.

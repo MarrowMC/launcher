@@ -50,7 +50,7 @@ priv fn look(home: str, w: Wanted, game: str, schema: str, silent: std.sync.Atom
     try {
         let told = look_up(home, w.id, silent)?
         let at = told.entry.choose(w.version, game, schema)?
-        .Found { found: find(home, told.entry.mod_at(at, schema)), fresh: told.fresh }
+        .Found { found: find(home, told.entry.mod_at(at, schema)?), fresh: told.fresh }
     } catch { why => .Lost(why) }
 }
 
@@ -65,9 +65,9 @@ priv fn bytes_left(mods: Vec<Found>) -> u64 {
     n
 }
 
-/// Looks up every mod for a pack that plays `game` with a Marrow that has `schema`, which is empty
-/// when nobody knows. An id that comes twice counts once.
-pub fn plan(home: str, mods: Vec<Wanted>, game: str, schema: str = "") -> Plan needs { Direct, std.sys.Fs, std.tasks.Tasks } fails { Error } {
+/// Looks up every mod for a pack that plays `game` with a Marrow that has `schema`. When that is
+/// empty nobody knows, and no mod can be had. An id that comes twice counts once.
+pub fn plan(home: str, mods: Vec<Wanted>, game: str, schema: str) -> Plan needs { Direct, std.sys.Fs, std.tasks.Tasks } fails { Error } {
     if mods.len() > MODS_MAX { fail .TooMany }
     let seen: Set<str> = Set.new()
     let once = [i for i in 0..mods.len() if seen.insert(mods[i].id.clone())]

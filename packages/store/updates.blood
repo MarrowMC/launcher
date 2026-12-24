@@ -15,13 +15,13 @@ priv fn newer(home: str, m: Mod, game: str, schema: str, silent: std.sync.Atomic
     let had = entry.versions.find_index({ r => r.version == m.version }) ?? return .None
     let best = entry.choose("", game, schema) ?? return .None
     if best <= had { return .None }
-    let new = entry.mod_at(best, schema)
+    let new = entry.mod_at(best, schema) ?? return .None
     .Some(Update { id: m.id.clone(), from: m.version.clone(), to: new.version.clone(), needs_pc_access: new.needs_pc_access })
 }
 
 /// The mods of `lock` with a newer version for the same Minecraft and a Marrow that has `schema`.
 /// Goes by what the registry last said, and asks it again first when told to `refresh`.
-pub fn updates(home: str, lock: Lock, refresh: bool, schema: str = "") -> Vec<Update> needs { Direct, std.sys.Fs, std.tasks.Tasks } {
+pub fn updates(home: str, lock: Lock, refresh: bool, schema: str) -> Vec<Update> needs { Direct, std.sys.Fs, std.tasks.Tasks } {
     let silent = std.sync.Atomic.new(!refresh)
     let all = std.tasks.for_n_bounded(lock.mods.len(), ASKS, { i => newer(home, lock.mods[i], lock.mc, schema, silent) })
     let out: Vec<Update> = []

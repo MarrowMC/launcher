@@ -6,9 +6,10 @@ namespace launcher
 priv enum Looked { All(store.Plan), Not(Word) }
 
 /// The same mods at the same versions as the last time this pack was played, built for the Marrow
-/// it is played with now.
-fn same_mods(lock: store.Lock, s: Start, schema: str) -> bool {
+/// it is played with now. When `schema` is unknown, the lock must pin this exact `marrow` version.
+priv fn same_mods(lock: store.Lock, s: Start, schema: str, marrow: str) -> bool {
     if lock.mc != s.game || lock.mods.len() != s.mods.len() { return false }
+    if schema.is_empty() && (lock.marrow.is_empty() || lock.marrow != marrow) { return false }
     let had: Map<str, str> = Map.new()
     for m in lock.mods {
         // The `marrow` command also keeps the source, which nothing here can load.
@@ -25,8 +26,8 @@ priv fn stuck(a: store.Advice, fix: Fix = .Nothing) -> Word { .Stuck { said: a.s
 priv fn way_round(l: store.Lost) -> Fix {
     match l.why {
         .NoVersion | .Yanked => .Newest([l.id.clone()])
-        .Unseen | .Damaged => .Nothing
-        .BadName | .Unknown | .NoRelease | .NoBuild | .OtherMarrow | .OtherGame { .. } => .Without([l.id.clone()])
+        .Unseen | .Damaged | .UnknownMarrow => .Nothing
+        .BadName | .Unknown | .NoRelease | .NoBuild | .OtherMarrow | .Unmarked | .OtherGame { .. } => .Without([l.id.clone()])
     }
 }
 
@@ -58,11 +59,11 @@ priv fn pass_mods(steps: std.sync.Channel<store.Progress>, orders: std.sync.Chan
     }
 }
 
-priv fn plan_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> store.Plan
+priv fn plan_mods(home: str, s: Start, schema: str, marrow: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> store.Plan
     needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
     // The same mods as last time need nobody asked, so the pack also plays without a network.
     let last: Option<store.Lock> = try { store.read_lock(pack_dir(home, s.id))? } catch { e => .None }
-    if last is .Some(lock) && same_mods(lock, s, schema) { return store.plan_of(home, lock) }
+    if last is .Some(lock) && same_mods(lock, s, schema, marrow) { return store.plan_of(home, lock) }
     let steps = std.sync.Channel.new<store.Progress>(STEPS_KEPT)
     let into = steps.sink()
     let wanted = [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in s.mods]
@@ -80,9 +81,9 @@ priv fn plan_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<gam
 }
 
 /// Everything a pack is made of, as long as all of it can be had and the player trusts it.
-priv fn look_up_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Looked
+priv fn look_up_mods(home: str, s: Start, schema: str, marrow: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Looked
     needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } {
-    let p = try { plan_mods(home, s, schema, orders, tell)? } catch {
+    let p = try { plan_mods(home, s, schema, marrow, orders, tell)? } catch {
         store.Error.Stopped => return .Not(.Closed)
         e => return .Not(stuck(e.advice()))
     }
@@ -93,7 +94,7 @@ priv fn look_up_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<
 }
 
 /// Gets the files that are not here and writes down which ones the pack is made of.
-priv fn bring_mods(home: str, s: Start, p: store.Plan, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>)
+priv fn bring_mods(home: str, s: Start, p: store.Plan, on: store.Core, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>)
     needs { store.Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
     let steps = std.sync.Channel.new<store.Progress>(STEPS_KEPT)
     let into = steps.sink()
@@ -108,6 +109,6 @@ priv fn bring_mods(home: str, s: Start, p: store.Plan, orders: std.sync.Channel<
     into.release()
     steps.release()
     if got is .Err(e) { fail e }
-    store.write_lock(pack_dir(home, s.id), p)?
+    store.write_lock(pack_dir(home, s.id), p, on)?
     let _ = tell.send(.Pinned { id: s.id.clone(), mods: [(f.mod.id.clone(), f.mod.version.clone()) for f in p.mods] })
 }

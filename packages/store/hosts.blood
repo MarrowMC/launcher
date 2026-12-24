@@ -1,9 +1,14 @@
-/// Where a mod's files may come from. The digest already decides what they may be; this decides who
-/// gets to see that a player asked.
+/// Where a mod's files may come from. For source and asset layers, the digest decides what they are
+/// and this limits who sees the request. For built `clot-*` layers, this also requires the
+/// registry's own releases, since the game runs them as they are.
 namespace store
 
 /// Where the registry lets authors keep releases.
 const HOMES: [str; 3] = ["github.com", "codeberg.org", "gitlab.com"]
+
+/// The one place a built file may come from. The game runs it as it is, so it has to be one that
+/// the registry built itself from the source its author published.
+priv const BUILDS: str = "https://github.com/MarrowMC/registry/releases/download/"
 
 /// Where GitHub sends whoever asks for a release: the first today, the second before that. Nothing
 /// may name them itself. Codeberg answers from its own address, and so does GitLab for files kept
@@ -17,10 +22,29 @@ priv fn host_of(url: str) -> Option<str> {
     .Some(u.host.clone())
 }
 
-/// Whether a mod's file may be asked for at `url`. `sent` says that an allowed host sent us there.
-fn may_ask(url: str, sent: bool) -> bool {
+/// Whether `url` is of a file the registry built: strictly `<tag>/<asset>` with plain names, since
+/// a server could read an escaped or extra segment as a way out of the folder.
+priv fn is_build(url: str) -> bool {
+    if !url.starts_with(BUILDS) { return false }
+    let rest = url[BUILDS.len()..].clone()
+    let parts = rest.split("/")
+    if parts.len() != 2 { return false }
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !is_plain(b) && b != '_' { return false }
+        }
+    }
+    true
+}
+
+/// Whether a mod's file of this `kind` may be asked for at `url`. `sent` says that an allowed host
+/// sent us there.
+priv fn may_ask(kind: str, url: str, sent: bool) -> bool {
     let .Some(host) = host_of(url) else { return false }
-    for h in HOMES { if host == h { return true } }
     if sent { for d in DEPOTS { if host == d { return true } } }
+    if is_built_kind(kind) { return !sent && is_build(url) }
+    for h in HOMES { if host == h { return true } }
     false
 }

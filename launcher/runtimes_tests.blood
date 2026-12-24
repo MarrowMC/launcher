@@ -1,0 +1,71 @@
+namespace launcher
+
+/// A release as the launcher keeps it, each file saying where it came from.
+priv fn put_release(dir: str, from: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    for name in ["marrow-agent-core.jar", "marrow-bridge-core.jar", "marrow.dll", "libmarrow.so", "libmarrow.dylib"] { std.sys.Fs.write("${dir}/${name}", std.bytes.of_str(from))? }
+    std.sys.Fs.write("${dir}/runtime.json", std.bytes.of_str(std.json.encode(game.Supports { games: [GAME_LATEST.clone()] })))?
+}
+
+priv fn has_release(home: str, version: str) -> bool needs { std.sys.Fs } { game.has_marrow(runtime_dir(home), version, GAME_LATEST, game.Platform.here()) }
+
+test "the old folder of Marrows is moved once, and a new player never has one" {
+    provide { std.sys.MemFs } {
+        move_runtimes("n")
+        assert runtime_dir("n") == "n/runtimes" && !(std.sys.Fs.exists("n/runtimes")?)
+        put_release("h/runtime/0.3.3", "old")?
+        assert runtime_dir("h") == "h/runtime"
+        for _ in 0..2 {
+            move_runtimes("h")
+            assert runtime_dir("h") == "h/runtimes" && has_release("h", "0.3.3") && !(std.sys.Fs.exists("h/runtime")?) && !(std.sys.Fs.exists("h/runtime.moving")?)
+        }
+        // A symlink at the old path is ignored, never renamed or deleted.
+        std.sys.Fs.symlink("runtimes", "h/runtime")?
+        assert runtime_dir("h") == "h/runtimes"
+        move_runtimes("h")
+        assert runtime_dir("h") == "h/runtimes" && has_release("h", "0.3.3") && std.sys.Fs.lstat("h/runtime")?.kind is .Symlink && !(std.sys.Fs.exists("h/runtime.moving")?)
+    }
+}
+
+test "the old folder goes beside what the marrow command has, and loses nothing" {
+    provide { std.sys.MemFs } {
+        put_release("h/runtime/0.3.3", "old")?
+        put_release("h/runtime/0.3.4", "old")?
+        std.sys.Fs.make_dir_all("h/runtime/0.3.5.part")?
+        std.sys.Fs.make_dir_all("h/runtimes/0.3.3/bin")?
+        std.sys.Fs.write("h/runtimes/0.3.3/bin/marrow.exe", std.bytes.of_str("theirs"))?
+        std.sys.Fs.write("h/runtimes/0.3.3/release.json", std.bytes.of_str("theirs"))?
+        move_runtimes("h")
+        assert runtime_dir("h") == "h/runtimes" && has_release("h", "0.3.3") && has_release("h", "0.3.4")
+        assert std.sys.Fs.read_text("h/runtimes/0.3.3/bin/marrow.exe")? == "theirs" && std.sys.Fs.read_text("h/runtimes/0.3.3/release.json")? == "theirs"
+        assert !(std.sys.Fs.exists("h/runtime.moving")?) && !(std.sys.Fs.exists("h/runtimes/0.3.5.part")?)
+    }
+}
+
+test "a move that was cut short is finished the next time" {
+    provide { std.sys.MemFs } {
+        put_release("h/runtime.moving/0.3.3", "old")?
+        std.sys.Fs.make_dir_all("h/runtimes/0.3.3")?
+        std.sys.Fs.rename("h/runtime.moving/0.3.3/runtime.json", "h/runtimes/0.3.3/runtime.json")?
+        assert !has_release("h", "0.3.3")
+        move_runtimes("h")
+        assert has_release("h", "0.3.3") && !(std.sys.Fs.exists("h/runtime.moving")?)
+    }
+}
+
+test "on a real disk a file that is held keeps the old folder in use, and nothing is lost" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-runtimes")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        put_release("${home}/runtime/0.3.3", "old")?
+        put_release("${home}/runtimes/0.3.2", "theirs")?
+        let held = std.sys.Fs.open("${home}/runtime/0.3.3/marrow.dll", .Read)?
+        move_runtimes(home)
+        assert has_release(home, "0.3.3")
+        if std.os.windows() { assert runtime_dir(home) == "${home}/runtime" }
+        std.sys.Fs.close_quiet(move held)
+        move_runtimes(home)
+        assert runtime_dir(home) == "${home}/runtimes" && has_release(home, "0.3.3") && has_release(home, "0.3.2")
+    }
+}
