@@ -53,7 +53,12 @@ priv fn in_a_line(text: str) -> str {
     line = line[0..line.find("\n") ?? line.len()].trim().clone()
     if line.starts_with("blood build ") { line = line[(line.find("): ") ?? return line) + 3..].clone() }
     if line.starts_with("[") { line = line[(line.find("] ") ?? return line) + 2..].clone() }
-    if line.starts_with("rejected ") { line = line[(line.find(": ") ?? return line) + 2..].clone() }
+    let kind = ""
+    if line.starts_with("rejected ") {
+        let at = line.find(": ") ?? return line
+        kind = line["rejected ".len()..at].clone()
+        line = line[at + 2..].clone()
+    }
     for tail in [" (expr ", " at mods/"] {
         let at: u64 = 0
         let last: Option<u64> = .None
@@ -70,7 +75,10 @@ priv fn in_a_line(text: str) -> str {
         while at > 0 && line.byte(at - 1) != '(' { at -= 1 }
         if at > 1 && !line[at..].contains(" ") && line[at..].contains(".") { line = line[0..at - 1].trim().clone() }
     }
-    line
+    // Some say only which word it is about, and the kind of mistake is what makes sense of it.
+    if kind.is_empty() || line.is_empty() || line.contains(" ") { line }
+    else if kind == "unbound_name" { "there is nothing called `${line}`" }
+    else { "${kind.replace("_", " ")}: ${line}" }
 }
 
 /// Where a mod crashed, and over what: `trap: bounds_check in coords.on_tick#cf88 at
