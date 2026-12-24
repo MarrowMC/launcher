@@ -247,6 +247,7 @@ static bool set_up(Exchange *x, const char *url, const char *method, char *heade
     curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, reach);
     if (options & NetVerbatim) {
         curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+        curl_easy_setopt(e, CURLOPT_HTTP_CONTENT_DECODING, 0L);
     } else {
         curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
         curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "gzip, deflate");

@@ -1,5 +1,5 @@
 // The C side of `extern service Native` in system.blood. net_core.h is the part every system
-// shares; each net_*.c or .m puts one operating system's own HTTP client under it.
+// shares; each net_*.c puts one operating system's own HTTP client under it.
 //
 // An exchange is one request and its answer, named by a number that is never 0 and never reused.
 // Any thread may make any call. Only `marrow_net_wait` blocks. Nothing here logs.

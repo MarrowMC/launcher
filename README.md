@@ -56,7 +56,7 @@ The app may use any package. No package uses the app.
 
 ## What is not Blood
 
-- `packages/net/native`: C and Objective-C, for WinHTTP, libcurl and Foundation.
+- `packages/net/native`: C, for WinHTTP and libcurl.
 - `packages/account/native`: C and Objective-C, for each system's keychain.
 - `scripts/*.ps1`: PowerShell, for building, packing and capturing on Windows.
 - `scripts/*.sh`: Bash, for building and packing on Linux. They use Python 3 to unpack the renderer and the icon.
