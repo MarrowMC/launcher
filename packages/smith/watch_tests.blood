@@ -58,6 +58,12 @@ test "pictures reach the game where Marrow can, and are asked a restart for wher
     assert saw_all(mut d, look, 10_200) == [] && saw_all(mut d, Change { looks: true, at: 10_400 * 1_000_000 }, 10_500) == []
     assert heard_all(mut d, .Looks { drawn: true, why: "" }, 11_500) == [.Redrawn { ms: 1_500 }] && d.looks_at is .None && d.drew
     assert heard_all(mut d, .Looks { drawn: true, why: DATA_WHY }, 12_000) == [.NeedsRestart { why: DATA_WHY }]
+    // One more saved while the first was on its way counts from its own save, and nobody waits for it.
+    let twice = working()
+    assert heard_all(mut twice, .Began, 9_000) == [] && heard_all(mut twice, .Looks { drawn: true, why: "" }, 9_500) == []
+    assert saw_all(mut twice, look, 10_200) == [] && saw_all(mut twice, Change { looks: true, at: 10_400 * 1_000_000 }, 10_500) == []
+    assert heard_all(mut twice, .Looks { drawn: true, why: "" }, 11_000) == [.Redrawn { ms: 1_000 }]
+    assert heard_all(mut twice, .Looks { drawn: true, why: "" }, 12_000) == [.Redrawn { ms: 1_600 }] && twice.looks_at is .None
     // How pictures are taken in is read by a whole build only.
     assert saw_all(mut d, Change { kit: true }, 13_000) == [.NeedsRestart { why: LOOKS_WHY }]
 }

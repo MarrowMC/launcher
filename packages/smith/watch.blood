@@ -158,6 +158,8 @@ priv struct Desk {
     priv drew: bool = false
     /// Since when a saved one is on its way there.
     priv looks_at: Option<i64> = .None
+    /// When the last one was saved.
+    priv last_look: Option<i64> = .None
 }
 
 /// Marrow answers within 25 seconds. A file it does not look at gets no answer at all.
@@ -168,7 +170,11 @@ priv fn saw(mut d: Desk, c: Change, now: i64, mut out: Vec<Said>) {
     let at = c.at / 1_000_000
     let sure = at <= now && now - at < FRESH_MS
     if c.kit || (c.looks && !(d.up && d.draws)) { out.push(.NeedsRestart { why: LOOKS_WHY }) }
-    else if c.looks && d.looks_at is .None { d.looks_at = .Some(if sure { at } else { now }) }
+    if c.looks {
+        let from = if sure { at } else { now }
+        d.last_look = .Some(from)
+        if d.up && d.draws && d.looks_at is .None { d.looks_at = .Some(from) }
+    }
     if !c.code { return }
     d.compare_at = .None
     if !d.up { d.behind = true; return }
@@ -187,9 +193,12 @@ priv fn heard(mut d: Desk, h: Heard, now: i64, mut out: Vec<Said>) {
         .Nothing => {}
         .Began => d.draws = true
         .Looks { drawn, why } => {
-            let since = std.mem.replace(mut d.looks_at, .None) ?? now
+            // Another may have been saved while the first was on its way.
+            let first = std.mem.replace(mut d.looks_at, .None)
+            let since = if first is .Some(_) { first } else { d.last_look }
             if drawn { d.drew = true }
-            out.push(if why.is_empty() { .Redrawn { ms: std.num.max(now - since, 0).to_u64() } } else { .NeedsRestart { why: why.clone() } })
+            if !why.is_empty() { out.push(.NeedsRestart { why: why.clone() }) }
+            else if since is .Some(s) { out.push(.Redrawn { ms: std.num.max(now - s, 0).to_u64() }) }
         }
         .Unused => {}
         .Watching => {}
