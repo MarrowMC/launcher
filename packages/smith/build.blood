@@ -39,7 +39,7 @@ priv const BEFORE_MAX: u64 = 64
 }
 
 /// Whether `clot` can only be a file in the folder of its mod.
-priv fn stays_in(clot: str) -> bool { !clot.is_empty() && !clot.contains("/") && !clot.contains("\\") && !clot.contains("..") }
+priv fn stays_in(clot: str) -> bool { !clot.is_empty() && !clot.contains("/") && !clot.contains("\\") && !clot.contains("..") && !clot.contains(":") }
 
 /// The mods built here that the files called `names` came from. The files may be long gone.
 pub fn makers(home: str, names: Vec<str>) -> Vec<Maker> needs { std.sys.Fs } {
@@ -47,6 +47,7 @@ pub fn makers(home: str, names: Vec<str>) -> Vec<Maker> needs { std.sys.Fs } {
     if names.is_empty() { return out }
     let at = "${plain(home)}/made"
     for d in list(at) {
+        if !(d.kind is .Dir) { continue }
         let l = std.json.decode<Last>(read_small("${at}/${d.name}/last.json", MANIFEST_MAX)) ?? continue
         if !is_id(l.id) || !stays_in(l.clot) || !names.any({ n => n == "${l.clot}.clot" || l.before.any({ b => n == "${b}.clot" }) }) { continue }
         out.push(Maker { id: l.id.clone(), name: l.name.clone(), dir: l.dir.clone(), path: "${at}/${d.name}/${l.clot}.clot" })
