@@ -81,7 +81,7 @@ test "of the builds of a mod only the one for this Marrow is taken" {
     }
 }
 
-test "an ABI 4 Marrow takes an exact build first, then the first compatible build in entry order" {
+test "an ABI 4 Marrow takes an exact build first, then the newest compatible build" {
     provide { Stage, std.sys.MemFs } {
         let c153: Vec<u32> = [17, 8, 3, 4, 4, 38, 24, 18, 27, 5, 5]
         let c167: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 18, 27, 5, 5, 3, 2]
@@ -103,7 +103,7 @@ test "an ABI 4 Marrow takes an exact build first, then the first compatible buil
         let l169 = Layer { sdk_schema_hash: "0xADA51886094E9D5D", sdk_op_counts: c169.clone(), bmod_abi: 4, ..offer("l169", code("l169", 1)) }
         let l171 = Layer { sdk_schema_hash: "0x0000000000000171", sdk_op_counts: c171.clone(), bmod_abi: 4, ..offer("l171", code("l171", 1)) }
         let l174 = Layer { sdk_schema_hash: "0xB0DCC11B2FC9317A", sdk_op_counts: c174.clone(), bmod_abi: 4, marrow_version: "0.3.4", ..offer("l174", code("l174", 1)) }
-        let l174_tie = Layer { sdk_schema_hash: "0x0000000000000174", sdk_op_counts: c174.clone(), bmod_abi: 4, ..offer("l174t", code("l174t", 1)) }
+        let l174_tie = Layer { sdk_schema_hash: "0x0000000000000174", sdk_op_counts: c174.clone(), bmod_abi: 4, marrow_version: "0.3.4", ..offer("l174t", code("l174t", 1)) }
         let l187 = Layer { sdk_schema_hash: "0x445ABFAD2B0A9CFA", sdk_op_counts: c187.clone(), bmod_abi: 4, marrow_version: "0.3.5", ..offer("l187", code("l187", 1)) }
         let l187_rev = Layer { sdk_schema_hash: "0x000000000000DEAD", sdk_op_counts: c187.clone(), bmod_abi: 4, ..offer("l187r", code("l187r", 1)) }
         let l_over = Layer { sdk_schema_hash: "0x0000000000000999", sdk_op_counts: c_over.clone(), bmod_abi: 4, ..offer("lover", code("lover", 1)) }
@@ -115,9 +115,10 @@ test "an ABI 4 Marrow takes an exact build first, then the first compatible buil
 
         // Exact match wins even when a compatible prefix appears before or after it (case-insensitive).
         list("exact", [release("0.0.1", [l169.clone(), l187.clone(), l174.clone()])])
-        // First compatible build in entry order wins, matching `marrow add`; per-layer hash overrides
-        // an older version-level hash, and an incompatible v0.3.3 layer ahead of it is skipped.
-        list("first", [Release { sdk_schema_hash: "0x8609CD4896C848AF", ..release("0.0.1", [l033_bare.clone(), l169.clone(), l174.clone(), l171.clone()]) }])
+        // Newest compatible build by marrow_version wins, matching `marrow add`; per-layer hash
+        // overrides an older version-level hash, empty marrow_version counts as oldest, and an
+        // incompatible v0.3.3 layer ahead of it is skipped.
+        list("newest", [Release { sdk_schema_hash: "0x8609CD4896C848AF", ..release("0.0.1", [l033_bare.clone(), l169.clone(), l174.clone(), l171.clone()]) }])
         list("tie", [release("0.0.1", [l174.clone(), l174_tie.clone()])])
         // Version-level hash is inherited when the layer omits its own.
         list("inherit", [Release { sdk_schema_hash: "0xB0DCC11B2FC9317A", ..release("0.0.1", [l174_inh.clone()]) }])
@@ -125,12 +126,12 @@ test "an ABI 4 Marrow takes an exact build first, then the first compatible buil
         // equal counts with a different hash (wire_rev / wire epoch / rename).
         list("bad", [release("0.0.1", [l033_bare.clone(), l033_abi3.clone(), l153_fake4.clone(), l167_fake4.clone(), l187_abi3.clone(), l174_no_abi.clone(), l174_no_counts.clone(), l_over.clone(), l187_rev.clone()])])
 
-        let p = plan("m", wanted(["exact", "first", "tie", "inherit", "bad"]), GAME, rt187)?
+        let p = plan("m", wanted(["exact", "newest", "tie", "inherit", "bad"]), GAME, rt187)?
         assert whys(p) == [("bad", .OtherMarrow)]
-        assert [f.mod.id.clone() for f in p.mods] == ["exact", "first", "inherit", "tie"]
+        assert [f.mod.id.clone() for f in p.mods] == ["exact", "inherit", "newest", "tie"]
         assert p.mods[0].mod.layers == [l187.clone()]
-        assert p.mods[1].mod.layers == [l169.clone()]
-        assert p.mods[2].mod.layers[0].sdk_schema_hash == "0xB0DCC11B2FC9317A"
+        assert p.mods[1].mod.layers[0].sdk_schema_hash == "0xB0DCC11B2FC9317A"
+        assert p.mods[2].mod.layers == [l174.clone()]
         assert p.mods[3].mod.layers == [l174.clone()]
 
         // Lock round-trip preserves sdk_op_counts and bmod_abi; locked 0.3.4 loads on 0.3.4 and
@@ -149,12 +150,13 @@ test "an ABI 4 Marrow takes an exact build first, then the first compatible buil
         let l174_abi3 = Layer { sdk_schema_hash: "0xB0DCC11B2FC9317A", bmod_abi: 3, ..offer("l174a3", code("l174a3", 1)) }
         list("allow", [release("0.0.1", [l174_abi3.clone(), l174_bare.clone()])])
         let rt_allow = Schema { compatible_hashes: .Some(["0xb0dcc11b2fc9317a"]), ..rt187.clone() }
-        let pa = plan("m", wanted(["allow", "first", "exact"]), GAME, rt_allow)?
+        let pa = plan("m", wanted(["allow", "newest", "exact"]), GAME, rt_allow)?
         assert pa.mods[0].mod.layers == [l174_bare.clone()] && pa.mods[1].mod.layers == [l187.clone()] && pa.mods[2].mod.layers == [l174.clone()]
         let rt_only169 = Schema { compatible_hashes: .Some(["0xADA51886094E9D5D"]), ..rt187.clone() }
-        assert whys(plan("m", wanted(["tie"]), GAME, rt_only169)?) == [("tie", .OtherMarrow)]
+        let p169 = plan("m", wanted(["newest", "tie"]), GAME, rt_only169)?
+        assert p169.mods.len() == 1 && p169.mods[0].mod.layers == [l169.clone()] && whys(p169) == [("tie", .OtherMarrow)]
         let rt_none = Schema { compatible_hashes: .Some([]), ..rt187.clone() }
-        assert whys(plan("m", wanted(["first", "tie"]), GAME, rt_none)?) == [("first", .OtherMarrow), ("tie", .OtherMarrow)]
+        assert whys(plan("m", wanted(["newest", "tie"]), GAME, rt_none)?) == [("newest", .OtherMarrow), ("tie", .OtherMarrow)]
         assert plan("m", wanted(["exact"]), GAME, rt_none)?.mods[0].mod.layers == [l187.clone()]
         let rt_bad_list = Schema { compatible_hashes: .Some(["0xB0DCC11B2FC9317A", "0xBAD"]), ..rt187.clone() }
         assert whys(plan("m", wanted(["allow"]), GAME, rt_bad_list)?) == [("allow", .OtherMarrow)]
@@ -178,17 +180,75 @@ test "an ABI 4 Marrow takes an exact build first, then the first compatible buil
 
         // Runtime missing bmod_abi or having empty/invalid op_counts refuses prefix matches, and an
         // unknown runtime bmod_abi refuses a layer that declares a non-zero bmod_abi.
-        assert whys(plan("m", wanted(["first"]), GAME, Schema { op_counts: [], ..rt187.clone() })?) == [("first", .OtherMarrow)]
-        assert whys(plan("m", wanted(["first"]), GAME, Schema { op_counts: [256], ..rt187.clone() })?) == [("first", .OtherMarrow)]
-        assert whys(plan("m", wanted(["first"]), GAME, Schema { op_counts: [1u32 for _ in 0..65], ..rt187.clone() })?) == [("first", .OtherMarrow)]
+        assert whys(plan("m", wanted(["newest"]), GAME, Schema { op_counts: [], ..rt187.clone() })?) == [("newest", .OtherMarrow)]
+        assert whys(plan("m", wanted(["newest"]), GAME, Schema { op_counts: [256], ..rt187.clone() })?) == [("newest", .OtherMarrow)]
+        assert whys(plan("m", wanted(["newest"]), GAME, Schema { op_counts: [1u32 for _ in 0..65], ..rt187.clone() })?) == [("newest", .OtherMarrow)]
         assert whys(plan("m", wanted(["only187"]), GAME, Schema { bmod_abi: 0, ..rt187.clone() })?) == [("only187", .OtherMarrow)]
 
         // ABI 5 does not accept ABI 4, and matches its own strict prefixes.
         let rt_abi5 = Schema { hash: "0x0000000000000055", op_counts: [2, 3], bmod_abi: 5 }
         let l_abi5 = Layer { sdk_schema_hash: "0x0000000000000050", sdk_op_counts: [2, 1], bmod_abi: 5, ..offer("l5", code("l5", 1)) }
         list("abi5", [release("0.0.1", [l174.clone(), l_abi5.clone()])])
-        let p5 = plan("m", wanted(["abi5", "first"]), GAME, rt_abi5)?
-        assert p5.mods.len() == 1 && p5.mods[0].mod.layers == [l_abi5.clone()] && whys(p5) == [("first", .OtherMarrow)]
+        let p5 = plan("m", wanted(["abi5", "newest"]), GAME, rt_abi5)?
+        assert p5.mods.len() == 1 && p5.mods[0].mod.layers == [l_abi5.clone()] && whys(p5) == [("newest", .OtherMarrow)]
+    }
+}
+
+test "among compatible builds the newest marrow_version wins, and ties keep the first seen" {
+    provide { Stage, std.sys.MemFs } {
+        let c171: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 20, 27, 5, 5, 3, 4]
+        let c187: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 23, 30, 5, 5, 3, 4, 5, 5]
+        let c_over: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 24, 30, 5, 5, 3, 4]
+        let rt = Schema { hash: "0x445ABFAD2B0A9CFA", op_counts: c187.clone(), bmod_abi: 4 }
+
+        let v034 = Layer { sdk_schema_hash: "0x0000000000000004", sdk_op_counts: c171.clone(), bmod_abi: 4, marrow_version: "0.3.4", ..offer("v034", code("v034", 1)) }
+        let v039 = Layer { sdk_schema_hash: "0x0000000000000009", sdk_op_counts: c171.clone(), bmod_abi: 4, marrow_version: "0.3.9", ..offer("v039", code("v039", 1)) }
+        let v0310 = Layer { sdk_schema_hash: "0x000000000000000A", sdk_op_counts: c171.clone(), bmod_abi: 4, marrow_version: "0.3.10", ..offer("v0310", code("v0310", 1)) }
+        let v0310_inh = Layer { sdk_schema_hash: "", sdk_op_counts: c171.clone(), bmod_abi: 4, marrow_version: "0.3.10", ..offer("v0310i", code("v0310i", 1)) }
+        let v_over = Layer { sdk_schema_hash: "0x0000000000000099", sdk_op_counts: c_over, bmod_abi: 4, marrow_version: "0.3.99", ..offer("vover", code("vover", 1)) }
+        let v_empty = Layer { sdk_schema_hash: "0x00000000000000E1", sdk_op_counts: c171.clone(), bmod_abi: 4, marrow_version: "", ..offer("ve", code("ve", 1)) }
+        let v_bad = Layer { sdk_schema_hash: "0x00000000000000E2", sdk_op_counts: c171.clone(), bmod_abi: 4, marrow_version: "not-semver", ..offer("vb", code("vb", 1)) }
+        let v_pref = Layer { sdk_schema_hash: "0x00000000000000E3", sdk_op_counts: c171.clone(), bmod_abi: 4, marrow_version: "v0.3.99", ..offer("vp", code("vp", 1)) }
+        let v_b1 = Layer { sdk_schema_hash: "0x00000000000000B1", sdk_op_counts: c171.clone(), bmod_abi: 4, marrow_version: "0.3.4+1", ..offer("vb1", code("vb1", 1)) }
+        let v_b2 = Layer { sdk_schema_hash: "0x00000000000000B2", sdk_op_counts: c171.clone(), bmod_abi: 4, marrow_version: "0.3.4+2", ..offer("vb2", code("vb2", 1)) }
+        let v_pre = Layer { sdk_schema_hash: "0x0000000000000051", sdk_op_counts: c171.clone(), bmod_abi: 4, marrow_version: "0.3.5-beta.1", ..offer("vpre", code("vpre", 1)) }
+        let v035 = Layer { sdk_schema_hash: "0x0000000000000005", sdk_op_counts: c171.clone(), bmod_abi: 4, marrow_version: "0.3.5", ..offer("v035", code("v035", 1)) }
+        let exact_old = Layer { sdk_schema_hash: "0x445abfad2b0a9cfa", sdk_op_counts: c187.clone(), bmod_abi: 4, marrow_version: "0.3.4", ..offer("eo", code("eo", 1)) }
+        let exact_empty = Layer { sdk_schema_hash: "0x445ABFAD2B0A9CFA", bmod_abi: 4, marrow_version: "", ..offer("ee", code("ee", 1)) }
+
+        // Out-of-order SemVer: 0.3.10 beats 0.3.9 and 0.3.4; an incompatible 0.3.99 is ignored.
+        list("order", [release("0.0.1", [v034.clone(), v0310.clone(), v039.clone(), v_over.clone()])])
+        // Empty and invalid marrow_version count as oldest, regardless of position.
+        list("unreadable-loses", [release("0.0.1", [v_empty.clone(), v_bad.clone(), v_pref.clone(), v034.clone(), v_bad.clone(), v_empty.clone()])])
+        list("unreadable-tie-a", [release("0.0.1", [v_empty.clone(), v_bad.clone(), v_pref.clone()])])
+        list("unreadable-tie-b", [release("0.0.1", [v_bad.clone(), v_empty.clone()])])
+        // Build metadata does not break a SemVer precedence tie; first seen stays.
+        list("meta-tie", [release("0.0.1", [v_b1.clone(), v_b2.clone()])])
+        // Prerelease sorts above an older release and below its own final release.
+        list("pre-over-old", [release("0.0.1", [v034.clone(), v_pre.clone()])])
+        list("final-over-pre", [release("0.0.1", [v_pre.clone(), v035.clone()])])
+        // A winning later compatible layer keeps the inherited version-level sdk_schema_hash.
+        list("inherit-new", [Release { sdk_schema_hash: "0x00000000000000AA", ..release("0.0.1", [v034.clone(), v0310_inh.clone()]) }])
+        // An exact sdk_schema_hash match still wins even when a compatible build is newer.
+        list("exact-old", [release("0.0.1", [v034.clone(), v0310.clone(), exact_old.clone()])])
+        list("exact-empty", [release("0.0.1", [v0310.clone(), exact_empty.clone()])])
+
+        let p = plan("m", wanted(["exact-empty", "exact-old", "final-over-pre", "inherit-new", "meta-tie", "order", "pre-over-old", "unreadable-loses", "unreadable-tie-a", "unreadable-tie-b"]), GAME, rt)?
+        assert p.lost.is_empty()
+        assert p.mods[0].mod.layers == [exact_empty.clone()]
+        assert p.mods[1].mod.layers == [exact_old.clone()]
+        assert p.mods[2].mod.layers == [v035.clone()]
+        assert p.mods[3].mod.layers == [Layer { sdk_schema_hash: "0x00000000000000AA", ..v0310_inh.clone() }]
+        assert p.mods[4].mod.layers == [v_b1.clone()]
+        assert p.mods[5].mod.layers == [v0310.clone()]
+        assert p.mods[6].mod.layers == [v_pre.clone()]
+        assert p.mods[7].mod.layers == [v034.clone()]
+        assert p.mods[8].mod.layers == [v_empty.clone()]
+        assert p.mods[9].mod.layers == [v_bad.clone()]
+
+        // Authoritative compatible_hashes picks the newest allowed layer, skipping unlisted 0.3.10.
+        let rt_sub = Schema { compatible_hashes: .Some(["0x0000000000000004", "0x0000000000000009"]), ..rt.clone() }
+        assert plan("m", wanted(["order"]), GAME, rt_sub)?.mods[0].mod.layers == [v039.clone()]
     }
 }
 

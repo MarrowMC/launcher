@@ -173,16 +173,27 @@ priv fn layer_fit(l: Layer, needs: str, runtime: Schema) -> Fit {
     .Compat
 }
 
+/// Whether Marrow release `a` is newer than `b` by SemVer precedence. An empty or unreadable
+/// version counts as oldest, so ties (including two unreadable versions) return `false`.
+priv fn is_newer_marrow(a: str, b: str) -> bool {
+    let va = semver.Version.parse(a) ?? return false
+    let vb = semver.Version.parse(b) ?? return true
+    va.cmp_precedence(vb) is .Greater
+}
+
 /// The one file of these that loads on this computer in a Marrow that has `schema`, or why there is
 /// none. `usual` stands for a file that does not say what it expects. Matches `marrow add`
 /// (`select_layers_for_host`): takes the first exact `sdk_schema_hash` match (case-insensitive,
-/// layer hash before `usual`), or else the first compatible older ABI v4+ build in entry order.
+/// layer hash before `usual`), or else the newest compatible older ABI v4+ build by
+/// `marrow_version` SemVer (empty or unreadable counts as oldest; ties keep the first seen).
 /// Nothing is guessed when a hash or ABI is missing or invalid.
 priv fn built_for_here(layers: Vec<Layer>, usual: str, schema: Schema) -> Layer fails { Why } {
     let kind = built_kind()
     let why: Why = .NoBuild
-    let first_compat: Option<Layer> = .None
-    for l in layers {
+    let best_idx: Option<u64> = .None
+    let best_needs = ""
+    for i in 0..layers.len() {
+        let l: view Layer = layers[i]
         if l.kind != kind { continue }
         if !schema.is_known() { fail .UnknownMarrow }
         let needs = if l.sdk_schema_hash.is_empty() { usual.clone() } else { l.sdk_schema_hash.clone() }
@@ -191,16 +202,21 @@ priv fn built_for_here(layers: Vec<Layer>, usual: str, schema: Schema) -> Layer 
             continue
         }
         match layer_fit(l, needs, schema) {
-            .Exact => return Layer { sdk_schema_hash: needs, ..l.clone() }
+            .Exact => return Layer { sdk_schema_hash: needs, ..layers[i].clone() }
             .Compat => {
-                if first_compat is .None {
-                    first_compat = .Some(Layer { sdk_schema_hash: needs, ..l.clone() })
+                let newer = match best_idx {
+                    .Some(b) => is_newer_marrow(l.marrow_version, layers[b].marrow_version)
+                    .None => true
+                }
+                if newer {
+                    best_idx = .Some(i)
+                    best_needs = move needs
                 }
             }
             .None => { why = .OtherMarrow }
         }
     }
-    if move first_compat is .Some(chosen) { return chosen }
+    if best_idx is .Some(b) { return Layer { sdk_schema_hash: best_needs, ..layers[b].clone() } }
     fail why
 }
 
