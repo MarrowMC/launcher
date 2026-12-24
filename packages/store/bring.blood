@@ -72,10 +72,10 @@ priv fn sent_to(head: net.Reply, from: str) -> Option<str> {
 
 /// Asks for the file from byte `skip` on. Every step of the way has to be an allowed one, and is
 /// looked at before anything is sent there.
-priv fn reach(url: str, skip: u64) -> net.Reply needs { Direct } fails { Miss } {
+priv fn reach(kind: str, url: str, skip: u64) -> net.Reply needs { Direct } fails { Miss } {
     let now = url.clone()
     for hop in 0..=HOPS_MAX {
-        if !may_ask(now, hop > 0) { fail .Elsewhere }
+        if !may_ask(kind, now, hop > 0) { fail .Elsewhere }
         // The digest is of the file itself, so nothing on the way may pack it differently.
         let headers: Vec<net.Header> = [net.Header { name: "Accept-Encoding", value: "identity" }]
         if skip > 0 { headers.push(net.Header { name: "Range", value: "bytes=${skip}-" }) }
@@ -121,8 +121,8 @@ priv fn pour(mut h: Half, id: u64, size: u64, fd: std.os.Fd, tell: u64 -> bool f
 }
 
 /// One try at one address, going on from what is there.
-priv fn attempt(mut h: Half, url: str, size: u64, fd: std.os.Fd, live: Live, tell: u64 -> bool from { tell }) needs { Direct, std.sys.Fs } fails { Miss } {
-    let head = reach(url, h.got)?
+priv fn attempt(mut h: Half, url: str, l: Layer, fd: std.os.Fd, live: Live, tell: u64 -> bool from { tell }) needs { Direct, std.sys.Fs } fails { Miss } {
+    let head = reach(l.kind, url, h.got)?
     live.add(head.id)
     defer {
         live.drop(head.id)
@@ -136,8 +136,8 @@ priv fn attempt(mut h: Half, url: str, size: u64, fd: std.os.Fd, live: Live, tel
         if !goes_on { start_over(mut h, fd)? }
         if !goes_on && head.status != 200 { fail .Passing { fault: .Broken, wait_s: 0 } }
     } else if head.status != 200 { fail miss_of_status(head) }
-    pour(mut h, head.id, size, fd, tell)?
-    if h.got < size { fail .Wrong }
+    pour(mut h, head.id, l.size, fd, tell)?
+    if h.got < l.size { fail .Wrong }
 }
 
 /// Half a second, then two, or what the server asked for, in naps short enough to be stopped.
@@ -168,7 +168,7 @@ priv fn fill(l: Layer, fd: std.os.Fd, live: Live, tell: u64 -> bool from { tell 
         for url in l.urls {
             let began = h.got
             try {
-                attempt(mut h, url, l.size, fd, live, tell)?
+                attempt(mut h, url, l, fd, live, tell)?
                 if is_right(h, l) { break }
                 fail Miss.Wrong
             } catch {
