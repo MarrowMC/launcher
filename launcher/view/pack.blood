@@ -130,10 +130,12 @@ priv fn draft(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
             v.text_box("what", s.draft, .Fill, .Fixed(20.0), k.soft)
         }
         let bare = field(mut v, s.note, k)
-        well(mut v, "note", .Fixed(264.0), PLAY_H, k) { mut v =>
+        // The narrowest window has room for the words, or for the whole of what the key does.
+        let roomy = wide(s.win)
+        well(mut v, "note", .Fixed(if roomy { 264.0 } else { 216.0 }), PLAY_H, k) { mut v =>
             v.text_field("text", "Say what is new", s.note, ui.FieldSpec { h: .Fixed(24.0), style: bare }) { move c => .Note(move c) }
         }
-        press(mut v, "save", "Save version ${p.next_version()}", .Hug, PLAY_H, k.bone, .SaveVersion, .Some(.Plus))
+        press(mut v, "save", if roomy { "Save version ${p.next_version()}" } else { "Save" }, .Hug, PLAY_H, k.bone, .SaveVersion, .Some(.Plus))
     }
 }
 
@@ -226,10 +228,10 @@ priv fn pack_page(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 if roomy { v.space() }
                 let fresh = [i.clone() for i in p.items if s.update_of(p, i) is .Some(_)]
                 // The whole pack goes first. Its maker tried those versions with each other.
-                if s.grown_of(p) is .Some(to) { v.row("grown", ui.Box { w: .Hug, h: .Fill, align: .End }) { mut v => press(mut v, "key", if roomy { "Update pack to ${to}" } else { "Update" }, .Hug, KEY_H, k.quiet, .Grow) } }
-                else if !fresh.is_empty() { v.row("fresh", ui.Box { w: .Hug, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => press(mut v, "key", if roomy { "Update ${count_in(fresh)}" } else { "Update" }, .Hug, KEY_H, k.quiet, .Update) } }
+                if s.grown_of(p) is .Some(to) { v.row("grown", ui.Box { w: .Hug, h: .Fill, align: .End }) { mut v => press(mut v, "key", if roomy { "Update pack to ${to}" } else { "Update pack" }, .Hug, KEY_H, k.quiet, .Grow) } }
+                else if !fresh.is_empty() { v.row("fresh", ui.Box { w: .Hug, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => press(mut v, "key", if roomy { "Update ${count_in(fresh)}" } else { "Update ${fresh.len()}" }, .Hug, KEY_H, k.quiet, .Update) } }
                 v.row("within", ui.Box { w: if roomy { .Fixed(264.0) } else { .Fill }, h: .Fill, align: .End }) { mut v =>
-                    finder(mut v, "well", "find", "Find in this pack", s.within, .Fill, KEY_H, k) { move c => .Within(move c) }
+                    finder(mut v, "well", "find", if roomy { "Find in this pack" } else { "Find" }, s.within, .Fill, KEY_H, k) { move c => .Within(move c) }
                 }
             }
         }

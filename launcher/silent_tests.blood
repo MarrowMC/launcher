@@ -165,6 +165,43 @@ test "adding a mod turns on what it needs" {
     assert s.notice is .Some(n) && n.text.contains("turned Ember on")
 }
 
+test "the list of packs says which have updates, without any being opened" {
+    let s = two_packs()
+    s.packs[0].items[1].version = "0.1.0"
+    s.gets.clear()
+    tell_it(mut s, .Packs)
+    assert s.gets.len() == 1 && s.gets[0].older.len() == 1 && s.gets[0].older[0].id == "rift"
+    s.hear(.Newer([(s.gets[0].older[0].key.clone(), "0.2.0")]))
+    assert s.fresh_words(s.packs[0]) == "1 update" && s.fresh_words(s.packs[1]).is_empty()
+    // Nobody asks twice.
+    s.gets.clear()
+    tell_it(mut s, .Packs)
+    assert s.gets.is_empty()
+}
+
+test "the arrow keys go down a column of shaders, and sideways until there are words" {
+    let s = State.open(Catalogue.from(looks()), [], 1_000_000)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    tell_it(mut s, .Browse)
+    s.sort = .Shaders
+    s.refind()
+    assert s.found.len() == 3 && s.across() == 2
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Focus { id: search_id() }, paint, react)
+    w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, paint, react)
+    assert s.moved && s.cursor == 0
+    w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, paint, react)
+    assert s.cursor == 2
+    w.input_with(mut s, .Key { key: .Up, mods: ui.Mods {} }, paint, react)
+    assert s.cursor == 0
+    w.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, paint, react)
+    assert s.cursor == 1
+    w.input_with(mut s, .Key { key: .Left, mods: ui.Mods {} }, paint, react)
+    assert s.cursor == 0
+}
+
 test "a mod that is not here says so, once it is known what is" {
     let s = two_packs()
     let it = s.packs[0].items[0].clone()

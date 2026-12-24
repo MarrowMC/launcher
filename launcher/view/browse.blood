@@ -174,10 +174,16 @@ priv fn finder(mut v: ui.View<Msg>, key: str, name: str, hint: str, text: ui.Tex
 }
 
 priv fn browse(mut v: ui.View<Msg>, s: State, k: Kit) {
-    v.key(.Down, ui.Mods {}, .Step(1))
-    v.key(.Up, ui.Mods {}, .Step(-1))
-    v.key(.PageDown, ui.Mods {}, .Step(6))
-    v.key(.PageUp, ui.Mods {}, .Step(-6))
+    let row = s.across().to_i64()
+    v.key(.Down, ui.Mods {}, .Step(row))
+    v.key(.Up, ui.Mods {}, .Step(-row))
+    v.key(.PageDown, ui.Mods {}, .Step(6 * row))
+    v.key(.PageUp, ui.Mods {}, .Step(-6 * row))
+    // Once there are words, these two move about in them.
+    if row > 1 && s.search.value.is_empty() {
+        v.key(.Right, ui.Mods {}, .Step(1))
+        v.key(.Left, ui.Mods {}, .Step(-1))
+    }
     v.key(.Enter, ui.Mods {}, .AddPointed)
     v.key(.Enter, ui.Mods { cmd: true }, .OpenPointed)
     v.col("head", ui.Box { h: .Fixed(HEAD_H), max_w: PAGE_MAX + 2.0 * EDGE, pad: ui.Insets { left: EDGE, top: TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
