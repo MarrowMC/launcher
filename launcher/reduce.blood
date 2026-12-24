@@ -138,7 +138,11 @@ pub fn State.found_out(mut s: State, id: str, pack: bool, more: bool) {
     let name = id_of(id, pack)
     if !s.coming.any({ c => c.seeks && c.ids.contains(name) }) { return }
     let .Some(entry) = s.catalogue.find(id, pack) else {
+        // The registry took it back since the key was pressed.
+        let gone = ""
+        for c in s.coming { if c.seeks && c.ids.contains(name) { gone = c.name.clone() } }
         s.coming.retain { c => !(c.seeks && c.ids.contains(name)) }
+        s.note("${gone} is no longer in the registry.")
         return
     }
     if more { return }
