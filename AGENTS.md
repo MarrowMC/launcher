@@ -4,7 +4,7 @@ Rules, hygiene standards, and ecosystem contracts for `MarrowMC/launcher`. Keep 
 
 ## Scope and Vision
 - **Standalone vanilla only:** Target unmodified vanilla **Minecraft Java Edition `26.4.1`** (JDK 25, FFM) and Marrow directly. Never add compatibility layers, shims, or fallbacks for Forge, NeoForge, Fabric, Quilt, Sodium, Iris, Mixin, or ASM.
-- **Latest stable Minecraft (`VLatest`):** `26.4.1` is the active target. Older versions (`1.7.10`, `1.21.1`, `26.1.2`) are archived on `MarrowMC/marrow` branch `archive/legacy-multi-version`.
+- **Two-track Minecraft support:** `26.4.1` is the active `latest` target, plus at most one `lts` drop for fixes starting at `27.1` (see `MarrowMC/marrow` `site/docs/specs/VERSIONING.md`).
 - **Blood-first:** Prefer Blood and Marrow's existing native `marrow` CLI and pure-Blood packages (for example `image` / `marrow logo` with `caps: []` for deterministic 3D mod icons) where practical. Call out any non-Blood layer or runtime dependency explicitly in the README and PR.
 - **No stubs or silent fallbacks:** Ship real, working paths against compiled artifacts. Fail loudly with clear, actionable errors instead of swallowing failures or faking defaults. Never fabricate benchmark numbers (use `null` or `pending` until measured on real hardware).
 
@@ -17,7 +17,7 @@ Rules, hygiene standards, and ecosystem contracts for `MarrowMC/launcher`. Keep 
   - Check `<MARROW_HOME>/store/v1/layers/<aa>/<blake3>` (and exact byte size) before downloading.
   - **Allowed download hosts (v1):** `github.com`, `codeberg.org`, and `gitlab.com` over **HTTPS only**.
   - **Verify before use:** Verify exact byte size and BLAKE3-256 digest on every downloaded archive. Reject any mod archive containing `.dll`, `.so`, `.dylib`, `.exe`, `.class`, `.jar`, or `.wasm` (registry mod `code` archives are source-only; prebuilt `clot-{windows-x86_64,linux-x86_64,macos-arm64}` layers are allowed strictly from `https://github.com/MarrowMC/registry/releases/download/` with matching `sdk_schema_hash`, exact size, and BLAKE3-256).
-  - **Surface capabilities clearly:** Show every capability a mod requests (including `.InputWrite`, `.WorldWrite`, `.Net`, and privileged host capabilities `.Fs`, `.NetRaw`, `.Process`), and warn when an update adds a new capability.
+  - **Surface capabilities clearly:** Show every capability a mod requests (including `.InputWrite`, `.MenuWrite`, `.WorldWrite`, `.Net`, and privileged host capabilities `.Fs`, `.NetRaw`, `.Process`), and warn when an update adds a new capability.
 
 ## UI and Design (`DESIGN_BIBLE.md`)
 Follow `MarrowMC/marrow`'s `site/docs/specs/DESIGN_BIBLE.md`:
