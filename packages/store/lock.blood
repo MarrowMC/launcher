@@ -1,5 +1,7 @@
-/// `marrow.lock.json` in a pack's folder: exactly which files the pack is made of. The `marrow`
-/// command reads and writes the same file, down to the last byte.
+/// `marrow.lock.json` in a pack's folder: exactly which files the pack is made of, and what it was
+/// played with. The `marrow` command reads and writes the same file. It knows nothing of `marrow`,
+/// `host` and `blood` yet: it reads past them, and leaves them out when it writes. Without them the
+/// file is the same as its own, down to the last byte.
 namespace store
 
 const LOCK_NAME: str = "marrow.lock.json"
@@ -10,9 +12,17 @@ pub struct Lock {
     pub schema: u64 = 1
     /// The Minecraft it is for. Without one, the first that Marrow ran on.
     pub mc: str = "26.4.1"
+    /// The Marrow it was last played with, that one's adapter for Minecraft, and the Blood both were
+    /// built with. Empty when nobody knows.
+    pub marrow: str = ""
+    pub host: str = ""
+    pub blood: str = ""
     /// By id.
     pub mods: Vec<Mod>
 }
+
+/// The Marrow a pack is played with, as its lock names it.
+pub struct Core { pub marrow: str, pub host: str = "", pub blood: str = "" }
 
 fn lock_path(instance: str) -> str { "${instance}/${LOCK_NAME}" }
 
@@ -46,6 +56,11 @@ fn Lock.encode(lock: Lock) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
     b.push_str("{\n  \"schema\": 1,\n  \"mc\": ")
     std.json.push_str(mut b, lock.mc)
+    for (name, value) in [("marrow", lock.marrow.clone()), ("host", lock.host.clone()), ("blood", lock.blood.clone())] {
+        if value.is_empty() { continue }
+        b.push_str(",\n  \"${name}\": ")
+        std.json.push_str(mut b, value)
+    }
     b.push_str(",\n  \"mods\": [")
     for i in 0..lock.mods.len() {
         let m: view Mod = lock.mods[i]
@@ -82,11 +97,21 @@ pub fn read_lock(instance: str) -> Option<Lock> needs { std.sys.Fs } fails { Err
     move lock
 }
 
-/// Makes the files of `plan` the pack's own. The old lock stays whole until the new one is, also
+/// The rest of `on` from the lock that is there, when that is of the same Marrow and nobody else
+/// can say.
+priv fn filled_in(on: Core, instance: str) -> Core needs { std.sys.Fs } {
+    let had: Option<Lock> = try { read_lock(instance)? } catch { e => .None }
+    let same = had is .Some(l) && l.marrow == on.marrow
+    let (host, blood) = match had { .Some(l) if same => (l.host.clone(), l.blood.clone()), _ => ("", "") }
+    Core { marrow: on.marrow.clone(), host: if on.host.is_empty() { host } else { on.host.clone() }, blood: if on.blood.is_empty() { blood } else { on.blood.clone() } }
+}
+
+/// Makes the files of `plan` the pack's own, to be played with `on`. The old lock stays whole until the new one is, also
 /// when the power goes: `write_atomic` alone could leave an empty file then.
-pub fn write_lock(instance: str, plan: Plan) needs { std.sys.Fs } fails { Error } {
+pub fn write_lock(instance: str, plan: Plan, on: Core) needs { std.sys.Fs } fails { Error } {
     let path = lock_path(instance)
-    let bytes = std.bytes.Bytes.into_vec(plan.lock().encode())
+    let Core { marrow, host, blood } = filled_in(on, instance)
+    let bytes = std.bytes.Bytes.into_vec((Lock { marrow, host, blood, ..plan.lock() }).encode())
     try {
         std.sys.Fs.make_dir_all(instance)?
         std.sys.Fs.write_durable(path, bytes.view_of(), .Ordered)?

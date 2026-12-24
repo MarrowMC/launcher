@@ -180,7 +180,8 @@ priv fn play_one(home: str, s: Start, orders: std.sync.Channel<game.Order>, tell
     let had = if game.has_marrow(runtime_dir(home), pick.want, s.game, game.Platform.here()) { pick.want.clone() } else { pick.have.clone() }
     if had.is_empty() { fail .NoMarrow }
     let marrow = (game.Runtime { dir: "${runtime_dir(home)}/${had}" }).check(s.game, game.Platform.here())?
-    try { bring_mods(home, s, mods, orders, tell)? } catch {
+    let (host, blood) = game.read_parts(told, had)
+    try { bring_mods(home, s, mods, store.Core { marrow: had.clone(), host, blood }, orders, tell)? } catch {
         store.Error.Stopped => return .Closed
         e => return stuck(e.advice())
     }

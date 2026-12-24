@@ -8,7 +8,7 @@ const BROKEN: str = "0.3.2"
 const VERSION_MAX: u64 = 24
 
 /// One release, as the registry tells of it.
-@derive(std.Json) priv struct Release { version: str = "", channel: str = "", mc: str = "", sdk_schema_hash: str = "" }
+@derive(std.Json) priv struct Release { version: str = "", channel: str = "", mc: str = "", sdk_schema_hash: str = "", host: str = "", blood: str = "" }
 @derive(std.Json) priv struct Told { releases: Vec<Release> = [] }
 
 /// What there is for a version of Minecraft: the newest release that works, or one that does not.
@@ -39,6 +39,14 @@ pub fn read_schema(text: str, version: str) -> str {
     let told = std.json.decode<Told>(text) ?? return ""
     for r in told.releases { if r.version == version { return r.sdk_schema_hash.clone() } }
     ""
+}
+
+/// The adapter for Minecraft in this release and the Blood it was built with, as far as the registry
+/// says.
+pub fn read_parts(text: str, version: str) -> (str, str) {
+    let told = std.json.decode<Told>(text) ?? return ("", "")
+    for r in told.releases { if r.version == version { return (r.host.clone(), r.blood.clone()) } };
+    ("", "")
 }
 
 /// The newest release that works, by version of Minecraft.

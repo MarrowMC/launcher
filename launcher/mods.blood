@@ -93,7 +93,7 @@ priv fn look_up_mods(home: str, s: Start, schema: str, orders: std.sync.Channel<
 }
 
 /// Gets the files that are not here and writes down which ones the pack is made of.
-priv fn bring_mods(home: str, s: Start, p: store.Plan, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>)
+priv fn bring_mods(home: str, s: Start, p: store.Plan, on: store.Core, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>)
     needs { store.Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
     let steps = std.sync.Channel.new<store.Progress>(STEPS_KEPT)
     let into = steps.sink()
@@ -108,6 +108,6 @@ priv fn bring_mods(home: str, s: Start, p: store.Plan, orders: std.sync.Channel<
     into.release()
     steps.release()
     if got is .Err(e) { fail e }
-    store.write_lock(pack_dir(home, s.id), p)?
+    store.write_lock(pack_dir(home, s.id), p, on)?
     let _ = tell.send(.Pinned { id: s.id.clone(), mods: [(f.mod.id.clone(), f.mod.version.clone()) for f in p.mods] })
 }
