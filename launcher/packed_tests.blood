@@ -52,21 +52,49 @@ test "a pack's game gets the shader packs that are on, starts with a new one, an
         std.sys.write_text(choice_path(dir), "# mine\nbloom = 2\n")?
         std.sys.write_text("${dir}/shaderpacks/Theirs.zip", "x")?
         assert place_packed(root, dir, ["One"])?.is_empty() && lies(dir, "One")
-        assert read_choice_text(dir) == "# mine\nbloom = 2\nsource_kind = zip\nzip_pack = One\n"
-        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && lies(dir, "Two") && game.chosen_pack(read_choice_text(dir)) == "Two"
+        assert read_choice_text(dir)? == "# mine\nbloom = 2\nsource_kind = zip\nzip_pack = One\n"
+        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && lies(dir, "Two") && game.chosen_pack(read_choice_text(dir)?) == "Two"
         // Somebody picked a look in the game, and then the other pack. Both times it stays so.
         std.sys.write_text(choice_path(dir), "source_kind = look\nlook = amber\nzip_pack = \n")?
-        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && read_choice_text(dir).starts_with("source_kind = look")
+        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && read_choice_text(dir)?.starts_with("source_kind = look")
         std.sys.write_text(choice_path(dir), game.choose_pack("", "one"))?
-        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && game.chosen_pack(read_choice_text(dir)) == "one"
+        assert place_packed(root, dir, ["One", "Two"])?.is_empty() && game.chosen_pack(read_choice_text(dir)?) == "one"
         // Turned off. The game starts with what is left.
-        assert place_packed(root, dir, ["Two"])?.is_empty() && !lies(dir, "One") && game.chosen_pack(read_choice_text(dir)) == "Two"
+        assert place_packed(root, dir, ["Two"])?.is_empty() && !lies(dir, "One") && game.chosen_pack(read_choice_text(dir)?) == "Two"
         // Gone from the library, but the pack still has its own.
         std.sys.Fs.remove("${packed_dir(root)}/Two.zip")?
         assert place_packed(root, dir, ["Two"])?.is_empty()
         std.sys.Fs.remove("${dir}/shaderpacks/Two.zip")?
         assert place_packed(root, dir, ["Two"])? == "Two"
-        assert place_packed(root, dir, [])?.is_empty() && game.chosen_pack(read_choice_text(dir)).is_empty() && lies(dir, "Theirs")
+        assert place_packed(root, dir, [])?.is_empty() && game.chosen_pack(read_choice_text(dir)?).is_empty() && lies(dir, "Theirs")
+    }
+}
+
+test "a file the player had there first is theirs, and settings that cannot be read are left alone" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let t = std.r#test.TempDir.with_prefix("marrow-packed")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path().replace("\\", "/")
+        let dir = "${root}/pack"
+        let there = "${dir}/shaderpacks/One.zip"
+        std.sys.Fs.make_dir_all(packed_dir(root))?
+        std.sys.write_text("${packed_dir(root)}/One.zip", "from the library")?
+        std.sys.Fs.make_dir_all("${dir}/shaderpacks")?
+        std.sys.write_text(there, "by hand")?
+        // It is played, also a second time, and it is still there when the shader pack is turned off.
+        assert place_packed(root, dir, ["One"])?.is_empty() && game.chosen_pack(read_choice_text(dir)?) == "One"
+        std.sys.write_text(choice_path(dir), "source_kind = look\nlook = amber\n")?
+        assert place_packed(root, dir, ["One"])?.is_empty() && read_choice_text(dir)?.starts_with("source_kind = look")
+        assert place_packed(root, dir, [])?.is_empty() && std.sys.Fs.read_text(there)? == "by hand"
+        // Once the player has taken it away, the library's takes its place and goes again.
+        assert place_packed(root, dir, ["One"])?.is_empty()
+        std.sys.Fs.remove(there)?
+        assert place_packed(root, dir, ["One"])?.is_empty() && std.sys.Fs.read_text(there)? == "from the library"
+        assert place_packed(root, dir, [])?.is_empty() && !lies(dir, "One")
+        let long = std.text.repeat("# mine\n", CHOICE_MAX / 7 + 1)
+        std.sys.write_text(choice_path(dir), long)?
+        let got: Result<str, std.sys.IoError> = try place_packed(root, dir, ["One"])
+        assert got is .Err(_) && std.sys.Fs.read_text(choice_path(dir))? == long && !lies(dir, "One")
     }
 }
 

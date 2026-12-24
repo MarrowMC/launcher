@@ -81,16 +81,19 @@ priv fn drop_packed(home: str, id: str) needs { std.sys.Fs } fails { store.Error
 
 // Playing with them.
 
-/// What the launcher put in a pack's `shaderpacks`. Whatever else is there is the player's.
-@derive(std.Json) priv struct Placed { priv files: Vec<str> = [] }
+/// The shader packs a pack was last played with. `theirs` are those whose file the player had put in
+/// the pack's `shaderpacks` before. Like whatever else is there, it is never replaced or removed.
+@derive(std.Json) priv struct Placed { priv files: Vec<str> = [], priv theirs: Vec<str> = [] }
 
 priv fn placed_path(dir: str) -> str { "${dir}/shaderpacks/.marrow-launcher.json" }
 priv fn choice_path(dir: str) -> str { "${dir}/config/${BLOODSTREAM}.bcfg" }
 priv const CHOICE_MAX: u64 = 1_048_576
 
-priv fn read_choice_text(dir: str) -> str needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded(choice_path(dir), CHOICE_MAX) ?? return ""
-    std.text.from_utf8_lossy(bytes.view_of())
+/// Bloodstream's settings, or nothing when there are none yet. Those that are there and cannot be
+/// read are no reason to write new ones over them.
+priv fn read_choice_text(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(choice_path(dir))? { return "" }
+    std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(choice_path(dir), CHOICE_MAX)?.view_of())
 }
 
 /// Copies one over unless the same is there already.
@@ -107,15 +110,23 @@ priv fn bring_over(from: str, to: str) -> bool needs { std.sys.Fs } fails { std.
 /// game start with one that is new. After that the choice made in the game stands. Returns the name
 /// of one that is nowhere any more.
 priv fn place_packed(home: str, dir: str, on: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let had = (std.json.decode<Placed>(std.sys.Fs.read_text(placed_path(dir)) ?? "") ?? Placed {}).files
+    let last = std.json.decode<Placed>(std.sys.Fs.read_text(placed_path(dir)) ?? "") ?? Placed {}
+    let had = last.files.clone()
     if on.is_empty() && had.is_empty() { return "" }
+    // Before anything is copied, so that nothing is left there that no list names.
+    for stem in on { if !std.sys.Fs.exists("${packed_dir(home)}/${stem}.zip")? && !std.sys.Fs.exists("${dir}/shaderpacks/${stem}.zip")? { return stem.clone() } }
+    let text = read_choice_text(dir)?
     std.sys.Fs.make_dir_all("${dir}/shaderpacks")?
-    for stem in on { if !bring_over("${packed_dir(home)}/${stem}.zip", "${dir}/shaderpacks/${stem}.zip")? { return stem.clone() } }
+    let theirs: Vec<str> = []
+    for stem in on {
+        let to = "${dir}/shaderpacks/${stem}.zip"
+        if (!had.contains(stem) || last.theirs.contains(stem)) && std.sys.Fs.exists(to)? { theirs.push(stem.clone()); continue }
+        if !bring_over("${packed_dir(home)}/${stem}.zip", to)? { return stem.clone() }
+    }
     for stem in had {
-        if !is_stem(stem) || on.contains(stem) { continue }
+        if !is_stem(stem) || on.contains(stem) || last.theirs.contains(stem) { continue }
         try { std.sys.Fs.remove("${dir}/shaderpacks/${stem}.zip")? } catch { std.sys.IoError { kind: .NotFound, .. } => (), _ => ? }
     }
-    let text = read_choice_text(dir)
     let was = game.chosen_pack(text)
     let now = was.clone()
     if had.any({ h => game.same_pack(h, was) }) && !on.any({ o => game.same_pack(o, was) }) { now = if on.is_empty() { "" } else { on[on.len() - 1].clone() } }
@@ -124,7 +135,7 @@ priv fn place_packed(home: str, dir: str, on: Vec<str>) -> str needs { std.sys.F
         std.sys.Fs.make_dir_all("${dir}/config")?
         std.sys.Fs.write_atomic(choice_path(dir), game.choose_pack(text, now))?
     }
-    std.sys.Fs.write_atomic(placed_path(dir), std.json.encode(Placed { files: on.clone() }))?
+    std.sys.Fs.write_atomic(placed_path(dir), std.json.encode(Placed { files: on.clone(), theirs }))?
     ""
 }
 
@@ -135,7 +146,7 @@ priv fn put_packed(home: str, s: Start, marrow: str) -> Option<Word> needs { std
         return .Some(.Stuck { said: "${on[0].name} needs Marrow ${game.SHADER_PACKS_FROM} or newer, and this pack plays on ${marrow}.", todo: "Update Marrow in the pack's settings, or play without it.", log: "", fix: .Without([i.id.clone() for i in on]) })
     }
     let dir = pack_dir(home, s.id)
-    let gone = try { place_packed(home, dir, [stem_of(i.id) for i in on])? } catch { std.sys.IoError { .. } => return .Some(stuck((store.Error.Disk { path: "${dir}/shaderpacks" }).advice())) }
+    let gone = try { place_packed(home, dir, [stem_of(i.id) for i in on])? } catch { std.sys.IoError { .. } => return .Some(stuck((store.Error.Disk { path: dir }).advice())) }
     if gone.is_empty() { return .None }
     let id = "${PACKED}${gone}"
     .Some(.Stuck { said: "The file of ${packed_name(id)} is gone.", todo: "Add its .zip again, or play without it.", log: "", fix: .Without([id.clone()]) })
@@ -144,7 +155,7 @@ priv fn put_packed(home: str, s: Start, marrow: str) -> Option<Word> needs { std
 /// The shader pack the last game should have shown and did not, by its name.
 priv fn dark_pack(home: str, s: Start) -> str needs { std.sys.Fs } {
     let dir = pack_dir(home, s.id)
-    let chosen = game.chosen_pack(read_choice_text(dir))
+    let chosen = game.chosen_pack(read_choice_text(dir) ?? "")
     if chosen.is_empty() { return "" }
     for i in s.shaders { if i.on && game.same_pack(stem_of(i.id), chosen) { return if game.stayed_dark(dir) { i.name.clone() } else { "" } } }
     ""
