@@ -259,13 +259,17 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     s.reached = true
                     s.renew(all)
                     if s.page is .Packs && s.packs.is_empty() { s.enter(.Packs) }
+                    s.catch_up(true)
                 }
                 .Told { entry: e, .. } => {
                     s.catalogue.tell(e)
                     let page = s.page
                     if page is .Mod(entry) { s.want_mod(entry) }
                 }
-                .Quiet { reached } => s.reached = reached
+                .Quiet { reached } => {
+                    s.reached = reached
+                    s.catch_up(reached)
+                }
                 .Marrows(all) => s.newest = all.clone()
                 .Lives { id, worlds } => if s.at is .Some(ix) && s.packs[ix].id == id {
                     s.worlds = worlds.clone()

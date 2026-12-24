@@ -217,6 +217,29 @@ pub fn State.follow(mut s: State, link: str) {
     if link.ends_with(".png") { s.errands.push(.Picture(link.clone())); return }
     s.offer(link)
     if s.offered is .Some(_) { s.go(.Open) }
+    s.late = if s.lacks(link) { link.clone() } else { "" }
+    // The catalogue is as old as this window, and the link may be to something newer.
+    if !s.late.is_empty() && !s.errands.any({ e => e is .Refresh }) { s.errands.push(.Refresh) }
+}
+
+/// Whether a link names something that is not in the catalogue.
+priv fn State.lacks(s: State, link: str) -> bool {
+    match read_link(link) {
+        .Some(Mod(id)) => s.catalogue.find(id) is .None
+        .Some(Pack(id)) => s.catalogue.find(id, true) is .None
+        .Some(Shader(id)) => s.catalogue.find("${SHADER}${id}") is .None
+        _ => false
+    }
+}
+
+/// Opens the link that waited for the registry, or says why it cannot be. `reached` is whether the
+/// registry answered.
+pub fn State.catch_up(mut s: State, reached: bool) {
+    let link = std.mem.take(mut s.late)
+    if link.is_empty() { return }
+    if !s.lacks(link) { s.follow(link); return }
+    s.serial += 1
+    s.notice = .Some(Notice { serial: s.serial, text: if reached { "That link leads to something Marrow does not have." } else { "Could not look that link up. Check your connection and open it again." } })
 }
 
 priv fn State.advance(mut s: State, at: Stage, got: game.Progress) {
