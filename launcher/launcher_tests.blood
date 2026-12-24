@@ -741,11 +741,19 @@ test "a pack made to do harm is refused, and it cannot name a picture that is a 
 test "Linux says where downloads go, and a path keeps its meaning in a menu entry" {
     let said = "# made by the system\nXDG_DESKTOP_DIR=\"$$HOME/Bureau\"\nXDG_DOWNLOAD_DIR=\"$$HOME/T\u{e9}l\u{e9}chargements\"\n"
     assert named_downloads(said, "/home/user") == .Some("/home/user/T\u{e9}l\u{e9}chargements")
-    assert named_downloads("XDG_DOWNLOAD_DIR=\"/data/in\"", "/home/user") == .Some("/data/in")
-    for none in ["", "XDG_DOWNLOAD_DIR=\"", "XDG_DOWNLOAD_DIR=\"$$HOME/\"", "XDG_DOWNLOAD_DIR=\"in\""] { assert named_downloads(none, "/home/user") is .None }
-    assert exec_word("/opt/marrow-1.0/marrow") == "/opt/marrow-1.0/marrow"
-    assert exec_word("/opt/Marrow \u{e9}/marrow") == "\"/opt/Marrow \u{e9}/marrow\""
-    assert exec_word("/a$$b`c\"d\\e%f") == "\"/a\\\\$$b\\\\`c\\\\\"d\\\\\\\\e%%f\""
+    assert named_downloads(said, "/home/user/") == .Some("/home/user/T\u{e9}l\u{e9}chargements")
+    assert named_downloads("XDG_DOWNLOAD_DIR=\"/data/in/\"", "/home/user") == .Some("/data/in")
+    assert named_downloads("XDG_DOWNLOAD_DIR=\"/data/$$HOME\"", "/home/user") == .Some("/data/$$HOME")
+    for none in ["", "XDG_DOWNLOAD_DIR=\"", "XDG_DOWNLOAD_DIR=\"$$HOME\"", "XDG_DOWNLOAD_DIR=\"$$HOME/\"", "XDG_DOWNLOAD_DIR=\"$$HOME_OTHER/in\"", "XDG_DOWNLOAD_DIR=\"in\""] {
+        assert named_downloads(none, "/home/user") is .None
+    }
+    assert named_downloads("XDG_DOWNLOAD_DIR=\"$$HOME/\"", "/home/user/") is .None
+    assert exec_word("/opt/marrow-1.0/marrow") == .Some("/opt/marrow-1.0/marrow")
+    assert exec_word("/opt/Marrow \u{e9}/marrow") == .Some("\"/opt/Marrow \u{e9}/marrow\"")
+    assert exec_word("/a$$b`c\"d\\e%f") == .Some("\"/a\\\\$$b\\\\`c\\\\\"d\\\\\\\\e%%f\"")
+    for bad in ["", "/opt/a\nb/marrow", "/opt/a\rb/marrow", "/opt/a\tb/marrow", "/opt/a\u{0}b"] {
+        assert exec_word(bad) is .None
+    }
 }
 
 test "taking a shared pack keeps its versions and mods we do not know, and leaves out what was off" {

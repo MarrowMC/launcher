@@ -74,26 +74,44 @@ const FOUND_MAX: u64 = 4
 pub const SHOTS_MAX: u64 = 5
 const CARD_NS: u64 = 60_000_000_000
 
-const DOWNLOADS_KEY: str = "XDG_DOWNLOAD_DIR=\""
+priv const DOWNLOADS_KEY: str = "XDG_DOWNLOAD_DIR=\""
 
 /// The Downloads folder in the text of `user-dirs.dirs`, if it names one. One that is the home
 /// folder itself is how a system says there is none.
-fn named_downloads(text: str, home: str) -> Option<str> {
+priv fn named_downloads(text: str, home: str) -> Option<str> {
+    let base = home.clone()
+    while base.len() > 1 && base.ends_with("/") { base = base[0..base.len() - 1].clone() }
     for line in text.lines() {
         if line.len() <= DOWNLOADS_KEY.len() || !line.starts_with(DOWNLOADS_KEY) || !line.ends_with("\"") { continue }
-        let dir = line[DOWNLOADS_KEY.len()..line.len() - 1].clone().replace("$$HOME", home)
-        return if dir.starts_with("/") && dir != home && dir != "${home}/" { .Some(dir) } else { .None }
+        let raw = line[DOWNLOADS_KEY.len()..line.len() - 1]
+        let dir = if raw == "$$HOME" {
+            return .None
+        } else if raw.starts_with("$$HOME/") {
+            if base == "/" { raw[5..].clone() } else { "${base}${raw[5..]}" }
+        } else {
+            raw.clone()
+        }
+        while dir.len() > 1 && dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
+        return if dir.starts_with("/") && dir != base { .Some(dir) } else { .None }
     }
     .None
 }
 
+/// An XDG directory from the environment when it is absolute, or `fallback` otherwise.
+priv fn xdg_dir(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty(name) {
+        .Some(dir) if dir.starts_with("/") => dir.clone()
+        _ => fallback.clone()
+    }
+}
+
 /// Where the player's browser and chat apps save files. Linux names that folder in the player's own
 /// language and writes the name down. `MARROW_DOWNLOADS` overrides it.
-fn downloads() -> str needs { std.sys.Env, std.sys.Fs } {
+priv fn downloads() -> str needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var_non_empty("MARROW_DOWNLOADS") is .Some(dir) { return dir.clone() }
     let home = std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? "."
     if std.os.target() is .Linux {
-        let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${home}/.config"
+        let config = xdg_dir("XDG_CONFIG_HOME", "${home}/.config")
         let text = std.sys.Fs.read_text("${config}/user-dirs.dirs") ?? ""
         if named_downloads(text, home) is .Some(dir) { return dir.clone() }
     }
@@ -371,20 +389,23 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
     }
 }
 
-/// A path as one word of a `.desktop` file's `Exec`. What a shell would read as its own is escaped
-/// once for the word and once more for the file. A plain path stays bare, because the `xdg-open` of
-/// small desktops cannot read a quoted one.
-fn exec_word(path: str) -> str {
+/// A path as one word of a `.desktop` file's `Exec`, or nothing when it is empty or holds a control
+/// byte that could break or inject a line. What a shell would read as its own is escaped once for
+/// the word and once more for the file. A plain path stays bare, because the `xdg-open` of small
+/// desktops cannot read a quoted one.
+priv fn exec_word(path: str) -> Option<str> {
+    if path.is_empty() { return .None }
     let odd = false
     for i in 0..path.len() {
         let b = path.byte(i)
+        if b < ' ' || b == 0x7fu8 { return .None }
         let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '.' || b == '-' || b == '_'
         if !plain { odd = true }
     }
-    if !odd { return path.clone() }
+    if !odd { return .Some(path.clone()) }
     let word = path.replace("\\", "\\\\\\\\")
     for c in ["\"", "`", "$$"] { word = word.replace(c, "\\\\${c}") }
-    "\"${word.replace("%", "%%")}\""
+    .Some("\"${word.replace("%", "%%")}\"")
 }
 
 /// Has Windows or Linux hand `marrow://` links to this program, for this player only. On a Mac the
@@ -399,12 +420,13 @@ priv fn open_links(on: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Pr
             && registry(["add", "${key}\\shell\\open\\command", "/ve", "/d", "\"${me.replace("/", "\\")}\" \"%1\"", "/f"])
     }
     let user = std.sys.Env.var_non_empty("HOME") ?? return false
-    let dir = "${std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "${user}/.local/share"}/applications"
+    let dir = "${xdg_dir("XDG_DATA_HOME", "${user}/.local/share")}/applications"
     let file = "${dir}/marrow-links.desktop"
     try {
         if !on { if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }; return true }
+        let .Some(exec) = exec_word(me) else { return false }
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.Fs.write_atomic(file, "[Desktop Entry]\nType=Application\nName=Marrow\nExec=${exec_word(me)} %u\nNoDisplay=true\nMimeType=x-scheme-handler/marrow;\n")?
+        std.sys.Fs.write_atomic(file, "[Desktop Entry]\nType=Application\nName=Marrow\nExec=${exec} %u\nNoDisplay=true\nMimeType=x-scheme-handler/marrow;\n")?
         std.sys.Process.run_status(std.sys.argv_command(["xdg-mime", "default", "marrow-links.desktop", "x-scheme-handler/marrow"]))?.status is .Code { code: 0 }
     } catch { std.sys.IoError { .. } => false }
 }
