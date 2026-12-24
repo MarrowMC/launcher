@@ -217,7 +217,7 @@ test "Play leaves out only what the pack was never played with" {
 }
 
 priv fn shelved_names(s: State) -> Vec<str> {
-    [match r { .Working => "Working on", .Downloaded => "Downloaded", .More => "more", .Made(i) => s.made[i].name.clone(), .Stock(i) => s.name_of(s.stock[i].id) } for r in s.pile]
+    [match r { .Working => "Working on", .Downloaded => "Downloaded", .More => "more", .Own => "own", .Made(i) => s.made[i].name.clone(), .Stock(i) => s.name_of(s.stock[i].id) } for r in s.pile]
 }
 
 fn in_making(name: str, game: str = "26.4.1") -> smith.Made { smith.Made { dir: "/me/dev/${name}", id: fold(name), name: name.clone(), version: "0.1.0", about: "", games: [game.clone()], kind: .Mod, edited: 999_000_000_000_000 } }
@@ -236,6 +236,33 @@ test "mods being made here come first, the last edited few of them, and the rest
     assert folder_words("/me/dev/M1", "/me") == "~/dev/M1" && folder_words("/other", "/me") == "/other"
     tell(mut s, .OpenMade(1))
     assert s.errands.any({ e => e is .Reveal(dir) && dir == "/me/dev/M1" })
+}
+
+test "a folder somebody adds is looked through from then on, and one without a mod is not kept" {
+    let s = one_pack()
+    s.user = "/me"
+    s.hear(.Stocked([in_stock("ember")]))
+    tell(mut s, .Library)
+    assert shelved_names(s) == ["Ember", "own"]
+    tell(mut s, .AddFolder)
+    tell(mut s, .AddFolder)
+    assert [1u64 for e in s.errands if e is .Choose].len() == 1
+    s.chose("/me", [])
+    s.chose("/away/none", [])
+    assert s.settings.folders.is_empty() && !s.errands.any({ e => e is .Settle(_) })
+    s.chose("/away/art/vein", ["Vein"])
+    assert s.notice is .Some(n) && n.text == "Added Vein to your library."
+    s.chose("/away/art", ["Vein", "Horn"])
+    s.chose("/away/art/horn", ["Horn"])
+    assert s.settings.folders == ["/away/art"]
+    assert s.errands.any({ e => e is .Seek(own) && own == ["/away/art"] })
+    let mine = in_making("Vein")
+    mine.dir = "/away/art/vein"
+    s.take_made([mine.clone(), in_making("Ember")])
+    assert s.made.len() == 2
+    tell(mut s, .DropFolder(0))
+    assert s.settings.folders.is_empty() && [m.name.clone() for m in s.made] == ["Ember"]
+    assert lies_in("/a/b", "/a") && lies_in("/a", "/a") && !lies_in("/ab", "/a") && plain_dir(" /a/b/ ") == "/a/b"
 }
 
 test "one's own mod goes into the pack from its folder, asks the registry nothing, and stays out of what is shared" {
@@ -305,13 +332,13 @@ test "the library lists what is here by name, shaders last, and finds it" {
     let s = one_pack()
     s.hear(.Stocked([in_stock("rift"), in_stock("${SHADER}aaa"), in_stock("ember"), in_stock("zebra")]))
     tell(mut s, .Library)
-    assert shelved_names(s) == ["Ember", "Rift", "zebra", "aaa"]
+    assert shelved_names(s) == ["Ember", "Rift", "zebra", "aaa", "own"]
     assert stock_line(s) == "3 mods and 1 shader, 12.7 MB"
     s.kept.set("ri")
     s.repile(false)
     assert s.pile.len() == 1
     tell(mut s, .Escape)
-    assert s.pile.len() == 4
+    assert s.pile.len() == 5
     assert size_small(500) == "1 KB" && size_small(63_000) == "61 KB" && size_small(3_350_208) == "3.1 MB"
 }
 

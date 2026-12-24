@@ -29,8 +29,10 @@ pub enum Errand {
     /// Look at what is in the library, or take one thing out of it first.
     Stock
     LetGo(str)
-    /// Look for mods somebody is making on this computer.
-    Seek
+    /// Look for mods somebody is making on this computer, in these folders as well.
+    Seek(Vec<str>)
+    /// Let the player choose such a folder.
+    Choose
     /// Ask the registry what is new, or for one entry in full.
     Refresh
     Detail { id: str, pack: bool }
@@ -49,6 +51,8 @@ pub enum News {
     Tidied(store.Spare)
     Stocked(Vec<store.Stock>)
     Made(Vec<smith.Made>)
+    /// A folder the player chose, and the names of the mods in it.
+    Chose { dir: str, names: Vec<str> }
     /// Everything in the registry, or one entry of it in full.
     Fresh(Vec<Entry>)
     Told { entry: Entry, more: bool }
@@ -242,7 +246,7 @@ priv fn detail(home: str, id: str, pack: bool, host: u64, done: std.sync.Sink<Ne
 
 /// Carries out errands one at a time. Several of these share one queue, so a slow server holds up
 /// nothing else.
-pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Clip } {
+pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Chooser, Clip } {
     loop {
         let Sent { host, errand } = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
         let news: News = match errand {
@@ -272,7 +276,12 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
             .Tidy => try { .Tidied(store.tidy(home)?) } catch { e => { let a = e.advice(); .Say("${a.said} ${a.todo}") } }
             .Stock => .Stocked(whole_stock(home))
-            .Seek => .Made(smith.find(code_folders()))
+            .Seek(own) => .Made(smith.find(code_folders(), own))
+            .Choose => match choose_folder(host) {
+                .Dir(dir) => .Chose { dir: dir.clone(), names: if is_too_wide(dir, std.sys.Env.var(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? "") { [] } else { [m.name.clone() for m in smith.find([], [dir.clone()])] } }
+                .Nothing => .Say("")
+                .NoWindow => .Say("This desktop has no window to choose a folder in. Put your mod in dev, in your own folder.")
+            }
             .LetGo(id) => {
                 if is_shader(id) { drop_look(home, id) } else { store.let_go(home, id) ?? {} }
                 .Stocked(whole_stock(home))

@@ -386,6 +386,15 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.errands.push(.LetGo(id.clone()))
             say(mut s, mut cmds, "Removed ${s.name_of(id)} from your library.")
         }
+        .AddFolder => if !s.errands.any({ e => e is .Choose }) { s.errands.push(.Choose) }
+        .DropFolder(i) => if i < s.settings.folders.len() {
+            let dir = s.settings.folders[i].clone()
+            s.settings.folders.retain { f => f != dir }
+            s.errands.push(.Settle(s.settings.clone()))
+            // Those in folders that are looked at anyway come back with the answer.
+            s.take_made([m.clone() for m in s.made if !lies_in(m.dir, dir)])
+            s.errands.push(.Seek(s.settings.folders.clone()))
+        }
         .AllMade => {
             s.all_made = !s.all_made
             s.repile(true)
