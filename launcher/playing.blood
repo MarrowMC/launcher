@@ -18,6 +18,8 @@ pub struct Start {
     priv trusted_at: Vec<str> = []
     /// Newly requested `id@version:cap` tokens the player approved for this run.
     pub approved: Vec<str> = []
+    /// Mods its worlds may be opened without, as `id@folder`.
+    pub waived: Vec<str> = []
     /// Every shader the pack has, on or off.
     pub shaders: Vec<Item> = []
     pub into: Into = .Menu
@@ -205,9 +207,33 @@ priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, 
         .All(p) => p.clone()
         .Not(w) => return w.clone()
     }
+    if would_miss(home, whole, mods) is .Some(w) { return w.clone() }
     if put_shaders(home, s, tell) is .Some(w) { return w.clone() }
     let pass = try { let_in(home, s.uuid)? } catch { e => return .Turned(e) }
     play_as(home, whole, own, pick, mods, move pass, orders, tell)?
+}
+
+/// A question about the worlds this game may open and what they would lose, when there is one.
+priv fn would_miss(home: str, s: Start, mods: store.Plan) -> Option<Word> needs { std.sys.Fs } {
+    let folders: Vec<str> = match s.into {
+        .Server(_) => []
+        .World(w) => [w.clone()]
+        .Menu => [w.clone() for w in world_folders(home, s.id)]
+    }
+    let now = [f.mod.clone() for f in mods.mods]
+    let (worlds, ids, keys): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for folder in folders {
+        // A mod the player builds stands in for the registry's of the same name.
+        let gone = [id.clone() for id in store.world_misses(home, "${pack_dir(home, s.id)}/saves/${folder}", now) if !s.waived.contains("${id}@${folder}") && !s.mods.any({ m => m.id == id })]
+        if gone.is_empty() { continue }
+        worlds.push(world_name(home, s.id, folder))
+        for id in gone {
+            keys.push("${id}@${folder}")
+            if !ids.contains(id) { ids.push(id.clone()) }
+        }
+    }
+    if ids.is_empty() { return .None }
+    .Some(.Missed { worlds: move worlds, ids: move ids, keys: move keys, into: s.into.clone() })
 }
 
 /// The rest of it, once it is known who plays: gets the game, builds the player's own mods, starts

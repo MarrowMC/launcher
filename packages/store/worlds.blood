@@ -1,0 +1,53 @@
+/// What a world would lose. Marrow writes into a world which files it was last saved with, and the
+/// game drops every block and item of a mod that is no longer there without a word.
+namespace store
+
+@derive(std.Json) priv struct WorldLock { priv clots: Vec<str> = [] }
+
+priv const WORLD_LOCK_MAX: u64 = 262_144
+
+/// A built mod begins with a table of its parts: 16 bytes each, where, how many, how long.
+priv const TABLE_AT: u64 = 64
+priv const MODELS_PART: u64 = 12
+/// The table of a mod with no models at all.
+priv const NO_MODELS: u64 = 48
+
+/// Whether the built mod at `path` has blocks or items, which nothing can be without a model.
+/// Yes when it cannot be told: to ask once too often costs less than a world.
+priv fn adds_things(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return true
+    defer std.sys.Fs.close_quiet(move fd)
+    let head = std.bytes.Bytes.new()
+    let at = TABLE_AT + MODELS_PART * 16
+    let got = std.sys.Fs.read_at(fd, 0, at + 16, mut head) ?? return true
+    if got < at + 16 || !std.bytes.starts_with(head.view_of(), std.bytes.of_str(CLOT_MARK)) || head.view_of()[28] <= MODELS_PART { return true }
+    let long: u64 = 0
+    for i in 0..8 { long = long * 256 + head.view_of()[at + 15 - i].to_u64() }
+    long > NO_MODELS
+}
+
+/// Mods from the registry that `world` was last saved with, that put blocks or items in it, and
+/// that are not among `now`.
+pub fn world_misses(home: str, world: str, now: Vec<Mod>) -> Vec<str> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("${world}/.marrow/pack.lock.json", WORLD_LOCK_MAX) ?? return []
+    let lock = std.json.decode_bytes<WorldLock>(raw.view_of()) ?? return []
+    let here: Set<str> = Set.new()
+    for m in now { for l in m.layers { let _ = here.insert(l.blake3.clone()) } }
+    // The store names every file by its sum. Mods a player builds have other names.
+    let sums: Set<str> = Set.new()
+    for c in lock.clots { if is_sum(c) && !here.contains(c) { let _ = sums.insert(c.clone()) } }
+    if sums.is_empty() { return [] }
+    let out: Vec<str> = []
+    let told: Vec<std.sys.DirEntry> = std.sys.Fs.list("${home}/registry/v1/mods") ?? []
+    for f in told {
+        if !f.name.ends_with(".json") { continue }
+        let id = f.name[0..f.name.len() - 5].clone()
+        if now.any({ m => m.id == id }) { continue }
+        let .Some(e) = last_told(home, id) else { continue }
+        let used = false
+        for r in e.versions { for l in r.layers { if sums.contains(l.blake3) && adds_things(layer_path(home, l.blake3)) { used = true } } }
+        if used { out.push(id) }
+    }
+    out.sort()
+    move out
+}
