@@ -42,8 +42,12 @@ fn unpack_zip(bytes: [u8], into: str, leave: Vec<str>, strip: u64) -> Vec<str> n
         if !folder && !left && !name.is_empty() { take.push((i, name)) }
     }
     let out: Vec<str> = []
+    // What an archive says of its sizes was held against the limit above. This counts what comes out.
+    let left = UNPACKED_MAX
     for (i, name) in take {
-        let plain = a.bytes_at(i, most) ?? fail .Bad { what: "An archive" }
+        let plain = a.bytes_at(i, zip.Options { max_inflate_bytes: left, ..most }) ?? fail .Bad { what: "An archive" }
+        if plain.len() > left { fail .Bad { what: "An archive" } }
+        left -= plain.len()
         put(into, name, plain)?
         out.push(name.clone())
     }
