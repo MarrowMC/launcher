@@ -2,13 +2,13 @@
 /// its name only once it is whole, right and allowed, so whatever has a name can be trusted.
 namespace store
 
-const HOPS_MAX: u64 = 5
-const TRIES: u64 = 3
+priv const HOPS_MAX: u64 = 5
+priv const TRIES: u64 = 3
 /// Silence after which a download counts as stuck.
-const STALL_MS: u64 = 15_000
-const WAIT_MAX_S: u64 = 60
+priv const STALL_MS: u64 = 15_000
+priv const WAIT_MAX_S: u64 = 60
 /// How often a pause asks whether it is still wanted.
-const NAP_MS: u64 = 100
+priv const NAP_MS: u64 = 100
 
 /// Why a try did not bring the file.
 @derive(Copy)
@@ -26,18 +26,21 @@ priv enum Miss {
 
 /// The answers that are being read now, so that stopping can cut them off instead of waiting for
 /// each to say something more.
-struct Live { priv ids: std.sync.Mutex<Vec<u64>> }
+pub struct Live { priv ids: std.sync.Mutex<Vec<u64>> }
 
-fn Live.add(l: Live, id: u64) { l.ids.with { mut ids => ids.push(id) } }
+/// Notes an answer that is being read from now on.
+pub fn Live.add(l: Live, id: u64) { l.ids.with { mut ids => ids.push(id) } }
 
-fn Live.drop(l: Live, id: u64) { l.ids.with { mut ids => ids.retain { i => i != id } } }
+/// Forgets an answer that has been read.
+pub fn Live.drop(l: Live, id: u64) { l.ids.with { mut ids => ids.retain { i => i != id } } }
 
-fn Live.hang_up(l: Live) needs { Direct } {
+/// Cuts off every answer that is still being read.
+pub fn Live.hang_up(l: Live) needs { Direct } {
     for id in l.ids.with({ mut ids => ids.clone() }) { Direct.hang_up(id) }
 }
 
 /// How much of a file is on disk, and the digest of just that much.
-priv struct Half { got: u64, sum: std.hash.Blake3 }
+priv struct Half { priv got: u64, priv sum: std.hash.Blake3 }
 
 priv fn miss_of(f: net.Fault) -> Miss {
     match f {

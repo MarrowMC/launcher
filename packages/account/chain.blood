@@ -22,13 +22,13 @@ pub linear struct Chain {
 /// What the chain was for.
 pub linear struct Minted { priv token: Vec<u8>, priv lasts: u64, priv profile: Profile }
 
-const GAME: str = "https://api.minecraftservices.com"
+priv const GAME: str = "https://api.minecraftservices.com"
 /// How long Minecraft's own tokens last, and the most we believe one does.
-const DAY_S: u64 = 86_400
+priv const DAY_S: u64 = 86_400
 
 /// Names that mean this account may play Java Edition. The last two are Game Pass, where the
 /// player really does have the game for as long as they subscribe.
-const OWNS: [str; 4] = ["product_minecraft", "game_minecraft", "product_game_pass_pc", "product_game_pass_ultimate"]
+priv const OWNS: [str; 4] = ["product_minecraft", "game_minecraft", "product_game_pass_pc", "product_game_pass_ultimate"]
 
 pub fn Chain.begin(client: Client, move access: Vec<u8>) -> Chain { Chain { at: .Xbox, token: access, hash: "", mark: if client.stands_in() { "t=" } else { "d=" }, lasts: 0, profile: Profile {} } }
 
@@ -37,7 +37,8 @@ pub fn Chain.close(move c: Chain) {
     wipe(mut token)
 }
 
-fn Chain.finish(move c: Chain) -> Minted {
+/// What the chain was for, once it is done.
+pub fn Chain.finish(move c: Chain) -> Minted {
     let Chain { token, lasts, profile, .. } = move c
     Minted { token, lasts, profile }
 }
@@ -67,7 +68,7 @@ priv fn as_player(method: str, path: str, token: [u8]) -> net.Request {
 }
 
 /// The next request, or nothing once there is none to make.
-fn Chain.ask(c: Chain) -> Option<net.Request> {
+pub fn Chain.ask(c: Chain) -> Option<net.Request> {
     match c.at {
         .Xbox => .Some(json_post("https://user.auth.xboxlive.com/user/authenticate", wrap("{\"Properties\":{\"AuthMethod\":\"RPS\",\"SiteName\":\"user.auth.xboxlive.com\",\"RpsTicket\":\"${c.mark}", c.token, "\"},\"RelyingParty\":\"http://auth.xboxlive.com\",\"TokenType\":\"JWT\"}")))
         .Xsts => .Some(json_post("https://xsts.auth.xboxlive.com/xsts/authorize", wrap("{\"Properties\":{\"SandboxId\":\"RETAIL\",\"UserTokens\":[\"", c.token, "\"]},\"RelyingParty\":\"rp://api.minecraftservices.com/\",\"TokenType\":\"JWT\"}")))
@@ -136,7 +137,7 @@ priv fn Chain.refusal(c: Chain, status: u64, body: [u8]) -> Error {
 }
 
 /// Reads the answer to the last request, and wipes it.
-fn Chain.take(mut c: Chain, move r: net.Response) fails { Error } {
+pub fn Chain.take(mut c: Chain, move r: net.Response) fails { Error } {
     defer wipe(mut r.body)
     if r.status != 200 { fail c.refusal(r.status, r.body) }
     try { c.read(r.body)? } catch {

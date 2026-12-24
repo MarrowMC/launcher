@@ -2,60 +2,60 @@
 /// on a worker, so a slow disk never costs a frame.
 namespace launcher
 
-struct Args {
+priv struct Args {
     /// Render one frame offscreen to this PNG and exit.
-    shot: str = ""
-    page: str = ""
+    priv shot: str = ""
+    priv page: str = ""
     /// Which mod or maker `--page` opens.
-    at: u64 = 0
-    find: str = ""
+    priv at: u64 = 0
+    priv find: str = ""
     /// A link to open, as the site's Install keys hand over.
-    link: str = ""
+    priv link: str = ""
     /// Draw only the card of the pack in this code.
-    card: str = ""
+    priv card: str = ""
     /// The picture on that card, when it is one of the player's own.
-    art: str = ""
-    tab: str = ""
-    pose: str = ""
-    size: ui.app.Size = ui.app.Size.new(WINDOW_W, WINDOW_H)
+    priv art: str = ""
+    priv tab: str = ""
+    priv pose: str = ""
+    priv size: ui.app.Size = ui.app.Size.new(WINDOW_W, WINDOW_H)
     /// Let a capture ask the registry, and press Download on the entry with this id first.
-    live: bool = false
-    get: str = ""
+    priv live: bool = false
+    priv get: str = ""
     /// Print how long the first frame took, then exit.
-    time: bool = false
+    priv time: bool = false
     /// Draw one frame that nobody sees and exit, to show that this launcher works here.
-    proof: bool = false
+    priv proof: bool = false
 }
 
 /// Turns a capture waits after its last picture, so the frame that shows it has been drawn.
-const SETTLED: u64 = 80
-const CAPTURE_WAIT_MS: u64 = 4
+priv const SETTLED: u64 = 80
+priv const CAPTURE_WAIT_MS: u64 = 4
 
 /// A page rolls most of the way in about this long. No step is shorter than the first of these, or
 /// counts for more than the second, so a page that rested starts as softly as it goes on.
-const ROLL_NS: f32 = 55_000_000.0
-const ROLL_STEP_NS: u64 = 6_000_000
-const ROLL_MOST_NS: u64 = 17_000_000
+priv const ROLL_NS: f32 = 55_000_000.0
+priv const ROLL_STEP_NS: u64 = 6_000_000
+priv const ROLL_MOST_NS: u64 = 17_000_000
 
 /// While the screen sleeps or the graphics driver is busy, a frame may not be taken, and Blood then
 /// tries again without waiting. This many turns in a row that each took next to no time are that,
 /// since otherwise every frame waits for the screen, and they are given a rest between them.
-const RUSHED: u64 = 24
+priv const RUSHED: u64 = 24
 priv const NOTICE_NS: u64 = 8_000_000_000
 priv const NOTICE_LOOK_MS: u64 = 1_000
 /// How often it is seen whether a silent registry is to be asked again.
 priv const SILENT_LOOK_MS: u64 = 2_000
-const RUSHED_NS: u64 = 2_500_000
-const REST_MS: i64 = 8
+priv const RUSHED_NS: u64 = 2_500_000
+priv const REST_MS: i64 = 8
 
 /// The window the launcher was drawn for. On a larger one everything grows, as the game's own
 /// screens do, up to half as large again.
-const DRAWN_W: f32 = 1280.0
-const DRAWN_H: f32 = 800.0
-const SCALE_MAX: f32 = 1.5
+priv const DRAWN_W: f32 = 1280.0
+priv const DRAWN_H: f32 = 800.0
+priv const SCALE_MAX: f32 = 1.5
 
 /// Thousandths of its usual size to draw at in a window of `w` by `h` unscaled points.
-fn scale_for(w: f32, h: f32) -> u64 {
+priv fn scale_for(w: f32, h: f32) -> u64 {
     let fits = std.f32.floor(std.num.min(w / DRAWN_W, h / DRAWN_H) * 4.0) / 4.0
     (std.num.clamp(fits, 1.0, SCALE_MAX) * 1_000.0).to_u64()
 }
@@ -190,17 +190,17 @@ priv fn thin(mut r: ui.app.Runner<Win, Msg>, mut s: State, kind: str, most: u64)
 }
 
 /// The ways to the two long workers.
-struct Long {
-    knocks: std.sync.Sink<Knocked>
-    stops: std.sync.Sink<()>
-    starts: std.sync.Sink<Start>
-    orders: std.sync.Sink<game.Order>
+priv struct Long {
+    priv knocks: std.sync.Sink<Knocked>
+    priv stops: std.sync.Sink<()>
+    priv starts: std.sync.Sink<Start>
+    priv orders: std.sync.Sink<game.Order>
     /// The window, once there is one.
-    hosts: std.sync.Sink<u64>
-    drawn: std.sync.Sink<u64>
-    wishes: std.sync.Sink<renew.Order>
-    gets: std.sync.Sink<Get>
-    ungets: std.sync.Sink<u64>
+    priv hosts: std.sync.Sink<u64>
+    priv drawn: std.sync.Sink<u64>
+    priv wishes: std.sync.Sink<renew.Order>
+    priv gets: std.sync.Sink<Get>
+    priv ungets: std.sync.Sink<u64>
 }
 
 priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: std.sync.Channel<str>, asks: std.sync.Sink<Ask>, ready: std.sync.Channel<Picture>, chores: std.sync.Sink<Sent>, news: std.sync.Channel<News>, long: Long, words: std.sync.Channel<Word>, began: u64) -> u8

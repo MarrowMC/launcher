@@ -2,12 +2,12 @@
 /// it has none, Eclipse Temurin's comes as one archive.
 namespace game
 
-enum Java {
+priv enum Java {
     Files { dir: str, exe: str, needs: Vec<Need>, runs: Vec<str>, links: Vec<(str, str)> }
     Archive { dir: str, need: Need }
 }
 
-const JAVA_LIST: str = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json"
+priv const JAVA_LIST: str = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json"
 
 /// What Mojang calls a machine in its list of Javas.
 priv fn mojang_key(on: Platform) -> str {
@@ -19,7 +19,7 @@ priv fn mojang_key(on: Platform) -> str {
 }
 
 /// The list of files in Mojang's Java for this machine, or nothing when there is none.
-fn find_java(list: [u8], component: str, on: Platform) -> Option<Need> fails { std.json.Bad, std.Malformed } {
+priv fn find_java(list: [u8], component: str, on: Platform) -> Option<Need> fails { std.json.Bad, std.Malformed } {
     let .Some(here) = std.json.Cursor.new(list).opt_field(mojang_key(on))? else { return .None }
     let .Some(all) = here.opt_field(component)? else { return .None }
     let .Some(first) = all.next_elem()? else { return .None }
@@ -37,7 +37,7 @@ priv fn is_exe(path: str, os: Os) -> bool {
 }
 
 /// Reads the list `find_java` found. `dir` is where that Java goes.
-fn read_java(list: [u8], dir: str, os: Os) -> Java fails { std.json.Bad, std.Malformed } {
+priv fn read_java(list: [u8], dir: str, os: Os) -> Java fails { std.json.Bad, std.Malformed } {
     let exe = ""
     let needs: Vec<Need> = []
     let runs: Vec<str> = []
@@ -66,13 +66,13 @@ fn read_java(list: [u8], dir: str, os: Os) -> Java fails { std.json.Bad, std.Mal
 }
 
 /// Where Temurin says what its newest Java of a major version is.
-fn temurin_url(major: u64, on: Platform) -> str {
+priv fn temurin_url(major: u64, on: Platform) -> str {
     let cpu = match on.cpu { .X64 => "x64", .Arm64 => "aarch64" }
     let os = match on.os { .Windows => "windows", .Mac => "mac", .Linux => "linux" }
     "https://api.adoptium.net/v3/assets/latest/${major}/hotspot?architecture=${cpu}&image_type=jre&os=${os}"
 }
 
-fn read_temurin(answer: [u8]) -> Option<Java> fails { std.json.Bad, std.Malformed } {
+priv fn read_temurin(answer: [u8]) -> Option<Java> fails { std.json.Bad, std.Malformed } {
     let all = std.json.Cursor.new(answer)
     let .Some(first) = all.next_elem()? else { return .None }
     let file = first.field("binary")?.field("package")?
@@ -86,7 +86,7 @@ fn read_temurin(answer: [u8]) -> Option<Java> fails { std.json.Bad, std.Malforme
 }
 
 /// Every file under `dir`, as needs already met, for a Java that came as an archive.
-fn walk(store: str, dir: str) -> Vec<Need> needs { std.sys.Fs, Machine } {
+priv fn walk(store: str, dir: str) -> Vec<Need> needs { std.sys.Fs, Machine } {
     let out: Vec<Need> = []
     let open: Vec<str> = [dir.clone()]
     while !open.is_empty() {
@@ -99,7 +99,7 @@ fn walk(store: str, dir: str) -> Vec<Need> needs { std.sys.Fs, Machine } {
 }
 
 /// Puts an archived Java in place whole: it is unpacked beside its folder and then renamed.
-fn place_archive(store: str, dir: str, need: Need, os: Os) -> (str, Vec<Need>) needs { std.sys.Fs, Machine } fails { Error } {
+priv fn place_archive(store: str, dir: str, need: Need, os: Os) -> (str, Vec<Need>) needs { std.sys.Fs, Machine } fails { Error } {
     let from = "${store}/${need.to}"
     let part = "${store}/${dir}.part"
     let whole = "${store}/${dir}"
@@ -113,7 +113,7 @@ fn place_archive(store: str, dir: str, need: Need, os: Os) -> (str, Vec<Need>) n
 }
 
 /// A Java that was unpacked before: the program to run and every file.
-fn found_archive(store: str, dir: str, os: Os) -> (str, Vec<Need>) needs { std.sys.Fs, Machine } fails { Error } {
+priv fn found_archive(store: str, dir: str, os: Os) -> (str, Vec<Need>) needs { std.sys.Fs, Machine } fails { Error } {
     let all = walk(store, dir)
     for n in all { if is_exe(n.to[dir.len() + 1..], os) { return (n.to.clone(), move all) } }
     fail .Bad { what: "Java" }

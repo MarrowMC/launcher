@@ -3,15 +3,15 @@
 /// read as a file anybody could have written.
 namespace launcher
 
-const SERVERS_MAX: u64 = 4_194_304
+priv const SERVERS_MAX: u64 = 4_194_304
 /// Tags inside tags. The game's own list needs three.
-const DEPTH_MAX: u64 = 16
-const ADDRESS_MAX: u64 = 253
+priv const DEPTH_MAX: u64 = 16
+priv const ADDRESS_MAX: u64 = 253
 /// What the game calls a server nobody named, which tells nobody anything.
-const UNNAMED: str = "Minecraft Server"
+priv const UNNAMED: str = "Minecraft Server"
 
 /// Reads numbers and words off the front of a file.
-priv struct Tags { raw: Vec<u8>, at: u64 = 0 }
+priv struct Tags { priv raw: Vec<u8>, priv at: u64 = 0 }
 
 priv enum Bad { Bad }
 
@@ -66,7 +66,7 @@ priv fn Tags.pass(mut t: Tags, kind: u64, depth: u64) fails { Bad } {
 }
 
 /// An address goes to the game as one word of its own, and must not look like an order to it.
-fn is_address(a: str) -> bool {
+priv fn is_address(a: str) -> bool {
     if a.is_empty() || a.len() > ADDRESS_MAX || a.starts_with("-") { return false }
     for c in a.chars() { if c <= ' ' || c == '"' || c == '\\' || c == '/' || c == '\u{7f}' { return false } }
     true
@@ -107,13 +107,13 @@ priv fn Tags.servers(mut t: Tags) -> Vec<World> fails { Bad } {
 }
 
 /// The servers in the list, in the player's own order.
-fn read_servers(move raw: Vec<u8>) -> Vec<World> {
+priv fn read_servers(move raw: Vec<u8>) -> Vec<World> {
     let t = Tags { raw }
     let found: Vec<World> = try { t.servers()? } catch { _ => [] }
     move found
 }
 
-fn find_servers(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } {
+priv fn find_servers(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } {
     let raw = std.sys.Fs.read_regular_bounded("${home}/instances/${pack}/servers.dat", SERVERS_MAX) ?? return []
     read_servers([b for b in raw.view_of()])
 }

@@ -2,11 +2,11 @@
 /// typed on any device. Either ends in one token for Xbox and one to come back with.
 namespace account
 
-const AUTHORITY: str = "https://login.microsoftonline.com/consumers/oauth2/v2.0"
-const SCOPE: str = "XboxLive.signin offline_access"
-const FORM: str = "application/x-www-form-urlencoded"
+priv const AUTHORITY: str = "https://login.microsoftonline.com/consumers/oauth2/v2.0"
+priv const SCOPE: str = "XboxLive.signin offline_access"
+priv const FORM: str = "application/x-www-form-urlencoded"
 /// Random bytes in a state and in a verifier. Either is 43 letters.
-const SECRET_LEN: u64 = 32
+priv const SECRET_LEN: u64 = 32
 
 /// One trip through the browser. It ends in `close`, which wipes it.
 pub linear struct Attempt {
@@ -95,7 +95,7 @@ pub fn Attempt.url(a: Attempt) -> str {
 }
 
 /// Whether a callback answers this attempt. The time it takes says nothing about the state.
-fn Attempt.owns(a: Attempt, state: [u8]) -> bool { std.crypto.ct_eq(a.state, state) }
+pub fn Attempt.owns(a: Attempt, state: [u8]) -> bool { std.crypto.ct_eq(a.state, state) }
 
 /// Adds a field, with everything that is not a letter, a digit or `-._` escaped.
 priv fn field(mut form: Vec<u8>, key: str, value: [u8]) {
@@ -124,7 +124,8 @@ priv fn post(path: str, move body: Vec<u8>) -> net.Request {
     }
 }
 
-fn Attempt.redeem(a: Attempt, code: [u8]) -> net.Request {
+/// Asks Microsoft for tokens in return for the code the browser brought.
+pub fn Attempt.redeem(a: Attempt, code: [u8]) -> net.Request {
     let body = form_for(code)
     field(mut body, "client_id", a.client)
     field(mut body, "grant_type", "authorization_code")
@@ -153,7 +154,8 @@ priv fn ask_ticket(client: Client) -> net.Request {
     post("devicecode", move body)
 }
 
-fn Ticket.poll(t: Ticket, client: Client) -> net.Request {
+/// Asks whether the code has been typed yet.
+pub fn Ticket.poll(t: Ticket, client: Client) -> net.Request {
     let body = form_for(t.device)
     field(mut body, "client_id", client.id)
     field(mut body, "grant_type", "urn:ietf:params:oauth:grant-type:device_code")
@@ -208,9 +210,9 @@ priv fn read_answer(move r: net.Response) -> Answer fails { Error } {
 }
 
 /// Seconds between polls when Microsoft names none, and the most it may ask for.
-const POLL_S: u64 = 5
-const POLL_MAX_S: u64 = 60
-const TICKET_MAX_S: u64 = 1_800
+priv const POLL_S: u64 = 5
+priv const POLL_MAX_S: u64 = 60
+priv const TICKET_MAX_S: u64 = 1_800
 
 priv fn ticket_of(body: [u8]) -> Ticket fails { std.json.Bad, Error } {
     let c = std.json.Cursor.new(body)

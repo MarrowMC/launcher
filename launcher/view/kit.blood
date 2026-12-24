@@ -5,33 +5,33 @@ namespace launcher
 /// What a key is made of: the side that shows below it, its top while it is up and while it is
 /// held down, and its two inks.
 @derive(Copy)
-pub struct Face { side: ui.Color, focus: ui.Id, top: ui.StyleId, sunk: ui.StyleId, up: ui.StyleId, down: ui.StyleId, words: ui.StyleId, ink: ui.Color, mark: ui.Color }
+pub struct Face { pub side: ui.Color, pub focus: ui.Id, pub top: ui.StyleId, pub sunk: ui.StyleId, pub up: ui.StyleId, pub down: ui.StyleId, pub words: ui.StyleId, pub ink: ui.Color, pub mark: ui.Color }
 
 @derive(Copy)
 pub struct Kit {
-    look: Look
-    title: ui.StyleId
-    head: ui.StyleId
-    body: ui.StyleId
-    strong: ui.StyleId
-    soft: ui.StyleId
+    pub look: Look
+    pub title: ui.StyleId
+    pub head: ui.StyleId
+    pub body: ui.StyleId
+    pub strong: ui.StyleId
+    pub soft: ui.StyleId
     /// Small words beside others.
-    small: ui.StyleId
+    pub small: ui.StyleId
     /// The same, for something new.
-    small_lit: ui.StyleId
+    pub small_lit: ui.StyleId
     /// Words that open something.
-    link: ui.StyleId
-    link_small: ui.StyleId
-    clip: ui.StyleId
-    hair: ui.StyleId
-    quiet: Face
+    pub link: ui.StyleId
+    pub link_small: ui.StyleId
+    pub clip: ui.StyleId
+    pub hair: ui.StyleId
+    pub quiet: Face
     /// A quiet key that starts the game.
-    quiet_play: Face
-    bone: Face
+    pub quiet_play: Face
+    pub bone: Face
     /// The key that starts the game.
-    play: Face
+    pub play: Face
     /// What the keyboard is on.
-    focus: ui.Id
+    pub focus: ui.Id
 }
 
 priv fn face(mut v: ui.View<Msg>, focus: ui.Id, top: ui.Color, hover: ui.Color, press: ui.Color, side: ui.Color, words: ui.Color, mark: ui.Color) -> Face {
@@ -47,21 +47,21 @@ priv fn face(mut v: ui.View<Msg>, focus: ui.Id, top: ui.Color, hover: ui.Color, 
 }
 
 /// `st` for the thing called `id`, which shows a ring around it when the keyboard is there.
-fn focal(mut v: ui.View<Msg>, id: ui.Id, st: ui.Style) -> ui.StyleId { v.style(ui.Style { focus_for: id, ..st }) }
+priv fn focal(mut v: ui.View<Msg>, id: ui.Id, st: ui.Style) -> ui.StyleId { v.style(ui.Style { focus_for: id, ..st }) }
 
 /// Called right after something that can be pressed. Blood draws its ring only around buttons and
 /// things that take input, so what the keyboard is on takes input too, and passes all of it on.
-fn heed(mut v: ui.View<Msg>, focus: ui.Id, id: ui.Id) {
+priv fn heed(mut v: ui.View<Msg>, focus: ui.Id, id: ui.Id) {
     if !focus.is_none() && id == focus { v.on_input { move _ => .Pass } }
 }
 
 /// A row that can be pressed, one of several called `name`.
-fn row_st(mut v: ui.View<Msg>, name: str, i: u64, k: Kit) -> ui.StyleId {
+priv fn row_st(mut v: ui.View<Msg>, name: str, i: u64, k: Kit) -> ui.StyleId {
     focal(mut v, v.id_at(name, i), ui.Style { radius: R_KEY, hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on), clip_children: true })
 }
 
 /// What floats over the page. It comes in one soft move, all of it together.
-fn floating(k: Kit, from: f32) -> ui.Style {
+priv fn floating(k: Kit, from: f32) -> ui.Style {
     ui.Style {
         overlay: true, radius: R_KEY + 2.0, bg: .Some(k.look.raised), border_w: 1.0, border: .Some(k.look.raised_edge)
         shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.32
@@ -70,11 +70,11 @@ fn floating(k: Kit, from: f32) -> ui.Style {
 }
 
 /// A picture to pick, one of several called `name`. All but the chosen one stand back.
-fn choice_st(mut v: ui.View<Msg>, name: str, i: u64, on: bool, back: f32) -> ui.StyleId {
+priv fn choice_st(mut v: ui.View<Msg>, name: str, i: u64, on: bool, back: f32) -> ui.StyleId {
     focal(mut v, v.id_at(name, i), ui.Style { radius: R_KEY, opacity: if on { 1.0 } else { back }, hover_opacity: .Some(1.0) })
 }
 
-fn type_st(face: u8, pt: f32, ink: ui.Color) -> ui.Style {
+priv fn type_st(face: u8, pt: f32, ink: ui.Color) -> ui.Style {
     ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink) }
 }
 
@@ -102,14 +102,14 @@ pub fn Kit.new(mut v: ui.View<Msg>, l: Look, focus: ui.Id) -> Kit {
     }
 }
 
-fn hair_h(mut v: ui.View<Msg>, key: str, k: Kit) {
+priv fn hair_h(mut v: ui.View<Msg>, key: str, k: Kit) {
     v.rect(key, ui.Box { h: .Fixed(1.0), style: k.hair })
     v.decorative()
 }
 
 /// Takes a mouse wheel's notches for what was just drawn, which come back as many small steps. A
 /// touchpad already sends those.
-fn glide(mut v: ui.View<Msg>) {
+priv fn glide(mut v: ui.View<Msg>) {
     v.on_input { move e =>
         match e.kind {
             .Wheel { dy, precise, .. } if !precise => .Send(.Glide(dy))
@@ -119,7 +119,7 @@ fn glide(mut v: ui.View<Msg>) {
 }
 
 /// Lets those steps move the page's list from anywhere over what was just drawn.
-fn wheel(mut v: ui.View<Msg>) {
+priv fn wheel(mut v: ui.View<Msg>) {
     v.on_input { move e =>
         match e.kind {
             .Wheel { dy, precise, .. } => .Send(if precise { .Scroll(dy) } else { .Glide(dy) })
@@ -129,7 +129,7 @@ fn wheel(mut v: ui.View<Msg>) {
 }
 
 /// An entry's picture, or its first letter on a plain ground when it has none.
-fn icon(mut v: ui.View<Msg>, key: str, s: State, e: Entry, side: f32, k: Kit) {
+priv fn icon(mut v: ui.View<Msg>, key: str, s: State, e: Entry, side: f32, k: Kit) {
     if !e.art.is_empty() {
         block(mut v, key, s, e.art, side)
         return
@@ -147,7 +147,7 @@ priv fn letter(mut v: ui.View<Msg>, key: str, name: str, side: f32, k: Kit) {
 }
 
 /// The square picture for `art`, or its place until it is ready.
-fn block(mut v: ui.View<Msg>, key: str, s: State, art: str, side: f32) {
+priv fn block(mut v: ui.View<Msg>, key: str, s: State, art: str, side: f32) {
     let id = s.image(art, "@icon")
     if id == ui.ImageId.none() {
         let place = v.style(ui.Style { bg: .Some(s.look.row_on) })
@@ -157,7 +157,7 @@ fn block(mut v: ui.View<Msg>, key: str, s: State, art: str, side: f32) {
 }
 
 /// A key on a page that is about one thing. The main one is wide, with larger words.
-fn hero(mut v: ui.View<Msg>, key: str, words: str, main: bool, face: Face, move msg: Msg, icon: Option<Mark> = .None) {
+priv fn hero(mut v: ui.View<Msg>, key: str, words: str, main: bool, face: Face, move msg: Msg, icon: Option<Mark> = .None) {
     let large = v.style(type_st(FACE_STRONG, PT_HERO, face.ink))
     // The main one is always as wide, unless its words are longer than that.
     let fixed = main && words.len() <= HERO_WORDS
@@ -167,7 +167,7 @@ fn hero(mut v: ui.View<Msg>, key: str, words: str, main: bool, face: Face, move 
     }
 }
 
-fn press(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, h: f32, face: Face, move msg: Msg, icon: Option<Mark> = .None) {
+priv fn press(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, h: f32, face: Face, move msg: Msg, icon: Option<Mark> = .None) {
     cap(mut v, key, w, h, .Center, if w is .Hug { 15.0 } else { 8.0 }, face, move msg) { mut v =>
         if icon is .Some(m) { mark(mut v, "mark", m, face.mark) }
         // One line, whatever the window: words that do not fit end in dots.
@@ -180,7 +180,7 @@ priv const WORDS_H: f32 = 20.0
 
 /// A key that stands above the page and goes down under a press. Both are always there and only
 /// one is painted, so a press moves nothing else on the page.
-fn cap(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, justify: ui.Justify, side: f32, face: Face, move msg: Msg, words: |mut ui.View<Msg>| -> ()) {
+priv fn cap(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, justify: ui.Justify, side: f32, face: Face, move msg: Msg, words: |mut ui.View<Msg>| -> ()) {
     let across = if w is .Hug { ui.Sizing.Hug } else { ui.Sizing.Fill }
     let top = ui.Box { w: across, h: .Fixed(h - LIP), align: .Center, justify, gap: 9.0, pad: ui.Insets.xy(side, 0.0), style: face.top }
     let id = v.scope_id().child(key)
@@ -197,7 +197,7 @@ fn cap(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, justify: ui.Justify,
 }
 
 /// Something cut into the page: its upper edge throws a shadow on its floor.
-fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside: |mut ui.View<Msg>| -> ()) {
+priv fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside: |mut ui.View<Msg>| -> ()) {
     let shade = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.shade) })
     let floor = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.floor) })
     v.col(key, ui.Box { w, h: .Fixed(h), justify: .End, style: shade }) { mut v =>
@@ -206,13 +206,13 @@ fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside: |mu
 }
 
 /// How the text in a well is drawn. An empty one shows its hint, quietly.
-fn field(mut v: ui.View<Msg>, f: ui.TextField, k: Kit) -> ui.StyleId {
+priv fn field(mut v: ui.View<Msg>, f: ui.TextField, k: Kit) -> ui.StyleId {
     let ink = if f.value.is_empty() { k.look.faint } else { k.look.text }
     v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(k.look.floor), caret_ink: .Some(k.look.marrow_hover), ..type_st(FACE_TEXT, PT_BODY, ink) })
 }
 
 /// One of a line of places. The current one is lit from below.
-fn tab(mut v: ui.View<Msg>, key: str, words: str, on: bool, k: Kit, move msg: Msg) {
+priv fn tab(mut v: ui.View<Msg>, key: str, words: str, on: bool, k: Kit, move msg: Msg) {
     let ink = v.style(ui.Style { hover_color: .Some(k.look.bone_hover), inherit_hover: true, ..type_st(FACE_STRONG, PT_BODY, if on { k.look.bone } else { k.look.faint }) })
     let lit = v.style(ui.Style { bg: if on { .Some(k.look.marrow) } else { .None } })
     let st = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY })
@@ -225,7 +225,7 @@ fn tab(mut v: ui.View<Msg>, key: str, words: str, on: bool, k: Kit, move msg: Ms
 }
 
 /// Words that open something, with no ground of their own.
-fn link(mut v: ui.View<Msg>, k: Kit, key: str, words: str, style: ui.StyleId, move msg: Msg) {
+priv fn link(mut v: ui.View<Msg>, k: Kit, key: str, words: str, style: ui.StyleId, move msg: Msg) {
     let st = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY })
     v.row(key, ui.Box { w: .Hug, style: st }) { mut v =>
         v.on_click(move msg)
@@ -235,13 +235,13 @@ fn link(mut v: ui.View<Msg>, k: Kit, key: str, words: str, style: ui.StyleId, mo
 }
 
 /// Size at which a picture shaped `of` covers `w` by `h`.
-fn cover(of: ui.Size, w: f32, h: f32) -> ui.Size {
+priv fn cover(of: ui.Size, w: f32, h: f32) -> ui.Size {
     let scale = std.num.max(w / of.w, h / of.h)
     ui.Size { w: of.w * scale, h: of.h * scale }
 }
 
 /// The print on the right of a page, and the words that stand in its dark.
-fn stand(mut v: ui.View<Msg>, art: str, id: ui.ImageId, size: ui.Size) {
+priv fn stand(mut v: ui.View<Msg>, art: str, id: ui.ImageId, size: ui.Size) {
     if id == ui.ImageId.none() { return }
     let arrive = v.style(ui.Style { fade_enter: true })
     v.row("art", ui.Box { h: .Fill, align: .End, justify: .End }) { mut v =>
@@ -253,7 +253,7 @@ fn stand(mut v: ui.View<Msg>, art: str, id: ui.ImageId, size: ui.Size) {
 }
 /// Back to the page before, at the top of a page opened from another.
 /// Over a picture it stands on a ground of its own.
-fn back(mut v: ui.View<Msg>, k: Kit, over: bool = false) {
+priv fn back(mut v: ui.View<Msg>, k: Kit, over: bool = false) {
     let st = focal(mut v, v.scope_id().child("back"), if over { ui.Style { radius: R_KEY, bg: .Some(ui.Color.from_rgb(CANVAS, 0.72)), hover_bg: .Some(k.look.canvas) } } else { ui.Style { radius: R_KEY } })
     let side = if over { 11.0 } else { 0.0 }
     v.row("back", ui.Box { w: .Hug, h: .Fixed(KEY_H), align: .Center, gap: 8.0, pad: ui.Insets.xy(side, 0.0), style: st }) { mut v =>
@@ -367,7 +367,7 @@ priv fn held_key(mut v: ui.View<Msg>, just: bool, move out: Msg, words: str, goo
 priv const SHORT_MAX: u64 = 13
 
 /// A name cut to fit on a key, never through a letter.
-fn short(name: str) -> str {
+priv fn short(name: str) -> str {
     if name.len() <= SHORT_MAX { return name.clone() }
     let at = SHORT_MAX - 1
     while at > 0 && name.byte(at) >= 128 && name.byte(at) < 192 { at -= 1 }
