@@ -220,7 +220,9 @@ fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods: stor
         .Closed => {
             let bad = game.kept_out(c.dir, [l.id.clone() for l in loaded])
             if bad.is_empty() { return .Closed }
-            let names = [i.name.clone() for i in whole.mods if bad.contains(i.id)]
+            let known: Map<str, str> = Map.new()
+            for i in whole.mods { known.insert(i.id.clone(), i.name.clone()) }
+            let names = [known.lookup(id) ?? id.clone() for id in bad]
             .Stuck { said: "No world could open with ${together(names)}.", todo: "Play without ${if bad.len() == 1 { "it" } else { "them" }}, or go back to a version of the pack that worked.", log: game.output_path(c.dir), fix: .Without(bad) }
         }
         .Crashed { .. } => {
@@ -235,7 +237,15 @@ fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods: stor
             }
             let (said, todo) = (t.advice.said.clone(), t.advice.todo.clone())
             // The game knows the mod by its id, and the player by its name.
-            if t.cure is .Without { id } { for i in whole.mods { if i.id == id { said = said.replace(id, i.name); todo = todo.replace(id, i.name) } } }
+            if t.cure is .Without { id } {
+                for i in whole.mods {
+                    if i.id == id {
+                        said = "The mod ${i.name} crashed the game."
+                        todo = "Play without ${i.name}, or go back to a version of the pack that worked."
+                        break
+                    }
+                }
+            }
             .Stuck { said, todo, log: t.log.clone(), fix }
         }
     }

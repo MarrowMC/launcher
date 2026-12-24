@@ -10,7 +10,7 @@ namespace launcher
     /// `stable` or `nightly`, or nothing until the player has chosen.
     channel: str = ""
     /// Folders the player added, for mods they are making.
-    folders: Vec<str> = []
+    pub folders: Vec<str> = []
 }
 
 const SETTINGS_MAX: u64 = 65_536
@@ -22,7 +22,9 @@ priv fn settings_path(home: str) -> str { "${home}/launcher.json" }
 
 pub fn read_settings(home: str) -> Settings needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read_regular_bounded(settings_path(home), SETTINGS_MAX) ?? return Settings {}
-    std.json.decode_bytes<Settings>(bytes.view_of()) ?? Settings {}
+    let s = std.json.decode_bytes<Settings>(bytes.view_of()) ?? return Settings {}
+    s.folders = clean_folders(s.folders, "")
+    move s
 }
 
 pub fn write_settings(home: str, s: Settings) -> bool needs { std.sys.Fs } {

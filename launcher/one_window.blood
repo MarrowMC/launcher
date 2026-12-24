@@ -119,7 +119,14 @@ pub fn dress(ico: str) needs { Front } {
 }
 
 /// Whether the player is in this window. Known on Windows only; elsewhere they always are.
-pub fn is_in_front(window: u64) -> bool needs { Front } { !std.os.windows() || Front.front() == window }
+pub fn is_in_front() -> bool needs { Front } {
+    if !(std.os.target() is .Windows) { return true }
+    let fg = Front.front()
+    if fg == 0 { return false }
+    let pid = [0u32]
+    let _ = Front.owner(fg, mut pid)
+    pid[0] == Front.me() && fg == own_window()
+}
 
 /// The class Blood gives its windows.
 const CLASS: str = "BloodUiWindowClass"

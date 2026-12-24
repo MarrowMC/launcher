@@ -248,7 +248,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         }
         if std.mem.replace(mut s.forward, false) { come_forward() }
         // Somebody who was away from the library may have been making something.
-        let front = is_in_front(host)
+        let front = if a.shot.is_empty() { is_in_front() } else { true }
         if front && !was_front && s.page is .Library && !s.errands.any({ e => e is .Seek(_) }) { s.errands.push(.Seek(s.settings.folders.clone())) }
         was_front = front
         if std.mem.replace(mut s.settled, false) && a.shot.is_empty() { fit(mut r, mut s) }
@@ -303,6 +303,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 }
                 .Stocked(all) => s.take_stock(all)
                 .Chose { dir, names } => s.chose(dir, names)
+                .ChoseNone(text) => { s.choosing = false; s.note(text.clone()) }
                 // Looking was cut short when it comes back with nothing at all.
                 .Made(all) => if !all.is_empty() || s.made.is_empty() { s.take_made(all) }
                 .Weighed(spare) => s.spare = spare
@@ -361,7 +362,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
 
 pub fn main() -> u8 {
     // The system's own environment is for one thread. This copy of it is for them all.
-    provide { std.Unsafe } { provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, Bell, Front, Clip, Chooser, account.Secrets.Live, account.Keychain, account.Turns.Live, game.Machine.Live, game.Kernel, store.Host } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, Bell, Front, Clip, account.Secrets.Live, account.Keychain, account.Turns.Live, game.Machine.Live, game.Kernel, store.Host } {
         if kept_house() { return 0 }
         let began = std.sys.Clock.now()
         let a = read_args()
@@ -382,7 +383,8 @@ pub fn main() -> u8 {
         s.renewal.can = can_renew()
         s.ram_mb = game.Machine.memory() / 1_048_576
         s.folder = root.clone()
-        s.user = (std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? "").replace("\\", "/")
+        s.user = user_dir()
+        s.settings.folders = clean_folders(s.settings.folders, s.user)
         s.program = std.sys.Process.self_path() ?? ""
         if a.card.is_empty() && !a.proof { s.take_stock(whole_stock(root)) }
         let book: Option<account.Book> = try account.read_book(root)
@@ -468,8 +470,9 @@ pub fn main() -> u8 {
             if !live { long.hosts.close(); long.drawn.close() }
             let one_only = fork { if live { keep_one(root, hosts, words_tx) } }
             let renewer = fork { if live { run_renewal(here, can, follows, drawn, wishes, words_tx) } }
-            let runner = fork { run_errands(root, saves, chores, news_tx) }
-            let second = fork { run_errands(root, saves, chores, news_tx) }
+            // Only the errand workers hold `Chooser` (whose Windows COM vtable calls need `std.Unsafe` to wire).
+            let runner = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, news_tx) } } }
+            let second = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, news_tx) } } }
             let fetcher = fork { paint_pictures(dirs, far, far_tx, true, ready_tx) }
             let keeper = fork { keep_packs(root, jobs, failed_tx) }
             let one = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }
@@ -546,5 +549,5 @@ pub fn main() -> u8 {
         // The window is closed. What lies ready goes in now, unless a game is still running.
         if live && s.renewal.can is .Yes && s.playing is .None { let _ = renew.hand_off(here, myself(), s.renewal.left) }
         code
-    } }
+    }
 }

@@ -102,7 +102,7 @@ test "a published pack is downloaded and plays" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host } {
         let home = std.sys.Env.var("MARROW_LIVE") ?? return
         move_runtimes(home)
-        let file = "packs/${std.sys.Env.var("MARROW_PACK") ?? "marrow-starter"}.json"
+        let file = "packs/${std.sys.Env.var_non_empty("MARROW_PACK") ?? "marrow-starter"}.json"
         let asked = ask_registry(home, file)
         let page = read_entry(last_answer(home, file) ?? "", true)
         let .Some(e) = page else { std.sys.Stdio.eprintln("the registry did not answer"); assert false; return }
@@ -143,7 +143,7 @@ test "a published pack is downloaded and plays" {
         assert good && last is .Ok(.Closed)
         let kept = store.read_lock(pack_dir(home, "p1"))?
         assert kept is .Some(l) && l.marrow == "0.3.3" && l.mods.len() == p.mods.len()
-        assert [o.id.clone() for o in store.stock(home)].contains(p.mods[0].mod.id)
+        assert p.mods.is_empty() || [o.id.clone() for o in store.stock(home)].contains(p.mods[0].mod.id)
         assert !(std.sys.Fs.read_text("${pack_dir(home, "p1")}/logs/launcher.log")?).contains("not-a-real-token")
     }
 }

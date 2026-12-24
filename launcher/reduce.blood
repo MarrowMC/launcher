@@ -386,7 +386,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.errands.push(.LetGo(id.clone()))
             say(mut s, mut cmds, "Removed ${s.name_of(id)} from your library.")
         }
-        .AddFolder => if !s.errands.any({ e => e is .Choose }) { s.errands.push(.Choose) }
+        .AddFolder => if !s.choosing && !s.errands.any({ e => e is .Choose }) { s.choosing = true; s.errands.push(.Choose) }
         .DropFolder(i) => if i < s.settings.folders.len() {
             let dir = s.settings.folders[i].clone()
             s.settings.folders.retain { f => f != dir }
@@ -524,7 +524,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let _ = s.search.apply_change(change)
             if s.search.value == was { return }
             // Whoever begins to look for something wants it whatever kind it is.
-            if was.is_empty() { s.kind = .None }
+            if was.trim().is_empty() && !s.search.value.trim().is_empty() { s.kind = .None }
             s.refind()
         }
         .Filter(kind) => {

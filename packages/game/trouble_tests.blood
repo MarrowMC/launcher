@@ -51,7 +51,65 @@ test "a mod that takes Java down is found by its library" {
         let u = explain("p", 0, [])
         assert u.known && u.cure is .Unknown && u.advice.said == "One of the mods crashed the game."
     }
-    assert blamed_library("# Problematic frame:\n# C  [../../bmod_s1.dll+0x1]") is .None && blamed_library("# Problematic frame:\n# C  [ntdll.dll+0x1]") is .None
+    for bad in [
+        "# Problematic frame:\n# C  [../../bmod_s1.dll+0x1]"
+        "# Problematic frame:\n# C  [ntdll.dll+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1:ads.dll+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1\r.dll+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1\0.dll+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1..dll+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1.exe+0x1]"
+        "# Problematic frame:\n# C  [bmod_s1].dll+0x1]"
+        "# Problematic frame:\n# J 12 c2 foo.Bar.run()V\n# C  [bmod_s1_g1.dll+0x1]"
+    ] { assert blamed_library(bad) is .None }
+    assert blamed_library("# Problematic frame:\r\n# C  [bmod_s2_g3.so+0x10]\r\n") == .Some("bmod_s2_g3.so")
+}
+
+test "crash blame matches whole libraries, rejects ties, and skips symlinks and stale runs" {
+    provide { std.sys.MemFs } {
+        // Two libraries that share an identical zeroed middle slice must not be confused.
+        let a = [0u8 for _ in 0..12_000]
+        let b = [0u8 for _ in 0..12_000]
+        a[0] = 0x4du8
+        a[1] = 1u8
+        b[0] = 0x4du8
+        b[1] = 2u8
+        std.sys.Fs.write("a.clot", a.clone())?
+        std.sys.Fs.write("b.clot", b.clone())?
+        std.sys.Fs.make_dir_all("p/.marrow/dev/bmod_r42_aa")?
+        std.sys.Fs.write("p/.marrow/dev/bmod_r42_aa/bmod_s1_g1.dll", b.clone())?
+        // A different PID's run folder is ignored when PID 42 matches, and a stale one is skipped.
+        std.sys.Fs.make_dir_all("p/.marrow/dev/bmod_r99_bb")?
+        std.sys.Fs.write("p/.marrow/dev/bmod_r99_bb/bmod_s1_g1.dll", a.clone())?
+        std.sys.Fs.write("p/hs_err_pid42.log", std.bytes.of_str("# Problematic frame:\n# C  [bmod_s1_g1.dll+0x1]\n"))?
+        let mods: Vec<Loaded> = [Loaded { id: "alpha", path: "a.clot" }, Loaded { id: "beta", path: "b.clot" }]
+        assert explain("p", 0, mods).cure == .Without { id: "beta" }
+        // Two distinct mods carrying identical bytes stay unblamed.
+        let tied: Vec<Loaded> = [Loaded { id: "alpha", path: "b.clot" }, Loaded { id: "beta", path: "b.clot" }]
+        assert explain("p", 0, tied).cure is .Unknown
+        // Symlinked libraries and run folders are never followed.
+        std.sys.Fs.make_dir_all("q/.marrow/dev/bmod_r7_aa")?
+        std.sys.Fs.symlink("b.clot", "q/.marrow/dev/bmod_r7_aa/bmod_s1_g1.dll")?
+        std.sys.Fs.symlink("p/.marrow/dev/bmod_r42_aa", "q/.marrow/dev/bmod_r7_bb")?
+        assert owner("q", "bmod_s1_g1.dll", "7", 0, mods) is .None
+        // A non-matching PID run folder older than `since` is skipped.
+        assert owner("p", "bmod_s1_g1.dll", "123", 9_000_000_000_000_000_000i64, mods) is .None
+    }
+}
+
+test "crash reports have the player's access token scrubbed without following symlinks" {
+    provide { std.sys.MemFs } {
+        let tok = "secret-access-token-12345"
+        std.sys.Fs.make_dir_all("p/crash-reports")?
+        std.sys.Fs.write("p/hs_err_pid5.log", std.bytes.of_str("Command Line: --accessToken ${tok} --userType msa\n"))?
+        std.sys.Fs.write("p/crash-reports/crash-1.txt", std.bytes.of_str("token=${tok}\n"))?
+        std.sys.Fs.write("outside.txt", std.bytes.of_str("keep ${tok}\n"))?
+        std.sys.Fs.symlink("outside.txt", "p/hs_err_pid9.log")?
+        scrub_reports("p", 0, tok)
+        assert !(std.sys.Fs.read_text("p/hs_err_pid5.log")?).contains(tok)
+        assert !(std.sys.Fs.read_text("p/crash-reports/crash-1.txt")?).contains(tok)
+        assert (std.sys.Fs.read_text("outside.txt")?).contains(tok)
+    }
 }
 
 test "mods whose data keeps worlds from opening are named, until one opens" {
@@ -62,6 +120,7 @@ test "mods whose data keeps worlds from opening are named, until one opens" {
     assert read_kept_out(bad, ids).is_empty() && read_kept_out(end, ids).is_empty()
     assert read_kept_out("${bad}${end}Tester joined the game", ids).is_empty()
     assert read_kept_out("Tester joined the game\n${bad}${end}", ids).len() == 2
+    assert read_kept_out(">> Errors in element jei:old:\nTester joined the game\n>> Errors in element enderio:new:\n${end}", ids) == ["enderio"]
 }
 
 test "a crash inside Marrow is not called unknown" {

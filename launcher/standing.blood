@@ -212,12 +212,17 @@ pub fn State.take_made(mut s: State, all: Vec<smith.Made>) {
 
 /// Takes in a folder the player chose. One without a mod is not kept, and neither are those that
 /// lie in one that is.
-pub fn State.chose(mut s: State, dir: str, names: Vec<str>) {
+pub fn State.chose(mut s: State, raw: str, names: Vec<str>) {
+    s.choosing = false
+    if !is_safe_folder(raw) { s.note("Choose a folder on this computer, not a network share or link."); return }
+    let dir = plain_dir(raw)
     if is_too_wide(dir, s.user) { s.note("That is too much to look through each time. Choose the folder your mod is in."); return }
     if names.is_empty() { s.note("There is no Marrow mod in that folder. A mod's own folder has a marrow.blood in it."); return }
     if !s.settings.folders.any({ f => lies_in(dir, f) }) {
-        s.settings.folders.retain { f => !lies_in(f, dir) }
-        s.settings.folders.push(dir.clone())
+        let kept = [f.clone() for f in s.settings.folders if !lies_in(f, dir)]
+        if kept.len() >= FOLDERS_KEPT { s.note("You can keep at most ${FOLDERS_KEPT} folders. Remove one in Settings first."); return }
+        kept.push(dir.clone())
+        s.settings.folders = move kept
         s.errands.push(.Settle(s.settings.clone()))
     }
     s.errands.push(.Seek(s.settings.folders.clone()))
@@ -246,7 +251,8 @@ pub fn State.packs_with(s: State, id: str) -> u64 { [p.id.clone() for p in s.pac
 const MADE_SHOWN: u64 = 4
 const HEADING_H: f32 = 44.0
 
-fn Shelved.height(r: Shelved) -> f32 { match r { .Working | .Downloaded => HEADING_H, .More | .Own => HEADING_H, .Made(_) | .Stock(_) => LINE_H } }
+/// The height of this library row, in points.
+pub fn Shelved.height(r: Shelved) -> f32 { match r { .Working | .Downloaded => HEADING_H, .More | .Own => HEADING_H, .Made(_) | .Stock(_) => LINE_H } }
 
 /// Lays the library out again, staying where it was if `keep`. Shaders stand after the mods.
 pub fn State.repile(mut s: State, keep: bool) {

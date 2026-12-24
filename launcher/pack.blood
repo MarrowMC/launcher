@@ -104,7 +104,10 @@ pub fn Pack.add(mut p: Pack, c: Catalogue, entry: u64) -> Vec<str> {
 }
 
 /// Puts a mod somebody is making here into the pack, in place of the registry's mod of that id.
+/// Trust to reach outside Minecraft is dropped when the mod comes from a different place.
 pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
+    let same_dir = match p.index(m.id) { .Some(i) => p.items[i].dir == m.dir, .None => false }
+    if !same_dir { p.trusted.retain { t => t != m.id } }
     let it = Item { id: m.id.clone(), name: m.name.clone(), version: m.version.clone(), dir: m.dir.clone() }
     match p.index(m.id) { .Some(i) => p.items[i] = move it, .None => p.items.push(move it) }
 }
@@ -114,6 +117,7 @@ pub fn Pack.made(p: Pack) -> Vec<Item> { [i.clone() for i in p.items if !i.dir.i
 
 pub fn Pack.remove(mut p: Pack, id: str) {
     p.items = [i.clone() for i in p.items if i.id != id]
+    p.trusted.retain { t => t != id }
 }
 
 /// Which enabled items need `id`, so removing or disabling it can say what would break.

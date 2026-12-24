@@ -190,9 +190,11 @@ pub struct State {
     trail: Vec<Page> = []
     /// Every page that is opened has a number, so that it begins at its top, and going back to one
     /// finds it as it was left. `turns` are those of the trail.
-    turn: u64 = 0
-    opened: u64 = 0
-    turns: Vec<u64> = []
+    pub turn: u64 = 0
+    pub opened: u64 = 0
+    pub turns: Vec<u64> = []
+    /// Whether the system's folder window is already open on a worker.
+    pub choosing: bool = false
     packs: Vec<Pack> = []
     /// The pack on the rail that is open, and that Browse adds to.
     at: Option<u64> = .None
@@ -435,9 +437,10 @@ pub fn State.holds(s: State, id: str) -> bool {
 pub fn State.go(mut s: State, to: Page) {
     if s.page == to { return }
     s.turns.truncate(s.trail.len())
+    while s.turns.len() < s.trail.len() { s.turns.push(0) }
     if s.trail.len() >= TRAIL_MAX {
         s.trail = [p for p in s.trail[1..]]
-        s.turns = [n for n in s.turns[std.num.min(1u64, s.turns.len())..]]
+        s.turns = [n for n in s.turns[1..]]
     }
     s.trail.push(s.page)
     s.turns.push(s.turn)
@@ -446,8 +449,15 @@ pub fn State.go(mut s: State, to: Page) {
 
 /// The page before this one, as it was left, or the pack to play when there is none.
 pub fn State.back(mut s: State) {
+    if s.trail.is_empty() {
+        s.turns.clear()
+        s.enter(.Home)
+        return
+    }
+    s.turns.truncate(s.trail.len())
     let to = s.trail.pop() ?? .Home
     let turn = s.turns.get_cloned(s.trail.len())
+    s.turns.truncate(s.trail.len())
     s.enter(to)
     if turn is .Some(n) { s.turn = n }
 }
@@ -503,8 +513,16 @@ pub fn State.renew(mut s: State, fresh: Vec<Entry>) {
     let was = s.catalogue.clone()
     s.catalogue = was.renewed(fresh)
     let moved: Vec<Page> = []
-    for p in s.trail { if moved_page(was, s.catalogue, p) is .Some(to) { moved.push(to) } }
+    let kept_turns: Vec<u64> = []
+    for i in 0..s.trail.len() {
+        if moved_page(was, s.catalogue, s.trail[i]) is .Some(to) {
+            moved.push(to)
+            kept_turns.push(s.turns.get_cloned(i) ?? 0)
+        }
+    }
     s.trail = move moved
+    s.turns = move kept_turns
+    let keep_turn = s.turn
     s.page = moved_page(was, s.catalogue, s.page) ?? .Browse
     let at = s.list.offset()
     let (cursor, chosen) = (s.cursor, s.moved)
@@ -513,7 +531,10 @@ pub fn State.renew(mut s: State, fresh: Vec<Entry>) {
     s.cursor = std.num.min(cursor, if s.found.is_empty() { 0 } else { s.found.len() - 1 })
     s.moved = chosen
     let page = s.page
-    if page is .Mod(_) || page is .Maker(_) { s.enter(page) }
+    if page is .Mod(_) || page is .Maker(_) {
+        s.enter(page)
+        s.turn = keep_turn
+    }
 }
 
 priv fn moved_page(was: Catalogue, now: Catalogue, p: Page) -> Option<Page> {
