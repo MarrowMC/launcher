@@ -109,3 +109,29 @@ test "the Play page says when something in the pack is newer, and leads to where
     w.input_with(mut s, .Activate { id: top.child("room").child("line").child("fresh") }, paint, react)
     assert s.page is .Pack && s.tab is .Mods
 }
+
+test "Play on a pack's own page shows how it goes, and Back returns to the pack, which can be closed there" {
+    let s = with_releases()
+    s.show_pack(0)
+    s.tab = .Versions
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let line = page_id().child("head").child("line")
+    let was = w.rect_of(line.child("play"))
+    assert was is .Some(_)
+    // Nobody is signed in, so that comes first.
+    w.input_with(mut s, .Activate { id: line.child("play") }, paint, react)
+    assert s.page is .Account && s.playing is .None
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Tester" }] }
+    s.back()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Activate { id: line.child("play") }, paint, react)
+    assert s.page is .Home && s.playing is .Some(p) && p.id == "p1" && s.starts.len() == 1
+    tell_it(mut s, .Back)
+    assert s.page is .Pack && s.tab is .Versions
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert w.rect_of(line.child("play")) is .None && w.rect_of(line.child("stop")) == was
+}

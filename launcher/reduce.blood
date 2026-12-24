@@ -280,6 +280,14 @@ priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>, move into: Into = .Menu) {
     begin(mut s, move into, mut cmds)
 }
 
+/// Plays the open pack from any page, and shows the Play page, which says how far it is, stops it
+/// and asks what has to be asked. Back returns to where the key was.
+priv fn play_seen(mut s: State, mut cmds: ui.Cmds<Msg>, move into: Into = .Menu) {
+    let idle = s.playing is .None
+    play(mut s, mut cmds, move into)
+    if idle && s.playing is .Some(_) && !(s.page is .Home) { s.go(.Home) }
+}
+
 /// Starts the open pack. For a moment after, a press on Stop is not meant.
 priv fn begin(mut s: State, move into: Into, mut cmds: ui.Cmds<Msg>) {
     s.start(move into)
@@ -750,13 +758,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let current = match s.notice { .Some(n) => n.serial == serial, .None => false }
             if current { s.notice = .None }
         }
-        .Play => play(mut s, mut cmds)
-        .EnterWorld(folder) => if is_save(folder) {
-            let idle = s.playing is .None
-            play(mut s, mut cmds, .World(folder))
-            // Show the Play page so launch progress, Stop, and any missing-mods prompt are visible.
-            if idle && s.playing is .Some(_) && !(s.page is .Home) { s.go(.Home) }
-        }
+        .Play => play_seen(mut s, mut cmds)
+        .EnterWorld(folder) => if is_save(folder) { play_seen(mut s, mut cmds, .World(folder)) }
         .CopyWorld(i) => s.copy_world(i)
         .UseRelease { entry, i } => s.choose(entry, i)
         .Enter(i) => if i < s.worlds.len() && s.playing is .None { begin(mut s, s.worlds[i].way(), mut cmds) }
