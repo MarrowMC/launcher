@@ -81,7 +81,7 @@ test "of the builds of a mod only the one for this Marrow is taken" {
     }
 }
 
-test "an ABI 4 Marrow takes an exact build first, then the newest compatible prefix" {
+test "an ABI 4 Marrow takes an exact build first, then the first compatible build in entry order" {
     provide { Stage, std.sys.MemFs } {
         let c153: Vec<u32> = [17, 8, 3, 4, 4, 38, 24, 18, 27, 5, 5]
         let c167: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 18, 27, 5, 5, 3, 2]
@@ -113,11 +113,11 @@ test "an ABI 4 Marrow takes an exact build first, then the newest compatible pre
         let l174_no_counts = Layer { sdk_schema_hash: "0xB0DCC11B2FC9317A", bmod_abi: 4, ..offer("l174nc", code("l174nc", 1)) }
         let l174_inh = Layer { sdk_schema_hash: "", sdk_op_counts: c174.clone(), bmod_abi: 4, ..offer("l174i", code("l174i", 1)) }
 
-        // Exact match wins even when a compatible prefix is appended after it (case-insensitive).
+        // Exact match wins even when a compatible prefix appears before or after it (case-insensitive).
         list("exact", [release("0.0.1", [l169.clone(), l187.clone(), l174.clone()])])
-        // Largest total op count wins regardless of order; per-layer hash overrides old version hash.
-        list("newest", [Release { sdk_schema_hash: "0x8609CD4896C848AF", ..release("0.0.1", [l033_bare.clone(), l169.clone(), l174.clone(), l171.clone()]) }])
-        // Ties in op count and service count prefer the latest-appended layer.
+        // First compatible build in entry order wins, matching `marrow add`; per-layer hash overrides
+        // an older version-level hash, and an incompatible v0.3.3 layer ahead of it is skipped.
+        list("first", [Release { sdk_schema_hash: "0x8609CD4896C848AF", ..release("0.0.1", [l033_bare.clone(), l169.clone(), l174.clone(), l171.clone()]) }])
         list("tie", [release("0.0.1", [l174.clone(), l174_tie.clone()])])
         // Version-level hash is inherited when the layer omits its own.
         list("inherit", [Release { sdk_schema_hash: "0xB0DCC11B2FC9317A", ..release("0.0.1", [l174_inh.clone()]) }])
@@ -125,22 +125,41 @@ test "an ABI 4 Marrow takes an exact build first, then the newest compatible pre
         // equal counts with a different hash (wire_rev / wire epoch / rename).
         list("bad", [release("0.0.1", [l033_bare.clone(), l033_abi3.clone(), l153_fake4.clone(), l167_fake4.clone(), l187_abi3.clone(), l174_no_abi.clone(), l174_no_counts.clone(), l_over.clone(), l187_rev.clone()])])
 
-        let p = plan("m", wanted(["exact", "newest", "tie", "inherit", "bad"]), GAME, rt187)?
+        let p = plan("m", wanted(["exact", "first", "tie", "inherit", "bad"]), GAME, rt187)?
         assert whys(p) == [("bad", .OtherMarrow)]
-        assert [f.mod.id.clone() for f in p.mods] == ["exact", "inherit", "newest", "tie"]
+        assert [f.mod.id.clone() for f in p.mods] == ["exact", "first", "inherit", "tie"]
         assert p.mods[0].mod.layers == [l187.clone()]
-        assert p.mods[1].mod.layers[0].sdk_schema_hash == "0xB0DCC11B2FC9317A"
-        assert p.mods[2].mod.layers == [l174.clone()]
-        assert p.mods[3].mod.layers == [l174_tie.clone()]
+        assert p.mods[1].mod.layers == [l169.clone()]
+        assert p.mods[2].mod.layers[0].sdk_schema_hash == "0xB0DCC11B2FC9317A"
+        assert p.mods[3].mod.layers == [l174.clone()]
 
         // Lock round-trip preserves sdk_op_counts and bmod_abi; locked 0.3.4 loads on 0.3.4 and
         // 0.3.5, and is refused on older 169-op ABI 4 and on ABI 3.
         write_lock("lk", p, Core { marrow: "0.3.5" })?
         let lock = read_lock("lk")? ?? Lock { mods: [] }
-        let locked_174 = lock.mods[2].clone()
+        let locked_174 = lock.mods[3].clone()
         assert locked_174.layers == [l174.clone()]
         assert locked_174.loads(rt187) && locked_174.loads(rt174) && !locked_174.loads(rt169) && !locked_174.loads(rt033)
         assert !lock.mods[0].loads(rt174)
+
+        // Authoritative compatible_sdk_schema_hashes: accepts listed hashes (even without layer
+        // sdk_op_counts or bmod_abi), blocks unlisted prefixes (such as after a wire_rev bump),
+        // blocks all older builds when empty, fails closed on malformed entries, and never runs on ABI 3.
+        let l174_bare = Layer { sdk_schema_hash: "0xB0DCC11B2FC9317A", ..offer("l174b", code("l174b", 1)) }
+        let l174_abi3 = Layer { sdk_schema_hash: "0xB0DCC11B2FC9317A", bmod_abi: 3, ..offer("l174a3", code("l174a3", 1)) }
+        list("allow", [release("0.0.1", [l174_abi3.clone(), l174_bare.clone()])])
+        let rt_allow = Schema { compatible_hashes: .Some(["0xb0dcc11b2fc9317a"]), ..rt187.clone() }
+        let pa = plan("m", wanted(["allow", "first", "exact"]), GAME, rt_allow)?
+        assert pa.mods[0].mod.layers == [l174_bare.clone()] && pa.mods[1].mod.layers == [l187.clone()] && pa.mods[2].mod.layers == [l174.clone()]
+        let rt_only169 = Schema { compatible_hashes: .Some(["0xADA51886094E9D5D"]), ..rt187.clone() }
+        assert whys(plan("m", wanted(["tie"]), GAME, rt_only169)?) == [("tie", .OtherMarrow)]
+        let rt_none = Schema { compatible_hashes: .Some([]), ..rt187.clone() }
+        assert whys(plan("m", wanted(["first", "tie"]), GAME, rt_none)?) == [("first", .OtherMarrow), ("tie", .OtherMarrow)]
+        assert plan("m", wanted(["exact"]), GAME, rt_none)?.mods[0].mod.layers == [l187.clone()]
+        let rt_bad_list = Schema { compatible_hashes: .Some(["0xB0DCC11B2FC9317A", "0xBAD"]), ..rt187.clone() }
+        assert whys(plan("m", wanted(["allow"]), GAME, rt_bad_list)?) == [("allow", .OtherMarrow)]
+        let rt_abi3_list = Schema { compatible_hashes: .Some(["0xB0DCC11B2FC9317A"]), ..rt033.clone() }
+        assert whys(plan("m", wanted(["allow"]), GAME, rt_abi3_list)?) == [("allow", .OtherMarrow)]
 
         // Downgrade: a 15-service 187-op layer does not fit a 13-service 174-op runtime.
         list("only187", [release("0.0.1", [l187.clone()])])
@@ -159,17 +178,17 @@ test "an ABI 4 Marrow takes an exact build first, then the newest compatible pre
 
         // Runtime missing bmod_abi or having empty/invalid op_counts refuses prefix matches, and an
         // unknown runtime bmod_abi refuses a layer that declares a non-zero bmod_abi.
-        assert whys(plan("m", wanted(["newest"]), GAME, Schema { op_counts: [], ..rt187.clone() })?) == [("newest", .OtherMarrow)]
-        assert whys(plan("m", wanted(["newest"]), GAME, Schema { op_counts: [256], ..rt187.clone() })?) == [("newest", .OtherMarrow)]
-        assert whys(plan("m", wanted(["newest"]), GAME, Schema { op_counts: [1u32 for _ in 0..65], ..rt187.clone() })?) == [("newest", .OtherMarrow)]
+        assert whys(plan("m", wanted(["first"]), GAME, Schema { op_counts: [], ..rt187.clone() })?) == [("first", .OtherMarrow)]
+        assert whys(plan("m", wanted(["first"]), GAME, Schema { op_counts: [256], ..rt187.clone() })?) == [("first", .OtherMarrow)]
+        assert whys(plan("m", wanted(["first"]), GAME, Schema { op_counts: [1u32 for _ in 0..65], ..rt187.clone() })?) == [("first", .OtherMarrow)]
         assert whys(plan("m", wanted(["only187"]), GAME, Schema { bmod_abi: 0, ..rt187.clone() })?) == [("only187", .OtherMarrow)]
 
         // ABI 5 does not accept ABI 4, and matches its own strict prefixes.
         let rt_abi5 = Schema { hash: "0x0000000000000055", op_counts: [2, 3], bmod_abi: 5 }
         let l_abi5 = Layer { sdk_schema_hash: "0x0000000000000050", sdk_op_counts: [2, 1], bmod_abi: 5, ..offer("l5", code("l5", 1)) }
         list("abi5", [release("0.0.1", [l174.clone(), l_abi5.clone()])])
-        let p5 = plan("m", wanted(["abi5", "newest"]), GAME, rt_abi5)?
-        assert p5.mods.len() == 1 && p5.mods[0].mod.layers == [l_abi5.clone()] && whys(p5) == [("newest", .OtherMarrow)]
+        let p5 = plan("m", wanted(["abi5", "first"]), GAME, rt_abi5)?
+        assert p5.mods.len() == 1 && p5.mods[0].mod.layers == [l_abi5.clone()] && whys(p5) == [("first", .OtherMarrow)]
     }
 }
 

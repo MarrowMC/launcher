@@ -24,6 +24,10 @@ pub struct Schema {
     pub op_counts: Vec<u32> = []
     /// The release's `.bmod` vtable ABI version (`0` when omitted or unknown).
     pub bmod_abi: u32 = 0
+    /// Optional authoritative list of older `sdk_schema_hash` values this release still loads.
+    /// When `.Some`, only listed hashes match as older builds (`.Some([])` disables older builds,
+    /// for example after a `wire_rev` or wire-epoch bump). When `.None`, `op_counts` is checked.
+    pub compatible_hashes: Option<Vec<str>> = .None
 }
 
 /// One file of a mod, as the registry and a pack's lock describe it.
@@ -116,22 +120,34 @@ fn built_kind() -> str {
 priv enum Fit {
     None
     Exact
-    Prefix { ops: u64, services: u64 }
+    Compat
 }
 
 /// Matches a built layer (with effective hash `needs`) against `runtime`.
 ///
 /// Exact `sdk_schema_hash` matches require compatible `bmod_abi` (an omitted `0` on the layer stays
-/// allowed for legacy exact-match layers such as `v0.3.3`). Otherwise, when `runtime.bmod_abi >= 4`
-/// and `l.bmod_abi == runtime.bmod_abi`, accepts a strict per-service `sdk_op_counts` prefix (and
-/// at least the 169-opcode baseline on ABI 4). Equal counts with a different hash are rejected,
-/// because they mean an existing opcode, service, `wire_rev`, or wire epoch changed.
+/// allowed for legacy exact-match layers such as `v0.3.3`). Otherwise, when `runtime.bmod_abi >= 4`:
+/// - If `runtime.compatible_hashes` is `.Some(allowed)`, accepts `needs` only when every entry in
+///   `allowed` is a valid non-zero schema hash and `needs` matches one (case-insensitive).
+/// - If `runtime.compatible_hashes` is `.None`, requires `l.bmod_abi == runtime.bmod_abi` and a
+///   strict per-service `sdk_op_counts` prefix (at least the 169-opcode baseline on ABI 4). Equal
+///   counts with a different hash are rejected, because they mean an existing opcode, service,
+///   `wire_rev`, or wire epoch changed.
 priv fn layer_fit(l: Layer, needs: str, runtime: Schema) -> Fit {
     if !is_nonzero_schema_hash(runtime.hash) || !is_nonzero_schema_hash(needs) { return .None }
     if !op_counts_sound(l.sdk_op_counts.view_of()) || l.bmod_abi > BMOD_ABI_MAX || runtime.bmod_abi > BMOD_ABI_MAX { return .None }
     if l.bmod_abi != 0 && l.bmod_abi != runtime.bmod_abi { return .None }
     if needs.eq_ignore_ascii_case(runtime.hash) { return .Exact }
-    if runtime.bmod_abi < BMOD_ABI_PREFIX_MIN || l.bmod_abi != runtime.bmod_abi { return .None }
+    if runtime.bmod_abi < BMOD_ABI_PREFIX_MIN { return .None }
+    if runtime.compatible_hashes is .Some(allowed) {
+        let hit = false
+        for h in allowed {
+            if !is_nonzero_schema_hash(h) { return .None }
+            if needs.eq_ignore_ascii_case(h) { hit = true }
+        }
+        return if hit { .Compat } else { .None }
+    }
+    if l.bmod_abi != runtime.bmod_abi { return .None }
     let have = l.sdk_op_counts.view_of()
     let want = runtime.op_counts.view_of()
     if have.is_empty() || want.is_empty() || !op_counts_sound(want) || have.len() > want.len() { return .None }
@@ -141,52 +157,43 @@ priv fn layer_fit(l: Layer, needs: str, runtime: Schema) -> Fit {
             if have[i] < ABI_V4_MIN_OP_COUNTS[i] { return .None }
         }
     }
-    let total: u64 = 0
     let smaller = have.len() < want.len()
     for i in 0..have.len() {
         if have[i] > want[i] { return .None }
         if have[i] < want[i] { smaller = true }
-        total += have[i].to_u64()
     }
     if !smaller { return .None }
-    .Prefix { ops: total, services: have.len() }
+    .Compat
 }
 
 /// The one file of these that loads on this computer in a Marrow that has `schema`, or why there is
-/// none. `usual` stands for a file that does not say what it expects. Prefers an exact
-/// `sdk_schema_hash` match (case-insensitive, layer hash before `usual`), then the newest compatible
-/// ABI v4+ `sdk_op_counts` prefix (largest total opcode count, then most services, then latest
-/// listed). Nothing is guessed when a hash or ABI is missing or invalid.
+/// none. `usual` stands for a file that does not say what it expects. Matches `marrow add`
+/// (`select_layers_for_host`): takes the first exact `sdk_schema_hash` match (case-insensitive,
+/// layer hash before `usual`), or else the first compatible older ABI v4+ build in entry order.
+/// Nothing is guessed when a hash or ABI is missing or invalid.
 priv fn built_for_here(layers: Vec<Layer>, usual: str, schema: Schema) -> Layer fails { Why } {
     let kind = built_kind()
     let why: Why = .NoBuild
-    let best: Option<Layer> = .None
-    let best_ops: u64 = 0
-    let best_svcs: u64 = 0
-    let i = layers.len()
-    while i > 0 {
-        i -= 1
-        if layers[i].kind != kind { continue }
+    let first_compat: Option<Layer> = .None
+    for l in layers {
+        if l.kind != kind { continue }
         if !is_nonzero_schema_hash(schema.hash) || schema.bmod_abi > BMOD_ABI_MAX { fail .UnknownMarrow }
-        let needs = if layers[i].sdk_schema_hash.is_empty() { usual.clone() } else { layers[i].sdk_schema_hash.clone() }
+        let needs = if l.sdk_schema_hash.is_empty() { usual.clone() } else { l.sdk_schema_hash.clone() }
         if !is_nonzero_schema_hash(needs) {
             if why is .NoBuild { why = .Unmarked }
             continue
         }
-        match layer_fit(layers[i], needs, schema) {
-            .Exact => return Layer { sdk_schema_hash: needs, ..layers[i].clone() }
-            .Prefix { ops, services } => {
-                // Walking newest-last to oldest-first: strict `>` keeps the latest layer on a tie.
-                if best is .None || ops > best_ops || (ops == best_ops && services > best_svcs) {
-                    best = .Some(Layer { sdk_schema_hash: needs, ..layers[i].clone() })
-                    best_ops = ops
-                    best_svcs = services
+        match layer_fit(l, needs, schema) {
+            .Exact => return Layer { sdk_schema_hash: needs, ..l.clone() }
+            .Compat => {
+                if first_compat is .None {
+                    first_compat = .Some(Layer { sdk_schema_hash: needs, ..l.clone() })
                 }
             }
             .None => { why = .OtherMarrow }
         }
     }
-    if move best is .Some(chosen) { return chosen }
+    if move first_compat is .Some(chosen) { return chosen }
     fail why
 }
 

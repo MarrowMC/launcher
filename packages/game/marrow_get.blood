@@ -8,19 +8,24 @@ const BROKEN: str = "0.3.2"
 const VERSION_MAX: u64 = 24
 
 /// One release, as the registry tells of it.
+@derive(std.Json) priv struct Release { version: str = "", channel: str = "", mc: str = "", sdk_schema_hash: str = "", host: str = "", blood: str = "" }
+@derive(std.Json) priv struct Told { releases: Vec<Release> = [] }
+
+/// SDK compatibility fields for one release, decoded apart from `Release` so malformed
+/// compatibility metadata fails closed in `read_schema` without hiding releases from `read_offer`.
 @derive(std.Json)
-priv struct Release {
+priv struct ReleaseSchema {
     priv version: str = ""
-    priv channel: str = ""
-    priv mc: str = ""
     priv sdk_schema_hash: str = ""
     priv sdk_op_counts: Vec<u32> = []
     priv bmod_abi: u32 = 0
     priv marrow_abi: u32 = 0
-    priv host: str = ""
-    priv blood: str = ""
+    priv compatible_sdk_schema_hashes: Option<Vec<str>> = .None
 }
-@derive(std.Json) priv struct Told { releases: Vec<Release> = [] }
+@derive(std.Json)
+priv struct ToldSchemas {
+    priv releases: Vec<ReleaseSchema> = []
+}
 
 /// The SDK schema and `.bmod` ABI a Marrow release accepts, as `runtime.json` reports them.
 @derive(Eq, Show)
@@ -31,6 +36,8 @@ pub struct Schema {
     pub op_counts: Vec<u32> = []
     /// The release's `.bmod` vtable ABI version (`0` when omitted).
     pub bmod_abi: u32 = 0
+    /// Optional authoritative list of older `sdk_schema_hash` values this release still loads.
+    pub compatible_hashes: Option<Vec<str>> = .None
 }
 
 /// What there is for a version of Minecraft: the newest release that works, or one that does not.
@@ -59,12 +66,17 @@ pub fn read_offer(text: str, game: str) -> Offer {
 /// What mods have to be built for to load in this release, or an empty `Schema` if the registry
 /// does not say or contradicts itself (`bmod_abi` disagreeing with `marrow_abi`).
 pub fn read_schema(text: str, version: str) -> Schema {
-    let told = std.json.decode<Told>(text) ?? return Schema {}
+    let told = std.json.decode<ToldSchemas>(text) ?? return Schema {}
     for r in told.releases {
         if r.version == version {
             if r.bmod_abi != 0 && r.marrow_abi != 0 && r.bmod_abi != r.marrow_abi { return Schema {} }
             let abi = if r.bmod_abi != 0 { r.bmod_abi } else { r.marrow_abi }
-            return Schema { hash: r.sdk_schema_hash.clone(), op_counts: r.sdk_op_counts.clone(), bmod_abi: abi }
+            return Schema {
+                hash: r.sdk_schema_hash.clone()
+                op_counts: r.sdk_op_counts.clone()
+                bmod_abi: abi
+                compatible_hashes: r.compatible_sdk_schema_hashes.clone()
+            }
         }
     }
     Schema {}
@@ -93,7 +105,7 @@ pub fn installed_schema(dir: str, version: str) -> Schema needs { std.sys.Fs } {
     if !is_plain(version) { return Schema {} }
     let bytes = std.sys.Fs.read_regular_bounded("${dir}/${version}/runtime.json", SUPPORTS_MAX) ?? return Schema {}
     let says = std.json.decode_bytes<Supports>(bytes.view_of()) ?? return Schema {}
-    Schema { hash: says.sdk_schema_hash, op_counts: says.sdk_op_counts, bmod_abi: says.bmod_abi }
+    Schema { hash: says.sdk_schema_hash, op_counts: says.sdk_op_counts, bmod_abi: says.bmod_abi, compatible_hashes: says.compatible_sdk_schema_hashes }
 }
 
 /// Whether this one release is in `dir`, whole, and runs `game`.
@@ -160,7 +172,7 @@ priv fn bring_marrow(dir: str, version: str, game: str, on: Platform, schema: Sc
     std.sys.Fs.rename("${part}/native/lib/${library}", "${part}/${library}") ?? fail .Bad { what: "Marrow" }
     std.sys.Fs.remove_tree("${part}/native") ?? fail .Disk { path: part.clone() }
     std.sys.Fs.remove("${part}/${native}") ?? fail .Disk { path: part.clone() }
-    std.sys.Fs.write("${part}/runtime.json", std.bytes.of_str(std.json.encode(Supports { games: [game.clone()], sdk_schema_hash: schema.hash.clone(), sdk_op_counts: schema.op_counts.clone(), bmod_abi: schema.bmod_abi }))) ?? fail .Disk { path: part.clone() }
+    std.sys.Fs.write("${part}/runtime.json", std.bytes.of_str(std.json.encode(Supports { games: [game.clone()], sdk_schema_hash: schema.hash.clone(), sdk_op_counts: schema.op_counts.clone(), bmod_abi: schema.bmod_abi, compatible_sdk_schema_hashes: schema.compatible_hashes.clone() }))) ?? fail .Disk { path: part.clone() }
     let dest: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.lstat(whole)
     match dest {
         .Err(std.sys.IoError { kind: .NotFound, .. }) => {
