@@ -522,3 +522,41 @@ test "a notice that has been read fades out, and cannot be pressed while it does
     }
     assert !w.wants_frame()
 }
+
+test "the tabs of a pack stay on one line beside a key to update, in every width" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    let _ = s.packs[0].add(s.catalogue, s.catalogue.find("ember") ?? 99)
+    for n in 0..23 { s.packs[0].items.push(Item { id: "mod-${n}", name: "Mod ${n}", version: "1.0.0" }) }
+    for n in 0..12 {
+        s.packs[0].items[1].version = "1.0.${n + 1}"
+        assert s.packs[0].save_version(n)
+    }
+    s.show_pack(0)
+    s.go(.Pack)
+    let tabs = page_id().child("head").child("tabs")
+    let sh = ui.FakeShell {}
+    let words = ["mods", "worlds", "versions", "setup"]
+    // How wide they are with nothing beside them.
+    s.tab = .Versions
+    let alone = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let _ = alone.step_with(s, mut sh, ui.OutlineText {}, paint)
+    s.tab = .Mods
+    let i = s.packs[0].index("ember") ?? 99
+    s.packs[0].items[i].version = "0.0.1"
+    let newest = s.packs[0].items[i].update(s.catalogue, GAME_LATEST) ?? ""
+    s.newer.insert(newer_key(s.packs[0], s.packs[0].items[i], newest), newest)
+    let width = WINDOW_MIN_W
+    while width <= WINDOW_W {
+        s.win.w = width
+        let w = ui.Scene.open<Msg>(1024, width, WINDOW_H)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        for key in words {
+            let (a, b) = (alone.rect_of(tabs.child(key)), w.rect_of(tabs.child(key)))
+            assert a is .Some(x) && b is .Some(y) && x.w > 0.0 && x.w == y.w && x.h == y.h
+        }
+        let line = w.rect_of(tabs) ?? assert false
+        let find = w.rect_of(tabs.child("within")) ?? assert false
+        assert w.rect_of(tabs.child("fresh").child("key")) is .Some(k) && k.x + k.w <= find.x && find.w > 80.0 && find.x + find.w <= line.x + line.w
+        width += 12.0
+    }
+}
