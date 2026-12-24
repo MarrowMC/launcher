@@ -16,6 +16,8 @@ namespace smith
     Building
     /// The game runs what was saved, this long after it was.
     Swapped { ms: u64 }
+    /// The game shows the pictures, models, sounds or texts that were saved, this long after they were.
+    Redrawn { ms: u64 }
     /// The game runs on with the code from before.
     Failed(Mistake)
     /// The mod crashed in the game, which goes on. After three times in a minute Marrow leaves the
@@ -41,6 +43,7 @@ priv const REST_MAX: u64 = 1_048_576
 priv const PID_MAX: u32 = 0x7fff_ffffu32
 
 priv const LOOKS_WHY: str = "Pictures, models, sounds and texts are read when the game starts."
+priv const DATA_WHY: str = "Recipes, loot and other data are read when the game starts."
 priv const CONTENT_WHY: str = "Blocks, items or other content changed. The game reads those when it starts."
 priv const ASKS_WHY: str = "The mod asks for something the game did not give it when it started."
 priv const OTHER_WHY: str = "The game was started with something else than this mod as it is now."
@@ -55,6 +58,10 @@ priv const UNSURE_WHY: str = "Blocks or items may have changed. The game reads t
     priv error: str = ""
     priv msg: str = ""
     priv trap_msg: str = ""
+    /// Marrow up to 0.3.5 has it in the words of `msg` only.
+    priv quarantined: Option<bool> = .None
+    priv assets_reloaded: bool = false
+    priv needs_restart: Vec<str> = []
 }
 
 @derive(Eq, Show) priv enum Heard {
@@ -66,15 +73,26 @@ priv const UNSURE_WHY: str = "Blocks or items may have changed. The game reads t
     Failed(Mistake)
     Trapped { what: Mistake, paused: bool }
     Restart(str)
+    /// It began to build. Marrow up to 0.3.5 never says so, and does not look at pictures either.
+    Began
+    /// Pictures and the like: whether the game took any, and why it has to start again for the rest.
+    Looks { drawn: bool, why: str }
 }
 
 priv fn hear(text: str, m: Made) -> Heard needs { std.sys.Fs } {
     let l = std.json.decode<Line>(text.trim()) ?? return .Nothing
     if l.event == "watching" { return .Watching }
+    if l.event == "building" { return .Began }
+    if l.event == "assets" {
+        if l.reloaded { return .Looks { drawn: true, why: "" } }
+        let data = !l.needs_restart.is_empty() && l.needs_restart.all({ p => is_data(p) })
+        return .Looks { drawn: l.assets_reloaded, why: if data { DATA_WHY } else { LOOKS_WHY } }
+    }
     if l.event == "trap" {
-        // It takes every line with the word in it for one, and there are mods about trapdoors.
-        if l.trap_msg.is_empty() && !l.msg.contains("quarantined") { return .Nothing }
-        return .Trapped { what: read_crash("${l.msg}\n${l.trap_msg}".trim().clone(), m), paused: l.msg.contains("quarantined") }
+        // Marrow up to 0.3.5 takes every line with the word in it for one, and there are mods about trapdoors.
+        let paused = l.quarantined ?? l.msg.contains("quarantined")
+        if l.trap_msg.is_empty() && !paused { return .Nothing }
+        return .Trapped { what: read_crash("${l.msg}\n${l.trap_msg}".trim().clone(), m), paused }
     }
     if l.event == "build" { return if l.ok { .Unused } else { .Failed(read_mistake(l.error, m)) } }
     if l.event != "reload" { return .Nothing }
@@ -86,12 +104,19 @@ priv fn hear(text: str, m: Made) -> Heard needs { std.sys.Fs } {
 }
 
 /// What was saved between two looks at a mod's files.
-@derive(Copy, Eq, Show) priv struct Change { priv code: bool = false, priv looks: bool = false, priv at: i64 = 0 }
+/// `kit` is what says how pictures are taken in, which only a whole build reads.
+@derive(Copy, Eq, Show) priv struct Change { priv code: bool = false, priv looks: bool = false, priv kit: bool = false, priv at: i64 = 0 }
 
 /// Whether the game gets this file as it is, and not as code.
 priv fn is_look(path: str) -> bool {
     for part in path.split("/") { if part == "assets" || part == "data" { return true } }
-    path.ends_with(".bcfg")
+    false
+}
+
+/// Whether it is something for the world, and not for the eyes or ears.
+priv fn is_data(path: str) -> bool {
+    for part in path.split("/") { if part == "assets" { return false }; if part == "data" { return true } }
+    false
 }
 
 /// Both lists are sorted by name.
@@ -104,7 +129,7 @@ priv fn changed(old: Vec<Source>, new: Vec<Source>) -> Change {
         let path = if order == .Greater { new[j].path.clone() } else { old[i].path.clone() }
         if !same {
             if order != .Less { out.at = std.num.max(out.at, new[j].at) }
-            if path.ends_with(".blood") { out.code = true } else if is_look(path) { out.looks = true }
+            if path.ends_with(".blood") { out.code = true } else if path.ends_with(".bcfg") { out.kit = true } else if is_look(path) { out.looks = true }
         }
         if order != .Greater { i += 1 }
         if order != .Less { j += 1 }
@@ -127,16 +152,26 @@ priv struct Desk {
     /// Since when it is worth comparing a whole build with the one the game was started with.
     priv compare_at: Option<i64> = .None
     priv content_told: bool = false
+    /// This Marrow takes pictures and the like into the running game.
+    priv draws: bool = false
+    /// It did so, so they differ from what the game was started with and need no restart.
+    priv drew: bool = false
+    /// Since when a saved one is on its way there.
+    priv looks_at: Option<i64> = .None
 }
+
+/// Marrow answers within 25 seconds. A file it does not look at gets no answer at all.
+priv const LOOKS_MS: i64 = 40_000
 
 /// A look at the files found something new.
 priv fn saw(mut d: Desk, c: Change, now: i64, mut out: Vec<Said>) {
-    if c.looks { out.push(.NeedsRestart { why: LOOKS_WHY }) }
+    let at = c.at / 1_000_000
+    let sure = at <= now && now - at < FRESH_MS
+    if c.kit || (c.looks && !(d.up && d.draws)) { out.push(.NeedsRestart { why: LOOKS_WHY }) }
+    else if c.looks && d.looks_at is .None { d.looks_at = .Some(if sure { at } else { now }) }
     if !c.code { return }
     d.compare_at = .None
     if !d.up { d.behind = true; return }
-    let at = c.at / 1_000_000
-    let sure = at <= now && now - at < FRESH_MS
     d.saves.push(Save { at: if sure { at } else { now }, sure })
     out.push(.Building)
 }
@@ -150,6 +185,12 @@ priv fn heard(mut d: Desk, h: Heard, now: i64, mut out: Vec<Said>) {
     }
     match h {
         .Nothing => {}
+        .Began => d.draws = true
+        .Looks { drawn, why } => {
+            let since = std.mem.replace(mut d.looks_at, .None) ?? now
+            if drawn { d.drew = true }
+            out.push(if why.is_empty() { .Redrawn { ms: std.num.max(now - since, 0).to_u64() } } else { .NeedsRestart { why: why.clone() } })
+        }
         .Unused => {}
         .Watching => {}
         .Trapped { what, paused } => {
@@ -350,7 +391,7 @@ priv fn follow(t: Tools, m: Made, game: str, trusted: bool, playing: Clot, game_
             remember_line(mut recent, l)
             let h = hear(l, m)
             // Before the game is up there is nothing to swap, whatever an old game left behind.
-            if !d.up && !(h is .Watching) && !(h is .Failed(x) && !x.file.is_empty()) { continue }
+            if !d.up && !(h is .Watching | .Began) && !(h is .Failed(x) && !x.file.is_empty()) { continue }
             heard(mut d, h, now_ms(), mut news)
         }
         if !d.up && is_up(game_dir, pid) {
@@ -369,10 +410,14 @@ priv fn follow(t: Tools, m: Made, game: str, trusted: bool, playing: Clot, game_
         if found.try_recv() is .Ok(said) {
             closer = false
             // Drop any result that finished after a newer save asked it to halt.
-            if !halt.load(.Relaxed) && said is .Some(s) && !(d.content_told && s is .NeedsRestart { .. }) {
+            if !halt.load(.Relaxed) && said is .Some(s) && !(d.content_told && s is .NeedsRestart { .. }) && !(d.drew && s == .NeedsRestart { why: LOOKS_WHY }) {
                 if s is .NeedsRestart { .. } { d.content_told = true; d.compare_at = .None }
                 news.push(s.clone())
             }
+        }
+        if d.looks_at is .Some(at) && now_ms() - at > LOOKS_MS {
+            d.looks_at = .None
+            news.push(.NeedsRestart { why: LOOKS_WHY })
         }
         if d.up && !closer && !d.content_told && d.compare_at is .Some(at) && now_ms() >= at {
             d.compare_at = .None

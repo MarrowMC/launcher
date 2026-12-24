@@ -424,6 +424,13 @@ test "what a save came to stands on Play, and a restart is offered until the gam
     s.hear(.Tried { dir: dir.clone(), said: .NeedsRestart { why: "Blocks changed." } })
     s.hear(.Tried { dir: dir.clone(), said: .Swapped { ms: 3_240 } })
     assert s.latest == "Ember is up to date, 3.2 s after you saved." && s.old_code && s.broken.lookup(dir) is .None
+    s.hear(.Tried { dir: dir.clone(), said: .Redrawn { ms: 1_100 } })
+    assert s.latest == "Ember is up to date, 1.1 s after you saved."
+    s.hear(.Tried { dir: dir.clone(), said: .Failed(smith.Mistake { message: "no" }) })
+    let wrong = s.latest.clone()
+    s.hear(.Tried { dir: dir.clone(), said: .Redrawn { ms: 900 } })
+    assert s.latest == wrong && s.broken.lookup(dir) is .Some(_)
+    s.hear(.Tried { dir: dir.clone(), said: .Swapped { ms: 3_240 } })
     // The game is closed, and the same pack starts again.
     s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "A" }] }
     tell(mut s, .PlayAgain)
