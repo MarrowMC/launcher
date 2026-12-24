@@ -1,0 +1,19 @@
+namespace launcher
+
+test "a maker's picture comes from GitHub and nowhere else, and its name says nothing false" {
+    let url = "https://raw.githubusercontent.com/somebody/glow/v1.0.0/docs/talking.png"
+    let art = far_art(url)
+    assert art.starts_with(FAR) && !art.contains("@") && !art.contains(":") && !is_id(art)
+    let dirs = Dirs { art: "/app/art", kept: "/home/user/kept", home: "/home/user" }
+    provide { std.sys.MemFs } {
+        // Two addresses never share a file, whatever the letters' case, and nothing in one is a path.
+        let at = capture_path(dirs, art)
+        assert at.starts_with("/home/user/kept/far/") && at.len() == "/home/user/kept/far/".len() + 64
+        assert at != capture_path(dirs, far_art("https://raw.githubusercontent.com/Somebody/glow/v1.0.0/docs/talking.png"))
+        // One that has not come is no picture at all, and not one of Marrow's worlds.
+        assert picture_or_world(dirs, Ask { key: "${art}@icon", dot: 1, host: 0 }) is .None
+    }
+    for no in ["https://evil.example/a.png", "http://raw.githubusercontent.com/a/b/c/d.png", "https://raw.githubusercontent.com/a/../b.png", "https://raw.githubusercontent.com/a/b/c.png?who=me", "https://raw.githubusercontent.com/a/b/c.svg", "https://raw.githubusercontent.com@evil.example/a.png", ""] { assert far_art(no).is_empty() }
+    // A name out of a saved pack is looked at again: this one says `../../a`.
+    assert far_url("${FAR}Li4vLi4vYQ") is .None
+}

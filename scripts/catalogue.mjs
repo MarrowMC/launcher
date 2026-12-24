@@ -18,20 +18,23 @@ const art = (m) => { const n = name(m.src); if (!media.has(n) || m.focus) media.
 // Written for the launcher, where the site has no field for it.
 const extra = {
   bloodstream: {
-    before: "vanilla", same: ["dusk", "standalone-sunset-bsl", "violet"],
+    // Its own pictures have none from the same spot as a vanilla one, and that is what tells most.
+    before: "vanilla", same: ["dusk"], also: [{ src: "standalone-sunset-comp.webp", caption: "The warm sunset preset, against vanilla." }],
     presses: [{ key: "B", does: "Open the shader drawer" }, { key: "Esc", does: "Close it" }],
   },
 }
 // Where the subject is in captures whose middle is not it.
 const aim = { "standalone-laserio-beams": ["36% 60%", 3], "mod-rs2-blocks": ["50% 47%", 1.9], "mod-enderio-conduit": ["50% 55%", 1.7], "bench-marrow-mdi": ["50% 45%", 1.2] }
+// Mods of others keep their pictures with themselves. The launcher fetches those when it is online.
+const ours = (m) => m && existsSync(`${marrow}/site/public/media/${file(m.src)}.webp`)
 const mods = CATALOG_MODS.map((m) => {
   const more = extra[m.id] ?? {}
-  if (m.cover) art(m.cover)
+  if (ours(m.cover)) art(m.cover)
   if (more.before) art({ src: "standalone-sunset-vanilla.webp" })
   const { schema, owners, versions, ...e } = read(`${registry}/mods/${m.id}.json`)
   // Which systems it is built for is all the launcher reads of its files.
   return { ...e, versions: versions.map((v) => ({ ...v, layers: v.layers.map((l) => ({ kind: l.kind })) })), about: m.overview, does: m.highlights, before: more.before ?? "", presses: more.presses ?? [],
-    shots: m.gallery.map((g) => ({ art: art(g), title: g.caption ?? "", same_spot: (more.same ?? []).includes(name(g.src)) })) }
+    shots: [...m.gallery.slice(0, 1), ...(more.also ?? []), ...m.gallery.slice(1)].filter(ours).map((g) => ({ art: art(g), title: g.caption ?? "", same_spot: (more.same ?? []).includes(name(g.src)) })) }
 })
 const packs = CATALOG_PACKS.map((p) => { art(p.banner); const { schema, owners, ...e } = read(`${registry}/packs/${p.id}.json`); return { ...e, about: p.overview } })
 const shaders = readdirSync(`${registry}/shaders`).filter((f) => f.endsWith(".json")).map((f) => {
