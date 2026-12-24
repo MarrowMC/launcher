@@ -118,6 +118,8 @@ priv fn find_for(ns: u64, roots: Vec<str>, chosen: Vec<str>, known: Vec<str>) ->
         if is_real_root(r, dir) && seen.insert(same_name(dir)) { level.push(dir) }
     }
     let found: Vec<Made> = []
+    // Only for a search that is cut short: one that ends has seen for itself what is still there.
+    let before: Vec<Made> = []
     let first: Vec<str> = []
     for raw in known {
         let dir = plain(raw)
@@ -127,7 +129,7 @@ priv fn find_for(ns: u64, roots: Vec<str>, chosen: Vec<str>, known: Vec<str>) ->
     let inner = first.clone()
     first.retain { d => !inner.any({ o => o != d && is_under(d, [same_name(o)]) }) || own.contains(same_name(d)) }
     for t in std.tasks.for_n_bounded(first.len(), AT_ONCE, { i => turn(first[i], true, is_under(first[i], own)) }) {
-        if t.made is .Some(m) { if !level.contains(m.dir) { let _ = seen.insert(same_name(m.dir)); found.push(m.clone()) } }
+        if t.made is .Some(m) { before.push(m.clone()) }
     }
     let looked: u64 = 0
     for depth in 0..BETWEEN + 2 {
@@ -136,7 +138,10 @@ priv fn find_for(ns: u64, roots: Vec<str>, chosen: Vec<str>, known: Vec<str>) ->
         while from < level.len() {
             if std.tasks.scope_cancelled() { return .None }
             let n = std.num.min(std.num.min(BATCH, level.len() - from), FOLDERS_MAX - looked)
-            if n == 0 || std.sys.Clock.now() - began >= ns { return .Some(once_each(found, own)) }
+            if n == 0 || std.sys.Clock.now() - began >= ns {
+                for m in before { found.push(m.clone()) }
+                return .Some(once_each(found, own))
+            }
             let start = from
             for t in std.tasks.for_n_bounded(n, AT_ONCE, { i => turn(level[start + i], depth == BETWEEN + 1, is_under(level[start + i], own)) }) {
                 if t.made is .Some(m) { found.push(m.clone()) }
