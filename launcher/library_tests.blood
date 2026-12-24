@@ -167,6 +167,32 @@ test "the list knows which mods are built for this computer" {
     assert pk.known()
 }
 
+test "an entry's own page says which version is the newest, over a list from before" {
+    let s = one_pack()
+    let page = "{\"id\":\"starter\",\"name\":\"Starter\",\"versions\":[{\"version\":\"1.0.0\",\"mods\":[{\"id\":\"ember\"}]},{\"version\":\"1.1.0\",\"mods\":[{\"id\":\"ember\"},{\"id\":\"rift\"}]}]}"
+    let at = s.catalogue.find("starter", true) ?? 99
+    // The list was read before 1.1.0 came out.
+    s.catalogue.entries[at].latest = "1.0.0"
+    s.catalogue.tell(read_entry(page, true) ?? s.catalogue.entries[at].clone())
+    assert s.catalogue.entries[at].version() == "1.1.0" && s.catalogue.entries[at].known() && s.catalogue.entries[at].mods.len() == 2
+    // The newest was taken back since: the list says so before the page is read again.
+    s.catalogue.entries[at].latest = "1.0.0"
+    assert s.catalogue.entries[at].version() == "1.0.0" && !s.catalogue.entries[at].known()
+    // A cached page read before the registry replies must not overwrite the index's latest.
+    let .Told { entry: cached, more: true } = told(page, "starter", true, true) else { assert false; return }
+    assert cached.latest.is_empty()
+    s.catalogue.tell(cached)
+    assert s.catalogue.entries[at].version() == "1.0.0" && !s.catalogue.entries[at].known()
+    // A page whose newest version is yanked falls back to the newest live one, even if `latest` names it.
+    let yanked = "{\"id\":\"starter\",\"name\":\"Starter\",\"latest\":\"1.1.0\",\"versions\":[{\"version\":\"1.0.0\",\"mods\":[{\"id\":\"ember\"}]},{\"version\":\"1.1.0\",\"yanked\":true,\"mods\":[{\"id\":\"rift\"}]}]}"
+    assert read_entry(yanked, true) is .Some(y) && y.latest == "1.0.0" && y.known() && y.mods.len() == 1 && y.mods[0].id == "ember"
+    let empty_latest = "{\"id\":\"starter\",\"name\":\"Starter\",\"latest\":\"\",\"versions\":[{\"version\":\"1.0.0\",\"mods\":[{\"id\":\"ember\"}]}]}"
+    assert read_entry(empty_latest, true) is .Some(el) && el.latest == "1.0.0"
+    // A shader's page says it the same way.
+    let look = "{\"schema\":1,\"id\":\"amber\",\"name\":\"Amber\",\"kind\":\"look\",\"versions\":[{\"version\":\"0.0.2\",\"params\":{\"warmth\":0.3}},{\"version\":\"0.0.3\",\"yanked\":true,\"params\":{\"warmth\":0.5}}]}"
+    assert read_shader(look) is .Some(e) && e.latest == "0.0.2"
+}
+
 test "a published pack is made of what its newest version holds, which is found out first" {
     let s = one_pack()
     let at = s.catalogue.find("starter", true) ?? 99
@@ -490,7 +516,8 @@ test "local trust is keyed by normalized folder, and library removal and seek gu
     // `found_out` drops a seeking entry when the pack is gone from the catalogue.
     s.coming.push(Coming { n: 77, name: "Gone", ids: ["pack/gone"], seeks: true })
     s.found_out("gone", true, false)
-    assert !s.coming.any({ c => c.n == 77 })
+    assert !s.coming.any({ c => c.n == 77 }) && s.notice is .Some(n) && n.text == "Gone is no longer in the registry."
+    s.notice = .None
     // `told` rejects a registry body whose id does not match what was asked for.
     assert told("{\"id\":\"other\",\"name\":\"Other\"}", "ember", false, false) is .Untold { .. }
     assert told("{\"id\":\"ember\",\"name\":\"Ember\"}", "ember", false, false) is .Told { .. }

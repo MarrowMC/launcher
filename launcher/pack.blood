@@ -32,6 +32,8 @@ pub struct Pack {
     base: u64 = 0
     /// Mods the player lets reach outside Minecraft.
     trusted: Vec<str> = []
+    /// The version of each registry mod it was last played with, as `id@version`, also while the mod is off.
+    priv trusted_at: Vec<str> = []
     /// Memory for this pack alone, or 0 for as much as the others get.
     memory_mb: u64 = 0
     /// The Marrow it plays with, which changes only when the player says so. Empty until it is
@@ -109,6 +111,9 @@ priv const TRUST_DIR: str = "dir:"
 /// The `Pack.trusted` key for a local mod folder, distinct from any registry mod id.
 priv fn local_trust_key(dir: str) -> str { "${TRUST_DIR}${smith.folder_key(dir)}" }
 
+/// The mod id part of a `Pack.trusted_at` entry (`id@version`).
+priv fn trusted_at_id(entry: str) -> str { entry[0..entry.find("@") ?? entry.len()].clone() }
+
 /// Puts a mod somebody is making here into the pack, in place of the registry's mod of that id.
 /// Clears prior trust when replacing a registry mod or a different folder so trust never carries over.
 pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
@@ -120,11 +125,13 @@ pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
             if old_dir.is_empty() || local_trust_key(old_dir) != key {
                 let old_key = if old_dir.is_empty() { m.id.clone() } else { local_trust_key(old_dir) }
                 p.trusted.retain { t => t != m.id && t != old_key && t != key }
+                p.trusted_at.retain { t => trusted_at_id(t) != m.id }
             }
             p.items[i] = move it
         }
         .None => {
             p.trusted.retain { t => t != m.id && t != key }
+            p.trusted_at.retain { t => trusted_at_id(t) != m.id }
             p.items.push(move it)
         }
     }
@@ -137,6 +144,7 @@ pub fn Pack.remove(mut p: Pack, id: str) {
     let keys = [local_trust_key(i.dir) for i in p.items if i.id == id && !i.dir.is_empty()]
     p.items = [i.clone() for i in p.items if i.id != id]
     p.trusted.retain { t => t != id && !keys.contains(t) }
+    p.trusted_at.retain { t => trusted_at_id(t) != id }
 }
 
 /// Which enabled items need `id`, so removing or disabling it can say what would break.

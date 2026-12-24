@@ -241,7 +241,12 @@ priv fn refresh(home: str, host: u64, done: std.sync.Sink<News>) -> News needs {
 
 priv fn told(text: str, id: str, pack: bool, more: bool) -> News {
     match if is_shader(id) { read_shader(text) } else { read_entry(text, pack) } {
-        .Some(e) if e.id == id => .Told { entry: e.clone(), more }
+        .Some(e) if e.id == id => {
+            let entry = e.clone()
+            // A cached page may be older than the index, so it must not overwrite `latest`.
+            if more { entry.latest = "" }
+            .Told { entry, more }
+        }
         _ => .Untold { id: id.clone(), pack }
     }
 }

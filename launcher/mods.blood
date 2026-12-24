@@ -55,20 +55,30 @@ priv fn unapproved_gains(all: Vec<store.Gain>, approved: Vec<str>) -> Vec<store.
 }
 
 /// Capability gains for a pack's plan, using the pack's own lock as the baseline. For an already
-/// trusted mod that was absent from the lock (for example, disabled during the last run), also
-/// checks the version currently in stock.
+/// trusted mod that was absent from the lock (for example, disabled during the last run), the
+/// baseline is the version this pack last played it at, or else the one currently in stock: an
+/// update that was only downloaded is in stock already, and says nothing about what was allowed.
 priv fn pack_gains(home: str, s: Start, p: store.Plan, last: Option<store.Lock>) -> Vec<store.Gain> needs { std.sys.Fs } {
-    let out = match last {
-        .Some(lock) => {
-            let found = store.gains_since(home, p, lock)
-            for g in store.gains(home, p) {
-                if s.trusted.contains(g.id) && !lock.mods.any({ m => m.id == g.id }) { found.push(g.clone()) }
-            }
-            move found
-        }
-        .None => []
+    let found: Vec<store.Gain> = match last { .Some(lock) => store.gains_since(home, p, lock), .None => [] }
+    let before: Vec<store.Mod> = []
+    for t in s.trusted_at {
+        let at = t.find("@") ?? t.len()
+        let id = t[0..at].clone()
+        // An empty or missing version stays empty so `gains_since` treats every capability as new.
+        let version = if at < t.len() { t[at + 1..].clone() } else { "" }
+        if !is_id(id) || !s.trusted.contains(id) || before.any({ m => m.id == id }) { continue }
+        if last is .Some(lock) && lock.mods.any({ m => m.id == id }) { continue }
+        before.push(store.Mod { id, version, layers: [] })
     }
-    unapproved_gains(out, s.approved)
+    if last is .Some(lock) {
+        for g in store.gains(home, p) {
+            if s.trusted.contains(g.id) && !lock.mods.any({ m => m.id == g.id }) && !before.any({ m => m.id == g.id }) { found.push(g.clone()) }
+        }
+    }
+    if !before.is_empty() {
+        for g in store.gains_since(home, p, store.Lock { mods: move before }) { found.push(g.clone()) }
+    }
+    unapproved_gains(found, s.approved)
 }
 
 priv fn plan_mods(home: str, s: Start, schema: store.Schema, marrow: str, last: Option<store.Lock>, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> store.Plan
