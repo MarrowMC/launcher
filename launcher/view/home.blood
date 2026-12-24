@@ -107,15 +107,27 @@ priv fn doing(s: State, p: Playing) -> str {
 priv const MB: u64 = 1_048_576
 priv const CHANNEL_W: f32 = 320.0
 
-/// What the pack runs on, and whether there is something newer. It leads to where that is changed.
-priv fn made_with(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
+/// What the pack runs on, and whether there is something newer, of that or of what is in it. Each
+/// leads to where it is changed.
+priv fn made_with(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
+    let p = s.packs[ix]
     let next = s.marrow_next(p)
-    v.row("made", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, gap: 8.0, style: focal(mut v, v.scope_id().child("made"), ui.Style { radius: 4.0, hover_opacity: .Some(1.0), opacity: 0.85 }) }) { mut v =>
-        v.on_click(.PackSetup)
-        v.text("on", runs_on(p), k.small)
-        if !next.is_empty() { v.text("next", "${next} is out", k.small_lit) }
+    let fresh = s.fresh_words(p)
+    v.row("line", ui.Box { w: .Hug, gap: 16.0 }) { mut v =>
+        v.row("made", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, gap: 8.0, style: focal(mut v, v.scope_id().child("made"), ui.Style { radius: 4.0, hover_opacity: .Some(1.0), opacity: 0.85 }) }) { mut v =>
+            v.on_click(.PackSetup)
+            v.text("on", runs_on(p), k.small)
+            if !next.is_empty() { v.text("next", "${next} is out", k.small_lit) }
+        }
+        heed(mut v, k.focus, v.scope_id().child("made"))
+        if !fresh.is_empty() {
+            v.row("fresh", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: focal(mut v, v.scope_id().child("fresh"), ui.Style { radius: 4.0, hover_opacity: .Some(1.0), opacity: 0.85 }) }) { mut v =>
+                v.on_click(.EditAt(ix))
+                v.text("words", fresh, k.small_lit)
+            }
+            heed(mut v, k.focus, v.scope_id().child("fresh"))
+        }
     }
-    heed(mut v, k.focus, v.scope_id().child("made"))
 }
 
 /// How far along it is: a channel that fills with marrow.
@@ -185,7 +197,7 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 if now is .Some(q) && (q.at is .Getting || q.at is .Bringing || q.at is .Tools) && q.got.step is .Downloading { channel(mut v, q.got.share(), k) }
                 else if now is .None && trouble is .None && s.coming_to(p.id) is .Some(i) { channel(mut v, s.coming[i].share(), k) }
                 else if now is .Some(q) && q.at is .Running && !s.latest.is_empty() { v.text_box("latest", s.latest, .Fixed(ASIDE_W), .Fixed(18.0), k.small_lit) }
-                else { made_with(mut v, s, p, k) }
+                else { made_with(mut v, s, ix, k) }
             }
             v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
                 if now is .Some(q) {

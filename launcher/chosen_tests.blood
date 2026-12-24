@@ -84,3 +84,28 @@ test "a version the pack cannot play is not taken, and the player is told why" {
     s.choose(at, 1)
     assert s.release_way(at, 1) == .None && s.gets.len() == 3
 }
+
+test "the Play page says when something in the pack is newer, and leads to where it is taken" {
+    let s = with_releases()
+    let at = s.catalogue.find("ember") ?? 99
+    tell_it(mut s, .AddEntry(at))
+    s.coming.clear()
+    s.packs[0].items[0].version = "1.1.0"
+    s.gets.clear()
+    s.play_pack(0)
+    assert s.fresh_words(s.packs[0]).is_empty() && s.gets.any({ g => !g.older.is_empty() })
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let top = page_id().child("home").child("words").child("top")
+    let was = (w.rect_of(top.child("keys")), w.rect_of(top.child("room").child("line").child("made")))
+    assert was.0 is .Some(_) && was.1 is .Some(_)
+    for g in s.gets.clone() { for o in g.older { s.hear(.Newer([(o.key.clone(), "1.2.0")])) } }
+    assert s.fresh_words(s.packs[0]) == "1 update"
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert (w.rect_of(top.child("keys")), w.rect_of(top.child("room").child("line").child("made"))) == was
+    s.tab = .Setup
+    w.input_with(mut s, .Activate { id: top.child("room").child("line").child("fresh") }, paint, react)
+    assert s.page is .Pack && s.tab is .Mods
+}
