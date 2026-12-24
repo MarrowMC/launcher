@@ -800,3 +800,40 @@ test "a deleted pack leaves its folder whole, and writing it again brings that b
         assert std.sys.Fs.read_text("/m/instances/p7/world.dat")? == "a world"
     }
 }
+
+test "a mod that hears the microphone is asked about too, apart from what else it was allowed" {
+    let s = opened([Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")], trusted: ["ember"], trusted_at: ["ember@1.0.0"] }])
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary([hears("ember")]))
+    assert s.trouble is .Some(t) && t.said == "ember can hear your microphone."
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary(["vein", hears("ember")]))
+    assert s.trouble is .Some(t) && t.said == "vein can reach outside Minecraft, and ember can hear your microphone."
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Me" }] }
+    send(mut s, .Mend)
+    assert s.packs[0].trusted == ["ember", "vein", "mic:ember"]
+    // Whoever takes the mod out takes all of that back.
+    s.packs[0].remove("ember")
+    assert s.packs[0].trusted == ["vein"] && s.packs[0].trusted_at.is_empty()
+    // An update that adds an unrelated capability still warns about unapproved microphone access.
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.AskCaps { gains: [store.Gain { id: "vein", version: "2.0.0", caps: ["Hud"] }], wary: [hears("vein")] })
+    assert s.trouble is .Some(t) && t.said == "${s.name_of("vein")} can now also draw on your screen. vein can hear your microphone."
+    // An update that adds the microphone says so once, while still warning about host access.
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.AskCaps { gains: [store.Gain { id: "vein", version: "2.0.0", caps: ["Mic"] }], wary: ["vein", hears("vein")] })
+    assert s.trouble is .Some(t) && t.said == "${s.name_of("vein")} can now also hear your microphone. vein can reach outside Minecraft."
+    // An update that wants only the microphone says so once, and allowing it records `mic:vein`.
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.AskCaps { gains: [store.Gain { id: "vein", version: "2.0.0", caps: ["Mic"] }], wary: [hears("vein")] })
+    assert s.trouble is .Some(t) && t.said == "${s.name_of("vein")} can now also hear your microphone."
+    send(mut s, .Mend)
+    assert s.packs[0].trusted == ["vein", "mic:vein"]
+    // The `mic:` prefix never collides with a POSIX folder path ending in `:mic`.
+    let foo = local_trust_key("/dev/foo")
+    let foo_mic = local_trust_key("/dev/foo:mic")
+    assert hears(foo) == "mic:${foo}" && hears(foo) != foo_mic && mod_of(foo_mic) == foo_mic && mod_of(hears(foo)) == foo
+    let lp = Pack { id: "p2", name: "B", game: GAME_LATEST, items: [Item { id: "foo", name: "Foo", version: "1.0.0", dir: "/dev/foo" }], trusted: [foo.clone(), hears(foo), foo_mic.clone()] }
+    lp.remove("foo")
+    assert lp.trusted == [foo_mic]
+}

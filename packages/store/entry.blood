@@ -78,6 +78,14 @@ priv fn bare_cap(cap: str) -> str {
     if trimmed.starts_with(".") { trimmed[1..].clone() } else { trimmed.clone() }
 }
 
+/// Whether that version asks for a capability, ignoring surrounding whitespace and an optional
+/// leading dot on either side. One that is not known asks for nothing.
+priv fn entry_asks_for(e: Entry, version: str, cap: str) -> bool {
+    let want = bare_cap(cap)
+    if want.is_empty() { return false }
+    e.versions.any({ r => r.version == version && r.caps.any({ c => bare_cap(c) == want }) })
+}
+
 /// What version `to` asks for that `from` did not, deduplicated and without leading dots. When
 /// `from` is no longer listed, every capability of `to` counts as new so nothing slips past.
 priv fn entry_gained(e: Entry, from: str, to: str) -> Vec<str> {
