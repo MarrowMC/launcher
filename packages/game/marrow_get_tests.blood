@@ -13,8 +13,16 @@ test "the newest release that works is offered" {
     assert read_offer(told_of(all), "26.4.1") == .Newest("0.3.10") && read_offer(told_of(all), "27.1") == .Newest("0.5.0")
     let each = read_newest(told_of(all))
     assert (each.lookup("26.4.1") ?? "") == "0.3.10" && (each.lookup("27.1") ?? "") == "0.5.0" && read_newest(SAID).lookup("26.4.1") is .None
-    let built = SAID.replace("\"jdk\":25", "\"sdk_schema_hash\":\"0xAB\"")
-    assert read_schema(built, "0.3.2") == "0xAB" && read_schema(built, "0.3.3") == "" && read_schema(SAID, "0.3.2") == "" && read_schema("no", "0.3.2") == ""
+    let built = SAID.replace("\"jdk\":25", "\"sdk_schema_hash\":\"0xAB\",\"marrow_abi\":3")
+    assert read_schema(built, "0.3.2") == Schema { hash: "0xAB", bmod_abi: 3 } && read_schema(built, "0.3.3") == Schema {} && read_schema(SAID, "0.3.2") == Schema {} && read_schema("no", "0.3.2") == Schema {}
+    let v4 = SAID.replace("\"jdk\":25", "\"sdk_schema_hash\":\"0xB0DCC11B2FC9317A\",\"marrow_abi\":4,\"bmod_abi\":4,\"sdk_op_counts\":[17,12,3]")
+    assert read_schema(v4, "0.3.2") == Schema { hash: "0xB0DCC11B2FC9317A", op_counts: [17, 12, 3], bmod_abi: 4 }
+    let only_bmod = SAID.replace("\"jdk\":25", "\"sdk_schema_hash\":\"0xB0DCC11B2FC9317A\",\"bmod_abi\":4")
+    assert read_schema(only_bmod, "0.3.2") == Schema { hash: "0xB0DCC11B2FC9317A", bmod_abi: 4 }
+    let clash = SAID.replace("\"jdk\":25", "\"sdk_schema_hash\":\"0xB0DCC11B2FC9317A\",\"marrow_abi\":4,\"bmod_abi\":3")
+    assert read_schema(clash, "0.3.2") == Schema {}
+    let bad_counts = SAID.replace("\"jdk\":25", "\"sdk_schema_hash\":\"0xB0DCC11B2FC9317A\",\"sdk_op_counts\":[-1]")
+    assert read_schema(bad_counts, "0.3.2") == Schema {}
     let whole = SAID.replace("\"jdk\":25", "\"host\":\"26.4.1+1\",\"blood\":\"0.0.22\"")
     assert read_parts(whole, "0.3.2") == ("26.4.1+1", "0.0.22") && read_parts(whole, "0.3.3") == ("", "") && read_parts(SAID, "0.3.2") == ("", "") && read_parts("no", "0.3.2") == ("", "")
     assert is_newer("0.3.10", "0.3.9") && !is_newer("0.3.9", "0.3.9") && is_newer("0.3.9", "") && !is_newer("", "")
@@ -39,9 +47,10 @@ test "a release is put in place whole, beside the one before it" {
     provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
         assert marrow_here("r", "26.4.1", here()) is .None
         publish("0.3.3", "")?
-        get_marrow("r", "0.3.3", "26.4.1", here(), "0x00000000000000AA")?
+        let saved = Schema { hash: "0x00000000000000AA", op_counts: [17, 12], bmod_abi: 4 }
+        get_marrow("r", "0.3.3", "26.4.1", here(), saved)?
         assert marrow_here("r", "26.4.1", here()) == .Some("0.3.3") && marrow_here("r", "1.12.2", here()) is .None
-        assert installed_schema("r", "0.3.3") == "0x00000000000000AA" && installed_schema("r", "0.3.9") == "" && installed_schema("r", "..") == ""
+        assert installed_schema("r", "0.3.3") == saved && installed_schema("r", "0.3.9") == Schema {} && installed_schema("r", "..") == Schema {}
         assert std.sys.Fs.read_text("r/0.3.3/marrow.dll")? == "library 0.3.3"
         assert !(std.sys.Fs.exists("r/0.3.3/native")?) && !(std.sys.Fs.exists("r/0.3.3.part")?)
         publish("0.3.10", "")?
@@ -79,12 +88,12 @@ test "a release with a wrong or missing file is not installed" {
 test "a failed reinstall over an existing folder clears runtime.json and removes .part" {
     provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
         publish("0.3.3", "")?
-        get_marrow("r", "0.3.3", "26.4.1", here(), "0xAA")?
+        get_marrow("r", "0.3.3", "26.4.1", here(), Schema { hash: "0x00000000000000AA" })?
         // Replace marrow.dll with a non-empty folder so renaming the new file over it fails.
         std.sys.Fs.remove("r/0.3.3/marrow.dll")?
         std.sys.Fs.make_dir_all("r/0.3.3/marrow.dll")?
         std.sys.Fs.write("r/0.3.3/marrow.dll/held", std.bytes.of_str("busy"))?
-        assert (try get_marrow("r", "0.3.3", "26.4.1", here(), "0xBB")) is .Err(.Disk { .. })
+        assert (try get_marrow("r", "0.3.3", "26.4.1", here(), Schema { hash: "0x00000000000000BB" })) is .Err(.Disk { .. })
         assert !(std.sys.Fs.exists("r/0.3.3/runtime.json")?) && !has_marrow("r", "0.3.3", "26.4.1", here())
         assert !(std.sys.Fs.exists("r/0.3.3.part")?)
     }

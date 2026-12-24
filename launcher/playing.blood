@@ -47,7 +47,7 @@ priv fn pass_steps(steps: std.sync.Channel<game.Progress>, orders: std.sync.Chan
 
 /// Which Marrow a pack is played with: what is here, and a newer one if there is one. `needed` when
 /// the pack's mods were looked up for the newer one and would not load in the other.
-priv struct Pick { have: str, want: str, needed: bool = false, schema: str = "" }
+priv struct Pick { have: str, want: str, needed: bool = false, schema: game.Schema = game.Schema {} }
 
 /// A pack that has been played keeps to its Marrow, here or not. For any other this asks the
 /// registry only when nothing is known, since what it said when the launcher was opened is new
@@ -161,16 +161,24 @@ priv fn let_in(home: str, uuid: str) -> Pass
 }
 
 /// The SDK schema for `version`, from the cached registry `runtime.json` or the installed runtime.
-priv fn known_schema(home: str, told: str, version: str) -> str needs { std.sys.Fs } {
-    if version.is_empty() { return "" }
+priv fn known_schema(home: str, told: str, version: str) -> game.Schema needs { std.sys.Fs } {
+    if version.is_empty() { return game.Schema {} }
     let from_registry = game.read_schema(told, version)
-    if !from_registry.is_empty() { return from_registry }
+    if !from_registry.hash.is_empty() { return from_registry }
     game.installed_schema(runtime_dir(home), version)
 }
 
+priv fn to_store_schema(s: game.Schema) -> store.Schema {
+    store.Schema { hash: s.hash.clone(), op_counts: s.op_counts.clone(), bmod_abi: s.bmod_abi }
+}
+
 /// Whether falling back from `want` to the installed Marrow is unsafe for a pack's mods.
-priv fn needs_wanted(has_mods: bool, want: str, have_schema: str, want_schema: str) -> bool {
-    has_mods && !want.is_empty() && (want_schema.is_empty() || have_schema.is_empty() || !have_schema.eq_ignore_ascii_case(want_schema))
+priv fn needs_wanted(has_mods: bool, want: str, have_schema: store.Schema, want_schema: store.Schema) -> bool {
+    if !has_mods || want.is_empty() { return false }
+    if want_schema.hash.is_empty() || have_schema.hash.is_empty() { return true }
+    !have_schema.hash.eq_ignore_ascii_case(want_schema.hash)
+        || have_schema.bmod_abi != want_schema.bmod_abi
+        || have_schema.op_counts != want_schema.op_counts
 }
 
 priv fn play_one(home: str, s: Start, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Word
@@ -180,9 +188,10 @@ priv fn play_one(home: str, s: Start, orders: std.sync.Channel<game.Order>, tell
     let pick = pick_marrow(home, s)?
     let told = last_answer(home, "runtime.json") ?? ""
     let target = if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() }
-    let schema = known_schema(home, told, target)
-    let have_schema = known_schema(home, told, pick.have)
-    pick.schema = schema.clone()
+    let raw_schema = known_schema(home, told, target)
+    let schema = to_store_schema(raw_schema)
+    let have_schema = to_store_schema(known_schema(home, told, pick.have))
+    pick.schema = raw_schema
     pick.needed = needs_wanted(!s.mods.is_empty(), pick.want, have_schema, schema)
     let mods = match look_up_mods(home, s, schema, target, orders, tell) {
         .All(p) => p.clone()
