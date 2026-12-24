@@ -30,6 +30,7 @@ cp -r launcher/art launcher/fonts launcher/catalogue.json "$to/"
 # What is in the folder from others goes out with the terms it came under.
 install -m 644 LICENSE THIRD_PARTY_NOTICES.md "$to/"
 install -m 644 licences/wgpu-native.txt "$to/lib/libwgpu_native.LICENSE.txt"
+install -m 644 licences/wgpu-native-crates.txt "$to/lib/libwgpu_native.THIRD_PARTY.txt"
 
 # The largest picture in the icon Windows uses, which is a PNG.
 python3 -I - launcher/art/marrow.ico "$to/marrow.png" <<'EOF'

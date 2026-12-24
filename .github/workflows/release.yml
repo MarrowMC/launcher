@@ -1,0 +1,210 @@
+name: Release
+
+# Builds the launcher for every system it is offered on, and makes a draft of a release that somebody
+# still has to publish by hand. On a pull request that changes how this is done it only builds.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/env.*
+      - scripts/pack.*
+      - workspace.blood
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BLOOD: "0.0.22"
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      wanted: ${{ steps.read.outputs.wanted }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the version and look for its notes
+        id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' launcher/build.blood)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::no version in launcher/build.blood"; exit 1; }
+          grep -qx "    toolchain: \"$BLOOD\"" workspace.blood || { echo "::error::workspace.blood asks for another Blood than $BLOOD"; exit 1; }
+          test -s "changelog/$version.md" || { echo "::error::changelog/$version.md is missing"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME and the launcher is $version"; exit 1
+          fi
+          # Publishing the draft makes the tag, which starts this once more with nothing left to do.
+          wanted=true
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>/dev/null; then
+            echo "::notice::v$version is published already"; wanted=false
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "wanted=$wanted" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: version
+    if: needs.version.outputs.wanted == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x86_64
+            os: windows-2025
+            blood: blood-0.0.22-windows-x86_64.zip
+            sha256: 52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            blood: blood-0.0.22-linux-x86_64.tar.gz
+            sha256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            blood: blood-0.0.22-linux-arm64.tar.gz
+            sha256: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
+    env:
+      NAME: marrow-launcher-${{ needs.version.outputs.version }}-${{ matrix.target }}
+      PACKAGES: launcher packages/net packages/store packages/account packages/game packages/renew packages/smith
+      ALSOFT_DRIVERS: "null"
+      # Two tests time themselves, and get five times as long on a runner.
+      MARROW_SHARED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get Blood
+        shell: pwsh
+        env:
+          ASSET: ${{ matrix.blood }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $env:RUNNER_TEMP $env:ASSET; $to = Join-Path $env:RUNNER_TEMP 'blood'
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD/$env:ASSET" -OutFile $file -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $env:SHA256) { throw "$env:ASSET is not the file it should be" }
+          New-Item $to -ItemType Directory | Out-Null
+          if ($IsWindows) { Expand-Archive $file $to } else { tar -xzf $file -C $to; if ($LASTEXITCODE) { throw 'tar failed' } }
+          $name = if ($IsWindows) { 'blood.exe' } else { 'blood' }
+          $exe = Get-ChildItem $to -Recurse -File -Filter $name | Select-Object -First 1
+          if (!$exe) { throw "no $name in $env:ASSET" }
+          $exe.DirectoryName | Add-Content $env:GITHUB_PATH
+          "BLOOD_DB=$(Join-Path $env:RUNNER_TEMP 'blood-db')" | Add-Content $env:GITHUB_ENV
+          & $exe.FullName --version
+          if ($LASTEXITCODE) { throw 'Blood does not start' }
+
+      - name: Get what the build needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang-20 lld-20 \
+            libcurl4-openssl-dev libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            dbus gnome-keyring libsecret-1-0 mesa-vulkan-drivers
+
+      - name: Check and test
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BLOOD_CC: C:\Program Files\LLVM\bin\clang.exe
+        run: |
+          . .\scripts\env.ps1
+          blood pkg fetch; if ($LASTEXITCODE) { exit 1 }
+          blood check --all-errors; if ($LASTEXITCODE) { exit 1 }
+          foreach ($package in $env:PACKAGES.Split(' ')) { "::group::$package"; blood test $package --timeout 240; if ($LASTEXITCODE) { exit 1 }; '::endgroup::' }
+
+      - name: Check and test
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          . scripts/env.sh
+          blood pkg fetch
+          blood check --all-errors
+          # Sign-ins are kept by the system's keyring, so there has to be one.
+          dbus-run-session -- bash -euo pipefail -c '
+            echo | gnome-keyring-daemon --unlock --components=secrets > /dev/null
+            for package in $PACKAGES; do echo "::group::$package"; blood test "$package" --timeout 240; echo "::endgroup::"; done'
+
+      - name: Pack
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BLOOD_CC: C:\Program Files\LLVM\bin\clang.exe
+        run: |
+          .\scripts\pack.ps1 -To "out\$env:NAME"
+          Compress-Archive "out\$env:NAME" "out\$env:NAME.zip"
+
+      - name: Pack
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          bash scripts/pack.sh "out/$NAME"
+          tar -czf "out/$NAME.tar.gz" -C out --owner=0 --group=0 "$NAME"
+
+      - name: Start what was packed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $to = Join-Path $env:RUNNER_TEMP 'try'; $env:MARROW_HOME = Join-Path $env:RUNNER_TEMP 'home'
+          New-Item $to, $env:MARROW_HOME -ItemType Directory | Out-Null
+          if ($IsWindows) { Expand-Archive "out/$env:NAME.zip" $to } else { tar -xzf "out/$env:NAME.tar.gz" -C $to; if ($LASTEXITCODE) { throw 'tar failed' } }
+          $exe = Join-Path $to $env:NAME ($IsWindows ? 'Marrow.exe' : 'marrow'); $picture = Join-Path $to 'browse.png'
+          $run = Start-Process $exe '--shot', $picture, '--page', 'browse' -PassThru
+          if (!$run.WaitForExit(60000)) { $run.Kill(); throw 'it did not finish in a minute' }
+          if ($run.ExitCode) { throw "it ended with $($run.ExitCode)" }
+          "a first page of $((Get-Item $picture).Length) bytes"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            out/${{ env.NAME }}.zip
+            out/${{ env.NAME }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  draft:
+    name: Draft
+    needs: [version, build]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - name: Write the checksums and make the draft
+        run: |
+          set -euo pipefail
+          (cd files && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          if gh release view "v$VERSION" --json isDraft >/dev/null 2>&1; then
+            echo "::error::there is a draft or release of v$VERSION already. Delete the draft to make it again."; exit 1
+          fi
+          gh release create "v$VERSION" files/* --draft --prerelease --target "$GITHUB_SHA" \
+            --title "Marrow Launcher $VERSION" --notes-file "changelog/$VERSION.md"

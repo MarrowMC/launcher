@@ -5,7 +5,7 @@ It keeps packs, gets Minecraft and Marrow, signs you in and starts the game.
 
 ## Status
 
-In development, with no release yet.
+In development. The first version, `0.0.1`, is there to try out, with its limits in `changelog/0.0.1.md`.
 
 - **Game:** unmodified Minecraft Java Edition `26.4.1` on JDK 25. The launcher gets both.
 - **Systems:** Windows x86_64 is the one it is built and tested on. On Linux x86_64 it builds, passes its tests and
@@ -50,6 +50,7 @@ gets Marrow's own tools, and never installs the other two. Playing mods from the
 | `packages/art` | Bakes the pictures the launcher ships with |
 | `assets/brand` | The logo sources |
 | `scripts` | Building, packing and capturing the launcher |
+| `changelog` | What each version brings, as its release says it |
 | `docs/design.md` | What has been decided, and why |
 
 The app may use any package. No package uses the app.
@@ -71,6 +72,7 @@ You need Blood `0.0.22`. On Windows you also need Visual Studio Build Tools with
 
 ```powershell
 . .\scripts\env.ps1                # Windows only: finds the C tools
+blood pkg fetch                    # once, after getting the source
 blood check --all-errors
 blood test launcher                # or packages/net, packages/store and so on
 blood build launcher.main --release -o out\marrow.exe
@@ -82,6 +84,7 @@ FreeType, HarfBuzz and Fontconfig.
 
 ```bash
 . scripts/env.sh                   # finds Clang, and gets the renderer the first time
+blood pkg fetch                    # once, after getting the source
 blood check --all-errors
 blood test launcher                # packages/account needs an unlocked keyring
 bash scripts/pack.sh               # out/marrow-linux, as players get it
@@ -90,6 +93,15 @@ bash scripts/pack.sh               # out/marrow-linux, as players get it
 Two tests in `launcher/bench_live_tests.blood` play the real game: one plays a mod being made and saves into it, the
 other downloads a published pack. They do nothing, and still pass, unless `MARROW_BENCH_LIVE` names a folder set up as the
 file describes. Other live tests say in their comments what they need.
+
+## Release
+
+1. Put the version in `launcher/build.blood` and write `changelog/<version>.md` for players.
+2. Run the `Release` workflow on `main`. For each system it checks, tests, packs, and starts what it packed. Then it makes
+   a draft with the files, their checksums and the notes.
+3. Read the draft, and publish it by hand. That makes the tag.
+
+`scripts/notices.ps1` writes the notices of the renderer for Linux again when its version changes. It needs cargo.
 
 ## Licence
 
