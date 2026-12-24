@@ -11,9 +11,11 @@ pub struct Need {
     pub digest: Digest
 }
 
-fn Digest.hex(d: Digest) -> str { match d { .Sha1(hex) => hex.clone(), .Sha256(hex) => hex.clone() } }
+/// Its hex digits, whichever kind it is.
+pub fn Digest.hex(d: Digest) -> str { match d { .Sha1(hex) => hex.clone(), .Sha256(hex) => hex.clone() } }
 
-fn Digest.matches(d: Digest, bytes: [u8]) -> bool {
+/// Whether `bytes` have this digest.
+pub fn Digest.matches(d: Digest, bytes: [u8]) -> bool {
     match d {
         .Sha1(hex) => std.enc.hex_str(std.crypto.sha1(bytes)) == hex
         .Sha256(hex) => std.enc.hex_str(std.crypto.sha256(bytes)) == hex
@@ -21,7 +23,7 @@ fn Digest.matches(d: Digest, bytes: [u8]) -> bool {
 }
 
 /// Whether `text` is a digest of `len` lower-case hex digits, so it can be a file's name.
-fn is_hex(text: str, len: u64) -> bool {
+priv fn is_hex(text: str, len: u64) -> bool {
     if text.len() != len { return false }
     for i in 0..len {
         let b = text.byte(i)
@@ -45,7 +47,7 @@ priv fn is_device(part: str) -> bool {
 }
 
 /// Whether a path someone else wrote stays in the folder it is joined to, on every system.
-fn is_inside(path: str) -> bool {
+priv fn is_inside(path: str) -> bool {
     if path.is_empty() || path.len() > 1_024 { return false }
     for i in 0..path.len() {
         let b = path.byte(i)
@@ -58,10 +60,10 @@ fn is_inside(path: str) -> bool {
     true
 }
 
-fn folder_of(path: str) -> str { std.path.parent(path) ?? "" }
+priv fn folder_of(path: str) -> str { std.path.parent(path) ?? "" }
 
 /// Whether the file is there and is the one that was promised.
-fn Need.is_met(n: Need, store: str) -> bool needs { std.sys.Fs } {
+pub fn Need.is_met(n: Need, store: str) -> bool needs { std.sys.Fs } {
     let path = "${store}/${n.to}"
     let size = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => return false }
     if size != n.size { return false }

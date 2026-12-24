@@ -80,8 +80,8 @@ pub enum Said {
 /// The first look waits this long after the first page. After that it looks once an hour, or every
 /// ten minutes for builds that come more often.
 pub const FIRST_NS: u64 = 10_000_000_000
-const STABLE_NS: u64 = 3_600_000_000_000
-const NIGHTLY_NS: u64 = 600_000_000_000
+priv const STABLE_NS: u64 = 3_600_000_000_000
+priv const NIGHTLY_NS: u64 = 600_000_000_000
 
 /// How long to wait after `failed` looks in a row came to nothing.
 pub fn pause_ns(c: Channel, failed: u64) -> u64 {
@@ -99,30 +99,35 @@ pub fn Place.work(p: Place) -> str {
     "${std.path.parent(p.root) ?? "."}/.${std.path.file_name(p.root) ?? "app"}${WORK}"
 }
 
-fn Place.fresh(p: Place) -> str { "${p.work()}/new" }
-fn Place.kept(p: Place) -> str { "${p.work()}/old" }
-fn Place.exe(p: Place) -> str { "${p.root}/${p.program}" }
+/// Where a new launcher is made ready.
+pub fn Place.fresh(p: Place) -> str { "${p.work()}/new" }
+
+/// Where the one before is kept, to go back to.
+pub fn Place.kept(p: Place) -> str { "${p.work()}/old" }
+
+/// The program itself.
+pub fn Place.exe(p: Place) -> str { "${p.root}/${p.program}" }
 
 /// The part of the program's path that is moved: itself, or the folder of a Mac app it is in.
-fn Place.core(p: Place) -> str {
+pub fn Place.core(p: Place) -> str {
     let cut = p.program.find("/") ?? return p.program.clone()
     p.program[..cut].clone()
 }
 
-fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
 
 /// Removes a file or a folder, or leaves what cannot be removed for the next time.
-fn sweep(path: str) needs { std.sys.Fs } { if exists(path) { std.sys.Fs.remove_tree(path) ?? () } }
+priv fn sweep(path: str) needs { std.sys.Fs } { if exists(path) { std.sys.Fs.remove_tree(path) ?? () } }
 
-fn read_note(path: str) -> str needs { std.sys.Fs } {
+priv fn read_note(path: str) -> str needs { std.sys.Fs } {
     let b = std.sys.Fs.read_regular_bounded(path, NOTE_MAX) ?? return ""
     let t = b.to_str() ?? return ""
     "${t}"
 }
 
-const NOTE_MAX: u64 = 65_536
+priv const NOTE_MAX: u64 = 65_536
 
 /// Written whole and flushed, since it is what is read after a power cut.
-fn write_note(path: str, text: str) -> bool needs { std.sys.Fs } {
+priv fn write_note(path: str, text: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.write_durable(path, std.bytes.of_str(text), .Stable)?; true } catch { std.sys.IoError { .. } => false }
 }

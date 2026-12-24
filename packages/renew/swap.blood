@@ -12,18 +12,18 @@
 namespace renew
 
 /// A release that lies unpacked and is ready to go in.
-@derive(std.Json) pub struct Staged { version: str, build: u64 }
+@derive(std.Json) pub struct Staged { pub version: str, pub build: u64 }
 
-@derive(std.Json) struct Swap {
-    from: str
-    to: str
-    build: u64
+@derive(std.Json) priv struct Swap {
+    priv from: str
+    priv to: str
+    priv build: u64
     /// Whether everything has been moved, and how often the new one has been started since.
-    moved: bool = false
-    starts: u64 = 0
+    priv moved: bool = false
+    priv starts: u64 = 0
     /// What goes in beside the program, and which of it was there before.
-    names: Vec<str>
-    had: Vec<str>
+    priv names: Vec<str>
+    priv had: Vec<str>
 }
 
 /// What the launcher is started with to do this work.
@@ -32,16 +32,19 @@ pub const PROOF: str = "--proof"
 /// The keeper is told to open the new one when it is done.
 pub const OPEN: str = "--open"
 
-const PROOF_NS: u64 = 60_000_000_000
+priv const PROOF_NS: u64 = 60_000_000_000
 /// How long the old one may take to be gone, and the new one to draw.
-const LEAVE_NS: u64 = 20_000_000_000
-const DRAW_NS: u64 = 120_000_000_000
-const NAP_NS: u64 = 50_000_000
+priv const LEAVE_NS: u64 = 20_000_000_000
+priv const DRAW_NS: u64 = 120_000_000_000
+priv const NAP_NS: u64 = 50_000_000
 /// A new one that was started this often and never drew does not get another go.
-const STARTS_MAX: u64 = 2
+priv const STARTS_MAX: u64 = 2
 
-fn Place.staged_note(p: Place) -> str { "${p.work()}/ready.json" }
-fn Place.swap_note(p: Place) -> str { "${p.work()}/swap.json" }
+/// The note that says which version lies ready.
+pub fn Place.staged_note(p: Place) -> str { "${p.work()}/ready.json" }
+
+/// The note that says how far a swap has come.
+pub fn Place.swap_note(p: Place) -> str { "${p.work()}/swap.json" }
 priv fn Place.spoiled_note(p: Place) -> str { "${p.work()}/spoiled.json" }
 priv fn Place.keeper(p: Place) -> str { "${p.work()}/${if std.os.windows() { "keeper.exe" } else { "keeper" }}" }
 priv fn Place.aside(p: Place) -> str { "${p.work()}/aside" }
@@ -304,7 +307,7 @@ pub fn drew(p: Place, me: Me) needs { std.sys.Fs } {
 }
 
 /// Clears what earlier changes left. The lock has to be held.
-fn tidy(p: Place) needs { std.sys.Fs } {
+priv fn tidy(p: Place) needs { std.sys.Fs } {
     if exists(p.swap_note()) { return }
     for path in [p.kept(), p.aside(), p.keeper()] { sweep(path) }
     if staged(p) is .None { unstage(p) }

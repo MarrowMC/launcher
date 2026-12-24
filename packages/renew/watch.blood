@@ -4,15 +4,15 @@ namespace renew
 
 /// What this copy remembers between starts: the highest build it has seen on each channel, and its
 /// place among a hundred for releases that go out bit by bit.
-@derive(std.Json, Copy) struct Seen { stable: u64 = 0, nightly: u64 = 0, bucket: u64 }
+@derive(std.Json, Copy) priv struct Seen { priv stable: u64 = 0, priv nightly: u64 = 0, priv bucket: u64 }
 
 /// A quarter of a second between two words about progress.
-const WORD_NS: u64 = 250_000_000
+priv const WORD_NS: u64 = 250_000_000
 
 /// Folders that a package manager writes and will write again.
-const MANAGED: [str; 7] = ["/nix/store/", "/cellar/", "/scoop/apps/", "/winget/packages/", "/snap/", "/usr/lib/", "/opt/homebrew/"]
+priv const MANAGED: [str; 7] = ["/nix/store/", "/cellar/", "/scoop/apps/", "/winget/packages/", "/snap/", "/usr/lib/", "/opt/homebrew/"]
 
-fn is_managed(root: str) -> bool {
+priv fn is_managed(root: str) -> bool {
     let low = "${std.text.ascii_lower_str(root.replace("\\", "/"))}/"
     for m in MANAGED { if low.contains(m) { return true } }
     false
@@ -52,7 +52,7 @@ pub struct Watch {
 }
 
 /// What a look came to, and what the player asked for in the middle of it.
-struct Look { status: Status, failed: bool = false, order: Option<Order> = .None }
+priv struct Look { priv status: Status, priv failed: bool = false, priv order: Option<Order> = .None }
 
 /// The status when there is nothing to say but what lies ready.
 priv fn resting(p: Place) -> Status needs { std.sys.Fs } { match staged(p) { .Some(s) => .Ready { version: s.version.clone() }, .None => .Newest } }
@@ -107,7 +107,7 @@ priv fn bring(p: Place, o: Offer, orders: std.sync.Channel<Order>, tell: Said ->
 
 /// One look, and whatever follows from it. A `quick` one only makes sure that what lies ready may
 /// still go in.
-fn look(w: Watch, c: Channel, back: bool, quick: bool, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
+priv fn look(w: Watch, c: Channel, back: bool, quick: bool, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
     -> Look needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let p = w.place
     if staged(p) is .None { tell(.Now(.Looking)) }
@@ -134,7 +134,7 @@ fn look(w: Watch, c: Channel, back: bool, quick: bool, orders: std.sync.Channel<
 }
 
 /// What there is to do next: something the player asked for, or the hour is up.
-enum Turn { Asked(Order), Due, Over }
+priv enum Turn { Asked(Order), Due, Over }
 
 priv fn wait_for(orders: std.sync.Channel<Order>, until: u64) -> Turn needs { std.sys.Clock, std.tasks.Tasks } {
     let now = std.sys.Clock.now()

@@ -1,26 +1,26 @@
 /// A registry and the places authors keep files, all scripted, and mods to put in them.
 namespace store
 
-struct Page {
-    status: u64 = 200
-    headers: Vec<net.Header> = []
-    body: Vec<u8> = []
+priv struct Page {
+    priv status: u64 = 200
+    priv headers: Vec<net.Header> = []
+    priv body: Vec<u8> = []
     /// Answers `304` to whoever sends this back.
-    tag: str = ""
+    priv tag: str = ""
     /// How many answers break off, and after how many bytes.
-    cuts: u64 = 0
-    cut_at: u64 = 0
+    priv cuts: u64 = 0
+    priv cut_at: u64 = 0
     /// Says nothing more after `cut_at`, until somebody hangs up.
-    stuck: bool = false
+    priv stuck: bool = false
     /// Whether it can start in the middle.
-    ranges: bool = true
+    priv ranges: bool = true
 }
 
-struct Playing { body: Vec<u8>, at: u64, end: u64, stuck: bool, closed: bool = false }
+priv struct Playing { priv body: Vec<u8>, priv at: u64, priv end: u64, priv stuck: bool, priv closed: bool = false }
 
-struct Site { pages: Map<str, Page> = Map.new(), asked: Vec<net.Request> = [], open: Vec<Playing> = [], offline: bool = false, quiet: bool = false }
+priv struct Site { priv pages: Map<str, Page> = Map.new(), priv asked: Vec<net.Request> = [], priv open: Vec<Playing> = [], priv offline: bool = false, priv quiet: bool = false }
 
-shareable service Script {
+priv shareable service Script {
     fn put(url: str, page: Page)
     fn offline(yes: bool)
     /// Everything asked for since the last time this was called.
@@ -78,9 +78,10 @@ priv fn piece(mut s: Site, id: u64) -> Option<Vec<u8>> fails { net.Fault } {
     .Some(s.open[i].body.slice(from, to))
 }
 
-fn a_moment() { let _ = std.sync.WaitFlag.new().wait_timeout(1_000_000) }
+priv fn a_moment() { let _ = std.sync.WaitFlag.new().wait_timeout(1_000_000) }
 
-layer Site.Live: net.Net, Script {
+/// A network that has only the files a test put there.
+pub layer Site.Live: net.Net, Script {
     let site: Shared<Mutex<Site>> = Shared.new_mutex<Site>(Site {})
     fn open(req: net.Request) -> net.Reply fails { net.Fault } {
         let got: Result<net.Reply, net.Fault> = site.with_mutex { mut s => try answer(mut s, req) }
@@ -109,7 +110,7 @@ layer Site.Live: net.Net, Script {
     }
 }
 
-const GAME: str = "26.4.1"
+priv const GAME: str = "26.4.1"
 
 /// What the Marrow in these tests has, and what mods are built for unless a test says otherwise.
 priv const SCHEMA: str = "0x00000000000000CC"
@@ -120,38 +121,38 @@ priv fn schema() -> Schema { Schema { hash: SCHEMA } }
 /// Runtime `Schema` with only an exact `sdk_schema_hash`.
 priv fn schema_of(hash: str) -> Schema { Schema { hash: hash.clone() } }
 
-fn sum_of(bytes: [u8]) -> str { std.enc.hex_32(std.hash.blake3(bytes)) }
+priv fn sum_of(bytes: [u8]) -> str { std.enc.hex_32(std.hash.blake3(bytes)) }
 
 /// A mod as it is built, about `size` bytes of it.
-fn code(id: str, size: u64) -> Vec<u8> { std.bytes.of_str("${CLOT_MARK}${id}${std.text.repeat("x", size)}") }
+priv fn code(id: str, size: u64) -> Vec<u8> { std.bytes.of_str("${CLOT_MARK}${id}${std.text.repeat("x", size)}") }
 
 priv fn home_of(name: str) -> str { "https://github.com/MarrowMC/registry/releases/download/clots-1/${name}" }
 
 /// Describes `bytes` as a layer kept at `home_of(name)`.
-fn layer_of(name: str, bytes: Vec<u8>, kind: str = built_kind()) -> Layer {
+priv fn layer_of(name: str, bytes: Vec<u8>, kind: str = built_kind()) -> Layer {
     Layer { kind: kind.clone(), blake3: sum_of(bytes), size: bytes.len(), sdk_schema_hash: if is_built_kind(kind) { SCHEMA } else { "" }, urls: [home_of(name)] }
 }
 
 /// The same, and puts the bytes there.
-fn offer(name: str, bytes: Vec<u8>, kind: str = built_kind()) -> Layer needs { Script } {
+priv fn offer(name: str, bytes: Vec<u8>, kind: str = built_kind()) -> Layer needs { Script } {
     Script.put(home_of(name), Page { body: bytes.clone() })
     layer_of(name, bytes, kind)
 }
 
-fn release(version: str, layers: Vec<Layer>) -> Release { Release { version: version.clone(), layers: layers.clone() } }
+priv fn release(version: str, layers: Vec<Layer>) -> Release { Release { version: version.clone(), layers: layers.clone() } }
 
-fn registry_url(id: str) -> str { "${REGISTRY}/mods/${id}.json" }
+priv fn registry_url(id: str) -> str { "${REGISTRY}/mods/${id}.json" }
 
-fn list(id: str, versions: Vec<Release>, reaches_out: bool = false) needs { Script } {
+priv fn list(id: str, versions: Vec<Release>, reaches_out: bool = false) needs { Script } {
     let e = Entry { schema: 1, id: id.clone(), needs_pc_access: reaches_out, versions: versions.clone() }
     let text = std.json.encode(e)
     Script.put(registry_url(id), Page { body: std.bytes.of_str(text), tag: "\"${sum_of(text)[0..16]}\"" })
 }
 
-fn wanted(ids: Vec<str>) -> Vec<Wanted> { [Wanted { id: i.clone() } for i in ids] }
+priv fn wanted(ids: Vec<str>) -> Vec<Wanted> { [Wanted { id: i.clone() } for i in ids] }
 
 /// Fetches, and says how that ended and what was heard on the way.
-fn fetched(home: str, p: Plan) -> (Option<Error>, Vec<Progress>) needs { Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+priv fn fetched(home: str, p: Plan) -> (Option<Error>, Vec<Progress>) needs { Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let steps = std.sync.Channel.new<Progress>(10_000)
     defer std.sync.Channel.release(move steps)
     let tell = steps.sink()
@@ -163,4 +164,4 @@ fn fetched(home: str, p: Plan) -> (Option<Error>, Vec<Progress>) needs { Direct,
 }
 
 /// A clock that never makes a test wait.
-bundle Stage = { Site.Live, Direct.Live, std.sys.Clock.Test, std.tasks.PoolTasks }
+priv bundle Stage = { Site.Live, Direct.Live, std.sys.Clock.Test, std.tasks.PoolTasks }

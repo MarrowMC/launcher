@@ -35,7 +35,7 @@ pub struct Version {
     pub usual_args: Vec<Arg> = []
 }
 
-const SHA1_LEN: u64 = 40
+priv const SHA1_LEN: u64 = 40
 
 /// `to` is partly Mojang's word, so it must stay inside the store.
 priv fn read_need(c: std.json.Cursor, move to: str) -> Need fails { std.json.Bad, std.Malformed } {
@@ -106,7 +106,8 @@ priv fn read_library(c: std.json.Cursor) -> Library fails { std.json.Bad, std.Ma
     move lib
 }
 
-fn Version.parse(bytes: [u8]) -> Version fails { std.json.Bad, std.Malformed } {
+/// Reads Mojang's description of one version of the game.
+pub fn Version.parse(bytes: [u8]) -> Version fails { std.json.Bad, std.Malformed } {
     let c = std.json.Cursor.new(bytes)
     let id = c.field("id")?.as_str()?
     let index = c.field("assetIndex")?
@@ -161,7 +162,7 @@ priv fn plain_name(name: str) -> str {
 
 /// The jars the game runs with here. Native code for another processor is left out, but only when
 /// the same library also comes in ours: some are published for one processor and work without.
-fn Version.jars(v: Version, on: Platform) -> Vec<Need> {
+pub fn Version.jars(v: Version, on: Platform) -> Vec<Need> {
     let here = [i for i in 0..v.libraries.len() if allows(v.libraries[i].rules, on, [])]
     let ours: Set<str> = Set.new()
     for i in here {
@@ -182,7 +183,7 @@ fn Version.jars(v: Version, on: Platform) -> Vec<Need> {
 
 /// Jars to unpack for their native code, and what to leave in each. Every jar has a `META-INF` of
 /// its own, and in one folder they would replace each other.
-fn Version.packed(v: Version, on: Platform) -> Vec<(Need, Vec<str>)> {
+pub fn Version.packed(v: Version, on: Platform) -> Vec<(Need, Vec<str>)> {
     let out: Vec<(Need, Vec<str>)> = []
     for lib in v.libraries {
         if !allows(lib.rules, on, []) { continue }
@@ -201,7 +202,7 @@ fn Version.packed(v: Version, on: Platform) -> Vec<(Need, Vec<str>)> {
 pub struct Listed { pub id: str, pub url: str, pub sha1: str }
 
 /// Finds one version in Mojang's list.
-fn find_listed(list: [u8], id: str) -> Option<Listed> fails { std.json.Bad } {
+priv fn find_listed(list: [u8], id: str) -> Option<Listed> fails { std.json.Bad } {
     let all = std.json.Cursor.new(list).field("versions")?
     while all.next_elem()? is .Some(e) {
         if e.field("id")?.as_str()? == id { return .Some(Listed { id: id.clone(), url: e.field("url")?.as_str()?, sha1: e.field("sha1")?.as_str()? }) }
@@ -210,7 +211,7 @@ fn find_listed(list: [u8], id: str) -> Option<Listed> fails { std.json.Bad } {
 }
 
 /// The newest release and every version, newest first, for a picker.
-fn list_versions(list: [u8]) -> (str, Vec<str>) fails { std.json.Bad } {
+priv fn list_versions(list: [u8]) -> (str, Vec<str>) fails { std.json.Bad } {
     let c = std.json.Cursor.new(list)
     let ids: Vec<str> = []
     let all = c.field("versions")?
@@ -219,7 +220,7 @@ fn list_versions(list: [u8]) -> (str, Vec<str>) fails { std.json.Bad } {
 }
 
 /// What an asset index lists, by when the game wants it, once each.
-struct Assets {
+priv struct Assets {
     /// Before it starts, with the sounds its own menus make.
     pub first: Vec<Need> = []
     /// Languages. English is in the game itself, and a language that is not there yet leaves it in
@@ -233,7 +234,7 @@ struct Assets {
     pub songs: Vec<Need> = []
 }
 
-fn read_assets(index: [u8]) -> Assets fails { std.json.Bad, std.Malformed } {
+priv fn read_assets(index: [u8]) -> Assets fails { std.json.Bad, std.Malformed } {
     let all: Vec<(Need, u8)> = []
     let at: Map<str, u64> = Map.new()
     let objects = std.json.Cursor.new(index).field("objects")?

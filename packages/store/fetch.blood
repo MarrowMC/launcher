@@ -2,9 +2,9 @@
 namespace store
 
 /// Files at once. Mods are a few big files on a few hosts, not thousands of small ones.
-const WORKERS: u64 = 8
-const TICK_NS: u64 = 50_000_000
-const LOCK_WAIT_MS: i64 = 100
+priv const WORKERS: u64 = 8
+priv const TICK_NS: u64 = 50_000_000
+priv const LOCK_WAIT_MS: i64 = 100
 
 @derive(Copy, Eq, Show)
 pub enum Step {
@@ -18,7 +18,7 @@ pub enum Step {
 pub struct Progress { pub step: Step, pub done: u64 = 0, pub total: u64 = 0 }
 
 /// A layer to bring, and the mod to name if it cannot be.
-priv struct Job { layer: Layer, id: str }
+priv struct Job { priv layer: Layer, priv id: str }
 
 priv struct Tally {
     priv done: std.sync.Atomic<u64>
@@ -31,7 +31,7 @@ priv struct Tally {
 /// Holds the store while it is being changed. The system lets go of it if the launcher dies. The
 /// `marrow` command knows nothing of this and need not: its files have other names until they are
 /// whole.
-fn hold(home: str, waiting: () -> () from { waiting }) -> std.os.Fd needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+priv fn hold(home: str, waiting: () -> () from { waiting }) -> std.os.Fd needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
     let path = "${store_folder(home)}/lock"
     std.sys.Fs.make_dir_all(store_folder(home)) ?? fail .Disk { path }
     let fd = std.sys.Fs.open(path, .ReadWriteCreate) ?? fail .Disk { path }

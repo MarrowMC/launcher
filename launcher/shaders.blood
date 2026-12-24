@@ -27,22 +27,23 @@ pub fn count_in(items: Vec<Item>) -> str {
 /// What a shader sets. Bloodstream has a usual value for each one left out, and limits for all.
 @derive(std.Json)
 pub struct Tuning {
-    warmth: Option<f64> = .None
-    exposure: Option<f64> = .None
-    bloom: Option<f64> = .None
-    contrast: Option<f64> = .None
-    saturation: Option<f64> = .None
-    fog: Option<f64> = .None
-    vignette: Option<f64> = .None
-    tonemap: Option<str> = .None
+    pub warmth: Option<f64> = .None
+    pub exposure: Option<f64> = .None
+    pub bloom: Option<f64> = .None
+    pub contrast: Option<f64> = .None
+    pub saturation: Option<f64> = .None
+    pub fog: Option<f64> = .None
+    pub vignette: Option<f64> = .None
+    pub tonemap: Option<str> = .None
 }
 
 /// Further than any setting goes. A number past it is not one.
-const TUNING_MAX: f64 = 4.0
+priv const TUNING_MAX: f64 = 4.0
 
 priv fn sane(n: Option<f64>) -> Option<f64> { match n { .Some(x) if x >= -TUNING_MAX && x <= TUNING_MAX => .Some(x), _ => .None } }
 
-fn Tuning.held(t: Tuning) -> Tuning {
+/// The same settings without any that are out of range or not known.
+pub fn Tuning.held(t: Tuning) -> Tuning {
     Tuning {
         warmth: sane(t.warmth), exposure: sane(t.exposure), bloom: sane(t.bloom), contrast: sane(t.contrast)
         saturation: sane(t.saturation), fog: sane(t.fog), vignette: sane(t.vignette)
@@ -51,31 +52,31 @@ fn Tuning.held(t: Tuning) -> Tuning {
 }
 
 @derive(std.Json)
-pub struct ListedTuning { version: str, mc: str = "", released: str = "", notes: str = "", yanked: bool = false, params: Option<Tuning> = .None }
+pub struct ListedTuning { pub version: str, pub mc: str = "", pub released: str = "", pub notes: str = "", pub yanked: bool = false, pub params: Option<Tuning> = .None }
 
 /// A shader as the registry has it, in its index and in `shaders/<id>.json`.
 @derive(std.Json)
 pub struct ListedShader {
-    id: str
-    name: str
-    summary: str = ""
-    kind: str = ""
-    author: str = ""
-    official: bool = false
-    license: str = ""
-    r#requires: str = ""
+    pub id: str
+    pub name: str
+    pub summary: str = ""
+    pub kind: str = ""
+    pub author: str = ""
+    pub official: bool = false
+    pub license: str = ""
+    pub r#requires: str = ""
     /// The game without it and with it, from the same spot.
-    before: Option<str> = .None
-    after: Option<str> = .None
-    latest: Option<str> = .None
-    versions: Vec<ListedTuning> = []
+    pub before: Option<str> = .None
+    pub after: Option<str> = .None
+    pub latest: Option<str> = .None
+    pub versions: Vec<ListedTuning> = []
 }
 
 /// The only kind Bloodstream can read so far. Any other is left out.
-const LOOK: str = "look"
+priv const LOOK: str = "look"
 
 /// A shader as an entry, or nothing when it is not one this launcher could put in a pack.
-fn ListedShader.entry(l: ListedShader, mc: str) -> Option<Entry> {
+pub fn ListedShader.entry(l: ListedShader, mc: str) -> Option<Entry> {
     if l.kind != LOOK || !is_id(l.id) || !tidy(l.name, NAME_MAX) { return .None }
     let releases: Vec<Release> = []
     for i in 0..l.versions.len() {
@@ -101,7 +102,7 @@ fn ListedShader.entry(l: ListedShader, mc: str) -> Option<Entry> {
     })
 }
 
-fn read_shader(text: str) -> Option<Entry> {
+priv fn read_shader(text: str) -> Option<Entry> {
     let l = std.json.decode<ListedShader>(text) ?? return .None
     l.entry("")
 }
@@ -109,20 +110,20 @@ fn read_shader(text: str) -> Option<Entry> {
 // Putting them in place.
 
 /// One shader for Bloodstream to read: the version the pack has, and nothing else that came with it.
-@derive(std.Json) struct LookFile { schema: u64, id: str, name: str, kind: str, versions: Vec<LookVersion> }
-@derive(std.Json) struct LookVersion { version: str, params: Tuning }
+@derive(std.Json) priv struct LookFile { priv schema: u64, priv id: str, priv name: str, priv kind: str, priv versions: Vec<LookVersion> }
+@derive(std.Json) priv struct LookVersion { priv version: str, priv params: Tuning }
 
 /// Bloodstream reads no larger ones.
-const LOOK_FILE_MAX: u64 = 65_536
+priv const LOOK_FILE_MAX: u64 = 65_536
 
 /// Bloodstream shows every shader in the `shaders/looks` of Marrow's folder, in every pack. So a
 /// pack that has shaders of its own is started with a Marrow folder of its own to look in.
-fn shader_home(home: str, id: str) -> str { "${pack_dir(home, id)}/bloodstream" }
+priv fn shader_home(home: str, id: str) -> str { "${pack_dir(home, id)}/bloodstream" }
 priv fn looks_dir(marrow: str) -> str { "${marrow}/shaders/looks" }
 
 /// The version of a shader that a pack has, and that version written the way Bloodstream reads it.
 /// The newest, if the pack does not say.
-fn look_file(text: str, id: str, version: str) -> (str, str) fails { store.Why } {
+priv fn look_file(text: str, id: str, version: str) -> (str, str) fails { store.Why } {
     let l = std.json.decode<ListedShader>(text) ?? fail store.Why.Damaged
     if l.id != id || l.kind != LOOK { fail store.Why.Damaged }
     let i = l.versions.len()
@@ -223,7 +224,7 @@ priv fn write_looks(dir: str, files: Vec<(str, str)>) needs { std.sys.Fs } fails
 
 /// Puts a pack's shaders where Bloodstream looks, or says what is in the way. Like a mod, one never
 /// goes missing without a word.
-fn put_shaders(home: str, s: Start, tell: std.sync.Sink<Word>) -> Option<Word> needs { net.Net, std.sys.Fs } {
+priv fn put_shaders(home: str, s: Start, tell: std.sync.Sink<Word>) -> Option<Word> needs { net.Net, std.sys.Fs } {
     if s.shaders.is_empty() { return .None }
     let pins: Vec<(str, str)> = []
     let files = shared_looks(home, s.shaders)

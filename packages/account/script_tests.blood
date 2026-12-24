@@ -1,17 +1,17 @@
 /// What the tests put in place of the network and the keychain.
 namespace account
 
-struct Line { at: str, status: u64, body: str }
+priv struct Line { priv at: str, priv status: u64, priv body: str }
 
-struct Play {
+priv struct Play {
     /// Answers still to give, each to the next request whose address has `at` in it.
-    lines: Vec<Line> = []
+    priv lines: Vec<Line> = []
     /// Every request, as text.
-    heard: Vec<str> = []
-    open: Vec<Vec<u8>> = []
+    priv heard: Vec<str> = []
+    priv open: Vec<Vec<u8>> = []
 }
 
-shareable service Script {
+priv shareable service Script {
     fn say(at: str, status: u64, body: str)
     fn heard() -> Vec<str>
 }
@@ -28,7 +28,8 @@ priv fn Play.open_one(mut p: Play, req: net.Request) -> net.Reply fails { net.Fa
     net.Reply { id: p.open.len(), status: l.status, headers: [] }
 }
 
-layer Play.Live: net.Net, Script needs { std.sys.Clock } {
+/// A network that answers only as the test wrote it.
+pub layer Play.Live: net.Net, Script needs { std.sys.Clock } {
     let play: Shared<Mutex<Play>> = Shared.new_mutex<Play>(Play {})
     fn open(req: net.Request) -> net.Reply fails { net.Fault } {
         std.sys.Clock.sleep(std.time.millis(5))
@@ -44,7 +45,8 @@ layer Play.Live: net.Net, Script needs { std.sys.Clock } {
     fn heard() -> Vec<str> { play.with_mutex { mut p => p.heard.clone() } }
 }
 
-layer Secrets.Memory: Secrets {
+/// A keychain that lasts as long as the test.
+pub layer Secrets.Memory: Secrets {
     let items: Shared<Mutex<Map<str, Vec<u8>>>> = Shared.new_mutex<Map<str, Vec<u8>>>(Map.new())
     fn read(name: str) -> Option<Vec<u8>> fails { Secrets.Fault } { items.with_mutex { mut m => m.lookup(name) } }
     fn write(name: str, value: [u8]) fails { Secrets.Fault } {
@@ -55,23 +57,25 @@ layer Secrets.Memory: Secrets {
     }
 }
 
-layer Secrets.Absent: Secrets {
+/// A computer that has no keychain.
+pub layer Secrets.Absent: Secrets {
     fn read(_name: str) -> Option<Vec<u8>> fails { Secrets.Fault } { fail .Missing }
     fn write(_name: str, _value: [u8]) fails { Secrets.Fault } { fail .Missing }
     fn delete(_name: str) fails { Secrets.Fault } { fail .Missing }
 }
 
-layer Secrets.Locked: Secrets {
+/// A keychain that refuses everything.
+pub layer Secrets.Locked: Secrets {
     fn read(_name: str) -> Option<Vec<u8>> fails { Secrets.Fault } { fail .Refused }
     fn write(_name: str, _value: [u8]) fails { Secrets.Fault } { fail .Refused }
     fn delete(_name: str) fails { Secrets.Fault } { fail .Refused }
 }
 
 /// Nobody's client ID.
-const NOBODY: str = "00000000-0000-4000-8000-000000000000"
-const ALEX: str = "0123456789abcdef0123456789abcdef"
-const HOME: str = "/marrow"
-const TEXTURE: str = "http://textures.minecraft.net/texture/1a4af718455d4aab"
+priv const NOBODY: str = "00000000-0000-4000-8000-000000000000"
+priv const ALEX: str = "0123456789abcdef0123456789abcdef"
+priv const HOME: str = "/marrow"
+priv const TEXTURE: str = "http://textures.minecraft.net/texture/1a4af718455d4aab"
 
 priv fn nobody() -> Client { Client { id: NOBODY } }
 
@@ -79,8 +83,8 @@ priv fn tokens(n: u64) -> str { "{\"token_type\":\"Bearer\",\"expires_in\":3600,
 
 priv fn xbox(token: str) -> str { "{\"Token\":\"${token}\",\"DisplayClaims\":{\"xui\":[{\"uhs\":\"4242\"}]}}" }
 
-const PROFILE: str = "{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Alex\",\"skins\":[{\"id\":\"a\",\"state\":\"INACTIVE\",\"url\":\"http://textures.minecraft.net/texture/00\",\"variant\":\"CLASSIC\"},{\"id\":\"b\",\"state\":\"ACTIVE\",\"url\":\"http://textures.minecraft.net/texture/1a4af718455d4aab\",\"variant\":\"SLIM\"}],\"capes\":[{\"id\":\"5af20372-79e0-4e1f-80f8-6bd8e3135995\",\"state\":\"ACTIVE\",\"url\":\"http://textures.minecraft.net/texture/2340c0e0\",\"alias\":\"Migrator\"}]}"
-const OWNED: str = "{\"items\":[{\"name\":\"product_minecraft\",\"signature\":\"x\"},{\"name\":\"game_minecraft\",\"signature\":\"x\"}]}"
+priv const PROFILE: str = "{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Alex\",\"skins\":[{\"id\":\"a\",\"state\":\"INACTIVE\",\"url\":\"http://textures.minecraft.net/texture/00\",\"variant\":\"CLASSIC\"},{\"id\":\"b\",\"state\":\"ACTIVE\",\"url\":\"http://textures.minecraft.net/texture/1a4af718455d4aab\",\"variant\":\"SLIM\"}],\"capes\":[{\"id\":\"5af20372-79e0-4e1f-80f8-6bd8e3135995\",\"state\":\"ACTIVE\",\"url\":\"http://textures.minecraft.net/texture/2340c0e0\",\"alias\":\"Migrator\"}]}"
+priv const OWNED: str = "{\"items\":[{\"name\":\"product_minecraft\",\"signature\":\"x\"},{\"name\":\"game_minecraft\",\"signature\":\"x\"}]}"
 
 /// Everything after Microsoft goes well.
 priv fn say_rest(n: u64) needs { Script } {

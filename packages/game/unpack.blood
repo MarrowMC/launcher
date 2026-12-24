@@ -3,7 +3,7 @@
 namespace game
 
 /// More than any Java holds, and far less than a disk.
-const UNPACKED_MAX: u64 = 1_073_741_824
+priv const UNPACKED_MAX: u64 = 1_073_741_824
 /// More entries than any Java or native archive holds.
 priv const ENTRIES_MAX: u64 = 65_536
 
@@ -23,12 +23,12 @@ priv fn put(into: str, name: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { E
     std.sys.Fs.write_atomic(path, bytes.view_of()) ?? fail .Disk { path }
 }
 
-const UNIX_KIND: u32 = 0xf000u32
-const UNIX_LINK: u32 = 0xa000u32
+priv const UNIX_KIND: u32 = 0xf000u32
+priv const UNIX_LINK: u32 = 0xa000u32
 
 /// Unpacks a zip into `into`, leaving out anything that starts with one of `leave`, and returns
 /// what it wrote.
-fn unpack_zip(bytes: [u8], into: str, leave: Vec<str>, strip: u64) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+priv fn unpack_zip(bytes: [u8], into: str, leave: Vec<str>, strip: u64) -> Vec<str> needs { std.sys.Fs } fails { Error } {
     let most = zip.Options { max_entries: ENTRIES_MAX, max_archive_bytes: UNPACKED_MAX, max_entry_bytes: UNPACKED_MAX, max_inflated_bytes: UNPACKED_MAX, max_inflate_bytes: UNPACKED_MAX }
     let a = zip.Archive.from_bytes_with(bytes, most) ?? fail .Bad { what: "An archive" }
     let all = a.entries()
@@ -58,7 +58,7 @@ fn unpack_zip(bytes: [u8], into: str, leave: Vec<str>, strip: u64) -> Vec<str> n
 
 /// Where a link inside an archive would lead, or nothing when that is outside it. A way up may only
 /// come first: after a name, which could be a link itself, it would lead up from wherever that goes.
-fn link_target(link: str, target: str) -> Option<str> {
+priv fn link_target(link: str, target: str) -> Option<str> {
     if target.is_empty() || target.starts_with("/") || target.contains("\\") || target.contains(":") { return .None }
     let parts = [p.clone() for p in folder_of(link).split("/") if !p.is_empty()]
     let named = false
@@ -127,7 +127,7 @@ priv fn is_behind(name: str, entries: Set<str>) -> bool {
 /// Unpacks a `.tar.gz`, which is how Java comes for systems with links and run permissions. Nothing
 /// may be put behind a link or file, duplicate case-folded names and non-ASCII paths are refused,
 /// and links come last, so no file is ever written through one.
-fn unpack_tar(bytes: [u8], into: str, strip: u64) needs { std.sys.Fs, Machine } fails { Error } {
+priv fn unpack_tar(bytes: [u8], into: str, strip: u64) needs { std.sys.Fs, Machine } fails { Error } {
     let plain = std.compress.gzip.decompress(bytes, UNPACKED_MAX) ?? fail .Bad { what: "An archive" }
     let all = read_tar(plain.view_of()) ?? fail .Bad { what: "An archive" }
     let seen: Set<str> = Set.new()

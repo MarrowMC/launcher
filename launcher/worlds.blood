@@ -4,7 +4,7 @@ namespace launcher
 
 /// Somewhere to play: a world by its folder and when it was last played, or a server by its address.
 @derive(Eq, Show)
-pub struct World { folder: str = "", name: str, at: u64 = 0, server: str = "" }
+pub struct World { pub folder: str = "", pub name: str, pub at: u64 = 0, pub server: str = "" }
 
 /// Where a game begins.
 @derive(Eq, Show)
@@ -14,15 +14,15 @@ pub fn World.way(w: World) -> Into { if w.server.is_empty() { .World(w.folder.cl
 
 /// Worlds and servers offered on the Play page.
 pub const WORLDS_SHOWN: u64 = 3
-const LEVEL_MAX: u64 = 4_194_304
-const LEVEL_OUT_MAX: u64 = 16_777_216
+priv const LEVEL_MAX: u64 = 4_194_304
+priv const LEVEL_OUT_MAX: u64 = 16_777_216
 /// What a world's own picture is named by: `world/<pack>/<its folder, in base64>`.
 pub const PLACE: str = "world/"
 
 pub fn World.art(w: World, pack: str) -> str { "${PLACE}${pack}/${std.enc.base64_str(std.bytes.of_str(w.folder).view_of(), .UrlNoPad)}" }
 
 /// The file behind a world's picture. Its folder is one name, whatever the key says.
-fn world_path(home: str, art: str) -> Option<str> {
+priv fn world_path(home: str, art: str) -> Option<str> {
     if !art.starts_with(PLACE) { return .None }
     let parts = [p.clone() for p in art.split("/")]
     if parts.len() != 3 || !is_id(parts[1]) { return .None }
@@ -34,7 +34,7 @@ fn world_path(home: str, art: str) -> Option<str> {
 
 /// What a world is called, out of its `level.dat`: a text tag named `LevelName`. The rest of the
 /// file is not read, so nothing newer versions add to it can matter.
-fn level_name(raw: [u8]) -> Option<str> {
+priv fn level_name(raw: [u8]) -> Option<str> {
     let d = std.compress.gzip.Decoder.new()
     let out: Vec<u8> = []
     try {
@@ -68,7 +68,7 @@ pub fn find_places(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } {
 }
 
 /// The worlds played last, newest first.
-fn find_worlds(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } {
+priv fn find_worlds(home: str, pack: str) -> Vec<World> needs { std.sys.Fs } {
     let saves = "${home}/instances/${pack}/saves"
     let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(saves) ?? []
     let found: Vec<World> = []

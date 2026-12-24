@@ -2,20 +2,21 @@
 /// still agrees with it there is nothing to fetch or hash, and Play goes straight to Java.
 namespace game
 
-struct Kept { pub name: str, pub size: u64, pub at: i64, pub digest: str = "" }
+priv struct Kept { pub name: str, pub size: u64, pub at: i64, pub digest: str = "" }
 
 /// Files that share a folder, because a folder is what gets looked at.
-struct Folder { pub path: str, pub files: Vec<Kept> = [] }
+pub struct Folder { pub path: str, pub files: Vec<Kept> = [] }
 
-struct Receipt {
+/// All that one version of the game needs on disk.
+pub struct Receipt {
     /// The Java to run, inside the store.
     pub java: str
     pub folders: Vec<Folder> = []
 }
 
 /// The format's own mark. Any other is a receipt to make again.
-const MARK: u32 = 0x3152_574du32
-const RECEIPT_MAX: u64 = 67_108_864
+priv const MARK: u32 = 0x3152_574du32
+priv const RECEIPT_MAX: u64 = 67_108_864
 
 priv fn put_text(mut w: std.bytes.Writer, text: str) {
     w.push_u16_le(text.len().to_u16())
@@ -29,7 +30,8 @@ priv fn take_text(mut r: std.bytes.Reader) -> Option<str> {
     .Some(text)
 }
 
-fn Receipt.encode(r: Receipt) -> Vec<u8> {
+/// As it is written to disk, with a checksum at the end.
+pub fn Receipt.encode(r: Receipt) -> Vec<u8> {
     let w = std.bytes.Writer.new()
     w.push_u32_le(MARK)
     put_text(mut w, r.java)
@@ -49,7 +51,8 @@ fn Receipt.encode(r: Receipt) -> Vec<u8> {
     std.bytes.Writer.into_vec(move w)
 }
 
-fn Receipt.decode(bytes: [u8]) -> Option<Receipt> {
+/// Reads what `encode` wrote. Nothing if it is damaged or of another format.
+pub fn Receipt.decode(bytes: [u8]) -> Option<Receipt> {
     if bytes.len() < 8 { return .None }
     let end = bytes.len() - 4
     if std.hash.crc32(bytes[0..end]) != std.bytes.load_u32_le(bytes, end) { return .None }
@@ -70,7 +73,7 @@ fn Receipt.decode(bytes: [u8]) -> Option<Receipt> {
 }
 
 /// Sorts `needs` into folders. The disk says the rest when `look` asks it.
-fn Receipt.of(java: str, needs: Vec<Need>) -> Receipt {
+pub fn Receipt.of(java: str, needs: Vec<Need>) -> Receipt {
     let r = Receipt { java: java.clone() }
     let at: Map<str, u64> = Map.new()
     for n in needs {
@@ -96,14 +99,15 @@ priv fn Folder.holds(f: Folder, store: str) -> bool needs { Machine } {
     true
 }
 
-fn Receipt.holds(r: Receipt, store: str) -> bool needs { Machine, std.tasks.Tasks } {
+/// Whether every file is still on disk with the size and time it had.
+pub fn Receipt.holds(r: Receipt, store: str) -> bool needs { Machine, std.tasks.Tasks } {
     for ok in std.tasks.par_map(r.folders.view_of(), { f => f.holds(store) }) { if !ok { return false } }
     true
 }
 
 /// Writes down each file's time as the disk has it now. Fails with a file that is gone or has
 /// another size.
-fn Receipt.look(mut r: Receipt, store: str) needs { Machine } fails { Error } {
+pub fn Receipt.look(mut r: Receipt, store: str) needs { Machine } fails { Error } {
     for f in mut r.folders {
         let seen: Map<str, (u64, i64)> = Map.new()
         for s in Machine.files("${store}/${f.path}") { seen.insert(s.name.clone(), (s.size, s.at)) }
@@ -116,7 +120,7 @@ fn Receipt.look(mut r: Receipt, store: str) needs { Machine } fails { Error } {
     }
 }
 
-fn read_receipt(path: str) -> Option<Receipt> needs { std.sys.Fs } {
+priv fn read_receipt(path: str) -> Option<Receipt> needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read_regular_bounded(path, RECEIPT_MAX) ?? return .None
     Receipt.decode(bytes.view_of())
 }

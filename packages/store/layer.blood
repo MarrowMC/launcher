@@ -2,12 +2,12 @@
 /// `marrow` command, whose layout this is.
 namespace store
 
-const LAYER_MAX: u64 = 134_217_728
+priv const LAYER_MAX: u64 = 134_217_728
 /// The `marrow` command refuses a list that reaches its limit of 64, 8 or 1,024, so these stop one
 /// short of it and it can read whatever is written here.
-const LAYERS_MAX: u64 = 63
-const URLS_MAX: u64 = 7
-const MODS_MAX: u64 = 1_023
+priv const LAYERS_MAX: u64 = 63
+priv const URLS_MAX: u64 = 7
+priv const MODS_MAX: u64 = 1_023
 priv const SDK_SERVICES_MAX: u64 = 64
 priv const SDK_OP_COUNT_MAX: u32 = 255
 priv const BMOD_ABI_MAX: u32 = 1_024
@@ -88,22 +88,23 @@ priv fn op_counts_sound(counts: [u32]) -> bool {
     true
 }
 
-fn Layer.is_sound(l: Layer) -> bool {
+/// Whether everything the registry says about this file is within bounds and may be asked for.
+pub fn Layer.is_sound(l: Layer) -> bool {
     if !is_sum(l.blake3) || l.size == 0 || l.size > LAYER_MAX || l.urls.is_empty() || l.urls.len() > URLS_MAX { return false }
     if (!l.sdk_schema_hash.is_empty() && !is_schema_hash(l.sdk_schema_hash)) || !op_counts_sound(l.sdk_op_counts.view_of()) || l.bmod_abi > BMOD_ABI_MAX { return false }
     for u in l.urls { if !may_ask(l.kind, u, false) { return false } }
     true
 }
 
-fn all_sound(layers: Vec<Layer>) -> bool {
+priv fn all_sound(layers: Vec<Layer>) -> bool {
     if layers.len() > LAYERS_MAX { return false }
     for l in layers { if !l.is_sound() { return false } }
     true
 }
 
-fn store_folder(home: str) -> str { "${home}/store/v1" }
+priv fn store_folder(home: str) -> str { "${home}/store/v1" }
 
-fn layer_path(home: str, sum: str) -> str { "${home}/store/v1/layers/${sum[0..2]}/${sum}" }
+priv fn layer_path(home: str, sum: str) -> str { "${home}/store/v1/layers/${sum[0..2]}/${sum}" }
 
 /// Where a sound layer lies once it is here, for whoever opens it.
 pub fn Layer.path(l: Layer, home: str) -> str { layer_path(home, l.blake3) }
@@ -215,15 +216,15 @@ pub fn Mod.loads(m: Mod, schema: Schema) -> bool {
     !(layer_fit(l, l.sdk_schema_hash, schema) is .None)
 }
 
-const CLOT_MARK: str = "CLOTIMG1"
+priv const CLOT_MARK: str = "CLOTIMG1"
 
 /// Whether the file open as `fd` is one the game can load at all.
-fn is_built(fd: std.os.Fd, size: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn is_built(fd: std.os.Fd, size: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     size > CLOT_MARK.len() && std.sys.Fs.read_exact_at(fd, 0, CLOT_MARK.len())?.view_of() == std.bytes.of_str(CLOT_MARK).view_of()
 }
 /// Whether it is in the store. Files are checked before they get their name and are never changed
 /// after, so a look at the size is enough and nothing is hashed again.
-fn Layer.is_here(l: Layer, home: str) -> bool needs { std.sys.Fs } {
+pub fn Layer.is_here(l: Layer, home: str) -> bool needs { std.sys.Fs } {
     try {
         let s = std.sys.Fs.stat(layer_path(home, l.blake3))?
         s.kind is .File && s.len == l.size

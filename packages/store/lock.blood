@@ -4,8 +4,8 @@
 /// file is the same as its own, down to the last byte.
 namespace store
 
-const LOCK_NAME: str = "marrow.lock.json"
-const LOCK_MAX: u64 = 16_777_216
+priv const LOCK_NAME: str = "marrow.lock.json"
+priv const LOCK_MAX: u64 = 16_777_216
 
 @derive(std.Json, Eq, Show)
 pub struct Lock {
@@ -24,7 +24,7 @@ pub struct Lock {
 /// The Marrow a pack is played with, as its lock names it.
 pub struct Core { pub marrow: str, pub host: str = "", pub blood: str = "" }
 
-fn lock_path(instance: str) -> str { "${instance}/${LOCK_NAME}" }
+priv fn lock_path(instance: str) -> str { "${instance}/${LOCK_NAME}" }
 
 pub fn Plan.lock(p: Plan) -> Lock { Lock { mc: p.game.clone(), mods: [f.mod.clone() for f in p.mods] } }
 
@@ -64,7 +64,7 @@ priv fn put_layer(mut b: std.bytes.Bytes, l: Layer) {
 }
 
 /// One mod to a line, so that a change to a pack reads well in a comparison.
-fn Lock.encode(lock: Lock) -> std.bytes.Bytes {
+pub fn Lock.encode(lock: Lock) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
     b.push_str("{\n  \"schema\": 1,\n  \"mc\": ")
     std.json.push_str(mut b, lock.mc)
@@ -91,7 +91,7 @@ fn Lock.encode(lock: Lock) -> std.bytes.Bytes {
     move b
 }
 
-fn read_lock_bytes(bytes: [u8]) -> Option<Lock> {
+priv fn read_lock_bytes(bytes: [u8]) -> Option<Lock> {
     let lock = std.json.decode_bytes<Lock>(bytes) ?? return .None
     if lock.schema != 1 || lock.mods.len() > MODS_MAX { return .None }
     for v in [lock.marrow.clone(), lock.host.clone(), lock.blood.clone()] {

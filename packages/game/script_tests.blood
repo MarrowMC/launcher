@@ -1,16 +1,17 @@
 /// A small Minecraft and the Mojang that serves it, so that installing can be tested whole.
 namespace game
 
-struct Site { files: Map<str, Vec<u8>> = Map.new(), asked: Vec<str> = [], open: Vec<Vec<u8>> = [] }
+priv struct Site { priv files: Map<str, Vec<u8>> = Map.new(), priv asked: Vec<str> = [], priv open: Vec<Vec<u8>> = [] }
 
-shareable service Script {
+priv shareable service Script {
     fn put(url: str, bytes: Vec<u8>)
     fn drop(url: str)
     /// Every address asked for since the last time this was called.
     fn asked() -> Vec<str>
 }
 
-layer Site.Live: net.Net, Script {
+/// A network that has only the files a test put there.
+pub layer Site.Live: net.Net, Script {
     let site: Shared<Mutex<Site>> = Shared.new_mutex<Site>(Site {})
     fn open(req: net.Request) -> net.Reply fails { net.Fault } {
         site.with_mutex { mut s =>
@@ -28,22 +29,22 @@ layer Site.Live: net.Net, Script {
     fn asked() -> Vec<str> { site.with_mutex { mut s => std.mem.take(mut s.asked) } }
 }
 
-fn sum(text: str) -> str { std.enc.hex_str(std.crypto.sha1(text)) }
+priv fn sum(text: str) -> str { std.enc.hex_str(std.crypto.sha1(text)) }
 
 /// Serves `text` at `https://t/name` and describes it as Mojang would.
-fn offer(name: str, text: str) -> str needs { Script } {
+priv fn offer(name: str, text: str) -> str needs { Script } {
     Script.put("https://t/${name}", std.bytes.of_str(text))
     "\"sha1\":\"${sum(text)}\",\"size\":${text.len()},\"url\":\"https://t/${name}\""
 }
 
-const HERE: str = "windows-x64"
+priv const HERE: str = "windows-x64"
 
-fn here() -> Platform { Platform { os: .Windows, cpu: .X64, release: "10.0.19045" } }
+priv fn here() -> Platform { Platform { os: .Windows, cpu: .X64, release: "10.0.19045" } }
 
-fn sound_url(text: str) -> str { "https://resources.download.minecraft.net/${sum(text)[0..2]}/${sum(text)}" }
+priv fn sound_url(text: str) -> str { "https://resources.download.minecraft.net/${sum(text)[0..2]}/${sum(text)}" }
 
 /// Versions `one` and `two`, which share a library, a sound and a Java.
-fn open_site() needs { Script } {
+priv fn open_site() needs { Script } {
     let list: str = ""
     for id in ["one", "two"] {
         let objects: str = ""

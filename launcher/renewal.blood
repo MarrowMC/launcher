@@ -15,27 +15,27 @@ namespace launcher
 
 /// What the window knows about the next version.
 pub struct Renewal {
-    can: Can = .HomeMade
-    status: renew.Status = .Idle
+    pub can: Can = .HomeMade
+    pub status: renew.Status = .Idle
     /// The player pressed Restart, and the last look is under way.
-    leaving: bool = false
+    pub leaving: bool = false
     /// Close the window now, and let the new one open.
-    left: bool = false
+    pub left: bool = false
     /// For the worker.
-    wishes: Vec<renew.Order> = []
+    pub wishes: Vec<renew.Order> = []
 }
 
 /// Turns updates off for whoever looks after many computers.
-const TURN_OFF: str = "MARROW_DISABLE_UPDATES"
+priv const TURN_OFF: str = "MARROW_DISABLE_UPDATES"
 
-fn whom() -> renew.Trust { renew.Trust { origin: ORIGIN, key: PUBLIC_KEY, app: APP } }
-fn myself() -> renew.Me { renew.Me { version: VERSION, build: if RELEASE.is_empty() { 0 } else { BUILD }, files: FILES_SHAPE } }
+priv fn whom() -> renew.Trust { renew.Trust { origin: ORIGIN, key: PUBLIC_KEY, app: APP } }
+priv fn myself() -> renew.Me { renew.Me { version: VERSION, build: if RELEASE.is_empty() { 0 } else { BUILD }, files: FILES_SHAPE } }
 
 /// Everything `scripts/pack.ps1` puts beside the program.
-const PARTS: [str; 4] = ["art/marrow.ico", "fonts/Geist-Regular.ttf", "fonts/Geist-Medium.ttf", "catalogue.json"]
+priv const PARTS: [str; 4] = ["art/marrow.ico", "fonts/Geist-Regular.ttf", "fonts/Geist-Medium.ttf", "catalogue.json"]
 
 /// The copy of the launcher that `exe` is. In a Mac app the program is two folders down.
-fn place_of(exe: str) -> renew.Place {
+priv fn place_of(exe: str) -> renew.Place {
     let path = exe.replace("\\", "/")
     let dir = std.path.parent(path) ?? "."
     let name = std.path.file_name(path) ?? ""
@@ -48,17 +48,17 @@ fn place_of(exe: str) -> renew.Place {
     renew.Place { root: dir, program: name, needs }
 }
 
-fn can_renew() -> Can needs { std.sys.Env } {
+priv fn can_renew() -> Can needs { std.sys.Env } {
     if myself().build == 0 { return .HomeMade }
     if std.sys.Env.var_non_empty(TURN_OFF) is .Some(_) { return .Off }
     if whom().is_live() { .Yes } else { .Nowhere }
 }
 
 /// The channel the player follows. Until they choose, it is the one their launcher came from.
-fn Settings.follows(s: Settings) -> renew.Channel { renew.Channel.of(if s.channel.is_empty() { RELEASE } else { s.channel }) }
+pub fn Settings.follows(s: Settings) -> renew.Channel { renew.Channel.of(if s.channel.is_empty() { RELEASE } else { s.channel }) }
 
 /// The keeper's work, when that is what this process was started for.
-fn kept_house() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+priv fn kept_house() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     // Without the name of the program itself.
     let args = std.os.args()
     if args.len() < 4 || args[0] != renew.SWAP { return false }
@@ -68,7 +68,7 @@ fn kept_house() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.
 }
 
 /// Waits for the first frame, then looks after the launcher until the window is closed.
-fn run_renewal(p: renew.Place, can: Can, follows: renew.Channel, drawn: std.sync.Channel<u64>, wishes: std.sync.Channel<renew.Order>, tell: std.sync.Sink<Word>)
+priv fn run_renewal(p: renew.Place, can: Can, follows: renew.Channel, drawn: std.sync.Channel<u64>, wishes: std.sync.Channel<renew.Order>, tell: std.sync.Sink<Word>)
     needs { net.Native, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, Bell } {
     let host = try { drawn.recv()? } catch { std.sync.ChannelClosed {} => return }
     // An answer that sends the launcher to another address is refused, so nothing follows it here.
@@ -81,7 +81,8 @@ fn run_renewal(p: renew.Place, can: Can, follows: renew.Channel, drawn: std.sync
     }
 }
 
-fn State.hear_renewal(mut s: State, said: renew.Said) {
+/// Takes in what the worker says about a newer launcher.
+pub fn State.hear_renewal(mut s: State, said: renew.Said) {
     s.renewal.leaving = false
     match said {
         .Now(status) => s.renewal.status = status.clone()
@@ -91,7 +92,7 @@ fn State.hear_renewal(mut s: State, said: renew.Said) {
 }
 
 /// The one key on the launcher's line does whatever is next.
-fn State.renew_now(mut s: State) {
+pub fn State.renew_now(mut s: State) {
     if s.renewal.can != .Yes || s.renewal.leaving { return }
     match s.renewal.status {
         .Ready { .. } => if s.playing is .None {
@@ -107,7 +108,8 @@ fn State.renew_now(mut s: State) {
     }
 }
 
-fn State.follow_channel(mut s: State, to: renew.Channel) {
+/// Follows another channel from now on, and looks for its newest version.
+pub fn State.follow_channel(mut s: State, to: renew.Channel) {
     if s.settings.follows() == to { return }
     s.settings.channel = to.name()
     s.errands.push(.Settle(s.settings.clone()))
@@ -122,7 +124,7 @@ pub fn State.channel(s: State) -> renew.Channel { s.settings.follows() }
 pub fn State.update_ready(s: State) -> Option<str> { match s.renewal.status { .Ready { version } => .Some(version.clone()), _ => .None } }
 
 /// What the launcher is doing about itself, in a line.
-fn State.renewal_words(s: State) -> str {
+priv fn State.renewal_words(s: State) -> str {
     match s.renewal.can {
         .HomeMade => return "A test build. It does not update itself."
         .Nowhere => return "It cannot update itself yet. New versions are on marrowmc.com."
@@ -145,7 +147,7 @@ fn State.renewal_words(s: State) -> str {
 }
 
 /// What its key says, or nothing when there is nothing to press.
-fn State.renewal_key(s: State) -> str {
+pub fn State.renewal_key(s: State) -> str {
     if s.renewal.can != .Yes || s.renewal.leaving { return "" }
     match s.renewal.status {
         .Ready { .. } => if s.playing is .None { "Restart now" } else { "" }
@@ -155,14 +157,14 @@ fn State.renewal_key(s: State) -> str {
     }
 }
 
-fn channel_keys(mut v: ui.View<Msg>, on: renew.Channel, k: Kit) {
+priv fn channel_keys(mut v: ui.View<Msg>, on: renew.Channel, k: Kit) {
     v.row("ways", ui.Box { w: .Hug, h: .Fixed(KEY_H), gap: 20.0 }) { mut v =>
         tab(mut v, "stable", "Stable", on is .Stable, k, .Channel(.Stable))
         tab(mut v, "nightly", "Nightly", on is .Nightly, k, .Channel(.Nightly))
     }
 }
 
-fn renewal_rows(mut v: ui.View<Msg>, s: State, k: Kit) {
+priv fn renewal_rows(mut v: ui.View<Msg>, s: State, k: Kit) {
     let key = s.renewal_key()
     setting(mut v, "self", "Marrow Launcher ${s.version()}", s.renewal_words(), k) { mut v => if !key.is_empty() { press(mut v, "next", key, .Hug, KEY_H, k.quiet, .Renew) } }
     if s.renewal.can != .Yes { return }
