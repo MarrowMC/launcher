@@ -15,6 +15,9 @@ pub struct Version {
     pub got: bool = false
     /// The Marrow it was played with, or nothing if it never was.
     pub marrow: str = ""
+    /// The version of the published pack it is of, and the mods that came with that.
+    pub from_at: str = ""
+    pub given: Vec<str> = []
 }
 
 /// Versions a pack keeps. The oldest goes when there are more.
@@ -86,17 +89,20 @@ pub fn Pack.after(p: Pack, shared: Shared, c: Catalogue) -> Vec<Item> {
     for m in came {
         let it = m.clone()
         if mine.lookup(it.id) is .Some(i) {
+            // Their own of it stays their own.
+            if !p.items[i].dir.is_empty() { out.push(p.items[i].clone()); continue }
             it.on = p.items[i].on
             // A link does not say which version, and there is no reason to change it then.
             if it.version.is_empty() { it.version = p.items[i].version.clone() }
         }
         out.push(move it)
     }
-    let got: Option<u64> = .None
-    for i in 0..p.versions.len() { if p.versions[i].got { got = .Some(i) } }
+    // Packs made before `given` was kept have only the version they got to go by.
+    let given = p.given.clone()
+    if given.is_empty() { for v in p.versions { if v.got { given = [g.id.clone() for g in v.items] } } }
     for i in p.items {
         if came.any({ m => m.id == i.id }) { continue }
-        let added = match got { .Some(at) => !p.versions[at].items.any({ g => g.id == i.id }), .None => false }
+        let added = !given.is_empty() && !given.contains(i.id)
         if added || !i.on || is_shader(i.id) { out.push(i.clone()) }
     }
     move out
@@ -108,12 +114,13 @@ pub fn Pack.take(mut p: Pack, shared: Shared, c: Catalogue, now: u64) {
     let _ = p.save_version(now)
     p.items = move items
     p.game = shared.game.clone()
+    p.given = [i.id.clone() for i in shared.items(c)]
     p.mark_got(now)
 }
 
-/// Saves the pack as a version that somebody shared.
-pub fn Pack.mark_got(mut p: Pack, now: u64) {
-    if p.save_version(now, "Shared with you") { p.versions[p.versions.len() - 1].got = true }
+/// Saves the pack as a version that somebody shared or published, as `note` says.
+pub fn Pack.mark_got(mut p: Pack, now: u64, note: str = "Shared with you") {
+    if p.save_version(now, note) { p.versions[p.versions.len() - 1].got = true }
 }
 
 pub fn Pack.next_version(p: Pack) -> u64 { if p.versions.is_empty() { 1 } else { p.versions[p.versions.len() - 1].n + 1 } }
@@ -131,7 +138,7 @@ pub fn Pack.save_version(mut p: Pack, now: u64, note: str = "") -> bool {
     let what = p.draft()
     if what.is_empty() { return false }
     let n = p.next_version()
-    p.versions.push(Version { n, at: now, what, note: note.clone(), items: p.items.clone(), marrow: p.marrow.clone() })
+    p.versions.push(Version { n, at: now, what, note: note.clone(), items: p.items.clone(), marrow: p.marrow.clone(), from_at: p.from_at.clone(), given: p.given.clone() })
     if p.versions.len() > VERSIONS_MAX { p.versions = [v.clone() for v in p.versions[1..]] }
     p.base = n
     true
@@ -143,6 +150,8 @@ pub fn Pack.go_back(mut p: Pack, n: u64, now: u64) -> bool {
     let _ = p.save_version(now)
     let .Some(i) = p.version(n) else { return false }
     p.items = p.versions[i].items.clone()
+    p.from_at = p.versions[i].from_at.clone()
+    p.given = p.versions[i].given.clone()
     let marrow = p.versions[i].marrow.clone()
     if !marrow.is_empty() { p.use_marrow(marrow) }
     p.base = n

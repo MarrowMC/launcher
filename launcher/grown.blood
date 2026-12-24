@@ -1,0 +1,100 @@
+/// A published pack its maker has put out a new version of. The pack made from it is brought up to
+/// that only when the player says so, and what they did to it themselves stays.
+namespace launcher
+
+/// A published pack as its maker has it, with what its mods need. It has no id yet.
+pub fn State.published(s: State, entry: u64) -> Pack {
+    let e = s.catalogue.entries[entry].clone()
+    // One whose maker has no picture on Marrow's site gets a world, as a new pack does.
+    let art = if e.art.is_empty() { WORLDS[s.packs.len() % WORLDS.len()].clone() } else { e.art.clone() }
+    let pack = Pack { id: "", name: e.name.clone(), game: e.games[0].clone(), art, from: e.id.clone(), from_at: e.version() }
+    for m in e.mods {
+        match s.catalogue.find(m.id) {
+            .Some(at) => { let _ = pack.add(s.catalogue, at) }
+            .None => pack.items.push(Item { id: m.id.clone(), name: m.id.clone(), version: m.version.clone() })
+        }
+        // The pack's maker tried it with exactly these.
+        if pack.index(m.id) is .Some(i) && !m.version.is_empty() { pack.items[i].version = m.version.clone() }
+    }
+    pack.given = [i.id.clone() for i in pack.items]
+    move pack
+}
+
+/// The mods `p` would have with a newer version of the pack it was made from, which holds `came`.
+/// What the player added stays, what they took out stays out, and nothing gets older. What its maker
+/// took out goes, unless they turned it off or something they added needs it.
+pub fn Pack.grown(p: Pack, came: Vec<Item>, c: Catalogue) -> Vec<Item> {
+    let to = Pack { id: "", name: "", game: p.game.clone() }
+    for m in came {
+        let .Some(i) = p.index(m.id) else { if !p.given.contains(m.id) { to.items.push(m.clone()) }; continue }
+        let it = p.items[i].clone()
+        if it.dir.is_empty() && (it.version.is_empty() || newer(m.version, it.version)) { it.version = m.version.clone() }
+        to.items.push(move it)
+    }
+    let left: Vec<Item> = []
+    for i in p.items {
+        if came.any({ m => m.id == i.id }) { continue }
+        if !p.given.contains(i.id) || !i.on || !i.dir.is_empty() { to.items.push(i.clone()) } else { left.push(i.clone()) }
+    }
+    // What is kept can need another, which then has to be kept too.
+    loop {
+        let .Some(at) = left.find_index({ i => to.users(c, i.id) > 0 }) else { break }
+        to.items.push(left[at].clone())
+        let _ = left.remove(at) ?? break
+    }
+    to.items
+}
+
+/// The newer version of the pack that `p` was made from, if there is one for its Minecraft.
+pub fn State.newer_of(s: State, p: Pack) -> Option<(u64, str)> {
+    if p.from.is_empty() || p.from_at.is_empty() { return .None }
+    let at = s.catalogue.find(p.from, true)?
+    let version = s.catalogue.entries[at].version()
+    if !newer(version, p.from_at) || !s.catalogue.entries[at].runs_on(p.game) { return .None }
+    .Some((at, version))
+}
+
+priv fn grown_key(p: Pack, version: str) -> str { "${p.game}/${p.marrow}/pack/${p.from}@${version}" }
+
+/// The version `p` can be brought up to. Like those of its mods it is offered only once somebody
+/// looked whether the pack's own Marrow can play it.
+pub fn State.grown_of(s: State, p: Pack) -> Option<str> {
+    let (at, version) = s.newer_of(p)?
+    let ok = s.newer.lookup(grown_key(p, version))?
+    if ok.is_empty() || !s.catalogue.entries[at].known() { .None } else { .Some(version) }
+}
+
+/// Finds out whether a pack can play the newest version of the one it was made from.
+pub fn State.look_grown(mut s: State, ix: u64) {
+    let p = s.packs[ix].clone()
+    let .Some((at, version)) = s.newer_of(p) else { return }
+    let key = grown_key(p, version)
+    if s.newer.lookup(key) is .Some(_) { return }
+    // What is in it comes first. The answer leads back here.
+    if !s.catalogue.entries[at].known() { s.ask_about(at); return }
+    let new = [i.clone() for i in p.grown(s.published(at).items, s.catalogue) if i.dir.is_empty() && !is_shader(i.id) && !p.items.any({ o => o.id == i.id && o.version == i.version })]
+    if new.is_empty() { s.newer.insert(key, version); return }
+    s.newer.insert(key.clone(), "")
+    s.tickets += 1
+    s.gets.push(Get { n: s.tickets, mods: wants(new), game: p.game.clone(), marrow: p.marrow.clone(), look: true, whole: .Some((key, version)) })
+}
+
+/// Brings the open pack up to the newest version of the one it was made from.
+priv fn grow(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(ix) = s.at else { return }
+    let before = s.packs[ix].clone()
+    let .Some(version) = s.grown_of(before) else { return }
+    let at = s.catalogue.find(before.from, true) ?? return
+    let came = s.published(at)
+    let items = before.grown(came.items, s.catalogue)
+    let what = changes(before.items, items)
+    let _ = s.packs[ix].save_version(s.now)
+    s.packs[ix].items = items.clone()
+    s.packs[ix].from_at = version.clone()
+    s.packs[ix].given = came.given.clone()
+    s.packs[ix].mark_got(s.now, "${came.name} ${version}")
+    s.touch(ix)
+    s.remod(true)
+    s.fetch(.Some(ix), before.name.clone(), [i.clone() for i in items if !before.items.any({ b => b.id == i.id && b.version == i.version })])
+    say(mut s, mut cmds, if what.is_empty() { "${before.name} has everything in ${version}." } else { "${before.name} is at ${version} now. ${what}" }, .Some(move before))
+}
