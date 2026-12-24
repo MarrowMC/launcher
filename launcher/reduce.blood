@@ -31,6 +31,12 @@ priv fn State.may_slide(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
     true
 }
 
+/// Notes what a key just took out. The same key puts it back in, and a double click means neither.
+priv fn State.leaves(mut s: State, what: str, mut cmds: ui.Cmds<Msg>) {
+    s.left = what.clone()
+    cmds.after(std.time.millis(HASTE_MS), .Steady)
+}
+
 /// Has typing go to a field that nobody pressed. It shows no caret until somebody presses it or
 /// writes in it.
 priv fn State.attend(mut s: State, mut cmds: ui.Cmds<Msg>, f: Field) {
@@ -111,10 +117,11 @@ priv fn get_only(mut s: State, entry: u64) {
 /// What a published pack holds is `asked` of the registry each time, since what was known of it can
 /// be older than the mods in it that were taken back.
 priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = false) {
-    if s.coming_with(id_of(s.catalogue.entries[entry].id, s.catalogue.entries[entry].pack)) is .Some(_) { return }
+    if s.standing(entry) is .Coming(_) { return }
     if s.catalogue.entries[entry].pack {
         let e = s.catalogue.entries[entry].clone()
         for i in 0..s.packs.len() { if s.packs[i].from == e.id { s.trail.clear(); s.play_pack(i); return } }
+        if !e.runs_on(GAME_LATEST) { say(mut s, mut cmds, "${e.name} runs on Minecraft ${e.games[0]}, and new packs are on ${GAME_LATEST}."); return }
         if !asked { s.pressed(entry); s.seek(entry); return }
         let pack = s.published(entry)
         let shared = pack.shared()
@@ -235,8 +242,8 @@ priv fn take_published(mut s: State, entry: u64, move p: Pack, mut cmds: ui.Cmds
     p.id = pack_id(s)
     p.mark_got(s.now, "${p.name} ${p.from_at}")
     let ix = s.keep_new(move p)
-    s.at = .Some(ix)
-    s.loose = false
+    // The answer can take a while, and by then another pack may be on the page.
+    if s.at is .None || s.page is .Browse | .Mod(_) | .Maker(_) { s.at = .Some(ix); s.loose = false }
     s.pressed(entry)
     let items = [i.clone() for i in s.packs[ix].items]
     s.fetch(.Some(ix), s.packs[ix].name.clone(), items, id_of(s.packs[ix].from, true))
@@ -377,6 +384,12 @@ priv fn undo(mut s: State) {
         if s.packs[i].id != before.id { continue }
         s.packs[i] = s.packs[i].undone(before)
         s.touch(i)
+        // What is no longer in it need not come either.
+        for c in s.coming.clone() {
+            if c.pack != before.id || c.seeks || s.packs[i].items.any({ it => it.on && c.ids.contains(it.id) }) { continue }
+            s.ungets.push(c.n)
+            s.coming.retain { o => o.n != c.n }
+        }
     }
     s.remod(true)
 }
@@ -464,8 +477,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .AddFolder => if !s.choosing && !s.errands.any({ e => e is .Choose | .ChoosePack }) { s.choosing = true; s.errands.push(.Choose) }
         .BringPack => if !s.choosing && !s.errands.any({ e => e is .Choose | .ChoosePack }) { s.choosing = true; s.errands.push(.ChoosePack) }
-        .AddPacked(id) => if is_packed(id) && is_stem(stem_of(id)) && s.here(id) && !s.plays_packed(id) { add_packed(mut s, id, mut cmds) }
-        .DropPacked(id) => if is_packed(id) && s.at is .Some(ix) && s.packs[ix].index(id) is .Some(item) { remove(mut s, item, mut cmds) }
+        .AddPacked(id) => if id != s.left && is_packed(id) && is_stem(stem_of(id)) && s.here(id) && !s.plays_packed(id) { add_packed(mut s, id, mut cmds) }
+        .DropPacked(id) => if is_packed(id) && s.at is .Some(ix) && s.packs[ix].index(id) is .Some(item) { s.leaves(id, mut cmds); remove(mut s, item, mut cmds) }
         .DropFolder(i) => if i < s.settings.folders.len() {
             let dir = s.settings.folders[i].clone()
             s.settings.folders.retain { f => f != dir }
@@ -499,8 +512,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Unhide(i) => if i < s.settings.hidden.len() { s.unhide(s.settings.hidden[i].clone()) }
         .OpenMade(i) => if i < s.made.len() { s.errands.push(.Reveal(s.made[i].dir.clone())) }
-        .AddMade(i) => add_made(mut s, i, mut cmds)
-        .DropMade(i) => if i < s.made.len() && s.plays_made(i) && s.at is .Some(ix) && s.packs[ix].index(s.made[i].id) is .Some(item) { remove(mut s, item, mut cmds) }
+        .AddMade(i) => if i < s.made.len() && s.made[i].dir != s.left { add_made(mut s, i, mut cmds) }
+        .DropMade(i) => if i < s.made.len() && s.plays_made(i) && s.at is .Some(ix) && s.packs[ix].index(s.made[i].id) is .Some(item) { s.leaves(s.made[i].dir.clone(), mut cmds); remove(mut s, item, mut cmds) }
         .OpenItem(i) => if s.at is .Some(ix) && i < s.packs[ix].items.len() && !s.packs[ix].items[i].dir.is_empty() { s.errands.push(.Reveal(s.packs[ix].items[i].dir.clone())) }
         .Kept(change) => {
             let was = s.kept.value.clone()
@@ -537,7 +550,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .OpenFiles => if s.at is .Some(ix) { s.errands.push(.Reveal("${s.folder}/instances/${s.packs[ix].id}")) }
         .OpenFolder => s.errands.push(.Reveal(s.folder.clone()))
-        .Steady => { s.hasty = false; s.slid = false }
+        .Steady => { s.hasty = false; s.slid = false; s.left = "" }
         // The second half of a double click on Play lands here.
         .PlayAgain => if s.playing is .Some(p) && s.at is .Some(ix) && s.runs(ix) {
             s.again = p.id.clone()
@@ -676,7 +689,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .IntoNone => {
             s.loose = true
             s.into = false
-            s.refind()
+            // The list stays where it is, unless other mods fit now.
+            if s.found_for != s.game() { s.refind() }
             if s.page is .Library { s.repile(true) }
             if s.page is .Browse { s.attend(mut cmds, .Search) }
         }
@@ -841,9 +855,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.show_found()
         }
         .AddPointed => if s.moved && s.cursor < s.found.len() { add(mut s, s.found[s.cursor], mut cmds) }
-        .AddEntry(entry) => if entry < s.catalogue.entries.len() { add(mut s, entry, mut cmds) }
+        .AddEntry(entry) => if entry < s.catalogue.entries.len() && s.catalogue.entries[entry].id != s.left { add(mut s, entry, mut cmds) }
         .LeaveOut(entry) => if entry < s.catalogue.entries.len() {
             let id = s.catalogue.entries[entry].id.clone()
+            s.leaves(id, mut cmds)
             match s.target() {
                 .Some(ix) => if s.packs[ix].index(id) is .Some(item) { remove(mut s, item, mut cmds) }
                 .None => if s.loose { update(mut s, .LetGo(id), mut cmds) }

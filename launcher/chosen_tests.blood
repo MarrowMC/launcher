@@ -16,7 +16,8 @@ test "another version of a mod is taken once the pack can play it, and nothing o
     let s = with_releases()
     let at = s.catalogue.find("ember") ?? 99
     tell_it(mut s, .OpenMod(at))
-    assert [s.release_way(at, i) for i in 0..5].all({ w => w is .None })
+    // Any that is for the pack's Minecraft can be had at once.
+    assert [s.release_way(at, i) for i in 0..5] == [Stand.Add, .Add, .Add, .None, .None]
     let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
@@ -57,6 +58,23 @@ test "another version of a mod is taken once the pack can play it, and nothing o
     assert s.packs[0].items[0].version == "1.2.0" && s.packs[0].items[0].past.is_empty()
     tell_it(mut s, .Undo)
     assert s.packs[0].items[0].version == "1.1.0"
+}
+
+test "an older version goes straight into a pack that does not have the mod" {
+    let s = with_releases()
+    let at = s.catalogue.find("ember") ?? 99
+    tell_it(mut s, .UseRelease { entry: at, i: 1 })
+    assert !s.packs[0].has("ember") && s.release_way(at, 1) == .Checking
+    s.hear(.Chosen { n: s.gets[0].n, missed: [], said: "" })
+    assert s.packs[0].items[0].version == "1.1.0" && s.packs[0].items[0].past == "1.2.0" && s.release_way(at, 1) == .Using
+    assert s.notice is .Some(n) && n.text == "Added Ember 1.1.0 to A."
+    assert s.gets.any({ g => !g.look && g.mods.any({ m => m.id == "ember" && m.version == "1.1.0" }) })
+    tell_it(mut s, .Undo)
+    assert !s.packs[0].has("ember")
+    // One that cannot be had leaves the pack as it was, and one that came meanwhile gets the version.
+    tell_it(mut s, .UseRelease { entry: at, i: 1 })
+    s.hear(.Chosen { n: s.gets[s.gets.len() - 1].n, missed: [Missed { id: "ember", why: .NoVersion }], said: "" })
+    assert !s.packs[0].has("ember")
 }
 
 test "a version the pack cannot play is not taken, and the player is told why" {

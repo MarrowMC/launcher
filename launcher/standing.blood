@@ -84,7 +84,8 @@ pub fn State.coming_to(s: State, pack: str) -> Option<u64> {
 /// How `entry` stands for the current target pack or library.
 pub fn State.standing(s: State, entry: u64) -> Standing {
     let e = s.catalogue.entries[entry]
-    if s.coming_with(id_of(e.id, e.pack)) is .Some(i) { return .Coming(i) }
+    // On its way to another pack is not on its way to this one.
+    if s.coming_with(id_of(e.id, e.pack)) is .Some(i) && (e.pack || s.target() is .None || s.holds(e.id)) { return .Coming(i) }
     if e.pack {
         for i in 0..s.packs.len() { if s.packs[i].from == e.id { return .Made(i) } }
         if !e.runs_on(GAME_LATEST) { return .Wrong }
@@ -275,15 +276,21 @@ pub fn State.look_over(mut s: State, ix: u64) {
 
 /// Calls a download off. What has come of it is kept, and the pack stays as it is.
 pub fn State.call_off(mut s: State, n: u64) {
+    if s.coming.find_index({ c => c.n == n }) is .Some(i) && !s.coming[i].pack.is_empty() && s.packs.find_index({ p => p.id == s.coming[i].pack }) is .Some(ix) {
+        let (name, of) = (s.coming[i].name.clone(), s.packs[ix].name.clone())
+        s.note(if name == of { "Stopped. ${of} still has the mods that did not arrive." } else { "Stopped. ${name} is still in ${of}." })
+    }
     if !s.coming.any({ c => c.n == n && c.seeks }) { s.ungets.push(n) }
     s.coming.retain { c => c.n != n }
 }
 
 /// How a download went, or what looking came to.
 pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, said: str) {
+    let name = match s.coming.find_index({ c => c.n == n }) { .Some(i) => s.coming[i].name.clone(), .None => "" }
     s.coming.retain { c => c.n != n }
     if said.is_empty() { for id in ids { let _ = s.later.remove(id); let _ = s.looked.insert(id.clone()) } }
-    let bad = said.clone()
+    // Several can be on their way, so it says which one this is about.
+    let bad = if said.is_empty() || name.is_empty() { said.clone() } else { "${name} did not arrive. ${said}" }
     for m in missed {
         // Without an answer nothing was found out, so it is looked for again.
         if m.why is .Unseen | .UnknownMarrow { let _ = s.looked.remove(m.id) } else { let _ = s.looked.insert(m.id.clone()) }

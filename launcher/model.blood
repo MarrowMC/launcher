@@ -309,6 +309,8 @@ pub struct State {
     pub hasty: bool = false
     /// Something just left the library, and the row after it slid under the pointer.
     pub slid: bool = false
+    /// What was taken out of a pack a moment ago: an id, or the folder of one's own mod.
+    pub left: str = ""
     /// What was put in a pack a moment ago, by a pointer that is still on its key.
     pub just: str = ""
     /// What is on its way, how many times something was sent for, and work for that worker.
@@ -692,13 +694,12 @@ pub fn State.renew(mut s: State, fresh: Vec<Entry>) {
     s.moved = chosen
     if (s.page is .Pack || s.page is .Home) && s.at is .Some(ix) { s.look_over(ix) }
     let page = s.page
-    if page is .Mod(_) || page is .Maker(_) {
-        // Re-entering after a refresh is not the player leaving, so keep any waiting link and scroll turn.
-        let late = std.mem.take(mut s.late)
-        s.enter(page)
-        s.late = move late
-        s.turn = keep_turn
-    }
+    // Whoever looks at a page keeps the picture they are on, large or not, and whatever is open.
+    s.turn = keep_turn
+    if page is .Mod(entry) {
+        if s.shot >= s.catalogue.entries[entry].shots.len() { s.shot = 0; s.large = false }
+        s.want_mod(entry)
+    } else if page is .Maker(one) { for entry in s.catalogue.by(s.catalogue.entries[one].author) { s.want_row(entry) } }
 }
 
 priv fn moved_page(was: Catalogue, now: Catalogue, p: Page) -> Option<Page> {
