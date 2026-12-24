@@ -10,6 +10,8 @@ struct Release {
     pub mc: str = "26.4.1"
     pub yanked: bool = false
     pub needs_pc_access: bool = false
+    /// Everything it asks the game for, without the dots: `Render`, `WorldWrite`, `Fs`.
+    pub caps: Vec<str> = []
     /// What its built files expect of Marrow, unless one says otherwise.
     pub sdk_schema_hash: str = ""
     pub layers: Vec<Layer>
@@ -68,6 +70,32 @@ fn Entry.choose(e: Entry, version: str, game: str, schema: Schema) -> u64 fails 
     }
     if unbuilt is .Some(why) { fail why }
     match other { .Some(at) => fail .OtherGame { game: e.versions[at].mc.clone() }, .None => fail .Yanked }
+}
+
+/// A capability name without an optional leading dot.
+priv fn bare_cap(cap: str) -> str {
+    let trimmed = cap.trim()
+    if trimmed.starts_with(".") { trimmed[1..].clone() } else { trimmed.clone() }
+}
+
+/// What version `to` asks for that `from` did not, deduplicated and without leading dots. When
+/// `from` is no longer listed, every capability of `to` counts as new so nothing slips past.
+priv fn entry_gained(e: Entry, from: str, to: str) -> Vec<str> {
+    if from == to { return [] }
+    let is_now = e.versions.find_index({ r => r.version == to }) ?? return []
+    let had: Set<str> = Set.new()
+    if e.versions.find_index({ r => r.version == from }) is .Some(was) {
+        for c in e.versions[was].caps {
+            let name = bare_cap(c)
+            if !name.is_empty() { let _ = had.insert(name) }
+        }
+    }
+    let out: Vec<str> = []
+    for c in e.versions[is_now].caps {
+        let name = bare_cap(c)
+        if !name.is_empty() && !had.contains(name) && !out.contains(name) { out.push(name) }
+    }
+    move out
 }
 
 fn Entry.mod_at(e: Entry, at: u64, schema: Schema) -> Mod fails { Why } {

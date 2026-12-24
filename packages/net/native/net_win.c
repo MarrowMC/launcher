@@ -198,7 +198,10 @@ static bool set_up(Exchange *x, const WCHAR *method, const WCHAR *headers, size_
     }
     x->sys.bodiless = !wcscmp(method, L"HEAD");
     int wait = (int)x->timeout_ms;
-    if (!WinHttpSetTimeouts(request, wait, wait, wait, wait)) return false;
+    // A server that is there takes a connection at once, or after a lost packet or two. This is for
+    // each of its addresses, so a dead one does not keep the next from being tried.
+    int reach = wait > 0 && wait < 5000 ? wait : 5000;
+    if (!WinHttpSetTimeouts(request, reach, reach, wait, wait)) return false;
     if (options & NetVerbatim) {
         // HTTP/2 would send every file down one connection: 400 of Minecraft's took 2.5 to 2.9 s
         // that way and 1.5 to 2.5 s over HTTP/1.1.

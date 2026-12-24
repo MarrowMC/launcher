@@ -11,6 +11,9 @@ pub struct Item {
     name: str
     version: str
     on: bool = true
+    /// The folder its maker has it in, on this computer. Such a mod is built from there each time
+    /// the pack is played. Nothing for everything that comes from the registry.
+    dir: str = ""
 }
 
 @derive(std.Json)
@@ -35,6 +38,8 @@ pub struct Pack {
     /// first played. The other is what it had before the last change, to go back to.
     marrow: str = ""
     marrow_was: str = ""
+    /// The published pack this was made from, or nothing.
+    from: str = ""
 }
 
 /// Whether version `a` comes after `b`. Whatever follows a number, such as `-beta`, is left out.
@@ -54,6 +59,7 @@ priv fn numbers(version: str) -> Vec<u64> {
 
 /// The newer version of an item that the catalogue has, if any.
 pub fn Item.update(i: Item, c: Catalogue, game: str) -> Option<str> {
+    if !i.dir.is_empty() { return .None }
     let at = c.find(i.id)?
     let version = c.entries[at].version()
     if i.version.is_empty() || !c.entries[at].runs_on(game) || !newer(version, i.version) { return .None }
@@ -96,6 +102,36 @@ pub fn Pack.add(mut p: Pack, c: Catalogue, entry: u64) -> Vec<str> {
     }
     move added
 }
+
+/// Prefix for a trusted local mod folder in `Pack.trusted`. Registry mod ids cannot contain `:`.
+priv const TRUST_DIR: str = "dir:"
+
+/// The `Pack.trusted` key for a local mod folder, distinct from any registry mod id.
+priv fn local_trust_key(dir: str) -> str { "${TRUST_DIR}${smith.folder_key(dir)}" }
+
+/// Puts a mod somebody is making here into the pack, in place of the registry's mod of that id.
+/// Clears prior trust when replacing a registry mod or a different folder so trust never carries over.
+pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
+    let it = Item { id: m.id.clone(), name: m.name.clone(), version: m.version.clone(), dir: m.dir.clone() }
+    let key = local_trust_key(m.dir)
+    match p.index(m.id) {
+        .Some(i) => {
+            let old_dir = p.items[i].dir.clone()
+            if old_dir.is_empty() || local_trust_key(old_dir) != key {
+                let old_key = if old_dir.is_empty() { m.id.clone() } else { local_trust_key(old_dir) }
+                p.trusted.retain { t => t != m.id && t != old_key && t != key }
+            }
+            p.items[i] = move it
+        }
+        .None => {
+            p.trusted.retain { t => t != m.id && t != key }
+            p.items.push(move it)
+        }
+    }
+}
+
+/// The mods in it that are built on this computer.
+pub fn Pack.made(p: Pack) -> Vec<Item> { [i.clone() for i in p.items if !i.dir.is_empty()] }
 
 pub fn Pack.remove(mut p: Pack, id: str) {
     p.items = [i.clone() for i in p.items if i.id != id]

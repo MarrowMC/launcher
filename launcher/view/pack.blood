@@ -13,25 +13,35 @@ priv fn switch(mut v: ui.View<Msg>, key: str, on: bool, k: Kit, move msg: Msg) {
     heed(mut v, k.focus, v.scope_id().child(key))
 }
 
+/// Where one of the player's own mods is, or what is wrong with it.
+priv fn own_line(mut v: ui.View<Msg>, s: State, dir: str, k: Kit) {
+    match s.broken.lookup(dir) {
+        .Some(why) => v.text_box("why", why, .Fill, .Fixed(20.0), k.body)
+        .None => v.text_box("dir", folder_words(dir, s.user), .Fill, .Fixed(20.0), k.soft)
+    }
+}
+
 priv fn item_of(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
     let it = p.items[i]
     let near = v.style(ui.Style { radius: R_KEY, opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true, hover_bg: .Some(k.look.key) })
     let dim = v.style(ui.Style { opacity: if it.on { 1.0 } else { 0.4 } })
     let known = s.catalogue.find(it.id)
+    let own = !it.dir.is_empty()
     let ground = row_st(mut v, "mod", i, k)
     v.row_at("mod", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
-        if known is .Some(at) { v.on_click(.OpenMod(at)) }
+        if own { v.on_click(.OpenItem(i)) } else if known is .Some(at) { v.on_click(.OpenMod(at)) }
         v.row("what", ui.Box { align: .Center, gap: 16.0, style: dim }) { mut v =>
-            if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else { block(mut v, "block", s, "", ICON) }
+            if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else if own { letter(mut v, "block", it.name, ICON, k) } else { block(mut v, "block", s, "", ICON) }
             v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
-                v.row("line", ui.Box { gap: 8.0, align: .End }) { mut v =>
-                    v.text("name", it.name, k.strong)
-                    if known is .Some(at) { v.text("by", "${if is_shader(it.id) { "shader by" } else { "by" }} ${s.catalogue.entries[at].author}", k.small) }
-                }
-                v.text_box("about", match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => "No longer in the catalogue" }, .Fill, .Fixed(20.0), k.soft)
+                titled(mut v, s, it.name, if own { "built here" } else { match known { .Some(at) => "${if is_shader(it.id) { "shader by" } else { "by" }} ${s.catalogue.entries[at].author}", .None => "" } }, k)
+                if own { own_line(mut v, s, it.dir, k) } else { v.text_box("about", match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => "No longer in the catalogue" }, .Fill, .Fixed(20.0), k.soft) }
             }
         }
-        if wide(s.win) {
+        let why = if it.on && !own { s.waits_for(it.id) } else { "" }
+        if s.coming_with(it.id) is .Some(at) && s.coming[at].total > 0 {
+            v.text_box("version", "${(s.coming[at].share() * 100.0).to_u64()}%", .Fixed(120.0), .Fixed(19.0), k.strong)
+        } else if !why.is_empty() { v.text_box("version", "Not ready yet", .Fixed(120.0), .Fixed(19.0), k.small)
+        } else if wide(s.win) {
             match it.update(s.catalogue, p.game) {
                 .Some(next) => v.text_box("version", "${it.version} to ${next}", .Fixed(120.0), .Fixed(19.0), k.link)
                 .None => v.text_box("version", it.version, .Fixed(120.0), .Fixed(19.0), k.soft)

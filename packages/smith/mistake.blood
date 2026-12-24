@@ -1,0 +1,115 @@
+/// Makes sense of what `marrow` prints when a mod does not build.
+namespace smith
+
+priv const WHOLE_MAX: u64 = 65_536
+
+/// The last line that is an answer, since a tool may print other things before it.
+priv fn answer_in(text: str) -> str {
+    let out = ""
+    for line in text.lines() { if line.trim().starts_with("{") { out = line.trim().clone() } }
+    move out
+}
+
+@derive(std.Json) priv struct Answer { priv ok: bool = false, priv error: str = "" }
+
+/// At most `most` bytes from the start, and never half a letter.
+priv fn cut(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { text[0..text.floor_char_boundary(most)].clone() } }
+
+/// Where the first `mark` in `text` ends, or the end of `text`.
+priv fn after(text: str, mark: str) -> u64 {
+    let at = text.find(mark) ?? return text.len()
+    at + mark.len()
+}
+
+/// The number at `from`, or 0, and where it ends.
+priv fn number_at(text: str, from: u64) -> (u64, u64) {
+    let to = from
+    while to < text.len() && to < from + 9 && text.byte(to) >= '0' && text.byte(to) <= '9' { to += 1 }
+    (std.num.parse_u64(text[from..to]) ?? 0, to)
+}
+
+/// `mods/coords/gui/screen.blood:6:8` somewhere in `text`: the mod's package, the file and the line.
+/// That is how the copies are called that Marrow builds from.
+priv fn place_in(text: str) -> Option<(str, str, u64)> {
+    let at: u64 = 0
+    loop {
+        let from = text.find_from("mods/", at) ?? return .None
+        at = from + "mods/".len()
+        let end = text.find_from(".blood:", at) ?? return .None
+        let path = text[at..end].clone()
+        // A place is one word, and never reaches into the next line.
+        if path.contains("\n") || path.contains(" ") { continue }
+        let slash = path.find("/") ?? continue
+        let (line, _) = number_at(text, end + ".blood:".len())
+        let package = path[0..slash].clone()
+        let file = "${path[slash + 1..]}.blood"
+        return .Some((package, file, line))
+    }
+}
+
+/// The one line that says what is wrong, without the parts only a compiler's author wants.
+priv fn in_a_line(text: str) -> str {
+    let line = text.trim()
+    line = line[0..line.find("\n") ?? line.len()].trim().clone()
+    if line.starts_with("blood build ") { line = line[(line.find("): ") ?? return line) + 3..].clone() }
+    if line.starts_with("[") { line = line[(line.find("] ") ?? return line) + 2..].clone() }
+    if line.starts_with("rejected ") { line = line[(line.find(": ") ?? return line) + 2..].clone() }
+    for tail in [" (expr ", " at mods/"] {
+        let at: u64 = 0
+        let last: Option<u64> = .None
+        loop {
+            at = line.find_from(tail, at) ?? break
+            last = .Some(at)
+            at += 1
+        }
+        if last is .Some(i) { line = line[0..i].clone() }
+    }
+    // What is left can end in the name of the function in brackets.
+    if line.ends_with(")") {
+        let at = line.len()
+        while at > 0 && line.byte(at - 1) != '(' { at -= 1 }
+        if at > 1 && !line[at..].contains(" ") && line[at..].contains(".") { line = line[0..at - 1].trim().clone() }
+    }
+    line
+}
+
+/// Where a mod crashed, and over what: `trap: bounds_check in coords.on_tick#cf88 at
+/// mods/coords/lib.blood:8: index 9 out of bounds for len 0`.
+priv fn read_crash(said: str, m: Made) -> Mistake needs { std.sys.Fs } {
+    let x = read_mistake(said, m)
+    if x.line == 0 { return move x }
+    let from = after(said, ".blood:${x.line}: ")
+    if from < said.len() { x.message = in_a_line(said[from..]) }
+    move x
+}
+
+/// The mistake in what `marrow` said. `folder_of` finds the folder of a package, for a file in one
+/// of several mods.
+priv fn read_mistake(said: str, m: Made) -> Mistake needs { std.sys.Fs } {
+    let whole = cut(said, WHOLE_MAX)
+    if place_in(said) is .Some((package, file, line)) {
+        let path = if m.kind == .Several { "mods/${folder_named(source_of(m), package)}/${file}" } else { file.clone() }
+        return Mistake { message: in_a_line(said), file: path, line, whole }
+    }
+    // A manifest is named by its own path: `C:\work\coords/marrow.blood: unknown field at line 3`.
+    for name in [MANIFEST, "package.blood"] {
+        let at = said.find("${name}: ") ?? continue
+        let message = in_a_line(said[at + name.len() + 2..])
+        let (line, _) = number_at(message, after(message, "at line "))
+        let before = plain(said[0..at].clone())
+        let top = "${m.dir}/"
+        let file = if before.starts_with(top) { "${before[top.len()..]}/${name}" } else { name.clone() }
+        return Mistake { message, file, line, whole }
+    }
+    Mistake { message: in_a_line(said), whole }
+}
+
+/// The folder in `top` that holds the package `name`. They mostly have the same name.
+priv fn folder_named(top: str, name: str) -> str needs { std.sys.Fs } {
+    if is_there("${top}/${name}") { return name.clone() }
+    for e in list(top) {
+        if !(e.kind is .Dir) { continue }
+        if read_small("${top}/${e.name}/package.blood", MANIFEST_MAX).contains("name: \"${name}\"") { return e.name.clone() }
+    }
+    name.clone()
+}

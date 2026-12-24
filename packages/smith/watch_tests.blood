@@ -1,0 +1,197 @@
+namespace smith
+
+priv fn heard_all(mut d: Desk, h: Heard, now: i64) -> Vec<Said> {
+    let out: Vec<Said> = []
+    heard(mut d, h, now, mut out)
+    move out
+}
+
+priv fn saw_all(mut d: Desk, c: Change, now: i64) -> Vec<Said> {
+    let out: Vec<Said> = []
+    saw(mut d, c, now, mut out)
+    move out
+}
+
+priv fn code_at(ms: i64) -> Change { Change { code: true, at: ms * 1_000_000 } }
+
+priv fn working() -> Desk { Desk { up: true, ready: true, told: true } }
+
+test "every line of marrow dev is understood" {
+    provide { std.sys.MemFs } {
+        let m = coords()
+        assert hear("{\"event\":\"watching\",\"dir\":\"C:\\\\w\",\"poll_ms\":200}\r", m) == .Watching
+        assert hear("{\"ok\":true,\"event\":\"reload\",\"reloaded\":true,\"mods\":[\"glint\"],\"ms\":2698.25,\"detail\":\"slot 0 reloaded, 0 bytes of state kept\"}", m) == .Swapped { build_ms: 2698 }
+        assert hear("{\"ok\":true,\"event\":\"build\",\"reloaded\":false,\"mods\":[\"glint\"],\"ms\":3315.11,\"note\":\"no running game to reload\"}", m) == .Unused
+        let bad = std.json.encode(Line { event: "build", error: REAL })
+        assert hear(bad, m) is .Failed(x) && x.file == "lib.blood" && x.line == 6
+        let kept = std.json.encode(Line { event: "reload", error: "slot 0: the previous module keeps running: it trapped in INIT" })
+        assert hear(kept, m) is .Failed(x) && x.message.contains("keeps running") && x.file.is_empty()
+        assert hear(std.json.encode(Line { event: "reload", error: "slot 0: the mod is stopped, it trapped" }), m) is .Trapped { paused: true, .. }
+        assert hear(std.json.encode(Line { event: "reload", error: "the previous module keeps running: .Net was not granted" }), m) == .Restart(ASKS_WHY)
+        for why in ["library was built from other mods", "glint is not loaded in this game. Start the game"] {
+            assert hear(std.json.encode(Line { event: "reload", error: why.clone() }), m) == .Restart(OTHER_WHY)
+        }
+        assert hear("{\"event\":\"trap\",\"mod_id\":\"a\",\"msg\":\"on_tick\",\"trap_msg\":\"index 9\"}", m) is .Trapped { what, paused: false } && what.message == "on_tick"
+        assert hear("{\"event\":\"trap\",\"mod_id\":\"a\",\"msg\":\"opened a trapdoor\",\"trap_msg\":\"\"}", m) == .Nothing
+        assert hear("{\"event\":\"trap\",\"mod_id\":\"a\",\"msg\":\"slot 0 quarantined\"}", m) is .Trapped { paused: true, .. }
+        for odd in ["", "{", "[]", "hello", "{\"event\":\"new\"}", "{\"event\":\"reload\",\"ok\":true}x"] { assert hear(odd, m) == .Nothing }
+    }
+}
+
+test "a save is counted from when it was made" {
+    let d = working()
+    assert saw_all(mut d, code_at(10_000), 10_250) == [.Building]
+    assert heard_all(mut d, .Swapped { build_ms: 2_500 }, 13_000) == [.Swapped { ms: 3_000 }]
+    assert d.compare_at == .Some(13_000 + QUIET_MS)
+    // A file that was copied here has an old time, and one from a wrong clock a later one.
+    for at in [1i64, 99_000] {
+        assert saw_all(mut d, code_at(at), 20_000) == [.Building] && d.compare_at is .None
+        assert heard_all(mut d, .Swapped { build_ms: 2_500 }, 23_000) == [.Swapped { ms: 3_000 }] && d.saves.is_empty()
+    }
+}
+
+test "a save during a build is not said to be in the game yet" {
+    let d = working()
+    let _ = saw_all(mut d, code_at(10_000), 10_200)
+    let _ = saw_all(mut d, code_at(11_000), 11_200)
+    assert heard_all(mut d, .Swapped { build_ms: 2_500 }, 12_900) == [.Swapped { ms: 2_900 }, .Building] && d.compare_at is .None
+    assert heard_all(mut d, .Swapped { build_ms: 2_500 }, 15_600) == [.Swapped { ms: 4_600 }] && d.saves.is_empty()
+}
+
+test "no swap is told of that nobody asked for" {
+    let d = Desk { up: true }
+    assert heard_all(mut d, .Swapped { build_ms: 9 }, 5) == []
+    assert heard_all(mut d, .Watching, 6) == [.Watching] && heard_all(mut d, .Watching, 7) == []
+    assert heard_all(mut d, .Unused, 8) == []
+}
+
+test "a mistake, a crash and a refusal each end the build" {
+    for (h, said) in [(Heard.Failed(Mistake { message: "m" }), Said.Failed(Mistake { message: "m" })), (Heard.Trapped { what: Mistake { message: "t" }, paused: true }, Said.Trapped { what: Mistake { message: "t" }, paused: true }), (Heard.Restart("r"), Said.NeedsRestart { why: "r" })] {
+        let d = working()
+        let _ = saw_all(mut d, code_at(10_000), 10_200)
+        assert heard_all(mut d, h, 11_000) == [said.clone()] && d.saves.is_empty()
+    }
+}
+
+test "what is saved before the game is up waits for it" {
+    let d = Desk {}
+    assert saw_all(mut d, code_at(10_000), 10_200) == [] && d.behind
+    assert saw_all(mut d, Change { looks: true }, 10_200) == [.NeedsRestart { why: LOOKS_WHY }]
+}
+
+priv fn f(path: str, at: i64) -> Source { Source { path: path.clone(), size: 1, at } }
+
+test "files are told apart by what the game does with them" {
+    let old: Vec<Source> = [f("assets/a.png", 1), f("lib.blood", 1), f("readme.md", 1)]
+    assert changed(old, old) == Change {}
+    assert changed(old, [f("assets/a.png", 1), f("lib.blood", 5), f("readme.md", 1)]) == Change { code: true, at: 5 }
+    assert changed(old, [f("assets/a.png", 7), f("lib.blood", 1), f("readme.md", 9)]) == Change { looks: true, at: 9 }
+    assert changed(old, [f("assets/a.png", 1), f("readme.md", 1)]) == Change { code: true }
+    assert changed([], old) == Change { code: true, looks: true, at: 1 } && changed(old, []) == Change { code: true, looks: true }
+    assert is_look("mods/a/data/x.json") && is_look("import.bcfg") && !is_look("notes.txt") && !is_look("database/x")
+}
+
+/// Encodes a one-entry `SECT_BIN_TABLES` payload.
+priv fn bin_table(tag: u32, byte: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(1u32)
+    for _ in 0..3 { out.push_u32_le(0u32) }
+    out.push_u32_le(tag)
+    out.push_u32_le(32u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(0u32)
+    out.push_byte(byte)
+    while out.len() < 48 { out.push_byte(0u8) }
+    out.into_vec()
+}
+
+/// A valid clot with the given section payloads (each up to 64 bytes).
+priv fn make_clot(parts: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
+    let head = [0u8; 320]
+    let magic = std.bytes.of_str(CLOT_MAGIC)
+    for i in 0..CLOT_MAGIC.len() { head[i] = magic.view_of()[i] }
+    std.bytes.store_u32_le_slice(mut head, 8, CLOT_FORMAT_VERSION)
+    std.bytes.store_u64_le_slice(mut head, 16, HEAD_LEN + parts.len() * 64)
+    std.bytes.store_u32_le_slice(mut head, 28, SECTIONS.to_u32())
+    let out = std.bytes.Bytes.new()
+    let n: u64 = 0
+    for (i, data) in parts {
+        std.bytes.store_u32_le_slice(mut head, 64 + i * 16, (5 + n).to_u32())
+        std.bytes.store_u32_le_slice(mut head, 64 + i * 16 + 4, 1u32)
+        std.bytes.store_u64_le_slice(mut head, 64 + i * 16 + 8, data.len())
+        n += 1
+    }
+    out.push_bytes(head)
+    for (_, data) in parts {
+        out.push_bytes(data.view_of())
+        for _ in data.len()..64 { out.push_byte(0u8) }
+    }
+    out.into_vec()
+}
+
+test "a new block is told from a new picture and from new code" {
+    let bwin: u32 = 0x4E49_5742u32
+    let mtag: u32 = 0x4741_544Du32
+    let first = make_clot([(4, [1u8]), (5, bin_table(bwin, 1)), (10, [1u8])])
+    assert compare(first.view_of(), first.view_of()) == .Nothing
+    assert compare(first.view_of(), make_clot([(4, [1u8]), (5, bin_table(bwin, 2)), (10, [1u8])]).view_of()) == .Nothing
+    // Non-code subtables in SECT_BIN_TABLES (such as MTAG) count as content.
+    assert compare(first.view_of(), make_clot([(4, [1u8]), (5, bin_table(mtag, 1)), (10, [1u8])]).view_of()) == .Content
+    // Assets, texture atlas (7), shader cache (8), and data arena (9) without class patches are looks.
+    assert compare(first.view_of(), make_clot([(4, [2u8]), (5, bin_table(bwin, 1)), (10, [1u8])]).view_of()) == .Looks
+    assert compare(make_clot([(7, [1u8])]).view_of(), make_clot([(7, [2u8])]).view_of()) == .Looks
+    assert compare(make_clot([(8, [1u8])]).view_of(), make_clot([(8, [2u8])]).view_of()) == .Looks
+    assert compare(make_clot([(9, [1u8])]).view_of(), make_clot([(9, [2u8])]).view_of()) == .Looks
+    // Data arena changes alongside class patches (6) are content.
+    assert compare(make_clot([(6, [1u8]), (9, [1u8])]).view_of(), make_clot([(6, [1u8]), (9, [2u8])]).view_of()) == .Content
+    assert compare(first.view_of(), make_clot([(4, [2u8]), (5, bin_table(bwin, 1)), (10, [2u8])]).view_of()) == .Content
+    assert compare(first.view_of(), make_clot([(4, [1u8]), (5, bin_table(bwin, 1))]).view_of()) == .Content
+    // Broken headers and out-of-bounds sections never compare as unchanged, even against themselves.
+    for n in [0u64, 8, 319, 320, 400] {
+        assert compare(first[0..n], first.view_of()) == .Content
+        assert compare(first[0..n], first[0..n]) == .Content
+    }
+    let bad_ver = first.clone()
+    std.bytes.store_u32_le_slice(mut bad_ver, 8, 99u32)
+    assert compare(bad_ver.view_of(), bad_ver.view_of()) == .Content
+    let bad_count = first.clone()
+    std.bytes.store_u32_le_slice(mut bad_count, 28, 3u32)
+    assert compare(bad_count.view_of(), bad_count.view_of()) == .Content
+    let bad_off = first.clone()
+    std.bytes.store_u32_le_slice(mut bad_off, 64 + 4 * 16, 1u32)
+    assert compare(bad_off.view_of(), bad_off.view_of()) == .Content
+}
+
+test "lines are whole before they are read, decoded per line, and capped" {
+    let rest = std.bytes.Bytes.new()
+    rest.push_str("{\"a\":1}\r\n")
+    rest.push_byte(0xffu8)
+    rest.push_str("bad\n{\"b\"")
+    assert take_lines(mut rest) == ["{\"a\":1}"] && take_lines(mut rest) == []
+    rest.push_str(":2}\n")
+    assert take_lines(mut rest) == ["{\"b\":2}"] && rest.is_empty()
+    let fill: u8 = 'x'
+    rest.push_bytes(Vec.filled(REST_MAX + 64, fill).view_of())
+    assert take_lines(mut rest).is_empty() && rest.len() == REST_MAX
+    let recent = ""
+    remember_line(mut recent, "first error")
+    remember_line(mut recent, "second error")
+    assert recent == "first error\nsecond error"
+    // Once content_told is set, later swaps do not schedule another full compare.
+    let d = working()
+    d.content_told = true
+    let _ = saw_all(mut d, code_at(10_000), 10_200)
+    let _ = heard_all(mut d, .Swapped { build_ms: 100 }, 10_500)
+    assert d.compare_at is .None
+}
+
+test "a game that was killed is not up" {
+    provide { std.sys.MemFs } {
+        assert !is_up("g", 7) && !is_up("g", 0)
+        save("g/.marrow/control.json", "{\"protocol\":1,\"pid\":7,\"port\":1,\"token\":\"x\"}", 1)?
+        assert is_up("g", 7) && !is_up("g", 8) && !is_up("g", 0)
+        save("g/.marrow/control.json", "{\"protocol\":1,\"pid\":0}", 1)?
+        assert !is_up("g", 0)
+    }
+    provide { std.sys.SystemProcess } { assert is_alive(std.os.current_pid()) && !is_alive(0) && !is_alive(0x8000_0000u32) }
+}

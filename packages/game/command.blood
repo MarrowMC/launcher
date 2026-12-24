@@ -24,6 +24,8 @@ pub struct Setup {
     pub world: str = ""
     /// For people who make mods: lets `marrow dev` change them while the game runs.
     pub live: bool = false
+    /// For headless tests and tooling: starts Marrow without a window or audio output.
+    pub headless: bool = false
     /// For developers: start Minecraft without Marrow.
     pub without_marrow: bool = false
 }
@@ -41,6 +43,8 @@ pub struct Command {
     pub program: str
     pub args: Vec<str>
     pub dir: str
+    /// Whether to silence OpenAL audio for a headless run.
+    pub headless: bool = false
     priv secret: str
 }
 
@@ -146,6 +150,7 @@ priv fn add_marrow(mut out: Vec<str>, m: Marrow, r: Ready, s: Setup) {
     if !s.clots.is_empty() { out.push("-Dmarrow.clot=${std.text.join([native(c, os) for c in s.clots], os.separator())}") }
     out.push("-Dmarrow.gamedir=${native(s.dir, os)}")
     if s.live { out.push("-Dmarrow.agent=true") }
+    if s.headless { out.push("-Dmarrow.headless=true") }
     if !s.marrow_home.is_empty() { out.push("-Dmarrow.home=${native(s.marrow_home, os)}") }
 }
 
@@ -183,5 +188,5 @@ pub fn command(r: Ready, s: Setup, p: Player, marrow: Option<Marrow>, ram: u64) 
     out.push(v.main.clone())
     add_args(mut out, v.play_args, r.on, asked, known)
     add_old_server(mut out, v, s.server)
-    Command { program: native("${r.store}/${r.java}", r.on.os), args: out, dir: s.dir.clone(), secret: p.token.clone() }
+    Command { program: native("${r.store}/${r.java}", r.on.os), args: out, dir: s.dir.clone(), headless: s.headless, secret: p.token.clone() }
 }

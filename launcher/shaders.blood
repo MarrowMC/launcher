@@ -149,6 +149,50 @@ priv fn get_look(home: str, it: Item) -> (str, str) needs { net.Net, std.sys.Fs 
     look_file(told, id, it.version)?
 }
 
+// The library's own.
+
+priv fn kept_dir(home: str) -> str { "${home}/library/shaders" }
+
+/// Why keeping a shader in the library did not finish.
+priv enum LookFault { Why(store.Why), Disk(str), Stopped }
+
+/// Downloads a shader into the library. Packs take theirs from the registry's answer, which is the
+/// same one, so a shader that is here plays without a network.
+priv fn keep_look(home: str, it: Item) needs { net.Net, std.sys.Fs } fails { LookFault } {
+    if std.tasks.scope_cancelled() { fail .Stopped }
+    let file = try { get_look(home, it)? } catch { why => fail .Why(why) }
+    if std.tasks.scope_cancelled() { fail .Stopped }
+    let dir = kept_dir(home)
+    let path = "${dir}/${bare_id(it.id)}.json"
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, file.1)?
+    } catch { std.sys.IoError { .. } => fail .Disk(path) }
+}
+
+/// Every shader in the library.
+priv fn kept_looks(home: str) -> Vec<store.Stock> needs { std.sys.Fs } {
+    let out: Vec<store.Stock> = []
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(kept_dir(home)) ?? []
+    for f in all {
+        if !f.name.ends_with(".json") || !is_id(f.name[0..f.name.len() - 5]) { continue }
+        let bytes = std.sys.Fs.read_regular_bounded("${kept_dir(home)}/${f.name}", LOOK_FILE_MAX) ?? continue
+        let look = std.json.decode<LookFile>(bytes.to_str() ?? "") ?? continue
+        if look.versions.is_empty() || "${look.id}.json" != f.name { continue }
+        out.push(store.Stock { id: "${SHADER}${look.id}", version: look.versions[0].version.clone(), bytes: bytes.len(), schema: "" })
+    }
+    out.sort_by { (a: store.Stock, b: store.Stock) -> std.Ordering => a.id.cmp(b.id) }
+    move out
+}
+
+priv fn drop_look(home: str, id: str) needs { std.sys.Fs } fails { store.Error } {
+    if !is_id(bare_id(id)) { return }
+    let path = "${kept_dir(home)}/${bare_id(id)}.json"
+    try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail .Disk { path } }
+    }
+}
+
 /// Shaders the player added to every pack with the `marrow` command, which this pack does not hold
 /// itself. They stay where they are.
 priv fn shared_looks(home: str, mine: Vec<Item>) -> Vec<(str, str)> needs { std.sys.Fs } {

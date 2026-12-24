@@ -242,7 +242,9 @@ static bool set_up(Exchange *x, const char *url, const char *method, char *heade
     curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(e, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
-    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, (long)x->timeout_ms);
+    // Match Windows' 5 s resolve/connect cap so an unreachable host fails promptly.
+    long reach = (long)(x->timeout_ms > 0 && x->timeout_ms < 5000 ? x->timeout_ms : 5000);
+    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, reach);
     if (options & NetVerbatim) {
         curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     } else {

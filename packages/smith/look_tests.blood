@@ -1,0 +1,75 @@
+namespace smith
+
+/// A manifest for tests.
+priv fn mod_text(id: str) -> str { "Mod { id: \"${id}\" name: \"The ${id}\" version: \"1.0\" mc: [\"26.4.1\"] }" }
+
+/// Puts a file and the folders above it, last saved at `at`.
+priv fn save(path: str, text: str, at: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    std.sys.write_text(path, text)?
+    let t = std.sys.FileTime.At(std.time.Timestamp { ns: at })
+    std.sys.Fs.set_times(path, t, t)?
+}
+
+test "a folder that is a mod is the one mod in it" {
+    provide { std.sys.MemFs } {
+        save("w/coords/marrow.blood", "Mod { id: \"coords\" caps: [.Render, .Net, .Fs, .Process] }", 5)?
+        save("w/coords/package.blood", "", 7)?
+        save("w/coords/gui/screen.blood", "", 9)?
+        save("w/coords/gui/deep/far.blood", "", 90)?
+        save("w/coords/lang.json", "{}", 80)?
+        save("w/coords/mods/inner/marrow.blood", mod_text("inner"), 1)?
+        let all = look("w/coords/")
+        assert all.len() == 1 && all[0].dir == "w/coords" && all[0].name == "coords" && all[0].kind == .Mod
+        assert all[0].edited == 9
+        assert all[0].caps == ["Render", "Net", "Fs", "Process"] && all[0].outside() == ["Fs", "Process"]
+        assert source_of(all[0]) == "w/coords"
+    }
+}
+
+test "a folder of mods holds each of them" {
+    provide { std.sys.MemFs } {
+        save("w/b/marrow.blood", mod_text("b"), 1)?
+        save("w/a/marrow.blood", mod_text("a"), 2)?
+        save("w/mods/c/marrow.blood", mod_text("c"), 3)?
+        save("w/.hidden/marrow.blood", mod_text("d"), 4)?
+        save("w/far/away/marrow.blood", mod_text("e"), 5)?
+        save("w/source/marrow.blood", "namespace source", 6)?
+        std.sys.Fs.make_dir_all("w/odd/marrow.blood")?
+        assert std.text.join([m.id.clone() for m in look("w")], " ") == "a b c"
+        assert look("nowhere").is_empty()
+        assert look("").is_empty()
+        assert look("w/b/marrow.blood").is_empty()
+    }
+}
+
+test "several mods that are built into one file are one" {
+    provide { std.sys.MemFs } {
+        save("v/marrow.blood", "Pack { id: \"other\" }", 1)?
+        save("w/marrow.blood", mod_text("vessel"), 1)?
+        save("w/mods/one/marrow.blood", mod_text("one"), 1)?
+        save("w/mods/one/lib.blood", "", 8)?
+        let all = look("w")
+        assert all.len() == 1 && all[0].kind == .Several && all[0].id == "vessel" && source_of(all[0]) == "w/mods" && all[0].edited == 8
+        assert look("v")[0].kind == .Pack
+    }
+}
+
+test "a file that is huge or not text is passed over" {
+    provide { std.sys.MemFs } {
+        let long = mod_text("big")
+        while long.len() <= MANIFEST_MAX { long.push("                                                                ") }
+        save("w/big/marrow.blood", long, 1)?
+        std.sys.Fs.make_dir_all("w/bytes")?
+        std.sys.Fs.write("w/bytes/marrow.blood", [0xffu8, 0xfeu8, 0u8])?
+        assert look("w").is_empty()
+    }
+}
+
+test "a mod says which Minecraft it is for" {
+    let m = Made { dir: "", id: "a", name: "a", version: "1", games: ["27.1.0", "^26.4", "junk*", ">=", "26.4-é"], kind: .Mod }
+    for (game, yes) in [("27.1.0", true), ("27.1.1", false), ("26.4.1", true), ("26.9.0", true), ("28.0.0", false), ("", false), ("snapshot", false)] { assert m.runs_on(game) == yes }
+    assert !is_range("26.4-é") && is_range("^26.4-é")
+    m.games = []
+    assert !m.runs_on("26.4.1")
+}

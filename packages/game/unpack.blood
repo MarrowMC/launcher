@@ -84,6 +84,13 @@ priv fn is_ascii_path(text: str) -> bool {
     true
 }
 
+/// Drops leading `./` segments written by `tar -czf ... -C dir .`.
+priv fn without_dot(path: str) -> str {
+    let out = path.clone()
+    while out.starts_with("./") { out = out[2..].clone() }
+    move out
+}
+
 priv fn read_tar(plain: [u8]) -> Vec<TarEntry> fails { tar.Error } {
     let r = tar.Reader.with_options(tar.Options.extract())
     r.push(plain)
@@ -95,7 +102,7 @@ priv fn read_tar(plain: [u8]) -> Vec<TarEntry> fails { tar.Error } {
             .Entry { header } => {
                 let is_link = header.kind is .Symlink
                 keep = header.kind is .Regular || is_link
-                if keep { out.push(TarEntry { name: header.path.clone(), is_link, link: if is_link { header.link.clone() } else { "" }, run: header.mode & 0x49u32 != 0u32 }) }
+                if keep { out.push(TarEntry { name: without_dot(header.path), is_link, link: if is_link { header.link.clone() } else { "" }, run: header.mode & 0x49u32 != 0u32 }) }
             }
             .Data { at, len } => if keep { out[out.len() - 1].bytes.push_bytes(r.buffer()[at..at + len]) }
             .EntryEnd => keep = false

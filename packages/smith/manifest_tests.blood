@@ -1,0 +1,43 @@
+namespace smith
+
+priv fn made_of(text: str) -> Manifest { read_manifest(text) ?? Manifest { head: "nothing" } }
+
+test "a manifest is read whole, with comments, commas and fields nobody knows" {
+    let m = made_of("// By me { \"id\": no }\nMod {\n    id: \"coords\" // its name, \"for now\"\n    name: \"Co \\\"or\\\" ds\",\n    version: \"0.1.0\"\n    side: .Client\n    later: Thing { a: [1, -2, .Three { b: \"}\" }], c: \"]\" }\n    keeps_state: true\n    mc: [\"26.4.1\", \"^26.5\",]\n    caps: [.Render, .Fs]\n    deps: [Dep { id: \"echo\", version: \"^1\" }]\n}\n")
+    assert m.id == "coords" && m.name == "Co \"or\" ds" && m.version == "0.1.0"
+    assert m.games == ["26.4.1", "^26.5"] && m.caps == ["Render", "Fs"] && kind_of(m) == .Mod
+    assert made_of("\u{feff}Mod { id: \"a\" }").id == "a"
+}
+
+test "every kind of manifest is told apart, in the old way of saying it too" {
+    for (text, kind) in [("Mod { id: \"a\" }", Kind.Mod), ("Library { id: \"a\" }", .Library), ("Kit { id: \"a\" }", .Library), ("Pack { id: \"a\" }", .Pack), ("Mod { id: \"a\" kind: .Library }", .Library), ("Mod { kind: .Kit id: \"a\" }", .Library)] {
+        assert kind_of(made_of(text)) == kind
+    }
+}
+
+test "a file that is not a manifest is not one" {
+    for text in ["", " ", "namespace launcher\n\npub fn id() {}", "/// Marrow\nnamespace game", "Package { name: \"a\" }", "Mod", "Mod {", "Mod { }", "Mod { name: \"a\" }", "Mod { id: 4 }", "Mod { id: \"\" }", "Mod { id: \"../up\" }", "Mod { id: \"a b\" }", "Mod { id: \"a/b\" }", "Model { id: \"a\" }", "{\"id\":\"a\"}", "Mod { id: \"a", "Mod { id: \"a\nb\" }"] {
+        assert read_manifest(text) is .None
+    }
+}
+
+test "what was read before a mistake counts" {
+    let m = made_of("Mod { id: \"a\" name: \"Half\" version: \"1\" mc: [\"26.4.1\" caps: [.Ren")
+    assert m.id == "a" && m.name == "Half" && m.version == "1" && m.games.is_empty()
+    assert made_of("Mod { id: \"a\" deps: [[[[ name: \"b\"").name == ""
+    assert made_of("Mod { id: \"a\" what: ] name: \"b\" }").id == "a"
+    assert made_of("Mod { id: \"a\" name: \"b\\").name == ""
+}
+
+test "a manifest that never ends is given up on" {
+    let deep = ""
+    let long = ""
+    for _ in 0..20_000 { deep.push("["); long.push("\"26.4.1\",") }
+    assert made_of("Mod { id: \"a\" deps: ${deep}").id == "a"
+    assert made_of("Mod { id: \"a\" mc: [${long}] }").games.is_empty()
+    assert made_of("Mod { id: \"a\" name: \"${deep}\" }").name.len() == TEXT_MAX
+}
+
+test "a name is one line" {
+    assert tidy(" a\u{1b}b\tc\n") == "a b c"
+}

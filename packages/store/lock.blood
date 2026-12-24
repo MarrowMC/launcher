@@ -121,12 +121,17 @@ priv fn filled_in(on: Core, instance: str) -> Core needs { std.sys.Fs } {
     Core { marrow: on.marrow.clone(), host: if on.host.is_empty() { host } else { on.host.clone() }, blood: if on.blood.is_empty() { blood } else { on.blood.clone() } }
 }
 
-/// Makes the files of `plan` the pack's own, to be played with `on`. The old lock stays whole until the new one is, also
-/// when the power goes: `write_atomic` alone could leave an empty file then.
+/// Makes the files of `plan` the pack's own, to be played with `on`.
 pub fn write_lock(instance: str, plan: Plan, on: Core) needs { std.sys.Fs } fails { Error } {
-    let path = lock_path(instance)
     let Core { marrow, host, blood } = filled_in(on, instance)
-    let bytes = std.bytes.Bytes.into_vec((Lock { marrow, host, blood, ..plan.lock() }).encode())
+    put_lock(instance, Lock { marrow, host, blood, ..plan.lock() })?
+}
+
+/// Writes a lock. The old one stays whole until the new one is, also when the power goes:
+/// `write_atomic` alone could leave an empty file then.
+priv fn put_lock(instance: str, lock: Lock) needs { std.sys.Fs } fails { Error } {
+    let path = lock_path(instance)
+    let bytes = std.bytes.Bytes.into_vec(lock.encode())
     try {
         std.sys.Fs.make_dir_all(instance)?
         std.sys.Fs.write_durable(path, bytes.view_of(), .Stable)?

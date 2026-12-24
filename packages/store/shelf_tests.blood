@@ -1,0 +1,111 @@
+namespace store
+
+test "what was downloaded stays on the shelf without a pack, and goes once it is let go" {
+    provide { Site.Live, Direct.Live, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-store")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let home = dir.path()
+        assert stock(home).is_empty()
+        let (old, new, other) = (offer("a1", code("a", 100)), offer("a2", code("a", 200)), offer("b", code("b", 300)))
+        for (layer, version, id) in [(old.clone(), "1.0.0", "aa"), (new.clone(), "2.0.0", "aa"), (other.clone(), "1.0.0", "bb")] {
+            let p = plan_of(home, Lock { mods: [Mod { id: id.clone(), version: version.clone(), layers: [layer.clone()] }] })
+            assert fetched(home, p).0 is .None
+            keep(home, p)?
+        }
+        assert [s.id.clone() for s in stock(home)] == ["aa", "bb"]
+        assert stock(home)[0].version == "2.0.0" && stock(home)[0].bytes == new.size
+        // The older one is nobody's now. The day a new file is left alone is over for all three.
+        for l in [old.clone(), new.clone(), other.clone()] { std.sys.Fs.set_times(l.path(home), .Omit, .At { value: std.time.Timestamp { ns: std.sys.Clock.wall().ns - 3 * DAY_NS } })? }
+        assert unused(home)? == Spare { files: 1, bytes: old.size }
+        let_go(home, "bb")?
+        assert [s.id.clone() for s in stock(home)] == ["aa"]
+        assert tidy(home)?.files == 2 && new.is_here(home)
+        // A file that went missing is not here, whatever the list says.
+        std.sys.Fs.remove(new.path(home))?
+        assert stock(home).is_empty()
+        // A list nobody can read is begun again.
+        std.sys.Fs.write("${home}/library/marrow.lock.json", std.bytes.of_str("{"))?
+        assert fetched(home, plan_of(home, Lock { mods: [Mod { id: "bb", version: "1.0.0", layers: [other.clone()] }] })).0 is .None
+        keep(home, plan_of(home, Lock { mods: [Mod { id: "bb", version: "1.0.0", layers: [other.clone()] }] }))?
+        assert stock(home).len() == 1
+    }
+}
+
+priv fn only_x(l: Layer, version: str) -> Lock { Lock { mods: [Mod { id: "xx", version: version.clone(), layers: [l.clone()] }] } }
+
+test "what a pack was played with is here too, in the shelf's version where there are two" {
+    provide { Stage, std.sys.MemFs } {
+        let (one, two) = (offer("x1", code("x", 100)), offer("x2", code("x", 200)))
+        let (a, b) = (plan_of("m", only_x(one, "1.0.0")), plan_of("m", only_x(two, "2.0.0")))
+        assert fetched("m", a).0 is .None && fetched("m", b).0 is .None
+        write_lock("m/instances/p1", b, Core { marrow: "0.3.3" })?
+        assert stock("m")[0].version == "2.0.0"
+        keep("m", a)?
+        assert stock("m").len() == 1 && stock("m")[0].version == "1.0.0"
+    }
+}
+
+priv fn asking(version: str, caps: Vec<str>) -> Release { Release { version: version.clone(), caps: caps.clone(), layers: [] } }
+
+test "a new version that asks for more is told apart from one that does not" {
+    let e = Entry { schema: 1, id: "xx", versions: [asking("1.0.0", [".Hud"]), asking("1.1.0", ["Hud", ".Net", "Net", ".Process"]), asking("1.2.0", ["Net"])] }
+    assert entry_gained(e, "1.0.0", "1.1.0") == ["Net", "Process"] && entry_gained(e, "1.1.0", "1.2.0").is_empty()
+    assert entry_gained(e, "1.0.0", "1.0.0").is_empty()
+    // Going back can ask for more as well, and a missing baseline fails closed.
+    assert entry_gained(e, "1.2.0", "1.0.0") == ["Hud"] && entry_gained(e, "0.9.0", "1.1.0") == ["Hud", "Net", "Process"]
+    assert entry_gained(e, "1.0.0", "9.9.9").is_empty()
+}
+
+test "gains diffs against a pack's lock rather than the global shelf" {
+    provide { Stage, std.sys.MemFs } {
+        let (l1, l2) = (offer("x1", code("x", 100)), offer("x2", code("x", 200)))
+        list("xx", [
+            Release { version: "1.0.0", caps: ["Fs"], layers: [l1.clone()] }
+            Release { version: "2.0.0", caps: [".Fs", ".Process", "Process"], layers: [l2.clone()] }
+        ], true)
+        let p1 = plan("m", [Wanted { id: "xx", version: "1.0.0" }], GAME, schema())?
+        let p2 = plan("m", [Wanted { id: "xx", version: "2.0.0" }], GAME, schema())?
+        assert fetched("m", p1).0 is .None && fetched("m", p2).0 is .None
+        keep("m", p1)?
+        assert gains("m", p2) == [Gain { id: "xx", version: "2.0.0", caps: ["Process"] }]
+        // Another pack already put 2.0.0 on the shelf; a pack locked at 1.0.0 still sees the gain.
+        keep("m", p2)?
+        assert gains("m", p2).is_empty()
+        assert gains_since("m", p2, p1.lock()) == [Gain { id: "xx", version: "2.0.0", caps: ["Process"] }]
+        assert gains_since("m", p2, p2.lock()).is_empty()
+    }
+}
+
+test "the shelf is not downgraded, ignores other platforms, rejects overflow, and clears stale locks" {
+    provide { Stage, std.sys.MemFs } {
+        let (one, two) = (offer("x1", code("x", 100)), offer("x2", code("x", 200)))
+        let (a, b) = (plan_of("m", only_x(one.clone(), "1.0.0")), plan_of("m", only_x(two.clone(), "2.0.0")))
+        assert fetched("m", a).0 is .None && fetched("m", b).0 is .None
+        // Sorted instance order decides when the shelf has no entry.
+        write_lock("m/instances/b-pack", b, Core { marrow: "0.3.3" })?
+        write_lock("m/instances/a-pack", a, Core { marrow: "0.3.3" })?
+        assert stock("m")[0].version == "1.0.0"
+        // A newer version on the shelf is not downgraded by an older pinned pack.
+        keep("m", b)?
+        keep("m", a)?
+        assert stock("m")[0].version == "2.0.0"
+        // If the newer file went missing, the older one can take its place.
+        std.sys.Fs.remove(two.path("m"))?
+        keep("m", a)?
+        assert stock("m")[0].version == "1.0.0"
+        // Letting go clears stale instance locks too, so stock does not resurrect it.
+        let_go("m", "xx")?
+        assert stock("m").is_empty()
+        // A layer that is not built for this computer does not count as stock.
+        let other = layer_of("src", std.bytes.of_str("source"), "code")
+        std.sys.Fs.make_dir_all(std.path.parent(other.path("m")) ?? "m")?
+        std.sys.Fs.write(other.path("m"), std.bytes.of_str("source"))?
+        write_lock("m/instances/c-pack", plan_of("m", Lock { mods: [Mod { id: "zz", version: "1.0.0", layers: [other] }] }), Core { marrow: "0.3.3" })?
+        assert stock("m").is_empty()
+        // Exceeding MODS_MAX fails instead of silently truncating.
+        let many: Vec<Mod> = [Mod { id: "m${i}", version: "1.0.0", layers: [one.clone()] } for i in 0..MODS_MAX]
+        keep("m", plan_of("m", Lock { mods: many }))?
+        let extra = plan_of("m", Lock { mods: [Mod { id: "overflow", version: "1.0.0", layers: [one] }] })
+        assert (try keep("m", extra)) is .Err(.TooMany)
+    }
+}

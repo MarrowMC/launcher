@@ -1,0 +1,166 @@
+/// What the player has downloaded, whether or not a pack uses it: a lock of its own in
+/// `<home>/library`. Everything a pack was played with is on it too, so that taking a mod out of a
+/// pack never means downloading it again.
+namespace store
+
+priv fn shelf_folder(home: str) -> str { "${home}/library" }
+
+/// One mod that is on this computer, whole.
+@derive(Eq, Show)
+pub struct Stock {
+    pub id: str
+    pub version: str
+    pub bytes: u64
+    /// What it expects of Marrow.
+    pub schema: str
+}
+
+/// A list that cannot be read is started again: mods still in a pack's lock stay visible, while
+/// library-only entries are lost until downloaded again.
+priv fn shelf(home: str) -> Lock needs { std.sys.Fs } fails { Error } {
+    let lock = try { read_lock(shelf_folder(home))? } catch { Error.BadLock { .. } => .None, e => fail e }
+    move lock ?? Lock { mods: [] }
+}
+
+/// Numeric parts of a version before any `-` or `+` suffix.
+priv fn version_core(v: str) -> (Vec<u64>, bool) {
+    let cut = std.num.min(v.find("-") ?? v.len(), v.find("+") ?? v.len())
+    let pre = cut < v.len() && v.byte(cut) == '-'
+    let core = v[0..cut].clone()
+    let nums = [std.num.parse_u64(part) ?? 0 for part in core.split(".")]
+    (nums, pre)
+}
+
+/// Whether `a` is strictly older than `b`, by the registry's publish order when both are known and
+/// otherwise by their numeric parts.
+priv fn is_older_version(home: str, id: str, a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a == b { return false }
+    if last_told(home, id) is .Some(e) {
+        if e.versions.find_index({ r => r.version == a }) is .Some(ia) && e.versions.find_index({ r => r.version == b }) is .Some(ib) {
+            return ia < ib
+        }
+    }
+    let (x, x_pre) = version_core(a)
+    let (y, y_pre) = version_core(b)
+    for i in 0..std.num.max(x.len(), y.len()) {
+        let (l, r) = (x.get(i) ?? 0, y.get(i) ?? 0)
+        if l != r { return l < r }
+    }
+    x_pre && !y_pre
+}
+
+/// Puts the mods of `plan` on the shelf, without downgrading a newer version whose files are still
+/// here. Fails with `TooMany` instead of dropping entries past `MODS_MAX`.
+pub fn keep(home: str, plan: Plan) needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    if plan.mods.is_empty() { return }
+    let turn = hold(home, { => () })?
+    defer std.sys.Fs.close_quiet(move turn)
+    let had = shelf(home)?
+    let by_id: Map<str, Mod> = Map.new()
+    for m in had.mods { by_id.insert(m.id.clone(), m.clone()) }
+    for f in plan.mods {
+        if by_id.lookup(f.mod.id) is .Some(old) && stock_of(home, old) is .Some(_) && is_older_version(home, f.mod.id, f.mod.version, old.version) {
+            continue
+        }
+        by_id.insert(f.mod.id.clone(), f.mod.clone())
+    }
+    if by_id.len() > MODS_MAX { fail .TooMany }
+    let mods: Vec<Mod> = []
+    by_id.for_each { _, m => mods.push(m.clone()) }
+    mods.sort_by { (a: Mod, b: Mod) -> Ordering => a.id.cmp(b.id) }
+    put_lock(shelf_folder(home), Lock { mc: plan.game.clone(), mods })?
+}
+
+/// A mod that is about to take the place of another version, and what it asks for that the older
+/// one did not.
+@derive(Eq, Show)
+pub struct Gain {
+    pub id: str
+    /// The version being moved to.
+    pub version: str = ""
+    pub caps: Vec<str>
+}
+
+priv fn gains_against(home: str, plan: Plan, had: Map<str, str>) -> Vec<Gain> needs { std.sys.Fs } {
+    let out: Vec<Gain> = []
+    for f in plan.mods {
+        let was = had.lookup(f.mod.id) ?? continue
+        if was == f.mod.version { continue }
+        let e = last_told(home, f.mod.id) ?? continue
+        let caps = entry_gained(e, was, f.mod.version)
+        if !caps.is_empty() { out.push(Gain { id: f.mod.id.clone(), version: f.mod.version.clone(), caps }) }
+    }
+    move out
+}
+
+/// What the mods of `plan` ask for on top of the versions on this computer now. Use `gains_since`
+/// when checking a pack so its own locked versions are the baseline. Reads only what the registry
+/// said last, so it belongs after `plan` and before `keep`.
+pub fn gains(home: str, plan: Plan) -> Vec<Gain> needs { std.sys.Fs } {
+    let had: Map<str, str> = Map.new()
+    for s in stock(home) { had.insert(s.id.clone(), s.version.clone()) }
+    gains_against(home, plan, had)
+}
+
+/// What the mods of `plan` ask for on top of the versions recorded in a pack's `lock`. Reads only
+/// what the registry said last, so it belongs after `plan` and before `write_lock`.
+pub fn gains_since(home: str, plan: Plan, lock: Lock) -> Vec<Gain> needs { std.sys.Fs } {
+    let had: Map<str, str> = Map.new()
+    for m in lock.mods { had.insert(m.id.clone(), m.version.clone()) }
+    gains_against(home, plan, had)
+}
+
+/// Takes one mod off the shelf and out of any stale pack locks, so `stock` does not bring it back
+/// after it was removed from a pack without playing. Callers must verify no pack still uses `id`.
+/// Its files stay until somebody tidies.
+pub fn let_go(home: str, id: str) needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let turn = hold(home, { => () })?
+    defer std.sys.Fs.close_quiet(move turn)
+    let had = shelf(home)?
+    if had.mods.any({ m => m.id == id }) {
+        put_lock(shelf_folder(home), Lock { mc: had.mc.clone(), mods: [m.clone() for m in had.mods if m.id != id] })?
+    }
+    let names = [d.name.clone() for d in listed("${home}/instances")? if d.kind is .Dir]
+    names.sort()
+    for name in names {
+        let path = "${home}/instances/${name}"
+        let .Some(lock) = read_lock(path)? else { continue }
+        if !lock.mods.any({ m => m.id == id }) { continue }
+        put_lock(path, Lock { mods: [m.clone() for m in lock.mods if m.id != id], ..lock })?
+    }
+}
+
+priv fn stock_of(home: str, m: Mod) -> Option<Stock> needs { std.sys.Fs } {
+    if m.layers.is_empty() { return .None }
+    let kind = built_kind()
+    let bytes: u64 = 0
+    for l in m.layers {
+        if l.kind != kind || !l.is_here(home) { return .None }
+        bytes += l.size
+    }
+    .Some(Stock { id: m.id.clone(), version: m.version.clone(), bytes, schema: m.layers[0].sdk_schema_hash.clone() })
+}
+
+/// Every mod built for this computer that is here, by id: the shelf's own version of each, or else
+/// the one a pack has (instances checked in sorted order). A lock that cannot be read says nothing.
+pub fn stock(home: str) -> Vec<Stock> needs { std.sys.Fs } {
+    let folders: Vec<str> = [shelf_folder(home)]
+    let packs: Vec<std.sys.DirEntry> = std.sys.Fs.list("${home}/instances") ?? []
+    let names = [d.name.clone() for d in packs if d.kind is .Dir]
+    names.sort()
+    for name in names { folders.push("${home}/instances/${name}") }
+    let seen: Set<str> = Set.new()
+    let out: Vec<Stock> = []
+    for path in folders {
+        let lock: Option<Lock> = try { read_lock(path)? } catch { e => .None }
+        let .Some(l) = lock else { continue }
+        for m in l.mods {
+            if seen.contains(m.id) { continue }
+            let .Some(s) = stock_of(home, m) else { continue }
+            let _ = seen.insert(s.id.clone())
+            out.push(s.clone())
+        }
+    }
+    out.sort_by { (a: Stock, b: Stock) -> Ordering => a.id.cmp(b.id) }
+    move out
+}

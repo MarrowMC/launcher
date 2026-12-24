@@ -26,6 +26,10 @@ pub enum Errand {
     /// Add up the files no pack uses any more, or delete them.
     Weigh
     Tidy
+    /// Take one mod or shader out of the library.
+    LetGo(str)
+    /// Look for mods somebody is making on this computer.
+    Seek
     /// Ask the registry what is new, or for one entry in full.
     Refresh
     Detail { id: str, pack: bool }
@@ -42,9 +46,15 @@ pub enum News {
     /// Files no pack uses, and what deleting them freed.
     Weighed(store.Spare)
     Tidied(store.Spare)
+    /// Outcome of removing `id` from the library; `error` is empty when it succeeded.
+    Dropped { id: str, stock: Vec<store.Stock>, error: str }
+    /// Local mods found by a scan, or `.None` when the scan was cancelled.
+    Made(Option<Vec<smith.Made>>)
     /// Everything in the registry, or one entry of it in full.
     Fresh(Vec<Entry>)
     Told { entry: Entry, more: bool }
+    /// There is no more to say about one than was said.
+    Untold { id: str, pack: bool }
     /// The newest Marrow there is, by version of Minecraft.
     Marrows(Map<str, str>)
     /// The registry answered with nothing new, or did not answer.
@@ -63,6 +73,14 @@ fn downloads() -> str needs { std.sys.Env } {
     if std.sys.Env.var_non_empty("MARROW_DOWNLOADS") is .Some(dir) { return dir.clone() }
     let home = std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? "."
     "${home}/Downloads"
+}
+
+/// Where people keep what they write. `Documents` is left out without opt-in: macOS prompts for it,
+/// and cloud-synced folders such as OneDrive can hydrate files and stall startup scans.
+priv fn code_folders() -> Vec<str> needs { std.sys.Env } {
+    let user = (std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? return []).replace("\\", "/")
+    let names: Vec<str> = ["dev", "code", "projects", "src", "repos", "source/repos", "git", "workspace", "Developer"]
+    ["${user}/${n}" for n in names]
 }
 
 /// Opens a folder, or shows a file where it lies, in the system's own file window.
@@ -188,9 +206,14 @@ fn find_shots(home: str, id: str) -> Vec<str> needs { std.sys.Fs } {
 pub struct Sent { host: u64, errand: Errand }
 
 priv fn refresh(home: str, host: u64, done: std.sync.Sink<News>) -> News needs { net.Net, std.sys.Fs, std.tasks.Tasks, Bell } {
-    if ask_registry(home, "runtime.json") is .Fresh(t) {
-        let _ = done.send(.Marrows(game.read_newest(t)))
-        ring(host)
+    match ask_registry(home, "runtime.json") {
+        .Fresh(t) => {
+            let _ = done.send(.Marrows(game.read_newest(t)))
+            ring(host)
+        }
+        .Same => {}
+        // One wait is enough to know.
+        .Silent => return .Quiet { reached: false }
     }
     match ask_registry(home, "index.json") {
         .Fresh(text) => {
@@ -203,7 +226,10 @@ priv fn refresh(home: str, host: u64, done: std.sync.Sink<News>) -> News needs {
 }
 
 priv fn told(text: str, id: str, pack: bool, more: bool) -> News {
-    match if is_shader(id) { read_shader(text) } else { read_entry(text, pack) } { .Some(e) => .Told { entry: e.clone(), more }, .None => .Say("") }
+    match if is_shader(id) { read_shader(text) } else { read_entry(text, pack) } {
+        .Some(e) if e.id == id => .Told { entry: e.clone(), more }
+        _ => .Untold { id: id.clone(), pack }
+    }
 }
 
 /// The rest of an entry's page. What is known from before is shown at once, and the registry is
@@ -214,7 +240,11 @@ priv fn detail(home: str, id: str, pack: bool, host: u64, done: std.sync.Sink<Ne
         let _ = done.send(.Told { entry: entry.clone(), more })
         ring(host)
     }
-    match ask_registry(home, name) { .Fresh(t) => told(t, id, pack, false), _ => .Say("") }
+    match ask_registry(home, name) {
+        .Fresh(t) => told(t, id, pack, false)
+        .Same => match last_answer(home, name) { .Some(t) => told(t, id, pack, false), .None => .Untold { id: id.clone(), pack } }
+        .Silent => .Untold { id: id.clone(), pack }
+    }
 }
 
 /// Carries out errands one at a time. Several of these share one queue, so a slow server holds up
@@ -248,6 +278,12 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Link(on) => .Say(if open_links(on) { "" } else { "The system did not let Marrow open its links." })
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
             .Tidy => try { .Tidied(store.tidy(home)?) } catch { e => { let a = e.advice(); .Say("${a.said} ${a.todo}") } }
+            .Seek => .Made(smith.find(code_folders()))
+            .LetGo(id) => {
+                let r: Result<(), store.Error> = try { if is_shader(id) { drop_look(home, id)? } else { store.let_go(home, id)? } }
+                let error = match r { .Ok(_) => "", .Err(e) => { let a = e.advice(); "${a.said} ${a.todo}" } }
+                .Dropped { id: id.clone(), stock: whole_stock(home), error }
+            }
             .Refresh => refresh(home, host, done)
             .Detail { id, pack } => detail(home, id, pack, host, done)
         }

@@ -35,7 +35,7 @@ test "the side goes everywhere, and a pack opens ready to play" {
     let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
     let sh = ui.FakeShell {}
     let rail = ui.key("root").child("body").child("rail")
-    for (key, page) in [("browse", Page.Browse), ("packs", Page.Packs), ("account", Page.Account), ("play", Page.Home)] {
+    for (key, page) in [("browse", Page.Browse), ("library", Page.Library), ("packs", Page.Packs), ("account", Page.Account), ("play", Page.Home)] {
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
         w.input_with(mut s, .Activate { id: rail.child(key) }, paint, react)
         assert s.page == page
@@ -125,7 +125,7 @@ test "Enter plays, and Ctrl+Z takes back what was just done" {
     let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
-    w.input_with(mut s, .Key { key: .Char { ch: '3' }, mods: ui.Mods { cmd: true } }, paint, react)
+    w.input_with(mut s, .Key { key: .Char { ch: '4' }, mods: ui.Mods { cmd: true } }, paint, react)
     assert s.page is .Packs
     s.show_pack(0)
     update(mut s, .DeletePack, mut ui.Cmds.new<Msg>())
@@ -257,7 +257,7 @@ test "a mod's key and facts stay in place while its page rolls by, even under th
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
     let about = page_id().child("about")
-    let key = about.child("stays").child("column").child("add")
+    let key = about.child("stays").child("column").child("key").child("add")
     let was = w.rect_of(key) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     assert was.w == SIDE_W
     // Once over the story and once over the facts.
@@ -283,9 +283,11 @@ test "the pointer is a hand wherever a press does something, and nowhere else" {
         let mods: Vec<Item> = [Item { id: "echo", name: "Echo", version: "1.0.0" }]
         let s = State.open(sample(30), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: move mods }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
         s.play_pack(0)
+        s.hear(.Stocked([in_stock("echo"), in_stock("ember"), in_stock("gone")]))
+        s.made = [in_making("M${i}", if i == 1 { "1.21.1" } else { GAME_LATEST }) for i in 0..7]
         let sh = ui.FakeShell {}
         let fields: u64 = 0
-        for (page, tab, open) in [(Page.Home, Tab.Mods, false), (Page.Browse, Tab.Mods, false), (Page.Browse, Tab.Mods, true), (Page.Packs, Tab.Mods, false), (Page.Pack, Tab.Mods, false), (Page.Pack, Tab.Versions, false), (Page.Pack, Tab.Setup, false), (Page.Mod(0), Tab.Mods, false), (Page.Account, Tab.Mods, false), (Page.Settings, Tab.Mods, false), (Page.Share, Tab.Mods, false), (Page.Open, Tab.Mods, false)] {
+        for (page, tab, open) in [(Page.Home, Tab.Mods, false), (Page.Browse, Tab.Mods, false), (Page.Browse, Tab.Mods, true), (Page.Library, Tab.Mods, false), (Page.Packs, Tab.Mods, false), (Page.Pack, Tab.Mods, false), (Page.Pack, Tab.Versions, false), (Page.Pack, Tab.Setup, false), (Page.Mod(0), Tab.Mods, false), (Page.Account, Tab.Mods, false), (Page.Settings, Tab.Mods, false), (Page.Share, Tab.Mods, false), (Page.Open, Tab.Mods, false)] {
             s.page = page
             s.tab = tab
             s.enter(page)
@@ -327,7 +329,13 @@ test "a second press on Add does not take it out again until the pointer has lef
     let way = entry_id(0).child("way")
     w.input_with(mut s, .Activate { id: way.child("add") }, paint, react)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
-    assert s.packs[0].has(id) && s.just == id
+    assert s.packs[0].has(id) && s.just == id && s.coming.len() == 1
+    // The second half of a double click does not call it off.
+    w.input_with(mut s, .Activate { id: way.child("busy") }, paint, react)
+    assert s.coming.len() == 1
+    arrive(mut s)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
     w.input_with(mut s, .Activate { id: way.child("held") }, paint, react)
     assert s.packs[0].has(id)
     let r = w.rect_of(way.child("held")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }

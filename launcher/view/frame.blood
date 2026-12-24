@@ -8,7 +8,8 @@ priv fn notice(mut v: ui.View<Msg>, n: Notice, k: Kit) {
         v.row("float", ui.Box { w: .Hug, h: .Fixed(44.0), align: .Center, gap: 16.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: float }) { mut v =>
             v.text("text", n.text, k.body)
             if n.before is .Some(_) { press(mut v, "undo", "Undo", .Hug, KEY_H, k.quiet, .Undo) }
-            else { v.spacer("end", .Fixed(2.0), .Fixed(1.0)) }
+            if n.sticky { press(mut v, "dismiss", "OK", .Hug, KEY_H, k.quiet, .Expire(n.serial)) }
+            if n.before is .None && !n.sticky { v.spacer("end", .Fixed(2.0), .Fixed(1.0)) }
         }
     }
 }
@@ -28,7 +29,8 @@ pub fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
         v.key(.Escape, ui.Mods {}, .Escape)
         v.key(.Char { ch: '1' }, ui.Mods { cmd: true }, .Home)
         v.key(.Char { ch: '2' }, ui.Mods { cmd: true }, .Browse)
-        v.key(.Char { ch: '3' }, ui.Mods { cmd: true }, .Packs)
+        v.key(.Char { ch: '3' }, ui.Mods { cmd: true }, .Library)
+        v.key(.Char { ch: '4' }, ui.Mods { cmd: true }, .Packs)
         // Enter plays as soon as the launcher is open, unless the keyboard is on something else.
         if s.page is .Home && s.at is .Some(_) && s.playing is .None && s.focus.is_none() { v.key(.Enter, ui.Mods {}, .Play) }
         if s.notice is .Some(n) && n.before is .Some(_) { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }
@@ -37,6 +39,7 @@ pub fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
             v.col("page", ui.Box { h: .Fill, style: k.clip }) { mut v =>
                 match s.page {
                     .Home => home_page(mut v, s, k)
+                    .Library => library_page(mut v, s, k)
                     .Packs => packs_page(mut v, s, k)
                     .Account => account_page(mut v, s, k)
                     .Settings => settings_page(mut v, s, k)

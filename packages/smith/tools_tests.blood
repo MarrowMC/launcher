@@ -1,0 +1,35 @@
+namespace smith
+
+priv fn here() -> game.Platform { game.Platform { os: .Windows, cpu: .X64 } }
+
+test "a missing compiler is said to be missing, and which one" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "C:\\l"), ("MARROW_BLOOD", "gone.exe")])?) } {
+        assert (try tools_here("h", "0.3.3", here())) is .Err(.NoBlood)
+        save("C:/l/Programs/Blood/bin/blood.exe", "", 1)?
+        assert (try tools_here("h", "0.3.3", here())) is .Err(.NoClang)
+        for v in ["9.0.0", "21.1.8", "20.9.9"] { save("C:/l/Programs/Blood-LLVM/${v}/bin/clang.exe", "", 1)? }
+        std.sys.Fs.make_dir_all("C:/l/Programs/Blood-LLVM/99.0.0")?
+        // The compilers are here, and Marrow's part has to be fetched.
+        assert tools_here("h", "0.3.3", here())? is .None
+        save("h/tools/0.3.3/bin/marrow.exe", "", 1)?
+        assert tools_here("h", "0.3.3", here())? is .None
+        save("h/tools/0.3.3/sdk/packages/sdk/package.blood", "", 1)?
+        let t = tools_here("h\\", "0.3.3", here())? ?? some_tools()
+        assert t.blood == "C:/l/Programs/Blood/bin/blood.exe" && t.clang == "C:/l/Programs/Blood-LLVM/21.1.8/bin/clang.exe"
+        assert t.marrow == "h/tools/0.3.3/bin/marrow.exe" && t.sdk == "h/tools/0.3.3/sdk" && t.version == "0.3.3"
+        assert tools_here("h", "0.3.4", here())? is .None && tools_here("h", "../x", here())? is .None
+    }
+}
+
+test "what the maker names comes first" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "C:\\l"), ("MARROW_BLOOD", "D:/b.exe"), ("BLOOD_CC", "D:/c.exe")])?) } {
+        for path in ["D:/b.exe", "D:/c.exe", "C:/l/Programs/Blood/bin/blood.exe", "C:/l/Programs/Blood-LLVM/21.1.8/bin/clang.exe"] { save(path, "", 1)? }
+        assert compilers(here())? == ("D:/b.exe", "D:/c.exe")
+    }
+}
+
+test "every error says what to do" {
+    let all: Vec<Error> = [.Stopped, .NoBlood, .NoClang, .NoTools(game.Advice { said: "a", todo: "b" }), .Outside { name: "a", caps: ["Fs"] }, .Gone { dir: "d" }, .Mistake(Mistake { message: "m" }), .Disk { path: "p" }, .NoStart { path: "p" }, .Busy { name: "a" }, .Silent { whole: "" }]
+    for e in all { assert !e.advice().said.is_empty() && !e.advice().todo.is_empty() }
+    assert Error.NoBlood.advice().todo.contains(BLOOD_PAGE) && Error.NoClang.advice().todo.contains(CLANG_PAGE)
+}

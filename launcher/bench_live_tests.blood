@@ -1,0 +1,179 @@
+/// Playing one's own mod for real: a game, a compiler and somebody who saves files.
+namespace launcher
+
+/// Waits for a word that `want` accepts, and prints all of them on the way.
+priv fn wait_for(words: std.sync.Channel<Word>, what: str, want: |Word| -> bool) -> bool needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let until = std.sys.Clock.now() + 150_000_000_000
+    let began = std.sys.Clock.now()
+    while std.sys.Clock.now() < until {
+        if words.try_recv() is .Ok(w) {
+            match w {
+                .Tried { said, .. } => std.sys.Stdio.eprintln("  ${said}")
+                .Built { said, todo, .. } => std.sys.Stdio.eprintln("  built ${said} ${todo}")
+                .Building(n) => std.sys.Stdio.eprintln("  building ${n}")
+                .Stuck { said, todo, .. } => std.sys.Stdio.eprintln("  stuck ${said} ${todo}")
+                .Started => std.sys.Stdio.eprintln("  started")
+                _ => {}
+            }
+            if want(w) {
+                std.sys.Stdio.eprintln("${what}: ${(std.sys.Clock.now() - began) / 1_000_000} ms")
+                return true
+            }
+        } else { std.tasks.sleep(std.time.millis(10)) ?? return false }
+    }
+    std.sys.Stdio.eprintln("${what}: never came")
+    false
+}
+
+priv fn code_that_says(word: str) -> str {
+    "namespace whereami\n\n/// Says a word every second.\npub fn on_client_tick() -> bool needs { marrow.Core } {\n    if marrow.Core.tick() % 20u64 != 0u64 { return false }\n    marrow.Core.log(marrow.LogLevel.Info, \"whereami says ${word}\")\n    true\n}\n"
+}
+
+/// Copies regular files and subdirectories from `from` into `to`, skipping symlinks.
+priv fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        let src = "${from}/${e.name}"
+        let dst = "${to}/${e.name}"
+        if e.kind is .Dir { copy_tree(src, dst)? }
+        else if e.kind is .File { std.sys.Fs.write(dst, std.sys.Fs.read(src)?)? }
+    }
+}
+
+/// Prepares an isolated, silent copy of `p1`'s `flat` world for one live test run.
+priv fn stage_live_pack(home: str, pack: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = pack_dir(home, pack)
+    std.sys.Fs.remove_tree(dir)?
+    copy_tree("${pack_dir(home, "p1")}/saves/flat", "${dir}/saves/flat")?
+    std.sys.write_text("${dir}/options.txt", "tutorialStep:none\nnarrator:0\nsoundCategory_master:0.0\n")?
+}
+
+/// What the running game says of itself, by Marrow's own command.
+priv fn game_log(home: str, pack: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let tools: Option<smith.Tools> = try { smith.tools_here(home, "0.3.3", game.Platform.here())? } catch { e => .None }
+    let .Some(t) = tools else { return "" }
+    let cmd = std.sys.command(t.marrow)
+    for a in ["drive", "logs", "--game-dir", pack_dir(home, pack)] { std.sys.arg(mut cmd, a) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) ?? return ""
+    let _ = child.wait_within(10_000_000_000) ?? .None
+    let out = child.close() ?? return ""
+    out.stdout.clone()
+}
+
+priv fn logged(home: str, pack: str, word: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    for _ in 0..60 {
+        if game_log(home, pack).contains("whereami says ${word}") {
+            std.sys.Stdio.eprintln("the game says ${word}")
+            return true
+        }
+        std.tasks.sleep(std.time.millis(100)) ?? return false
+    }
+    std.sys.Stdio.eprintln("the game never said ${word}: ${game_log(home, pack)}")
+    false
+}
+
+/// Needs `MARROW_BENCH_LIVE`: a home with Marrow 0.3.3, Minecraft, a pack `p1` that has a world
+/// `flat`, and the mod `whereami` in `work/whereami`. Without it there is nothing to play.
+test "a save reaches the running game, a mistake does not, and closing the game ends all of it" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host } {
+        let home = std.sys.Env.var_non_empty("MARROW_BENCH_LIVE") ?? return
+        let scratch = std.r#test.TempDir.with_prefix("marrow-bench-mod")?
+        defer std.r#test.TempDir.close_quiet(move scratch)
+        let dir = "${scratch.path().replace("\\", "/")}/whereami"
+        copy_tree("${home}/work/whereami", dir)?
+        let lib = "${dir}/lib.blood"
+        std.sys.write_text(lib, code_that_says("one"))?
+        let pack = "bench-live-mod-${std.os.current_pid()}"
+        stage_live_pack(home, pack)?
+        defer { std.sys.Fs.remove_tree(pack_dir(home, pack)) ?? () }
+        let words = std.sync.Channel.new<Word>(1_000)
+        defer words.release()
+        let tell = words.sink()
+        defer tell.release()
+        let orders = std.sync.Channel.new<game.Order>(4)
+        defer orders.release()
+        let ask = orders.sink()
+        defer ask.release()
+        let s = Start { host: 0, id: pack.clone(), game: GAME_LATEST.clone(), marrow: "0.3.3", uuid: "00000000000000000000000000000001", memory_mb: 3_072, mods: [Item { id: "whereami", name: "Whereami", version: "0.1.0", dir: dir.clone() }], into: .World("flat"), headless: true }
+        let own = match look_up_own(s) { .All(all) => all.clone(), .Not(_) => [] }
+        assert own.len() == 1
+        let good = false
+        let last: Result<Word, game.Error> = scope {
+            let player = fork {
+                let pass = Pass { name: "Tester", key: std.crypto.Secret.new(std.bytes.of_str("not-a-real-token")) }
+                play_as(home, s, own, Pick { have: "0.3.3", want: "" }, store.Plan { game: GAME_LATEST.clone(), mods: [], lost: [], left: 0, offline: false }, move pass, orders, tell)?
+            }
+            good = wait_for(words, "watching") { w => w is .Tried { said, .. } && said is .Watching }
+                && logged(home, pack, "one")
+            if good {
+                std.sys.write_text(lib, code_that_says("two")) ?? {}
+                good = wait_for(words, "swapped") { w => w is .Tried { said, .. } && said is .Swapped { .. } } && logged(home, pack, "two")
+            }
+            if good {
+                std.sys.write_text(lib, code_that_says("three").replace("true\n", "treu\n")) ?? {}
+                good = wait_for(words, "refused") { w => w is .Tried { said, .. } && said is .Failed(_) }
+            }
+            if good {
+                std.sys.write_text(lib, code_that_says("four")) ?? {}
+                good = wait_for(words, "mended") { w => w is .Tried { said, .. } && said is .Swapped { .. } } && logged(home, pack, "four")
+            }
+            let _ = ask.try_send(.Stop)
+            player.join()
+        }
+        assert good && last is .Ok(.Closed)
+    }
+}
+
+/// Needs `MARROW_BENCH_LIVE` too, and the network: everything comes from the registry as players get it.
+test "a published pack is downloaded and plays" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host } {
+        let home = std.sys.Env.var_non_empty("MARROW_BENCH_LIVE") ?? return
+        move_runtimes(home)
+        let pack = "bench-live-pack-${std.os.current_pid()}"
+        stage_live_pack(home, pack)?
+        defer { std.sys.Fs.remove_tree(pack_dir(home, pack)) ?? () }
+        let asked = ask_registry(home, "packs/marrow-starter.json")
+        let page = read_entry(last_answer(home, "packs/marrow-starter.json") ?? "", true)
+        let .Some(e) = page else { std.sys.Stdio.eprintln("the registry did not answer"); assert false; return }
+        assert !(asked is .Silent) && e.known()
+        let schema = to_store_schema(schema_of(home, "0.3.3"))
+        let p = store.plan(home, [store.Wanted { id: m.id.clone(), version: m.version.clone() } for m in e.mods], GAME_LATEST, schema)?
+        for l in p.lost { std.sys.Stdio.eprintln("  ${l.id} is missing: ${l.why.advice(l.id).said}") }
+        assert p.lost.is_empty() && p.mods.len() == e.mods.len()
+        let words = std.sync.Channel.new<Word>(1_000)
+        defer words.release()
+        let tell = words.sink()
+        defer tell.release()
+        let orders = std.sync.Channel.new<game.Order>(4)
+        defer orders.release()
+        let ask = orders.sink()
+        defer ask.release()
+        let s = Start { host: 0, id: pack.clone(), game: GAME_LATEST.clone(), marrow: "0.3.3", uuid: "00000000000000000000000000000001", memory_mb: 3_072, mods: [Item { id: f.mod.id.clone(), name: f.mod.id.clone(), version: f.mod.version.clone() } for f in p.mods], into: .World("flat"), headless: true }
+        let good = false
+        let last: Result<Word, game.Error> = scope {
+            let player = fork {
+                let pass = Pass { name: "Tester", key: std.crypto.Secret.new(std.bytes.of_str("not-a-real-token")) }
+                play_as(home, s, [], Pick { have: "0.3.3", want: "" }, p, move pass, orders, tell)?
+            }
+            good = wait_for(words, "speaking") { w => w is .Speaking }
+            let said = ""
+            for _ in 0..240 {
+                if !good || said.contains("Tester joined the game") { break }
+                std.tasks.sleep(std.time.millis(250)) ?? break
+                said = std.sys.Fs.read_text("${pack_dir(home, pack)}/logs/launcher.log") ?? ""
+            }
+            good = good && said.contains("Tester joined the game")
+            // A mod that breaks does so in its first moments.
+            std.tasks.sleep(std.time.millis(3_000)) ?? {}
+            said = std.sys.Fs.read_text("${pack_dir(home, pack)}/logs/launcher.log") ?? ""
+            good = good && !said.contains("[Marrow ERROR]") && !said.contains("quarantined")
+            let _ = ask.try_send(.Stop)
+            player.join()
+        }
+        assert good && last is .Ok(.Closed)
+        let kept = store.read_lock(pack_dir(home, pack))?
+        assert kept is .Some(l) && l.marrow == "0.3.3" && l.mods.len() == p.mods.len()
+        assert [o.id.clone() for o in store.stock(home)].contains("jei")
+        assert !(std.sys.Fs.read_text("${pack_dir(home, pack)}/logs/launcher.log")?).contains("not-a-real-token")
+    }
+}

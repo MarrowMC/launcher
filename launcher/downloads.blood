@@ -1,0 +1,221 @@
+/// Downloads the player asked for: a mod, a shader or a whole pack, one after the other on a worker
+/// of their own. A mod nobody has built yet is no failure. It is said, and the rest arrives.
+namespace launcher
+
+/// Something to get. `n` is its number, by which it is told about and called off.
+pub struct Get {
+    host: u64 = 0
+    n: u64
+    /// The pack it is for, or empty when it only goes to the library.
+    pack: str = ""
+    mods: Vec<store.Wanted> = []
+    shaders: Vec<Item> = []
+    game: str
+    /// The Marrow it has to load in, or nothing for the newest.
+    marrow: str = ""
+    /// Only find out which of these there are, and download nothing.
+    look: bool = false
+}
+
+priv const CAP_WORD_MAX: u64 = 48
+
+/// Sanitizes an unknown capability name from untrusted registry JSON for display.
+priv fn clean_cap(raw: str) -> str {
+    let out = ""
+    for c in raw.chars() {
+        if out.len() >= CAP_WORD_MAX { break }
+        let ctrl = c < 32u32 || c == 127u32 || (c >= 0x80u32 && c <= 0x9fu32)
+        std.text.push_scalar(mut out, if ctrl { 32u32 } else { c })
+    }
+    out.trim().clone()
+}
+
+/// What is asked for in a capability, as the player would say it after "can now also".
+priv fn cap_words(cap: str) -> str {
+    let trimmed = cap.trim()
+    let name = if trimmed.starts_with(".") { trimmed[1..].clone() } else { trimmed.clone() }
+    match name {
+        "WorldRead" => "read the world around you"
+        "WorldWrite" => "change your worlds"
+        "Input" => "react to your keys"
+        "InputWrite" => "press keys for you"
+        "MenuWrite" => "use menus for you"
+        "Net" => "talk to the server you play on"
+        "Gen" => "shape new land"
+        "Machine" => "run machines"
+        "Host" => "inspect and reload your mods"
+        "Render" => "draw in the world"
+        "Hud" => "draw on your screen"
+        "Assets" => "read game files"
+        "Save" => "keep settings of its own"
+        "Audio" => "play sounds of its own"
+        "Mic" => "hear your microphone"
+        "Fs" => "read and write your files"
+        "NetRaw" => "use the internet"
+        "Process" => "start other programs"
+        other => {
+            let clean = clean_cap(other)
+            if clean.is_empty() { "use an unknown capability" } else { "use ${clean}" }
+        }
+    }
+}
+
+/// A mod or shader that did not come, and why.
+pub struct Missed { id: str, why: store.Why }
+
+/// Whether a mod will be there some day without the player doing anything.
+priv fn comes_later(w: store.Why) -> bool { w is .NoRelease | .NoBuild | .Unmarked | .OtherMarrow }
+
+/// What the player is told where the mod stands, in a few words.
+priv fn later_words(w: store.Why) -> str {
+    match w {
+        .NoRelease => "Not released yet"
+        .OtherMarrow => "Not ready for this Marrow yet"
+        _ => "Not ready to play yet"
+    }
+}
+
+/// Numbers of downloads that were called off before their turn came.
+priv struct Off { priv all: std.sync.Mutex<Vec<u64>> }
+
+/// Takes in what was called off, and says whether `n` was.
+priv fn Off.has(o: Off, stops: std.sync.Channel<u64>, n: u64) -> bool needs { std.tasks.Tasks } {
+    o.all.with { mut all =>
+        loop { let .Ok(i) = stops.try_recv() else { break }; all.push(i) }
+        all.contains(n)
+    }
+}
+
+/// What the Marrow that will load these expects.
+priv fn schema_for(home: str, g: Get) -> store.Schema needs { net.Net, std.sys.Fs } {
+    if !g.marrow.is_empty() { return to_store_schema(schema_of(home, g.marrow)) }
+    let offer = game.read_offer(last_answer(home, "runtime.json") ?? "", g.game)
+    // A first download can be pressed before the registry has said what there is.
+    if !(offer is .Newest(_)) { if ask_registry(home, "runtime.json") is .Fresh(t) { offer = game.read_offer(t, g.game) } }
+    to_store_schema(schema_of(home, match offer { .Newest(v) => v.clone(), _ => game.marrow_here(runtime_dir(home), g.game, game.Platform.here()) ?? "" }))
+}
+
+/// Looks the mods up and brings what is not here. Capability gains are checked against the pack's
+/// locked version (or the shelf for library-only downloads) before fetching and keeping.
+priv fn bring_get(home: str, g: Get, into: std.sync.Sink<store.Progress>, tell: std.sync.Sink<Word>) -> Vec<Missed> needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
+    let p = store.plan(home, g.mods, g.game, schema_for(home, g))?
+    if !g.look && !p.mods.is_empty() {
+        let more = if g.pack.is_empty() {
+            store.gains(home, p)
+        } else {
+            match store.read_lock(pack_dir(home, g.pack))? {
+                .Some(lock) => store.gains_since(home, p, lock)
+                .None => store.gains(home, p)
+            }
+        }
+        if !more.is_empty() { let _ = tell.send(.Gained(more)) }
+        store.fetch(home, p, into)?
+        store.keep(home, p)?
+    }
+    [Missed { id: l.id.clone(), why: l.why.clone() } for l in p.lost]
+}
+
+priv fn get_mods(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: std.sync.Sink<Word>) -> Vec<Missed> needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
+    if g.mods.is_empty() { return [] }
+    let steps = std.sync.Channel.new<store.Progress>(STEPS_KEPT)
+    let into = steps.sink()
+    let got: Result<Vec<Missed>, store.Error> = scope {
+        let off = std.tasks.scope_token()
+        let passer = fork { pass_progress(steps, off, g.host, tell, { => o.has(stops, g.n) }, { p => .Fetching { n: g.n, done: p.done, total: p.total } }) }
+        let r: Result<Vec<Missed>, store.Error> = try bring_get(home, g, into, tell)
+        into.close()
+        let _ = passer.join()
+        r
+    }
+    into.release()
+    steps.release()
+    match move got { .Ok(m) => m, .Err(e) => fail e }
+}
+
+priv fn bring_shaders(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off) -> (Vec<Missed>, str) needs { net.Net, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
+    let missed: Vec<Missed> = []
+    let said = ""
+    for it in g.shaders {
+        if o.has(stops, g.n) || std.tasks.scope_cancelled() { fail .Stopped }
+        let kept: Result<(), LookFault> = try keep_look(home, it)
+        if o.has(stops, g.n) || std.tasks.scope_cancelled() { fail .Stopped }
+        match kept {
+            .Ok(_) => {}
+            .Err(.Stopped) => fail .Stopped
+            .Err(.Why(why)) => missed.push(Missed { id: it.id.clone(), why: why.clone() })
+            .Err(.Disk(path)) => if said.is_empty() {
+                let a = (store.Error.Disk { path: path.clone() }).advice()
+                said = "${a.said} ${a.todo}"
+            }
+        }
+    }
+    (missed, said)
+}
+
+priv fn get_shaders(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: std.sync.Sink<Word>) -> (Vec<Missed>, str) needs { net.Net, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
+    if g.shaders.is_empty() { return ([], "") }
+    let steps = std.sync.Channel.new<store.Progress>(1)
+    let into = steps.sink()
+    let got: Result<(Vec<Missed>, str), store.Error> = scope {
+        let off = std.tasks.scope_token()
+        let passer = fork { pass_progress(steps, off, g.host, tell, { => o.has(stops, g.n) }, { p => .Fetching { n: g.n, done: p.done, total: p.total } }) }
+        let r: Result<(Vec<Missed>, str), store.Error> = try bring_shaders(home, g, stops, o)
+        into.close()
+        let _ = passer.join()
+        r
+    }
+    into.release()
+    steps.release()
+    match move got { .Ok(v) => v, .Err(e) => fail e }
+}
+
+/// One download, from being asked for to what became of it.
+priv fn get_one(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: std.sync.Sink<Word>) -> Word needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } {
+    let ids: Vec<str> = []
+    if !g.look {
+        for m in g.mods { ids.push(m.id.clone()) }
+        for it in g.shaders { ids.push(it.id.clone()) }
+    }
+    if o.has(stops, g.n) { return .Fetched { n: g.n, ids: [], missed: [], said: "" } }
+    let missed: Vec<Missed> = []
+    let said = ""
+    if !g.look {
+        let got: (Vec<Missed>, str) = try { get_shaders(home, g, stops, o, tell)? } catch {
+            store.Error.Stopped => return .Fetched { n: g.n, ids: [], missed: [], said: "" }
+            e => { let a = e.advice(); let none: Vec<Missed> = []; (none, "${a.said} ${a.todo}") }
+        }
+        for m in got.0 { missed.push(Missed { id: m.id.clone(), why: m.why.clone() }) }
+        said = got.1.clone()
+    }
+    let mod_said = try {
+        for m in get_mods(home, g, stops, o, tell)? { missed.push(Missed { id: m.id.clone(), why: m.why.clone() }) }
+        ""
+    } catch {
+        store.Error.Stopped => return .Fetched { n: g.n, ids: [], missed: [], said: "" }
+        e => { let a = e.advice(); "${a.said} ${a.todo}" }
+    }
+    if said.is_empty() { said = mod_said }
+    .Fetched { n: g.n, ids, missed, said }
+}
+
+/// What is on this computer now.
+pub fn whole_stock(home: str) -> Vec<store.Stock> needs { std.sys.Fs } {
+    let all = store.stock(home)
+    for l in kept_looks(home) { all.push(l.clone()) }
+    move all
+}
+
+/// Runs queued downloads one at a time until `gets` closes, reporting stock and outcomes on `tell`.
+pub fn run_downloads(home: str, gets: std.sync.Channel<Get>, stops: std.sync.Channel<u64>, tell: std.sync.Sink<Word>) needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } {
+    let o = Off { all: std.sync.Mutex.new([]) }
+    loop {
+        let g = try { gets.recv()? } catch { std.sync.ChannelClosed {} => break }
+        let word = get_one(home, g, stops, o, tell)
+        // What is here comes first, so that a key never says a thing is missing that has just come.
+        if !g.look { let _ = tell.send(.Stocked(whole_stock(home))) }
+        if tell.send(move word) is .Err(_) { break }
+        ring(g.host)
+    }
+    let Off { all } = move o
+    let _ = std.sync.Mutex.into_inner(move all)
+}

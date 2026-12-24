@@ -1,0 +1,56 @@
+/// Runs one of the tools quietly: no window, nothing left behind, and stopped when its task is.
+namespace smith
+
+priv const LOOK_NS: u64 = 100_000_000
+
+/// Settings of the maker's own that would send a build somewhere else, or leave a helper running.
+priv const FOREIGN: [str; 9] = ["MARROW_BLOOD", "MARROW_SDK", "MARROW_GAME_DIR", "BLOOD_CC", "BLOOD_BIN", "BLOOD_DB", "BLOOD_DAEMON", "TEMP", "TMP"]
+
+/// The environment for `marrow`: ours, with the tools in it and its scratch files in `scratch`.
+priv fn tool_env(t: Tools, scratch: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let path = ""
+    for (name, value) in std.sys.Env.vars() {
+        if name.eq_ignore_ascii_case("PATH") { path = value.clone(); continue }
+        let foreign = name == "TMPDIR"
+        for f in FOREIGN { if name.eq_ignore_ascii_case(f) { foreign = true } }
+        if !foreign { out.push("${name}=${value}") }
+    }
+    let bin = std.path.parent(t.blood) ?? ""
+    let sep = if std.os.windows() { ";" } else { ":" }
+    // Never emit a leading `:` when `bin` is empty, which prepends the current directory on POSIX.
+    let next_path = if bin.is_empty() { path.clone() } else if path.is_empty() { bin.clone() } else { "${bin}${sep}${path}" }
+    out.push("PATH=${next_path}")
+    out.push("MARROW_BLOOD=${t.blood}")
+    out.push("BLOOD_CC=${t.clang}")
+    for name in ["TEMP", "TMP", "TMPDIR"] { out.push("${name}=${native(scratch)}") }
+    move out
+}
+
+/// Some Windows programs only know their own slash.
+priv fn native(path: str) -> str { if std.os.windows() { path.replace("/", "\\") } else { path.clone() } }
+
+/// Starts `program` so that everything it starts ends with it.
+priv fn start(program: str, args: Vec<str>, dir: str, env: Vec<str>, wept: std.sys.Stream) -> std.sys.IoChild needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, dir)
+    cmd.env = .Some(env.clone())
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: wept.clone(), own_group: true, reset_sigpipe: true }
+    std.sys.spawn_io(cmd, how) ?? fail .NoStart { path: program.clone() }
+}
+
+/// Runs `program` to its end and gives what it printed, answers first and complaints after. `halt`
+/// ends it early, as cancelling the task does.
+priv fn run(program: str, args: Vec<str>, dir: str, env: Vec<str>, halt: std.sync.Atomic<bool>) -> (str, str) needs { std.sys.Process } fails { Error } {
+    let child = start(program, args, dir, env, .Capture)?
+    loop {
+        if std.tasks.scope_cancelled() || halt.load(.Relaxed) {
+            child.abort()
+            fail .Stopped
+        }
+        if (child.wait_within(LOOK_NS) ?? .Some(.Unknown)) is .Some(_) { break }
+    }
+    let out = child.close() ?? fail .Silent { whole: "" }
+    (out.stdout.clone(), out.stderr.clone())
+}

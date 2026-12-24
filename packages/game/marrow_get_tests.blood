@@ -105,10 +105,88 @@ test "a failed reinstall over an existing folder clears runtime.json and removes
     }
 }
 
+priv fn publish_workshop(version: str, sdk_file: str) needs { Script } fails { zip.Error } {
+    publish(version, "")?
+    let a = zip.Archive.new()
+    a.put(sdk_file, "Package {}", .Deflated)?
+    let name = "marrow-sdk-v${version}.zip"
+    let list = "${std.enc.hex_str(std.crypto.sha256(a.to_bytes().view_of()))}  ${name}\n"
+    Script.put("${RELEASES}/v${version}/${name}", a.to_bytes())
+    let b = zip.Archive.new()
+    b.put("bin/marrow.exe", "tool", .Deflated)?
+    let native = "marrow-v${version}-windows-x86_64.zip"
+    list.push("${std.enc.hex_str(std.crypto.sha256(b.to_bytes().view_of()))}  ${native}\n")
+    Script.put("${RELEASES}/v${version}/${native}", b.to_bytes())
+    Script.put("${RELEASES}/v${version}/SHA256SUMS", std.bytes.of_str(list))
+}
+
+test "what builds mods is fetched once, and whole" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let steps = std.sync.Channel.new<Progress>(64)
+        defer steps.release()
+        let tell = steps.sink()
+        defer tell.release()
+        publish_workshop("0.3.3", "packages/sdk/package.blood")?
+        assert workshop_here("t", "0.3.3", here()) is .None
+        let w = get_workshop("t", "0.3.3", here(), tell)?
+        assert w == Workshop { marrow: "t/0.3.3/bin/marrow.exe", sdk: "t/0.3.3/sdk" } && workshop_here("t", "0.3.3", here()) == .Some(w)
+        assert !(std.sys.Fs.exists("t/0.3.3.part")?) && !(std.sys.Fs.exists("t/0.3.3/marrow-sdk-v0.3.3.zip")?)
+        let _ = Script.asked()
+        let _ = get_workshop("t", "0.3.3", here(), tell)?
+        assert Script.asked().is_empty()
+        // An archive that is the promised one and holds something else leaves nothing behind.
+        publish_workshop("0.3.4", "readme.txt")?
+        assert (try get_workshop("t", "0.3.4", here(), tell)) is .Err(.Bad { .. })
+        assert !(std.sys.Fs.exists("t/0.3.4")?) && !(std.sys.Fs.exists("t/0.3.4.part")?)
+        // A native archive cannot overwrite the verified SDK archive or plant an `sdk` folder.
+        let sdk_zip = zip.Archive.new()
+        sdk_zip.put("packages/sdk/package.blood", "Package { name: \"real\" }", .Deflated)?
+        let sdk_name = "marrow-sdk-v0.3.6.zip"
+        let fake_sdk = zip.Archive.new()
+        fake_sdk.put("packages/sdk/package.blood", "Package { name: \"fake\" }", .Deflated)?
+        let nat_zip = zip.Archive.new()
+        nat_zip.put("bin/marrow.exe", "tool", .Deflated)?
+        nat_zip.put(sdk_name, fake_sdk.to_bytes(), .Deflated)?
+        let nat_name = "marrow-v0.3.6-windows-x86_64.zip"
+        Script.put("${RELEASES}/v0.3.6/${sdk_name}", sdk_zip.to_bytes())
+        Script.put("${RELEASES}/v0.3.6/${nat_name}", nat_zip.to_bytes())
+        Script.put("${RELEASES}/v0.3.6/SHA256SUMS", std.bytes.of_str("${std.enc.hex_str(std.crypto.sha256(sdk_zip.to_bytes().view_of()))}  ${sdk_name}\n${std.enc.hex_str(std.crypto.sha256(nat_zip.to_bytes().view_of()))}  ${nat_name}\n"))
+        let _ = get_workshop("t", "0.3.6", here(), tell)?
+        assert std.sys.Fs.read_text("t/0.3.6/sdk/packages/sdk/package.blood")? == "Package { name: \"real\" }"
+        let planted = zip.Archive.new()
+        planted.put("bin/marrow.exe", "tool", .Deflated)?
+        planted.put("sdk/evil.txt", "no", .Deflated)?
+        let sdk7 = "marrow-sdk-v0.3.7.zip"
+        let nat7 = "marrow-v0.3.7-windows-x86_64.zip"
+        Script.put("${RELEASES}/v0.3.7/${sdk7}", sdk_zip.to_bytes())
+        Script.put("${RELEASES}/v0.3.7/${nat7}", planted.to_bytes())
+        Script.put("${RELEASES}/v0.3.7/SHA256SUMS", std.bytes.of_str("${std.enc.hex_str(std.crypto.sha256(sdk_zip.to_bytes().view_of()))}  ${sdk7}\n${std.enc.hex_str(std.crypto.sha256(planted.to_bytes().view_of()))}  ${nat7}\n"))
+        assert (try get_workshop("t", "0.3.7", here(), tell)) is .Err(.Bad { .. })
+        assert !(std.sys.Fs.exists("t/0.3.7")?) && !(std.sys.Fs.exists("t/0.3.7.part")?)
+        assert (try get_workshop("t", "0.3.5", here(), tell)) is .Err(.MarrowNet(_))
+        assert (try get_workshop("t", "../up", here(), tell)) is .Err(.Bad { .. })
+    }
+}
+
+test "a cancelled workshop is not there" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let steps = std.sync.Channel.new<Progress>(64)
+        defer steps.release()
+        let tell = steps.sink()
+        defer tell.release()
+        publish_workshop("0.3.3", "packages/sdk/package.blood")?
+        let got = scope {
+            std.tasks.scope_token().cancel()
+            (try get_workshop("t", "0.3.3", here(), tell)) is .Err(.Stopped)
+        }
+        assert got && workshop_here("t", "0.3.3", here()) is .None
+    }
+}
+
 /// Needs `MARROW_LIVE`, a version that GitHub has. Without it there is nothing to test.
 test "a real release is put in place" {
     provide { std.sys.Env.Snapshot, std.sys.SystemFs, net.Native, net.Net.System, net.Net.Redirects, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
-        let version = std.sys.Env.var("MARROW_LIVE") ?? return
+        let version = std.sys.Env.var_non_empty("MARROW_LIVE") ?? return
         let dir = "${std.sys.Env.var("TEMP") ?? "/tmp"}/marrow-live-${version}"
         defer std.sys.Fs.remove_tree(dir)?
         let got: Result<(), Error> = try get_marrow(dir, version, "26.4.1", Platform.here())
