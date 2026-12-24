@@ -18,6 +18,9 @@ struct Args {
     tab: str = ""
     pose: str = ""
     size: ui.app.Size = ui.app.Size.new(WINDOW_W, WINDOW_H)
+    /// Let a capture ask the registry, and press Download on the entry with this id first.
+    live: bool = false
+    get: str = ""
     /// Print how long the first frame took, then exit.
     time: bool = false
     /// Draw one frame that nobody sees and exit, to show that this launcher works here.
@@ -70,6 +73,8 @@ priv fn read_args() -> Args needs { std.sys.Env } {
             "--find" => { a.find = move value; 2 }
             "--width" => { a.size.w = (std.num.parse_u64(value) ?? 1120).to_f32(); 2 }
             "--height" => { a.size.h = (std.num.parse_u64(value) ?? 740).to_f32(); 2 }
+            "--live" => { a.live = true; 1 }
+            "--get" => { a.get = move value; 2 }
             "--time" => { a.time = true; 1 }
             "--proof" => { a.proof = true; 1 }
             other => {
@@ -302,7 +307,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         if std.mem.replace(mut s.stop_game, false) { let _ = long.orders.try_send(.Stop) }
         for start in std.mem.take(mut s.starts) { let _ = long.starts.send(Start { host, ..start.clone() }) }
         for n in std.mem.take(mut s.ungets) { let _ = long.ungets.send(n) }
-        for get in std.mem.take(mut s.gets) { if a.shot.is_empty() { let _ = long.gets.send(Get { host, ..get.clone() }) } }
+        for get in std.mem.take(mut s.gets) { if (a.shot.is_empty() || a.live) && long.gets.send(Get { host, ..get.clone() }) is .Ok(_) { s.out_getting += 1 } }
         for wish in std.mem.take(mut s.renewal.wishes) { let _ = long.wishes.send(wish.clone()) }
         if s.renewal.left { return 0 }
         while words.try_recv() is .Ok(w) { s.hear(w); r.invalidate(.Main) }
@@ -315,7 +320,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             if s.offered is .Some(_) { s.go(.Open); r.invalidate(.Main) } else if !(s.page is .Mod(_)) { s.errands.push(.Held) }
         }
         s.now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
-        if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 { still += 1 }
+        if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 && s.out_getting == 0 { still += 1 }
         if still >= SETTLED {
             let ok = false
             let _ = r.with_window(.Main) { mut w => ok = w.screenshot(a.shot) }
@@ -353,7 +358,7 @@ pub fn main() -> u8 {
         let book: Option<account.Book> = try account.read_book(root)
         if book is .Some(b) { s.book = b }
         // Pictures of the window are taken of what is here, so they come out the same every time.
-        if a.shot.is_empty() { s.errands.push(.Refresh); s.errands.push(.Seek) }
+        if a.shot.is_empty() || a.live { s.errands.push(.Refresh); s.errands.push(.Seek) }
         s.win.w = a.size.w
         s.win.h = a.size.h
         match a.page {
@@ -382,6 +387,7 @@ pub fn main() -> u8 {
             _ => {}
         }
         if !a.pose.is_empty() { s.pose(a.pose) }
+        if !a.get.is_empty() { for pack in [false, true] { if s.catalogue.find(a.get, pack) is .Some(at) { update(mut s, .AddEntry(at), mut ui.Cmds.new<Msg>()) } } }
         if !a.card.is_empty() {
             s.offer(a.card)
             if a.art.starts_with(OWN) {

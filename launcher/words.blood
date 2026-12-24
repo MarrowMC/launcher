@@ -137,7 +137,10 @@ pub fn State.hear(mut s: State, move w: Word) {
     match move w {
         .Renewed(said) => s.hear_renewal(said)
         .Fetching { n, done, total } => for i in 0..s.coming.len() { if s.coming[i].n == n { s.coming[i].done = done; s.coming[i].total = total } }
-        .Fetched { n, ids, missed, said } => s.fetched(n, ids, missed, said)
+        .Fetched { n, ids, missed, said } => {
+            s.out_getting = if s.out_getting > 0 { s.out_getting - 1 } else { 0 }
+            s.fetched(n, ids, missed, said)
+        }
         .Stocked(all) => s.take_stock(all)
         .Without(ids) => for id in ids { if s.later.lookup(id) is .None { s.later.insert(id.clone(), later_words(.NoBuild)) } }
         .Known(book) => {
