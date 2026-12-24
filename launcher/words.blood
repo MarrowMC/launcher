@@ -95,6 +95,8 @@ pub enum Fix {
     LessMemory
     /// Go back to the Marrow it had before.
     OldMarrow
+    /// Go back to what was in it when it last worked.
+    AsBefore
 }
 
 /// What the key that fixes it says, or nothing when no key can.
@@ -117,6 +119,7 @@ pub fn State.cure(s: State, p: Pack, f: Fix) -> str {
             if next == now { "" } else { "Play with ${gigabytes(next)}" }
         }
         .OldMarrow => if p.marrow_was.is_empty() { "" } else { "Play with Marrow ${p.marrow_was}" }
+        .AsBefore => if p.worked.is_empty() { "" } else { "Play as it last worked" }
     }
 }
 
@@ -167,6 +170,12 @@ pub fn State.mend(mut s: State, ix: u64, f: Fix) -> str {
             s.packs[ix].use_marrow(was)
             s.touch(ix)
             return "${s.packs[ix].name} is back on Marrow ${was}."
+        }
+        .AsBefore => {
+            s.packs[ix].as_it_worked(s.now)
+            s.touch(ix)
+            if s.at == .Some(ix) { s.remod(true) }
+            return "${s.packs[ix].name} is as it last worked. What you had is in its versions."
         }
     }
     s.touch(ix)
@@ -272,6 +281,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             let _ = s.approved.remove(id)
             let had: Map<str, str> = Map.new()
             for (mod, version) in mods { had.insert(mod.clone(), version.clone()) }
+            if s.playing is .Some(p) && p.id == id { for i in 0..s.tried.len() { if s.tried[i].version.is_empty() { s.tried[i].version = had.lookup(s.tried[i].id) ?? "" } } }
             for i in 0..s.packs.len() {
                 if s.packs[i].id != id { continue }
                 s.packs[i].pin(had)
@@ -337,6 +347,10 @@ pub fn State.hear(mut s: State, move w: Word) {
         }
         .Dark(name) => s.note("Marrow cannot run ${name} yet, so the game looked as it does without it.", true)
         .Closed => {
+            if s.playing is .Some(p) && p.at is .Running && s.packs.find_index({ q => q.id == p.id }) is .Some(ix) && s.packs[ix].worked != s.tried {
+                s.packs[ix].worked = s.tried.clone()
+                s.touch(ix)
+            }
             s.playing = .None
             s.latest = ""
             s.old_code = false
@@ -353,9 +367,13 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.again = ""
             s.old_code = false
             if s.playing is .Some(p) {
-                // The game broke for no reason it gives, and this pack has a new Marrow.
-                let newly = fix is .Nothing && !log.is_empty() && s.packs.any({ q => q.id == p.id && !q.marrow_was.is_empty() && game.is_newer(q.marrow, q.marrow_was) })
-                s.trouble = .Some(Trouble { id: p.id.clone(), said, todo, log, fix: if newly { .OldMarrow } else { fix.clone() } })
+                // The game broke and nobody can say over what. Whatever is new in the pack comes
+                // first, and then its Marrow.
+                let unknown = fix is .Nothing && !log.is_empty()
+                let since = match s.packs.find_index({ q => q.id == p.id }) { .Some(ix) if unknown && !s.packs[ix].worked.is_empty() => changes(s.packs[ix].worked, s.tried), _ => "" }
+                let newly = unknown && s.packs.any({ q => q.id == p.id && !q.marrow_was.is_empty() && game.is_newer(q.marrow, q.marrow_was) })
+                let todo_now = if since.is_empty() { todo.clone() } else { "What changed since it last worked: ${since}" }
+                s.trouble = .Some(Trouble { id: p.id.clone(), said, todo: todo_now, log, fix: if !since.is_empty() { .AsBefore } else if newly { .OldMarrow } else { fix.clone() } })
             }
             s.playing = .None
             s.want_print()
@@ -546,6 +564,7 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
         s.touch(ix)
     }
     s.playing = .Some(Playing { id: id.clone(), since: s.now })
+    s.tried = s.packs[ix].items.clone()
     s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted: s.packs[ix].trusted.clone(), trusted_at: s.packs[ix].trusted_at.clone(), approved, waived: s.packs[ix].waived.clone(), into })
 }
 

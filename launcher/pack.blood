@@ -5,7 +5,7 @@ namespace launcher
 /// The Minecraft version new packs are made for.
 pub const GAME_LATEST: str = "26.4.1"
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Item {
     pub id: str
     pub name: str
@@ -51,6 +51,8 @@ pub struct Pack {
     /// The mods that came with it, from its maker or from whoever shared it. The others are the
     /// player's own choice.
     pub given: Vec<str> = []
+    /// What was in it the last time a game with it ended well.
+    pub worked: Vec<Item> = []
 }
 
 /// Whether version `a` comes after `b`. Whatever follows a number, such as `-beta`, is left out.
@@ -79,6 +81,21 @@ pub fn Item.update(i: Item, c: Catalogue, game: str) -> Option<str> {
     let version = c.entries[at].version()
     if i.version.is_empty() || !c.entries[at].runs_on(game) || !i.takes(version) { return .None }
     .Some(move version)
+}
+
+/// Puts back what was in it when it last worked. What it has now becomes a version first, and no
+/// version that is given up here is offered again.
+pub fn Pack.as_it_worked(mut p: Pack, now: u64) {
+    let _ = p.save_version(now)
+    let items = p.worked.clone()
+    for i in 0..items.len() {
+        if !items[i].dir.is_empty() { continue }
+        if p.index(items[i].id) is .Some(at) && newer(p.items[at].version, items[i].version) { items[i].past = p.items[at].version.clone() }
+    }
+    // The player did not take these out themselves, so the next version of the pack brings them again.
+    let gone = [i.id.clone() for i in p.items if !items.any({ w => w.id == i.id })]
+    p.given.retain { id => !gone.contains(id) }
+    p.items = move items
 }
 
 /// Writes down the versions a pack turned out to be made of, also in the saved version it is at,
