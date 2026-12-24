@@ -106,6 +106,19 @@ test "sending again for a mod that is in the pack turns nothing on" {
     assert !s.packs[0].items[0].on
 }
 
+test "sign-in servers that are busy do not send a player who is signed in to sign in again" {
+    let s = two_packs()
+    s.book = account.Book { chosen: POSED, accounts: [account.Account { uuid: POSED, name: "Echo" }] }
+    s.play_pack(0)
+    s.playing = .Some(Playing { id: "p1", since: s.now })
+    s.hear(.Turned(.Busy))
+    assert s.page is .Home && s.playing is .None && s.turned is .None
+    assert s.trouble is .Some(t) && t.said.contains("busy")
+    s.playing = .Some(Playing { id: "p1", since: s.now })
+    s.hear(.Turned(.SignInAgain))
+    assert s.page is .Account && s.turned is .Some(_)
+}
+
 test "undo takes back only what it stands beside" {
     let s = two_packs()
     s.show_pack(0)
@@ -150,6 +163,43 @@ test "adding a mod turns on what it needs" {
     add(mut s, at, mut ui.Cmds.new<Msg>())
     assert s.packs[0].has("rift") && s.packs[0].items[0].on
     assert s.notice is .Some(n) && n.text.contains("turned Ember on")
+}
+
+test "the list of packs says which have updates, without any being opened" {
+    let s = two_packs()
+    s.packs[0].items[1].version = "0.1.0"
+    s.gets.clear()
+    tell_it(mut s, .Packs)
+    assert s.gets.len() == 1 && s.gets[0].older.len() == 1 && s.gets[0].older[0].id == "rift"
+    s.hear(.Newer([(s.gets[0].older[0].key.clone(), "0.2.0")]))
+    assert s.fresh_words(s.packs[0]) == "1 update" && s.fresh_words(s.packs[1]).is_empty()
+    // Nobody asks twice.
+    s.gets.clear()
+    tell_it(mut s, .Packs)
+    assert s.gets.is_empty()
+}
+
+test "the arrow keys go down a column of shaders, and sideways until there are words" {
+    let s = State.open(Catalogue.from(looks()), [], 1_000_000)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    tell_it(mut s, .Browse)
+    s.sort = .Shaders
+    s.refind()
+    assert s.found.len() == 3 && s.across() == 2
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Focus { id: search_id() }, paint, react)
+    w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, paint, react)
+    assert s.moved && s.cursor == 0
+    w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, paint, react)
+    assert s.cursor == 2
+    w.input_with(mut s, .Key { key: .Up, mods: ui.Mods {} }, paint, react)
+    assert s.cursor == 0
+    w.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, paint, react)
+    assert s.cursor == 1
+    w.input_with(mut s, .Key { key: .Left, mods: ui.Mods {} }, paint, react)
+    assert s.cursor == 0
 }
 
 test "a mod that is not here says so, once it is known what is" {
