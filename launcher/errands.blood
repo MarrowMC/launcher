@@ -57,7 +57,7 @@ pub enum News {
     /// A folder the player chose, and the names of the mods in it.
     Chose { dir: str, names: Vec<str> }
     /// A shader pack of the player's own is in the library now.
-    Brought { id: str, stock: Vec<store.Stock> }
+    Brought { id: str, stock: Vec<store.Stock>, chosen: bool }
     /// Choosing a folder or a file ended without one to add, with a reason to say or nothing.
     ChoseNone(str)
     /// Everything in the registry, or one entry of it in full.
@@ -209,14 +209,17 @@ priv fn copy_card(home: str, code: str, art: str) -> bool needs { std.sys.Clock,
 priv fn copied(home: str) -> News needs { std.sys.Clock, std.sys.Fs, Clip } {
     if copied_file() is .Some(path) {
         if path.ends_with(".png") { return handed(read_file(path)) }
-        if stem_for(path) is .Some(_) { return keep(home, path) }
+        if game.has_zip_ext(path) { return keep(home, path, false) }
     }
     match copied_png(CARD_MAX) { .Some(bytes) => handed(read_picture(bytes)), .None => .Say("") }
 }
 
 /// Brings a shader pack into the library.
-priv fn keep(home: str, path: str) -> News needs { std.sys.Fs } {
-    match keep_packed(home, path) { .Ok(id) => .Brought { id: id.clone(), stock: whole_stock(home) }, .Err(why) => .ChoseNone(why.clone()) }
+priv fn keep(home: str, path: str, chosen: bool) -> News needs { std.sys.Fs } {
+    match keep_packed(home, path) {
+        .Ok(id) => .Brought { id: id.clone(), stock: whole_stock(home), chosen }
+        .Err(why) => if chosen { .ChoseNone(why.clone()) } else { .Say(why.clone()) }
+    }
 }
 
 priv fn handed(found: Option<Shared>) -> News {
@@ -370,9 +373,9 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 .Made(smith.find(code_folders(), safe, known))
             }
             .ChoosePack => match choose(.ShaderPack) {
-                .Dir(path) => keep(home, path)
+                .Dir(path) => keep(home, path, true)
                 .Nothing => .ChoseNone("")
-                .NoWindow => .ChoseNone("This desktop has no window to choose a file in. Install zenity or kdialog, and try again.")
+                .NoWindow => .ChoseNone(if std.os.target() is .Linux { "This desktop has no window to choose a file in. Install zenity or kdialog, and try again." } else { "Could not open a window to choose a file." })
             }
             .Choose => match choose(.Folder) {
                 .Dir(raw) => {

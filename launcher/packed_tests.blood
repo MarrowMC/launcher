@@ -12,13 +12,85 @@ priv fn tiny() -> Vec<u8> { std.enc.base64_decode_vec(std.bytes.of_str(TINY).vie
 
 priv fn lies(dir: str, name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("${dir}/shaderpacks/${name}.zip") ?? false }
 
+/// What the game would start with after Play, with these shaders on.
+priv fn started_with(home: str, dir: str, on: Vec<str>) -> game.Look needs { std.sys.Fs } fails { std.sys.IoError } {
+    assert place_packed(home, dir, [stem_of(id) for id in on if is_packed(id)])?.is_empty()
+    settle_look(dir, on)?
+    game.chosen_look(read_choice_text(dir)?)
+}
+
 test "a file's name is kept only as far as it is plain" {
     assert stem_for("D:\\Downloads\\BSL_v10.1.10.zip") == .Some("BSL_v10.1.10")
     assert stem_for("/home/user/Bliss_v2.1.2_(Chocapic13).ZIP") == .Some("Bliss_v2.1.2_(Chocapic13)")
     assert stem_for("/x/a=b#c:d.zip") == .Some("a_b_c_d")
-    assert stem_for("/x/..zip") is .None && stem_for("/x/.zip") is .None && stem_for("/x/pack.rar") is .None && stem_for("/x/shaders") is .None
-    for bad in ["../x", "a/b", "", ".hidden", "a ", "a\nb"] { assert !is_stem(bad) }
+    assert stem_for("/x/café_v1.zip") == .Some("caf__v1")
+    for bad in ["/x/..zip", "/x/...zip", "/x/.zip", "/x/a..b.zip", "/x/pack.rar", "/x/shaders", "/x/pack.zip/", "C:\\x\\pack.zip\\", "/x/résumé.md", "/x/ab🎉c", "/x/日本語.zip", "/x/con.zip", "/x/CON.zip", "/x/nul.zip", "/x/com0.zip", "/x/com1.zip", "/x/lpt9.zip", "/x/con.v1.zip", "/x/conin$.zip"] {
+        assert stem_for(bad) is .None
+    }
+    for bad in ["../x", "a..b", "a/b", "a\\b", "a:b", "", ".hidden", "a.", "a ", " a", "a\nb", "a\rb", "a\0b", "café", "🎉", "___", "con", "NUL", "com1", "lpt1", "aux.1"] {
+        assert !is_stem(bad)
+    }
     assert packed_name("shader/+BSL_v10.1.10") == "BSL v10.1.10" && is_shader(BSL) && !is_id(bare_id(BSL))
+}
+
+test "unsafe, remote, device, and symlinked shader pack paths are refused" {
+    for bad in ["", "   ", "pack.zip", "../pack.zip", "//host/share/a.zip", "\\\\host\\share\\a.zip", "/\\host/a.zip", "\\/host/a.zip", "\\\\?\\C:\\a.zip", "\\\\.\\pipe\\a.zip", "\\??\\C:\\a.zip", "/??/C:/a.zip", "C:rel.zip", "/away/a.zip", "C:/", "C:/a.zip/", "C:\\a.zip\\", "C:/a/../b.zip", "C:/a/./b.zip", "C:/a//b.zip", "C:/a:b.zip", "C:/a.zip:stream", "C:/a\"b.zip", "C:/a\nb.zip", "C:/a.zip\r", "\tC:/a.zip", "C:/a\0b.zip", " C:/a.zip", "C:/con.zip", "C:/NUL.v1.zip", "C:/conin$.zip", "C:/com1.zip"] {
+        assert !is_safe_file_on(bad, true)
+    }
+    assert is_safe_file_on("C:\\Downloads\\BSL_v10.zip", true) && is_safe_file_on("D:/BSL_v10.zip", true)
+    for bad in ["", "pack.zip", "//host/share/a.zip", "\\\\host\\share\\a.zip", "\\??\\C:\\a.zip", "/??/a.zip", "/", "/a.zip/", "/a/../b.zip", "/a/./b.zip", "/a//b.zip", "/a\nb.zip", "/a.zip\n", "/a\0b.zip", "/proc/self/fd/0.zip", "/sys/a.zip", "/dev/zero.zip"] {
+        assert !is_safe_file_on(bad, false)
+    }
+    assert is_safe_file_on("/home/user/BSL_v10.zip", false) && is_safe_file_on("/run/user/1000/doc/BSL.zip", false)
+    let root = if std.os.windows() { "C:" } else { "" }
+    provide { std.sys.MemFs } {
+        let home = "${root}/home"
+        std.sys.Fs.make_dir_all("${root}/src")?
+        std.sys.Fs.write("${root}/src/BSL_v10.zip", tiny())?
+        std.sys.Fs.symlink("${root}/src/BSL_v10.zip", "${root}/src/Link.zip")?
+        std.sys.Fs.symlink("${root}/src", "${root}/dirlink")?
+        assert keep_packed(home, "//host/share/BSL_v10.zip") is .Err(_)
+        assert keep_packed(home, "${root}/src/Link.zip") is .Err(_)
+        if std.os.windows() { assert keep_packed(home, "${root}/dirlink/BSL_v10.zip") is .Err(_) }
+        assert keep_packed(home, "${root}/src/BSL_v10.zip") == .Ok(BSL)
+        // Symlinks and non-ASCII names in the library are ignored without trapping, and symlinks are not dropped.
+        std.sys.Fs.symlink("${root}/src/BSL_v10.zip", "${packed_dir(home)}/Sly.zip")?
+        std.sys.Fs.write("${packed_dir(home)}/café.zip", tiny())?
+        assert [o.id.clone() for o in kept_packed(home)] == [BSL]
+        let dropped: Result<(), store.Error> = try drop_packed(home, "shader/+Sly")
+        assert dropped is .Err(_) && std.sys.Fs.lstat("${packed_dir(home)}/Sly.zip")?.kind is .Symlink
+        // A symlinked library folder is refused on import.
+        let bad_home = "${root}/badhome"
+        std.sys.Fs.make_dir_all("${bad_home}/library")?
+        std.sys.Fs.symlink("${root}/src", packed_dir(bad_home))?
+        assert keep_packed(bad_home, "${root}/src/BSL_v10.zip") is .Err(_)
+        // A symlinked pack shaderpacks folder is never written into, and ignored when no local pack is on.
+        let sym_pack = "${root}/sympack"
+        std.sys.Fs.make_dir_all(sym_pack)?
+        std.sys.Fs.symlink("${root}/src", "${sym_pack}/shaderpacks")?
+        assert place_packed(home, sym_pack, [])?.is_empty()
+        let sym_res: Result<str, std.sys.IoError> = try place_packed(home, sym_pack, ["BSL_v10"])
+        assert sym_res is .Err(_)
+        // A player's symlinked .zip in shaderpacks is preserved as theirs, and symlinked bcfg/state fail closed.
+        let dir = "${root}/pack"
+        std.sys.Fs.make_dir_all("${dir}/shaderpacks")?
+        std.sys.Fs.symlink("${root}/src/BSL_v10.zip", "${dir}/shaderpacks/BSL_v10.zip")?
+        assert started_with(home, dir, [BSL])? == .Packed("BSL_v10")
+        assert started_with(home, dir, [])? is .Other
+        assert std.sys.Fs.lstat("${dir}/shaderpacks/BSL_v10.zip")?.kind is .Symlink
+        // Unsafe listed shader ids are refused before touching bloodstream.bcfg.
+        let bad_look: Result<(), std.sys.IoError> = try settle_look(dir, ["shader/amber\nevil=1"])
+        assert bad_look is .Err(_)
+        std.sys.Fs.remove(choice_path(dir))?
+        std.sys.Fs.symlink("${root}/src/BSL_v10.zip", choice_path(dir))?
+        let cfg_res: Result<(), std.sys.IoError> = try settle_look(dir, [BSL])
+        assert cfg_res is .Err(_) && std.sys.Fs.lstat(choice_path(dir))?.kind is .Symlink
+        std.sys.Fs.remove(choice_path(dir))?
+        std.sys.Fs.remove(placed_path(dir))?
+        std.sys.Fs.symlink("${root}/src/BSL_v10.zip", placed_path(dir))?
+        let st_res: Result<str, std.sys.IoError> = try place_packed(home, dir, ["BSL_v10"])
+        assert st_res is .Err(_)
+    }
 }
 
 test "only a file with shaders in it is kept, and it can be let go again" {
@@ -38,13 +110,6 @@ test "only a file with shaders in it is kept, and it can be let go again" {
         drop_packed(root, BSL)?
         assert kept_packed(root).is_empty()
     }
-}
-
-/// What the game would start with after Play, with these shaders on.
-priv fn started_with(home: str, dir: str, on: Vec<str>) -> game.Look needs { std.sys.Fs } fails { std.sys.IoError } {
-    assert place_packed(home, dir, [stem_of(id) for id in on if is_packed(id)])?.is_empty()
-    settle_look(dir, on)?
-    game.chosen_look(read_choice_text(dir)?)
 }
 
 test "a pack's game gets the shader packs that are on, starts with a new one, and keeps the choice made in it" {
@@ -143,12 +208,24 @@ test "one that is brought goes into the pack with Bloodstream, is no download, a
     s.at = .Some(0)
     tell_it(mut s, .BringPack)
     tell_it(mut s, .BringPack)
-    assert [1u64 for e in s.errands if e is .ChoosePack].len() == 1
+    tell_it(mut s, .AddFolder)
+    assert [1u64 for e in s.errands if e is .Choose | .ChoosePack].len() == 1
+    // A pasted file does not clear `choosing` while a chooser window is still open.
+    s.brought(BSL, [store.Stock { id: BSL, version: "", bytes: 9, schema: "" }], mut ui.Cmds.new<Msg>(), false)
+    assert s.choosing
     s.brought(BSL, [store.Stock { id: BSL, version: "", bytes: 9, schema: "" }], mut ui.Cmds.new<Msg>())
     assert !s.choosing && note(s) == "Added BSL v10 to A. It is on when you play." && s.plays_packed(BSL)
     assert s.packs[0].has("bloodstream") && !s.gets.any({ g => g.shaders.any({ i => i.id == BSL }) || g.mods.any({ m => m.id == BSL }) })
     assert s.name_of(BSL) == "BSL v10" && s.unready(s.packs[0]) == ["Bloodstream"]
     assert s.packs[0].shared().shaders.is_empty() && !s.packs[0].link().contains("BSL")
+    // Shared codes and links cannot inject a local shader pack id either.
+    let bad_shader = Shared { name: "X", game: GAME_LATEST.clone(), shaders: [SharedMod { i: "+BSL_v10", v: "" }] }.bytes() ?? []
+    let bad_mod = Shared { name: "X", game: GAME_LATEST.clone(), mods: [SharedMod { i: BSL, v: "" }] }.bytes() ?? []
+    let r1: Result<Shared, NotAPack> = try Shared.read(bad_shader)
+    let r2: Result<Shared, NotAPack> = try Shared.read(bad_mod)
+    assert r1 is .Err(_) && r2 is .Err(_)
+    assert read_link("marrow://install/shader/+BSL_v10") is .None
+    assert read_link("https://marrowmc.com/packs/shared/?name=X&mods=bloodstream&shader=%2BBSL_v10") is .Some(.Shared(sh)) && sh.shaders.is_empty()
     tell_it(mut s, .Remove(s.packs[0].index("bloodstream") ?? 9))
     assert note(s) == "Removed Bloodstream. 1 shader still needs it."
     tell_it(mut s, .Undo)

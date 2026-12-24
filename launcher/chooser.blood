@@ -133,12 +133,13 @@ priv fn choose_here(what: Sought) -> Chosen needs { Chooser } {
     let box_out = [0u64]
     if Chooser.make(DIALOG, 0, IN_PROCESS, OPENS, mut box_out) != 0i32 || box_out[0] == 0 { return .NoWindow }
     let box = box_out[0]
+    let kinds: u64 = 0
+    defer { if kinds != 0 { let _ = Chooser.free(kinds) } }
     defer release_com(box)
     let (f_how, f_title, f_key, f_show, f_result) = (slot(box, AT_SET_HOW), slot(box, AT_SET_TITLE), slot(box, AT_SET_KEY), slot(box, AT_SHOW), slot(box, AT_RESULT))
     if f_how == 0 || f_title == 0 || f_key == 0 || f_show == 0 || f_result == 0 { return .NoWindow }
     if Chooser.set_how(f_how, box, if what is .Folder { FOLDERS_ONLY } else { ONE_FILE }) != 0i32 { return .NoWindow }
-    let kinds: u64 = if what is .ShaderPack { only_zips(box) } else { 0 }
-    defer { if kinds != 0 { let _ = Chooser.free(kinds) } }
+    if what is .ShaderPack { kinds = only_zips(box) }
     let title = wide_words(what.title())
     let ok = wide_words(what.key())
     let _ = Chooser.set_words(f_title, box, title.view_of())
@@ -187,7 +188,7 @@ pub fn choose(what: Sought) -> Chosen needs { Chooser, std.sys.Process } {
     let title = what.title()
     let ways: Vec<Vec<str>> = match (what, mac) {
         (.Folder, true) => [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose folder with prompt (item 1 of argv))", "-e", "end run", "--", title]]
-        (.ShaderPack, true) => [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose file of type {\"zip\"} with prompt (item 1 of argv))", "-e", "end run", "--", title]]
+        (.ShaderPack, true) => [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose file of type {\"public.zip-archive\", \"zip\"} with prompt (item 1 of argv))", "-e", "end run", "--", title]]
         (.Folder, false) => [["zenity", "--file-selection", "--directory", "--title=${title}"], ["kdialog", "--title", title, "--getexistingdirectory"]]
         (.ShaderPack, false) => [["zenity", "--file-selection", "--file-filter=${PACK_KIND} | ${PACK_FILES}", "--title=${title}"], ["kdialog", "--title", title, "--getopenfilename", ".", PACK_FILES]]
     }

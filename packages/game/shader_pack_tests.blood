@@ -3,29 +3,76 @@ namespace game
 test "a shader pack is a zip with shaders in its own shaders folder" {
     assert holds_shaders(zipped([("shaders/final.fsh", "x"), ("LICENSE", "y")])?.view_of())
     assert holds_shaders(zipped([("shaders/world0/composite.csh", "x")])?.view_of())
-    // A pack inside a folder, a texture pack, and no zip at all.
+    // A pack inside a folder, a texture pack, traversal paths, bare extensions, and no zip at all.
     assert !holds_shaders(zipped([("BSL/shaders/final.fsh", "x")])?.view_of())
     assert !holds_shaders(zipped([("assets/minecraft/textures/a.png", "x"), ("shaders/readme.txt", "x")])?.view_of())
+    assert !holds_shaders(zipped([("shaders/../evil.fsh", "x")])?.view_of())
+    assert !holds_shaders(zipped([("shaders/final.fsh", "x"), ("../evil.txt", "y")])?.view_of())
+    assert !holds_shaders(zipped([("/shaders/final.fsh", "x")])?.view_of())
+    assert !holds_shaders(zipped([("shaders\\final.fsh", "x")])?.view_of())
+    assert !holds_shaders(zipped([("shaders/.fsh", "x")])?.view_of())
+    assert !holds_shaders(zipped([("shaders/final.fsh/", "")])?.view_of())
     assert !holds_shaders(b"hello")
 }
 
+test "only safe plain pack names and look ids are accepted and written to bcfg" {
+    for ok in ["BSL_v10.1.10", "BSL v10", "Bliss_v2.1.2_(Chocapic13)", "MakeUp-UltraFast-9.6b", "a+b[1]!,2"] {
+        assert is_pack_name(ok)
+    }
+    for bad in ["", " ", " a", "a ", ".hidden", "a.", "a..b", "../x", "a/b", "a\\b", "a:b", "a=b", "a#b", "a;b", "a\"b", "a'b", "a\nb=1", "a\rb", "a\0b", "a\tb", "a\u{7f}b", "café", "🎉", "___", "---", "con", "CON", "nul", "prn", "aux", "com0", "com1", "com9", "lpt0", "lpt1", "lpt9", "con.v1", "nul .v1", "AUX.1.0"] {
+        assert !is_pack_name(bad)
+        assert choose_look("bloom = 2\n", .Packed(bad.clone())) is .None
+    }
+    for bad in ["", "-amber", "Amber", "amber dusk", "amber\nevil=1", "amber\r", "amber\0", "amber=1", "amber#1", "amber\"1", "+bsl", "../x", "con", "nul", "com0"] {
+        assert choose_look("bloom = 2\n", .Listed(bad.clone())) is .None
+    }
+    assert !has_zip_ext("résumé.md") && !has_zip_ext("ab🎉c") && !has_zip_ext("zip") && has_zip_ext("a.ZIP")
+    assert is_reserved_name("conin$.zip") && is_reserved_name("com\u{b9}.zip") && is_reserved_name("COM0.zip") && !is_reserved_name("console.zip")
+}
+
 test "choosing a look takes the place of any other, and every other setting stays" {
-    assert chosen_look("") is .Other && choose_look("", .Packed("BSL v10")) == "source_kind = zip\nzip_pack = BSL v10\n"
-    let was = "# Marrow mod configuration (bloodstream)\nenabled = false\nlook=amber-dusk\nsource_kind = look\nzip_pack = \npack = 3\npacker = 1\nknob.bloom = 2"
+    assert chosen_look("") is .Other && choose_look("", .Packed("BSL v10")) == .Some("source_kind = zip\nzip_pack = BSL v10\n")
+    let was = "# Marrow mod configuration (bloodstream)\nenabled = false\nlook=amber-dusk\nsource_kind = look\nzip_pack = \nzip_pack_id = old\npack = 3\npacker = 1\nknob.bloom = 2"
     assert chosen_look(was) == .Listed("amber-dusk")
-    let now = choose_look(was, .Packed("New"))
+    let now = choose_look(was, .Packed("New")) ?? ""
     assert now == "# Marrow mod configuration (bloodstream)\npacker = 1\nknob.bloom = 2\nsource_kind = zip\nzip_pack = New\n" && chosen_look(now) == .Packed("New")
-    assert chosen_look(choose_look(now, .Listed("crisp"))) == .Listed("crisp")
+    assert chosen_look(choose_look(now, .Listed("crisp")) ?? "") == .Listed("crisp")
     assert chosen_look("source_kind = builtin\nzip_pack = Old\nlook = x") is .Other && chosen_look("zip_pack=Old") == .Packed("Old")
-    assert choose_look(now, .Other) == "# Marrow mod configuration (bloodstream)\npacker = 1\nknob.bloom = 2\n"
+    assert chosen_look("source_kind = external_zip_pack\r\nzip_pack_id = bsl-v10\r\n") == .Packed("bsl-v10")
+    assert chosen_look("source_kind: external\nzip_pack: \"BSL v10\"\n") == .Packed("BSL v10")
+    assert chosen_look("look = amber\nzip_pack = Old\n") == .Packed("Old")
+    assert chosen_look("# zip_pack = nope\n; look = nope\n// zip_pack = nope\n") is .Other
+    assert choose_look(now, .Other) == .Some("# Marrow mod configuration (bloodstream)\npacker = 1\nknob.bloom = 2\n")
+    // Section headers stay after the top-level choice, and keys inside a section are untouched.
+    let sectioned = "bloom = 1\nzip_pack: Old\n[other]\nzip_pack = keep\n"
+    assert chosen_look(sectioned) == .Packed("Old")
+    assert choose_look(sectioned, .Packed("New")) == .Some("bloom = 1\nsource_kind = zip\nzip_pack = New\n[other]\nzip_pack = keep\n")
+    assert !Look.Listed("").same(.Listed(""))
 }
 
 test "Bloodstream's name for a shader pack is known to be the file's" {
     assert same_pack("MakeUp-UltraFast-9.6b", "makeup-ultrafast-9-6b") && same_pack("Bliss_v2.1.2_(Chocapic13)", "bliss-v2-1-2-chocapic13")
-    assert !same_pack("BSL_v10.1.10", "bsl-v10-1-9") && !same_pack("", "")
+    assert same_pack("BSL_v10.1.10", "BSL_v10.1.10.zip")
+    assert !same_pack("BSL_v10.1.10", "bsl-v10-1-9") && !same_pack("", "") && !same_pack("___", "") && !same_pack("___", "---") && !same_pack("café", "")
 }
 
-test "a game that was in a world without its shader pack is told from one that never got there" {
+test "a game that failed or stayed without its shader pack is told from one that loaded it" {
     let joined = "<![CDATA[Tester[local:E:1] logged in with entity id 1 at (0.5, -60.0, 0.5)]]>\n"
-    assert read_stayed_dark(joined) && !read_stayed_dark("") && !read_stayed_dark("${joined}[bloodstream-zip] Loaded 'bsl' (pack=1002)\n")
+    let loaded = "[bloodstream-zip] Loaded 'bsl-v10' (pack=1002)\n"
+    assert read_stayed_dark(joined, "BSL_v10") && !read_stayed_dark("", "BSL_v10") && !read_stayed_dark("${joined}${loaded}", "BSL_v10")
+    assert !read_stayed_dark("${joined}[bloodstream-zip] Loaded 'bsl-v10' (pack=1002)\r\n", "BSL_v10")
+    // Only markers at the start of a line count, never chat or mod output.
+    assert read_stayed_dark("${joined}<Steve> [bloodstream-zip] Loaded 'bsl-v10'\n", "BSL_v10")
+    assert !read_stayed_dark("${joined}${loaded}mod says [bloodstream-zip] ERROR bsl-v10: fake\n", "BSL_v10")
+    // Blood-side (#342) and Java-side ERROR lines report failure, even without a local-world join line.
+    assert read_stayed_dark("[bloodstream-zip] ERROR photon-v1-4: core pass 'deferred' failed to lower: bad\n", "photon_v1.4")
+    assert read_stayed_dark("[bloodstream-zip] ERROR loading BSZP bundle: bad header\n", "photon_v1.4")
+    assert read_stayed_dark("[bloodstream-zip] ERROR: bad (falling back to vanilla)\n", "photon_v1.4")
+    assert read_stayed_dark("${joined}${loaded}[bloodstream-zip] ERROR in renderFrame (bsl-v10): boom\n", "BSL_v10")
+    // Switching packs tracks the chosen pack and the latest event.
+    assert read_stayed_dark("${joined}${loaded}", "photon_v1.4")
+    assert read_stayed_dark("${joined}${loaded}[bloodstream-zip] ERROR photon-v1-4: nope\n", "photon_v1.4")
+    assert !read_stayed_dark("${joined}${loaded}[bloodstream-zip] ERROR photon-v1-4: nope\n", "BSL_v10")
+    assert !read_stayed_dark("[bloodstream-zip] ERROR photon-v1-4: nope\n${joined}${loaded}", "BSL_v10")
+    assert !read_stayed_dark("[bloodstream-zip] ERROR loading BSZP bundle: old\n${joined}${loaded}", "BSL_v10")
 }

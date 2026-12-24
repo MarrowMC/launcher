@@ -4,56 +4,197 @@ namespace game
 
 /// The first Marrow that runs them.
 pub const SHADER_PACKS_FROM: str = "0.3.6"
-/// More than any of them weighs.
+/// More than any of them weighs, matching Marrow's `MAX_ZIP_TOTAL_BYTES`.
 pub const SHADER_PACK_MAX: u64 = 134_217_728
+/// The longest plain name a shader pack is kept under.
+pub const SHADER_STEM_MAX: u64 = 80
+/// The longest registry look id accepted when writing `bloodstream.bcfg`.
+priv const LOOK_ID_MAX: u64 = 64
+/// The most entries Marrow reads from a shader pack archive (`MAX_ZIP_ENTRIES`).
+priv const SHADER_ENTRIES_MAX: u64 = 16_384
 
 priv const SHADERS: str = "shaders/"
 
-/// Whether these bytes are a `.zip` that holds shaders. Nothing in it is unpacked.
+/// Whether `name` ends with `.zip` in any ASCII case. Checks raw bytes so non-ASCII names cannot trap.
+pub fn has_zip_ext(name: str) -> bool {
+    let n = name.len()
+    if n < 4 { return false }
+    let (a, b, c, d) = (name.byte(n - 4), name.byte(n - 3), name.byte(n - 2), name.byte(n - 1))
+    a == '.' && (b == 'z' || b == 'Z') && (c == 'i' || c == 'I') && (d == 'p' || d == 'P')
+}
+
+/// Whether Windows treats `part` as a reserved device name, regardless of case or extension.
+pub fn is_reserved_name(part: str) -> bool {
+    if is_device(part) { return true }
+    let head = std.text.ascii_lower_str(part[0..part.find(".") ?? part.len()].trim())
+    head == "com0" || head == "lpt0"
+}
+
+/// Whether `b` is an ASCII byte allowed in a kept shader pack name and an unquoted `.bcfg` value.
+pub fn is_pack_name_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        || b == ' ' || b == '.' || b == '_' || b == '-' || b == '+'
+        || b == '(' || b == ')' || b == '[' || b == ']' || b == '!' || b == ','
+}
+
+/// Whether `name` is safe both as a shader pack filename stem and as an unquoted `zip_pack` value
+/// in `bloodstream.bcfg`. Rejects control bytes, quotes, `=`, `:`, `#`, `;`, slashes, `..`,
+/// non-ASCII bytes, names without a letter or digit, and Windows reserved device names.
+pub fn is_pack_name(name: str) -> bool {
+    if name.is_empty() || name.len() > SHADER_STEM_MAX { return false }
+    let (first, last) = (name.byte(0), name.byte(name.len() - 1))
+    if first == '.' || first == ' ' || last == '.' || last == ' ' { return false }
+    let alnum = false
+    let prev_dot = false
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !is_pack_name_byte(b) { return false }
+        if b == '.' {
+            if prev_dot { return false }
+            prev_dot = true
+        } else {
+            prev_dot = false
+        }
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { alnum = true }
+    }
+    alnum && !is_reserved_name(name)
+}
+
+priv fn is_look_id(id: str) -> bool {
+    if id.is_empty() || id.len() > LOOK_ID_MAX || id.byte(0) == '-' || is_reserved_name(id) { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !(b >= 'a' && b <= 'z') && !(b >= '0' && b <= '9') && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn is_safe_zip_entry(path: str) -> bool {
+    if path.is_empty() || path.len() > 1_024 || path.byte(0) == '/' { return false }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 || b == '\\' || b == ':' { return false }
+    }
+    let whole = if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
+    if whole.is_empty() { return false }
+    for part in whole.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+/// Whether these bytes are a bounded `.zip` that holds shaders under `shaders/`, with no symlink or
+/// traversal entries. Nothing in it is unpacked or inflated.
 pub fn holds_shaders(bytes: [u8]) -> bool {
-    let most = zip.Options { max_entries: ENTRIES_MAX, max_archive_bytes: SHADER_PACK_MAX, max_entry_bytes: UNPACKED_MAX, max_inflated_bytes: UNPACKED_MAX, max_inflate_bytes: UNPACKED_MAX }
+    let most = zip.Options { max_entries: SHADER_ENTRIES_MAX, max_archive_bytes: SHADER_PACK_MAX, max_entry_bytes: SHADER_PACK_MAX, max_inflated_bytes: SHADER_PACK_MAX, max_inflate_bytes: 0 }
     let a = zip.Archive.from_bytes_with(bytes, most) ?? return false
     let all = a.entries()
+    let found = false
     for e in all {
-        if !e.path.starts_with(SHADERS) { continue }
-        for end in [".fsh", ".vsh", ".csh", ".glsl"] { if e.path.ends_with(end) { return true } }
+        if (e.external_attrs >> 16u32) & UNIX_KIND == UNIX_LINK || !is_safe_zip_entry(e.path) { return false }
+        if found || e.path.ends_with("/") || !e.path.starts_with(SHADERS) { continue }
+        let leaf = e.path[(e.path.rfind("/") ?? 0) + 1..]
+        for end in [".fsh", ".vsh", ".csh", ".glsl"] {
+            if leaf.len() > end.len() && leaf.ends_with(end) { found = true; break }
+        }
     }
-    false
+    found
 }
 
-/// What Bloodstream writes when one runs, and what Minecraft writes when somebody is in a world.
-priv const LIT: str = "[bloodstream-zip] Loaded "
+/// What Bloodstream writes at the start of a line, and what Minecraft writes when somebody enters a
+/// local world.
+priv const TAG: str = "[bloodstream-zip] "
+priv const LIT: str = "Loaded '"
 priv const IN_A_WORLD: str = " logged in with entity id "
 
-/// Whether the last game was in a world and never got its shader pack to run. Marrow then shows the
-/// game as it is without one, and says so nowhere the player looks.
-pub fn stayed_dark(dir: str) -> bool needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(output_path(dir), 2 * LOG_MAX) ?? return false
-    read_stayed_dark(std.text.from_utf8_lossy(bytes.view_of()))
+/// Whether a line-start `[bloodstream-zip] ERROR...` body applies to `pack`. Handles Java-side
+/// errors (`ERROR: ...`, `ERROR loading BSZP bundle: ...`, `ERROR recompiling ...`,
+/// `ERROR in renderFrame (<id>): ...`) and Blood-side `ERROR <pack>: <reason>` lines.
+priv fn error_for(rest: str, pack: str) -> bool {
+    if pack.is_empty() || rest.starts_with("ERROR:") { return true }
+    let after = rest[6..]
+    if after.starts_with("loading BSZP bundle:") || after.starts_with("recompiling ") { return true }
+    if after.starts_with("in renderFrame (") {
+        let tail = after[16..]
+        let end = tail.find(")") ?? return true
+        return end == 0 || same_pack(tail[0..end], pack)
+    }
+    let colon = after.find(": ") ?? return true
+    let who = after[0..colon]
+    if !who.contains(" ") { return same_pack(who, pack) }
+    true
 }
 
-priv fn read_stayed_dark(text: str) -> bool { text.contains(IN_A_WORLD) && !text.contains(LIT) }
+/// Whether the last game failed to run `pack`, or entered a world and never loaded it. Marrow then
+/// shows the game as it is without one, and says so nowhere the player looks.
+pub fn stayed_dark(dir: str, pack: str = "") -> bool needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(output_path(dir), 2 * LOG_MAX) ?? return false
+    read_stayed_dark(std.text.from_utf8_lossy(bytes.view_of()), pack)
+}
+
+priv fn read_stayed_dark(text: str, pack: str = "") -> bool {
+    let lit = false
+    let failed = false
+    let at: u64 = 0
+    loop {
+        let start = text.find_from(TAG, at) ?? break
+        let from = start + TAG.len()
+        at = from
+        // Mods and chat can print anything; Bloodstream's own marker begins a line.
+        if start > 0 && text.byte(start - 1) != '\n' { continue }
+        let nl = text.find_from("\n", from) ?? text.len()
+        let to = if nl > from && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+        let rest = text[from..to]
+        if rest.starts_with(LIT) {
+            let tail = rest[LIT.len()..]
+            let end = tail.find("'") ?? continue
+            if pack.is_empty() || same_pack(tail[0..end], pack) {
+                lit = true
+                failed = false
+            }
+        } else if (rest.starts_with("ERROR:") || rest.starts_with("ERROR ")) && error_for(rest, pack) {
+            failed = true
+            lit = false
+        }
+    }
+    failed || (!lit && text.contains(IN_A_WORLD))
+}
 
 /// What Bloodstream's settings say of the look the game has: which kind it is, and which one of that
 /// kind. A choice made in the game is written there too.
 priv const KIND: str = "source_kind"
 priv const PACK: str = "zip_pack"
+priv const PACK_ID: str = "zip_pack_id"
 priv const LISTED: str = "look"
-priv const CHOICE: [str; 5] = [KIND, PACK, LISTED, "pack", "enabled"]
+priv const CHOICE: [str; 6] = [KIND, PACK, PACK_ID, LISTED, "pack", "enabled"]
 
-priv fn key_of(line: str) -> str {
-    let at = line.find("=") ?? return ""
-    line[0..at].trim().clone()
+priv fn is_comment(trimmed: str) -> bool {
+    trimmed.is_empty() || trimmed.starts_with("#") || trimmed.starts_with(";") || trimmed.starts_with("//")
 }
+
+/// Splits a `.bcfg` line on its first `=` or `:` separator, ignoring comments and section headers.
+priv fn split_kv(line: str) -> Option<(str, str)> {
+    let trimmed = line.trim()
+    if is_comment(trimmed) || trimmed.starts_with("[") { return .None }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == '=' || b == ':' {
+            let key = trimmed[0..i].trim().clone()
+            let val = trimmed[i + 1..].trim().clone()
+            let clean = if val.len() >= 2 && val.starts_with("\"") && val.ends_with("\"") { val[1..val.len() - 1].clone() } else { val }
+            return .Some((key, clean))
+        }
+    }
+    .None
+}
+
 priv fn is_choice(key: str) -> bool {
     for c in CHOICE { if c == key { return true } }
     false
 }
 
-priv fn value_of(settings: str, key: str) -> str {
-    let found = ""
-    for line in settings.lines() { if key_of(line) == key { found = line[(line.find("=") ?? 0) + 1..].trim().clone() } }
-    move found
+priv fn is_zip_kind(kind: str) -> bool {
+    kind.eq_ignore_ascii_case("zip") || kind.eq_ignore_ascii_case("external_zip_pack") || kind.eq_ignore_ascii_case("external")
 }
 
 /// How the game looks: one of the registry's shaders by its id, or a shader pack by its file's name.
@@ -62,28 +203,56 @@ priv fn value_of(settings: str, key: str) -> str {
 
 /// The look that Bloodstream's settings name.
 pub fn chosen_look(settings: str) -> Look {
-    let (kind, listed, packed) = (value_of(settings, KIND), value_of(settings, LISTED), value_of(settings, PACK))
+    let kind = ""
+    let listed = ""
+    let packed = ""
+    for line in settings.lines() {
+        if line.trim().starts_with("[") { break }
+        let .Some((key, val)) = split_kv(line) else { continue }
+        if key == KIND { kind = val }
+        else if key == LISTED { listed = val }
+        else if key == PACK || key == PACK_ID { packed = val }
+    }
+    if !packed.is_empty() && (kind.is_empty() || is_zip_kind(kind)) { return .Packed(packed) }
     if !listed.is_empty() && (kind.is_empty() || kind.eq_ignore_ascii_case("look")) { return .Listed(listed) }
-    if !packed.is_empty() && (kind.is_empty() || kind.eq_ignore_ascii_case("zip")) { return .Packed(packed) }
     .Other
 }
 
 /// Bloodstream's settings with this look to start with. Whatever was chosen before gives way, and
-/// everything else stays.
-pub fn choose_look(settings: str, look: Look) -> str {
-    let out = ""
-    for line in settings.lines() { if !is_choice(key_of(line)) { out.push(line); out.push("\n") } }
-    match look {
-        .Other => out
-        .Listed(id) => "${out}${KIND} = look\n${LISTED} = ${id}\n"
-        .Packed(name) => "${out}${KIND} = zip\n${PACK} = ${name}\n"
+/// everything else stays. Returns `None` when the look id or pack name is not safe to write as an
+/// unquoted `.bcfg` value.
+pub fn choose_look(settings: str, look: Look) -> Option<str> {
+    let add = match look {
+        .Other => ""
+        .Listed(id) => {
+            if !is_look_id(id) { return .None }
+            "${KIND} = look\n${LISTED} = ${id}\n"
+        }
+        .Packed(name) => {
+            if !is_pack_name(name) { return .None }
+            "${KIND} = zip\n${PACK} = ${name}\n"
+        }
     }
+    let out = ""
+    let in_section = false
+    let wrote = add.is_empty()
+    for line in settings.lines() {
+        if !in_section && line.trim().starts_with("[") {
+            if !wrote { out.push(add); wrote = true }
+            in_section = true
+        }
+        if !in_section && split_kv(line) is .Some((key, _)) && is_choice(key) { continue }
+        out.push(line)
+        out.push("\n")
+    }
+    if !wrote { out.push(add) }
+    .Some(move out)
 }
 
 /// Whether two looks are the same one.
 pub fn Look.same(a: Look, b: Look) -> bool {
     match (a, b) {
-        (.Listed(x), .Listed(y)) => x == y
+        (.Listed(x), .Listed(y)) => !x.is_empty() && x == y
         (.Packed(x), .Packed(y)) => same_pack(x, y)
         _ => false
     }
@@ -91,10 +260,11 @@ pub fn Look.same(a: Look, b: Look) -> bool {
 
 /// Bloodstream knows a shader pack by its file's name with only small letters, digits and dashes.
 priv fn plain(name: str) -> str {
+    let stem = if name.len() > 4 && has_zip_ext(name) { name[0..name.len() - 4] } else { name[0..name.len()] }
     let out = ""
-    for i in 0..name.len() {
-        let b = name.byte(i)
-        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') { out.push(name[i..i + 1]) }
+    for i in 0..stem.len() {
+        let b = stem.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') { out.push(stem[i..i + 1]) }
         else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
     }
     if out.ends_with("-") { out = out[0..out.len() - 1].clone() }
@@ -102,4 +272,7 @@ priv fn plain(name: str) -> str {
 }
 
 /// Whether two names are of the same shader pack.
-priv fn same_pack(a: str, b: str) -> bool { !a.is_empty() && plain(a) == plain(b) }
+priv fn same_pack(a: str, b: str) -> bool {
+    let pa = plain(a)
+    !pa.is_empty() && pa == plain(b)
+}
