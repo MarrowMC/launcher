@@ -58,5 +58,37 @@ test "a mod that was off while the pack was played is still asked about when an 
         s.hear(.Pinned { id: "p1", mods: [("ember", "2.0.0")] })
         s.start()
         assert looked_up(s) is .None
+        // A missing, empty, or unlisted remembered version fails closed and asks for every capability.
+        for bad in ["ember@", "ember", "ember@0.9.0"] {
+            s.packs[0].trusted_at = [bad.clone()]
+            s.start()
+            assert looked_up(s) is .Some(.AskCaps { gains, .. }) && gains == [store.Gain { id: "ember", version: "2.0.0", caps: ["Fs", "Process"] }]
+        }
+        // Deleting the pack's lockfile does not skip a remembered baseline.
+        std.sys.Fs.remove("${pack_dir("/m", "p1")}/marrow.lock.json")?
+        s.packs[0].trusted_at = ["ember@1.0.0"]
+        s.start()
+        assert looked_up(s) is .Some(.AskCaps { gains, .. }) && gains == [store.Gain { id: "ember", version: "2.0.0", caps: ["Process"] }]
+        // Local `dir:` keys, empty versions, and untrusted leftovers never stay in `trusted_at`.
+        let local = smith.Made { dir: "/dev/ember", id: "ember", name: "Ember", version: "9.0.0", games: [GAME_LATEST.clone()], kind: .Mod }
+        let key = local_trust_key(local.dir)
+        s.packs[0].trusted.push(key.clone())
+        s.packs[0].trusted_at = ["ember@1.0.0", "ghost@1.0.0", "${key}@9.0.0"]
+        s.hear(.Pinned { id: "p1", mods: [(key.clone(), "9.0.0"), ("ember", ""), ("ghost", "2.0.0")] })
+        assert s.packs[0].trusted_at == ["ember@1.0.0"]
+        // Switching to a local folder clears both trust and the remembered registry version.
+        s.packs[0].put_made(local)
+        assert s.packs[0].trusted.is_empty() && s.packs[0].trusted_at.is_empty()
+        // Removing a mod clears its remembered version too, and re-adding asks for trust again.
+        s.packs[0].remove("ember")
+        s.packs[0].items.push(Item { id: "ember", name: "Ember", version: "2.0.0" })
+        s.packs[0].trusted = ["ember", "other"]
+        s.packs[0].trusted_at = ["ember@1.0.0", "other@1.0.0"]
+        s.packs[0].remove("ember")
+        assert s.packs[0].trusted == ["other"] && s.packs[0].trusted_at == ["other@1.0.0"]
+        assert (std.json.decode<Pack>(std.json.encode(s.packs[0]))?).trusted_at == ["other@1.0.0"]
+        s.packs[0].items.push(Item { id: "ember", name: "Ember", version: "2.0.0" })
+        s.start()
+        assert looked_up(s) is .Some(.Wary(ids)) && ids == ["ember"]
     }
 }

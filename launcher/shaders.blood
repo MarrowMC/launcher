@@ -84,13 +84,16 @@ fn ListedShader.entry(l: ListedShader, mc: str) -> Option<Entry> {
         if v.yanked || v.params is .None { continue }
         releases.push(Release { version: line(v.version, 32), notes: line(v.notes, PART_MAX), at: line(v.released, 10), game: v.mc.clone() })
     }
-    let latest = l.latest ?? (if releases.is_empty() { "" } else { releases[0].version.clone() })
+    let named = l.latest ?? ""
+    let latest = if !named.is_empty() && !l.versions.any({ r => r.version == named && r.yanked }) {
+        line(named, 32)
+    } else if releases.is_empty() { "" } else { releases[0].version.clone() }
     let art = art_of(l.after ?? "")
     let before = art_of(l.before ?? "")
     let game = if !releases.is_empty() && !releases[0].game.is_empty() { releases[0].game.clone() } else { mc.clone() }
     .Some(Entry {
         id: "${SHADER}${l.id}", name: l.name.clone(), kind: .Visuals, author: line(if l.author.is_empty() { "Unknown" } else { l.author }, NAME_MAX), official: l.official
-        summary: line(l.summary, SUMMARY_MAX), releases, latest: line(latest, 32), art: art.clone()
+        summary: line(l.summary, SUMMARY_MAX), releases, latest, art: art.clone()
         shots: if art.is_empty() { [] } else { [Shot { art, same_spot: true }] }
         before: if before.is_empty() { .None } else { .Some(before) }
         needs: if is_id(l.r#requires) { [l.r#requires.clone()] } else { [] }

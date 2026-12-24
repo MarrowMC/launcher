@@ -78,15 +78,17 @@ test "gains diffs against a pack's lock rather than the global shelf" {
 
 test "one pack's list that cannot be read keeps nothing else from being removed" {
     provide { Stage, std.sys.MemFs } {
-        let p = plan_of("m", only_x(offer("x1", code("x", 100)), "1.0.0"))
+        let (lx, ly) = (offer("x1", code("x", 100)), offer("y1", code("y", 100)))
+        let p = plan_of("m", Lock { mods: [Mod { id: "xx", version: "1.0.0", layers: [lx.clone()] }, Mod { id: "yy", version: "1.0.0", layers: [ly.clone()] }] })
         assert fetched("m", p).0 is .None
         keep("m", p)?
         write_lock("m/instances/b-pack", p, Core { marrow: "0.3.3" })?
         std.sys.Fs.make_dir_all("m/instances/a-pack")?
         std.sys.Fs.write("m/instances/a-pack/marrow.lock.json", std.bytes.of_str("{"))?
-        assert (try let_go("m", "xx")) is .Ok(_) && stock("m").is_empty()
-        // Whoever can still read it finds it as it was.
+        assert (try let_go("m", "xx")) is .Ok(_) && [s.id.clone() for s in stock("m")] == ["yy"]
+        // Whoever can still read it finds it as it was, and tidying still refuses to delete blobs.
         assert std.sys.Fs.read_text("m/instances/a-pack/marrow.lock.json")? == "{"
+        assert (try tidy("m")) is .Err(.BadLock { .. }) && lx.is_here("m") && ly.is_here("m")
     }
 }
 

@@ -226,10 +226,13 @@ pub fn State.hear(mut s: State, move w: Word) {
                 if s.packs[i].id != id { continue }
                 s.packs[i].pin(had)
                 for (mod, version) in mods {
-                    if !s.packs[i].trusted.contains(mod) { continue }
-                    s.packs[i].trusted_at.retain { t => !t.starts_with("${mod}@") }
+                    if !is_id(mod) || version.is_empty() || !s.packs[i].trusted.contains(mod) { continue }
+                    if s.packs[i].index(mod) is .Some(at) && !s.packs[i].items[at].dir.is_empty() { continue }
+                    s.packs[i].trusted_at.retain { t => trusted_at_id(t) != mod }
                     s.packs[i].trusted_at.push("${mod}@${version}")
                 }
+                let kept_trust = s.packs[i].trusted.clone()
+                s.packs[i].trusted_at.retain { t => { let k = trusted_at_id(t); is_id(k) && kept_trust.contains(k) } }
                 s.touch(i)
             }
         }
