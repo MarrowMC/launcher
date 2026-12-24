@@ -5,8 +5,14 @@ namespace launcher
 /// What the folders say now, or something the player has to hear first.
 enum Own { All(Vec<smith.Made>), Not(Word) }
 
-/// The files to load, or why there are none.
-enum Benched { Clots(Vec<str>), Not(Word) }
+/// A mod and the build of it that is played.
+pub struct Tried { pub made: smith.Made, pub clot: smith.Clot }
+
+/// All of them and what built them, so that they can be kept up to date while the game runs.
+pub struct Bench { pub tools: Option<smith.Tools> = .None, pub tried: Vec<Tried> = [] }
+
+/// What to load, or why it cannot be.
+enum Benched { Ready(Bench), Not(Word) }
 
 /// One that cannot be played at all.
 priv struct Unbuilt { priv id: str, priv why: smith.Error }
@@ -53,13 +59,13 @@ priv fn pass_tools(steps: std.sync.Channel<game.Progress>, orders: std.sync.Chan
     }
 }
 
-priv fn build_each(home: str, s: Start, marrow: str, mods: Vec<smith.Made>, into: std.sync.Sink<game.Progress>, tell: std.sync.Sink<Word>) -> Vec<str>
+priv fn build_each(home: str, s: Start, marrow: str, mods: Vec<smith.Made>, into: std.sync.Sink<game.Progress>, tell: std.sync.Sink<Word>) -> Bench
     needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } fails { Unbuilt } {
     let tools: Result<smith.Tools, smith.Error> = try smith.get_tools(home, marrow, game.Platform.here(), into)
     // Without the tools, what was built before can still be played.
     let (t, no_tools): (Option<smith.Tools>, Option<smith.Error>) = match tools { .Ok(t) => (.Some(t.clone()), .None), .Err(e) => (.None, .Some(e.clone())) }
     let gone: smith.Error = match no_tools { .Some(e) => e.clone(), .None => .Stopped }
-    let clots: Vec<str> = []
+    let tried: Vec<Tried> = []
     for m in mods {
         let _ = tell.send(.Building(m.name.clone()))
         ring(s.host)
@@ -70,30 +76,78 @@ priv fn build_each(home: str, s: Start, marrow: str, mods: Vec<smith.Made>, into
         match r {
             .Ok(c) => {
                 let _ = tell.send(.Built { dir: m.dir.clone(), said: "", todo: "" })
-                clots.push(c.path.clone())
+                tried.push(Tried { made: m.clone(), clot: c.clone() })
             }
             .Err(f) => {
                 if f.why is .Stopped { fail Unbuilt { id: m.id.clone(), why: .Stopped } }
                 let a = f.why.advice()
                 let _ = tell.send(.Built { dir: m.dir.clone(), said: a.said.clone(), todo: a.todo.clone() })
-                match f.last { .Some(c) => clots.push(c.path.clone()), .None => fail Unbuilt { id: m.id.clone(), why: f.why.clone() } }
+                match f.last { .Some(c) => tried.push(Tried { made: m.clone(), clot: c.clone() }), .None => fail Unbuilt { id: m.id.clone(), why: f.why.clone() } }
             }
         }
         ring(s.host)
     }
-    move clots
+    Bench { tools: t, tried }
+}
+
+/// Hands on what is said about one mod while the game runs.
+priv fn pass_said(said: std.sync.Channel<smith.Said>, dir: str, host: u64, tell: std.sync.Sink<Word>) needs { std.tasks.Tasks, Bell } {
+    loop {
+        let w = try { said.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let _ = tell.send(.Tried { dir: dir.clone(), said: w.clone() })
+        ring(host)
+    }
+}
+
+/// Brings every save of one mod into the running game, until the game is gone.
+priv fn follow_one(home: str, s: Start, t: smith.Tools, one: Tried, pid: u32, tell: std.sync.Sink<Word>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
+    let said = std.sync.Channel.new<smith.Said>(STEPS_KEPT)
+    let into = said.sink()
+    let orders = std.sync.Channel.new<smith.Order>(1)
+    scope {
+        let passer = fork { pass_said(said, one.made.dir, s.host, tell) }
+        let end: Result<smith.Ended, smith.Error> = try smith.watch(home, t, one.made, s.game, one.clot, pack_dir(home, s.id), pid, orders, into, s.trusted.contains(one.made.id))
+        // The game goes on without this. Its next start builds what was saved.
+        if end is .Err(e) && !(e is .Stopped) { let _ = into.try_send(.NeedsRestart { why: e.advice().said.clone() }) }
+        into.close()
+        let _ = passer.join()
+    }
+    orders.release()
+    into.release()
+    said.release()
+}
+
+/// Follows all of them once the game says who it is.
+fn follow_own(home: str, s: Start, b: Bench, pids: std.sync.Channel<u32>, tell: std.sync.Sink<Word>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
+    let .Some(t) = b.tools else { return }
+    if b.tried.is_empty() { return }
+    let pid = try { pids.recv()? } catch { std.sync.ChannelClosed {} => return }
+    follow_from(home, s, t, b.tried, 0, pid, tell)
+}
+
+/// Follows those from `i` on, all at once.
+priv fn follow_from(home: str, s: Start, t: smith.Tools, all: Vec<Tried>, i: u64, pid: u32, tell: std.sync.Sink<Word>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
+    if i == all.len() { return }
+    scope {
+        let one = fork { follow_one(home, s, t, all[i], pid, tell) }
+        follow_from(home, s, t, all, i + 1, pid, tell)
+        let _ = one.join()
+    }
 }
 
 /// Builds all of them for the Marrow the pack is played with.
 fn build_own(home: str, s: Start, marrow: str, mods: Vec<smith.Made>, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Benched
     needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
-    if mods.is_empty() { return .Clots([]) }
+    if mods.is_empty() { return .Ready(Bench {}) }
     let steps = std.sync.Channel.new<game.Progress>(STEPS_KEPT)
     let into = steps.sink()
-    let got: Result<Vec<str>, Unbuilt> = scope {
+    let got: Result<Bench, Unbuilt> = scope {
         let off = std.tasks.scope_token()
         let passer = fork { pass_tools(steps, orders, off, s.host, tell) }
-        let r: Result<Vec<str>, Unbuilt> = try build_each(home, s, marrow, mods, into, tell)
+        let r: Result<Bench, Unbuilt> = try build_each(home, s, marrow, mods, into, tell)
         into.close()
         let _ = passer.join()
         r
@@ -101,7 +155,7 @@ fn build_own(home: str, s: Start, marrow: str, mods: Vec<smith.Made>, orders: st
     into.release()
     steps.release()
     match move got {
-        .Ok(all) => .Clots(all)
+        .Ok(b) => .Ready(b)
         .Err(u) => if u.why is .Stopped { .Not(.Closed) } else { .Not(stuck_on(u.id, u.why.advice())) }
     }
 }

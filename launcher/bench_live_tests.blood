@@ -1,0 +1,97 @@
+/// Playing one's own mod for real: a game, a compiler and somebody who saves files.
+namespace launcher
+
+/// Waits for a word that `want` accepts, and prints all of them on the way.
+priv fn wait_for(words: std.sync.Channel<Word>, what: str, want: |Word| -> bool) -> bool needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let until = std.sys.Clock.now() + 150_000_000_000
+    let began = std.sys.Clock.now()
+    while std.sys.Clock.now() < until {
+        if words.try_recv() is .Ok(w) {
+            match w {
+                .Tried { said, .. } => std.sys.Stdio.eprintln("  ${said}")
+                .Built { said, todo, .. } => std.sys.Stdio.eprintln("  built ${said} ${todo}")
+                .Building(n) => std.sys.Stdio.eprintln("  building ${n}")
+                .Stuck { said, todo, .. } => std.sys.Stdio.eprintln("  stuck ${said} ${todo}")
+                .Started => std.sys.Stdio.eprintln("  started")
+                _ => {}
+            }
+            if want(w) {
+                std.sys.Stdio.eprintln("${what}: ${(std.sys.Clock.now() - began) / 1_000_000} ms")
+                return true
+            }
+        } else { std.tasks.sleep(std.time.millis(10)) ?? return false }
+    }
+    std.sys.Stdio.eprintln("${what}: never came")
+    false
+}
+
+priv fn code_that_says(word: str) -> str {
+    "namespace whereami\n\n/// Says a word every second.\npub fn on_client_tick() -> bool needs { marrow.Core } {\n    if marrow.Core.tick() % 20u64 != 0u64 { return false }\n    marrow.Core.log(marrow.LogLevel.Info, \"whereami says ${word}\")\n    true\n}\n"
+}
+
+/// What the running game says of itself, by Marrow's own command.
+priv fn game_log(home: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let tools: Option<smith.Tools> = try { smith.tools_here(home, "0.3.3", game.Platform.here())? } catch { e => .None }
+    let .Some(t) = tools else { return "" }
+    let cmd = std.sys.command(t.marrow)
+    for a in ["drive", "logs", "--game-dir", pack_dir(home, "p1")] { std.sys.arg(mut cmd, a) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) ?? return ""
+    let _ = child.wait_within(10_000_000_000) ?? .None
+    let out = child.close() ?? return ""
+    out.stdout.clone()
+}
+
+priv fn logged(home: str, word: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    for _ in 0..60 {
+        if game_log(home).contains("whereami says ${word}") {
+            std.sys.Stdio.eprintln("the game says ${word}")
+            return true
+        }
+        std.tasks.sleep(std.time.millis(100)) ?? return false
+    }
+    std.sys.Stdio.eprintln("the game never said ${word}: ${game_log(home)}")
+    false
+}
+
+/// Needs `MARROW_LIVE`: a home with Marrow 0.3.3, Minecraft, a pack `p1` that has a world `flat`,
+/// and the mod `whereami` in `work/whereami`. Without it there is nothing to play.
+test "a save reaches the running game, a mistake does not, and closing the game ends all of it" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host } {
+        let home = std.sys.Env.var("MARROW_LIVE") ?? return
+        let dir = "${home}/work/whereami"
+        let lib = "${dir}/lib.blood"
+        std.sys.write_text(lib, code_that_says("one"))?
+        let words = std.sync.Channel.new<Word>(1_000)
+        defer words.release()
+        let tell = words.sink()
+        defer tell.release()
+        let orders = std.sync.Channel.new<game.Order>(4)
+        defer orders.release()
+        let ask = orders.sink()
+        defer ask.release()
+        let s = Start { host: 0, id: "p1", game: GAME_LATEST.clone(), marrow: "0.3.3", uuid: "00000000000000000000000000000001", memory_mb: 3_072, mods: [Item { id: "whereami", name: "Whereami", version: "0.1.0", dir: dir.clone() }], into: .World("flat") }
+        let own = match look_up_own(s) { .All(all) => all.clone(), .Not(_) => [] }
+        assert own.len() == 1
+        let good = false
+        let last: Result<Word, game.Error> = scope {
+            let player = fork { play_as(home, s, own, Pick { have: "0.3.3", want: "" }, store.Plan { game: GAME_LATEST.clone(), mods: [], lost: [], left: 0, offline: false }, game.Player { name: "Tester", uuid: s.uuid.clone(), token: "0" }, orders, tell)? }
+            good = wait_for(words, "watching") { w => w is .Tried { said, .. } && said is .Watching }
+                && logged(home, "one")
+            if good {
+                std.sys.write_text(lib, code_that_says("two")) ?? {}
+                good = wait_for(words, "swapped") { w => w is .Tried { said, .. } && said is .Swapped { .. } } && logged(home, "two")
+            }
+            if good {
+                std.sys.write_text(lib, code_that_says("three").replace("true\n", "treu\n")) ?? {}
+                good = wait_for(words, "refused") { w => w is .Tried { said, .. } && said is .Failed(_) }
+            }
+            if good {
+                std.sys.write_text(lib, code_that_says("four")) ?? {}
+                good = wait_for(words, "mended") { w => w is .Tried { said, .. } && said is .Swapped { .. } } && logged(home, "four")
+            }
+            let _ = ask.try_send(.Stop)
+            player.join()
+        }
+        assert good && last is .Ok(.Closed)
+    }
+}

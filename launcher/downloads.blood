@@ -15,6 +15,27 @@ pub struct Get {
     look: bool = false
 }
 
+/// What is asked for in a capability, as the player would say it after "can now also".
+fn cap_words(cap: str) -> str {
+    match cap {
+        "WorldRead" => "read the world around you"
+        "WorldWrite" => "change your worlds"
+        "Input" => "react to your keys"
+        "InputWrite" => "press keys for you"
+        "MenuWrite" => "use menus for you"
+        "Net" => "talk to the server you play on"
+        "Gen" => "shape new land"
+        "Machine" => "run machines"
+        "Render" => "draw in the world"
+        "Hud" => "draw on your screen"
+        "Assets" => "read game files"
+        "Fs" => "read and write your files"
+        "NetRaw" => "use the internet"
+        "Process" => "start other programs"
+        other => "use ${other}"
+    }
+}
+
 /// A mod that did not come, and why.
 pub struct Missed { id: str, why: store.Why }
 
@@ -68,11 +89,13 @@ priv fn schema_for(home: str, g: Get) -> str needs { std.sys.Fs } {
 }
 
 /// Looks the mods up and brings what is not here. What did come is the player's to keep.
-priv fn bring_get(home: str, g: Get, into: std.sync.Sink<store.Progress>) -> Vec<Missed> needs { store.Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
+priv fn bring_get(home: str, g: Get, into: std.sync.Sink<store.Progress>, tell: std.sync.Sink<Word>) -> Vec<Missed> needs { store.Direct, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
     let p = store.plan(home, g.mods, g.game, schema_for(home, g))?
     if !g.look && !p.mods.is_empty() {
         store.fetch(home, p, into)?
+        let more = store.gains(home, p)
         store.keep(home, p)?
+        if !more.is_empty() { let _ = tell.send(.Gained(more)) }
     }
     [Missed { id: l.id.clone(), why: l.why.clone() } for l in p.lost]
 }
@@ -84,7 +107,7 @@ priv fn get_mods(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: 
     let got: Result<Vec<Missed>, store.Error> = scope {
         let off = std.tasks.scope_token()
         let passer = fork { pass_get(steps, stops, o, off, g.host, g.n, tell) }
-        let r: Result<Vec<Missed>, store.Error> = try bring_get(home, g, into)
+        let r: Result<Vec<Missed>, store.Error> = try bring_get(home, g, into, tell)
         into.close()
         let _ = passer.join()
         r

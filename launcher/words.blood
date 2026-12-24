@@ -17,6 +17,10 @@ pub enum Word {
     Building(str)
     /// How building one went, by its folder: nothing for a good build, or what is wrong with it.
     Built { dir: str, said: str, todo: str }
+    /// New versions that ask for more than the ones they replace.
+    Gained(Vec<store.Gain>)
+    /// What became of a save while the game runs, by the mod's folder.
+    Tried { dir: str, said: smith.Said }
     /// The versions a pack was put together from, by mod.
     Pinned { id: str, mods: Vec<(str, str)> }
     /// The Marrow a pack turned out to be played with.
@@ -191,6 +195,11 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.smithing = name.clone()
         }
         .Built { dir, said, todo } => if said.is_empty() { let _ = s.broken.remove(dir) } else { s.broken.insert(dir.clone(), "${said} ${todo}") }
+        .Tried { dir, said } => s.tried(dir, said)
+        .Gained(more) => {
+            let said = std.text.join(["${s.name_of(g.id)} can now also ${either([cap_words(c) for c in g.caps])}." for g in more], " ")
+            s.note(said)
+        }
         .Pinned { id, mods } => {
             let had: Map<str, str> = Map.new()
             for (mod, version) in mods { had.insert(mod.clone(), version.clone()) }
@@ -228,10 +237,21 @@ pub fn State.hear(mut s: State, move w: Word) {
         }
         .Closed => {
             s.playing = .None
+            s.latest = ""
+            if s.again {
+                s.again = false
+                s.old_code = false
+                s.start(.Menu)
+                return
+            }
+            s.old_code = false
             if s.page is .Home && s.at is .Some(ix) { s.errands.push(.Worlds(s.packs[ix].id.clone())) }
             s.want_print()
         }
         .Stuck { said, todo, log, fix } => {
+            s.latest = ""
+            s.again = false
+            s.old_code = false
             if s.playing is .Some(p) {
                 // The game broke for no reason it gives, and this pack has a new Marrow.
                 let newly = fix is .Nothing && !log.is_empty() && s.packs.any({ q => q.id == p.id && !q.marrow_was.is_empty() && game.is_newer(q.marrow, q.marrow_was) })
@@ -249,6 +269,40 @@ pub fn State.follow(mut s: State, link: str) {
     if link.ends_with(".png") { s.errands.push(.Picture(link.clone())); return }
     s.offer(link)
     if s.offered is .Some(_) { s.go(.Open) }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn either(words: Vec<str>) -> str {
+    let n = words.len()
+    if n < 2 { return words.get_cloned(0) ?? "" }
+    "${std.text.join([words[i].clone() for i in 0..n - 1], ", ")} and ${words[n - 1]}"
+}
+
+/// What a save came to. The line under the pack's name says the last of it.
+priv fn State.tried(mut s: State, dir: str, w: smith.Said) {
+    let name = dir.clone()
+    for p in s.packs { for i in p.items { if i.dir == dir { name = i.name.clone() } } }
+    match w {
+        .Watching => s.latest = "Save ${name}, and it changes in the game."
+        .Building => s.latest = "Building ${name}."
+        .Swapped { ms } => {
+            let _ = s.broken.remove(dir)
+            s.latest = "${name} is up to date, ${ms / 1_000}.${ms % 1_000 / 100} s after you saved."
+        }
+        .Failed(m) => {
+            let a = (smith.Error.Mistake(m.clone())).advice()
+            s.broken.insert(dir.clone(), "${a.said} ${a.todo}")
+            s.latest = "${name}: ${a.said} ${a.todo}"
+        }
+        .Trapped { message } => {
+            s.broken.insert(dir.clone(), "It crashed in the game: ${message}")
+            s.latest = "${name} crashed in the game, which goes on without it. Fix it and save."
+        }
+        .NeedsRestart { why } => {
+            s.old_code = true
+            s.latest = why.clone()
+        }
+    }
 }
 
 priv fn State.advance(mut s: State, at: Stage, got: game.Progress) {

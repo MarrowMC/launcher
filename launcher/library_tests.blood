@@ -107,6 +107,15 @@ test "a published pack is made and fetched where it is pressed, and then opens" 
     assert s.page is .Home && s.packs.len() == 2
 }
 
+test "an update that asks for more says so in words, and can still be undone" {
+    let s = one_pack()
+    let ember = s.catalogue.find("ember") ?? 99
+    tell(mut s, .AddEntry(ember))
+    s.hear(.Gained([store.Gain { id: "ember", caps: ["WorldWrite", "Net", "Fancy"] }]))
+    assert s.notice is .Some(n) && n.text == "Ember can now also change your worlds, talk to the server you play on and use Fancy." && n.before is .Some(_)
+    assert either(["a"]) == "a" && either(["a", "b"]) == "a and b" && either([]) == ""
+}
+
 test "a pack is looked over once for each Marrow, and nothing is downloaded for that" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], 1_000_000)
     assert s.gets.len() == 1 && s.gets[0].look && s.coming.is_empty()

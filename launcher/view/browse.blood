@@ -21,6 +21,16 @@ priv fn kin(s: State, e: Entry, fits: bool) -> str {
     "${kind}, comes with ${first}${more}"
 }
 
+/// The name at the top of a row, and a few small words after it where there is room. Neither ever
+/// takes a second line.
+fn titled(mut v: ui.View<Msg>, s: State, name: str, after: str, k: Kit) {
+    if after.is_empty() || !wide(s.win) { v.text_box("name", name, .Fill, .Fixed(20.0), k.strong); return }
+    v.row("line", ui.Box { h: .Fixed(20.0), gap: 8.0, align: .End }) { mut v =>
+        v.text("name", name, k.strong)
+        v.text_box("after", after, .Fill, .Fixed(18.0), k.small)
+    }
+}
+
 /// One entry as a row, wherever entries are listed.
 fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, alone: bool = false) {
     let e = s.catalogue.entries[entry]
@@ -32,12 +42,9 @@ fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, alone:
         v.row("what", ui.Box { align: .Center, gap: 16.0, style: dim }) { mut v =>
             icon(mut v, "block", s, e, ENTRY_ICON, k)
             v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
-                v.row("line", ui.Box { gap: 8.0, align: .End }) { mut v =>
-                    v.text("name", e.name, k.strong)
-                    if !alone { v.text("by", "by ${e.author}", k.small) }
-                }
+                titled(mut v, s, e.name, if alone { "" } else { "by ${e.author}" }, k)
                 v.text_box("summary", e.summary, .Fill, .Fixed(20.0), k.soft)
-                v.text_box("kin", kin(s, e, fits), .Fill, .Fixed(18.0), k.small)
+                v.text_box("kin", "${kin(s, e, fits)}${if wide(s.win) || alone { "" } else { ", by ${e.author}" }}", .Fill, .Fixed(18.0), k.small)
             }
         }
         if wide(s.win) && e.pack { brought(mut v, s, [m.id.clone() for m in e.mods], k) }
@@ -67,7 +74,7 @@ priv fn results(mut v: ui.View<Msg>, s: State, k: Kit) {
 }
 
 /// One of a column of choices, and how much is behind it.
-priv fn pick(mut v: ui.View<Msg>, key: str, words: str, n: Option<u64>, on: bool, k: Kit, move msg: Msg) {
+priv fn pick(mut v: ui.View<Msg>, key: str, words: str, n: Option<u64>, on: bool, slim: bool, k: Kit, move msg: Msg) {
     let ground = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY, bg: if on { .Some(k.look.row_on) } else { .None }, hover_bg: .Some(if on { k.look.row_on } else { k.look.row_hover }) })
     let none = n == .Some(0) && !on
     let ink = v.style(ui.Style { hover_color: .Some(k.look.bone_hover), inherit_hover: true, ..type_st(FACE_STRONG, PT_BODY, if on { k.look.bone } else if none { k.look.faint } else { k.look.soft }) })
@@ -75,7 +82,7 @@ priv fn pick(mut v: ui.View<Msg>, key: str, words: str, n: Option<u64>, on: bool
         v.on_click(move msg)
         v.text("words", words, ink)
         v.space()
-        if n is .Some(count) && !none { v.text("n", "${count}", k.small) }
+        if n is .Some(count) && !none && !slim { v.text("n", "${count}", k.small) }
     }
     heed(mut v, k.focus, v.scope_id().child(key))
 }
@@ -113,15 +120,19 @@ priv fn into_key(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     }
 }
 
+/// In a small window the choices keep to their words, and the rows get the rest.
+fn picks_w(win: ui.WindowInfo) -> f32 { if wide(win) { PICKS_W } else { 124.0 } }
+
 /// What to look for.
 priv fn picks(mut v: ui.View<Msg>, s: State, k: Kit) {
-    v.scroll("picks", ui.Box { w: .Fixed(PICKS_W), h: .Fill }) { mut v =>
+    let slim = !wide(s.win)
+    v.scroll("picks", ui.Box { w: .Fixed(picks_w(s.win)), h: .Fill }) { mut v =>
         v.col("all", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FOOT } }) { mut v =>
             section(mut v, "kinds", "Kind", k) { mut v =>
                 let all: u64 = 0
                 for n in s.counts { all += n }
-                pick(mut v, "all", "Everything", .Some(all), s.kind is .None, k, .Filter(.None))
-                for kind in KINDS { pick(mut v, kind.name(), kind.name(), .Some(s.counts[kind.place()]), s.kind == .Some(kind), k, .Filter(.Some(kind))) }
+                pick(mut v, "all", "Everything", .Some(all), s.kind is .None, slim, k, .Filter(.None))
+                for kind in KINDS { pick(mut v, kind.name(), kind.name(), .Some(s.counts[kind.place()]), s.kind == .Some(kind), slim, k, .Filter(.Some(kind))) }
             }
         }
     }
@@ -161,7 +172,7 @@ fn browse(mut v: ui.View<Msg>, s: State, k: Kit) {
         // The registry sorts mods by kind, and the others by nothing.
         if s.sort is .Mods { picks(mut v, s, k) }
         // Rows end where the search above them does.
-        v.stack("room", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * REACH - (if s.sort is .Mods { PICKS_W + PICKS_GAP - REACH } else { 0.0 }) }) { mut v =>
+        v.stack("room", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * REACH - (if s.sort is .Mods { picks_w(s.win) + PICKS_GAP - REACH } else { 0.0 }) }) { mut v =>
             results(mut v, s, k)
         }
     }

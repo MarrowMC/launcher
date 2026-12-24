@@ -44,3 +44,12 @@ test "what a pack was played with is here too, in the shelf's version where ther
         assert stock("m").len() == 1 && stock("m")[0].version == "1.0.0"
     }
 }
+
+priv fn asking(version: str, caps: Vec<str>) -> Release { Release { version: version.clone(), caps: caps.clone(), layers: [] } }
+
+test "a new version that asks for more is told apart from one that does not" {
+    let e = Entry { schema: 1, id: "xx", versions: [asking("1.0.0", ["Hud"]), asking("1.1.0", ["Hud", "Net"]), asking("1.2.0", ["Net"])] }
+    assert e.gained("1.0.0", "1.1.0") == ["Net"] && e.gained("1.1.0", "1.2.0").is_empty()
+    // Going back can ask for more as well, and what nobody knows says nothing.
+    assert e.gained("1.2.0", "1.0.0") == ["Hud"] && e.gained("0.9.0", "1.0.0").is_empty()
+}

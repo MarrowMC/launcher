@@ -95,6 +95,8 @@ pub enum Msg {
     /// Adds one to the open pack, or takes it out again.
     AddMade(u64)
     DropMade(u64)
+    /// Closes the game and plays the pack again.
+    PlayAgain
     /// Shows the folder of a mod in the open pack.
     OpenItem(u64)
     /// Takes a catalogue entry out of the open pack.
@@ -163,6 +165,14 @@ pub struct Notice {
     before: Option<Pack> = .None
 }
 
+/// Says something that no press asked for. A pack that can still be put back stays so.
+pub fn State.note(mut s: State, move text: str) {
+    if text.is_empty() { return }
+    let before: Option<Pack> = match s.notice { .Some(o) => o.before.clone(), .None => .None }
+    s.serial += 1
+    s.notice = .Some(Notice { serial: s.serial, text, before })
+}
+
 pub struct State {
     look: Look
     win: ui.WindowInfo = ui.WindowInfo { w: WINDOW_W, h: WINDOW_H }
@@ -222,6 +232,11 @@ pub struct State {
     /// The one that is being built, and what is wrong with those that would not build, by folder.
     smithing: str = ""
     broken: Map<str, str> = Map.new()
+    /// The last thing to say about them while the game runs, whether only a restart brings what was
+    /// saved into it, and whether one was asked for.
+    latest: str = ""
+    old_code: bool = false
+    again: bool = false
     /// Mods nobody can play yet and why, those looked up already, and the Marrow that is for.
     later: Map<str, str> = Map.new()
     looked: Set<str> = Set.new()

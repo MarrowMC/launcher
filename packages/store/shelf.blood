@@ -37,6 +37,26 @@ pub fn keep(home: str, plan: Plan) needs { std.sys.Fs, std.tasks.Tasks } fails {
     put_lock(shelf_folder(home), Lock { mc: plan.game.clone(), mods })?
 }
 
+/// A mod that is about to take the place of an older version, and what it asks for that the older
+/// one did not.
+pub struct Gain { pub id: str, pub caps: Vec<str> }
+
+/// What the mods of `plan` ask for on top of the versions that are here now. Reads only what the
+/// registry said last, so it belongs after `plan` and before `keep`.
+pub fn gains(home: str, plan: Plan) -> Vec<Gain> needs { std.sys.Fs } {
+    let had: Map<str, str> = Map.new()
+    for s in stock(home) { had.insert(s.id.clone(), s.version.clone()) }
+    let out: Vec<Gain> = []
+    for f in plan.mods {
+        let was = had.lookup(f.mod.id) ?? continue
+        if was == f.mod.version { continue }
+        let e = last_told(home, f.mod.id) ?? continue
+        let caps = e.gained(was, f.mod.version)
+        if !caps.is_empty() { out.push(Gain { id: f.mod.id.clone(), caps }) }
+    }
+    move out
+}
+
 /// Takes one mod off the shelf. Its files stay until somebody tidies.
 pub fn let_go(home: str, id: str) needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
     let turn = hold(home, { => () })?

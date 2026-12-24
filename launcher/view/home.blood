@@ -53,6 +53,7 @@ fn about(s: State, p: Pack) -> str {
 
 /// What a pack that is on its way is doing, in one line.
 fn doing(s: State, p: Playing) -> str {
+    if p.stopping && s.again { return "Restarting. The game is saving your world." }
     if p.stopping { return if p.at is .Running { "Closing. The game is saving your world." } else { "Stopping. What has arrived is kept." } }
     match p.at {
         .Checking => "One moment."
@@ -147,6 +148,7 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
             v.col("room", ui.Box { h: .Fixed(18.0), justify: .Center }) { mut v =>
                 if now is .Some(q) && (q.at is .Getting || q.at is .Bringing || q.at is .Tools) && q.got.step is .Downloading { channel(mut v, q.got.share(), k) }
                 else if now is .None && trouble is .None && s.coming_to(p.id) is .Some(i) { channel(mut v, s.coming[i].share(), k) }
+                else if now is .Some(q) && q.at is .Running && !s.latest.is_empty() { v.text_box("latest", s.latest, .Fixed(ASIDE_W), .Fixed(18.0), k.small_lit) }
                 else { made_with(mut v, s, p, k) }
             }
             v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
@@ -155,6 +157,7 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 } else if !cure.is_empty() { hero(mut v, "mend", cure, true, k.play, .Mend)
                 } else { hero(mut v, "play", if trouble is .Some(_) { "Try again" } else { "Play" }, true, k.play, .Play, .Some(.Play)) }
                 hero(mut v, "edit", "Edit pack", false, k.quiet, .EditPack)
+                if now is .Some(q) && s.old_code && q.at is .Running && !q.stopping { hero(mut v, "again", "Restart game", false, k.quiet, .PlayAgain) }
                 if now is .None && trouble is .Some(t) && !t.log.is_empty() { hero(mut v, "log", "Open the log", false, k.quiet, .ReadLog) }
             }
         }

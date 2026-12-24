@@ -248,19 +248,25 @@ fn in_your_packs(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
     }
 }
 
+/// Which version there is, by the registry or else by what is here.
+fn version_words(s: State, e: Entry) -> str {
+    if !e.version().is_empty() { return "Version ${e.version()}" }
+    match s.stock_at.lookup(e.id) { .Some(i) => "Version ${s.stock[i].version}", .None => "Not released yet" }
+}
+
 /// What it is and who made it, before anything else. `keyed` puts its key at the end.
 priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k: Kit) {
     v.col("who", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: 28.0, right: EDGE, bottom: 32.0 } }) { mut v =>
         back(mut v, k)
         v.row("line", ui.Box { align: .Center, gap: 24.0 }) { mut v =>
-            icon(mut v, "block", s, e, WHO_H, k)
+            icon(mut v, "block", s, e, if keyed { WHO_SMALL } else { WHO_H }, k)
             v.col("words", ui.Box { gap: 6.0, style: k.clip }) { mut v =>
-                v.text("name", e.name, k.head)
+                if keyed { v.text_box("name", e.name, .Fill, .Fixed(34.0), k.head) } else { v.text("name", e.name, k.head) }
                 v.text_box("summary", e.summary, .Fill, .Fixed(20.0), k.soft)
                 v.row("facts", ui.Box { gap: 20.0, align: .Center }) { mut v =>
                     link(mut v, k, "maker", "By ${e.author}", k.link_small, .OpenMaker(entry))
-                    if e.upstream is .Some(_) { v.text("port", "Unofficial port", k.small) }
-                    v.text("version", if e.version().is_empty() { "Not released yet" } else { "Version ${e.version()}" }, k.small)
+                    if !keyed && e.upstream is .Some(_) { v.text("port", "Unofficial port", k.small) }
+                    v.text_box("version", version_words(s, e), .Fill, .Fixed(18.0), k.small)
                 }
             }
             if keyed { way_beside(mut v, s, entry, k) } else { v.spacer("room", .Fixed(SIDE_W + COLUMN_GAP - 24.0), .Fixed(1.0)) }
@@ -270,13 +276,16 @@ priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k:
 
 /// The key at the end of a page's head, where there is no column to put it in.
 fn way_beside(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
-    v.col("beside", ui.Box { w: .Fixed(SIDE_W), gap: 8.0, pad: ui.Insets { left: 0.0, top: ASIDE_H + 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        way_key(mut v, s, entry, true, true, SIDE_W, PLAY_H, k)
+    v.col("beside", ui.Box { w: .Fixed(BESIDE_W), gap: 8.0, pad: ui.Insets { left: 0.0, top: ASIDE_H + 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        way_key(mut v, s, entry, true, true, BESIDE_W, PLAY_H, k)
         way_aside(mut v, s, entry, k)
     }
 }
 
 const WHO_H: f32 = 96.0
+/// The same in a small window, where the key stands beside it.
+const WHO_SMALL: f32 = 72.0
+const BESIDE_W: f32 = 200.0
 /// From the top of the page to the key beside the name.
 const BESIDE_TOP: f32 = 28.0 + KEY_H + 24.0 + (WHO_H - PLAY_H) / 2.0
 
