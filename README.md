@@ -28,8 +28,10 @@ The launcher finds the mods you are working on and lists them in the library. Pu
 While the game runs, saving a file builds it again and swaps the code in. New blocks, items and pictures need a
 restart, and the launcher says so.
 
-It looks in your home folder, under `dev`, `code`, `projects`, `src`, `repos`, `source/repos`, `git`, `workspace`
-and `Developer`. For a mod anywhere else, press Add a folder in the library. On Linux that needs `zenity` or `kdialog`.
+It looks in your home folder, under `dev`, `code`, `projects`, `src`, `repos`, `source/repos`, `git`, `workspace`,
+`Developer` and, except on macOS, `Documents`. On Windows that includes `Documents` in OneDrive, but nothing that is only
+in the cloud is opened. For a mod anywhere else, press Add a folder in the library. On Linux that needs `zenity` or
+`kdialog`.
 
 You need [Blood](https://github.com/anomalyco/blood) and clang (LLVM 16 or newer) on your own computer. The launcher
 gets Marrow's own tools, and never installs the other two. Playing mods from the registry needs none of this.
