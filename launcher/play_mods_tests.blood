@@ -92,3 +92,53 @@ test "a mod that was off while the pack was played is still asked about when an 
         assert looked_up(s) is .Some(.Wary(ids)) && ids == ["ember"]
     }
 }
+
+test "microphone trust stays separate from host access and tracks last-played versions" {
+    provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/m/registry/v1/mods")?
+        let layer = "{\"kind\":\"clot-${store.this_system()}\",\"blake3\":\"${std.text.repeat("ab", 32)}\",\"size\":100,\"sdk_schema_hash\":\"${MARROW_HASH}\",\"urls\":[\"https://github.com/MarrowMC/registry/releases/download/x/b\"]}"
+        let v1 = "{\"version\":\"1.0.0\",\"caps\":[\".Mic\"],\"needs_pc_access\":false,\"layers\":[${layer}]}"
+        let v2 = "{\"version\":\"2.0.0\",\"caps\":[\"Mic\",\"Net\"],\"needs_pc_access\":false,\"layers\":[${layer}]}"
+        let v3 = "{\"version\":\"3.0.0\",\"caps\":[\"Mic\",\"Fs\"],\"needs_pc_access\":true,\"layers\":[${layer}]}"
+        std.sys.Fs.write("/m/registry/v1/mods/echo.json", std.bytes.of_str("{\"schema\":1,\"id\":\"echo\",\"versions\":[${v1},${v2},${v3}]}"))?
+        let p = Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "echo", name: "Echo", version: "1.0.0" }] }
+        let s = State.open(sample(), [p], 1_000_000)
+        s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "A" }] }
+        s.play_pack(0)
+        // A leading-dot `.Mic` cap asks for `mic:echo`, and host-access trust alone does not cover it.
+        s.packs[0].trusted = ["echo"]
+        s.start()
+        assert looked_up(s) is .Some(.Wary(ids)) && ids == ["mic:echo"]
+        // Microphone trust alone lets 1.0.0 through and records `echo@1.0.0` (never `mic:echo@1.0.0`).
+        s.packs[0].trusted = ["mic:echo"]
+        s.start()
+        assert looked_up(s) is .None
+        s.hear(.Pinned { id: "p1", mods: [("echo", "1.0.0"), ("mic:echo", "1.0.0")] })
+        assert s.packs[0].trusted_at == ["echo@1.0.0"]
+        // While disabled, updating to 2.0.0 (already in stock) still asks about the new `Net` cap.
+        store.write_lock(pack_dir("/m", "p1"), store.plan_of("/m", store.Lock { mods: [] }), store.Core { marrow: "0.3.3" })?
+        store.keep("/m", store.plan_of("/m", store.Lock { mods: [store.Mod { id: "echo", version: "2.0.0", layers: [built_layer()] }] }))?
+        s.packs[0].items[0].version = "2.0.0"
+        s.start()
+        assert looked_up(s) is .Some(.AskCaps { gains, wary }) && wary.is_empty() && gains == [store.Gain { id: "echo", version: "2.0.0", caps: ["Net"] }]
+        // Microphone trust never grants `needs_pc_access` host trust.
+        s.packs[0].items[0].version = "3.0.0"
+        s.packs[0].trusted_at = ["echo@3.0.0"]
+        s.start()
+        assert looked_up(s) is .Some(.Wary(ids)) && ids == ["echo"]
+        // Removing clears both `mic:echo` and `echo@...`.
+        s.packs[0].remove("echo")
+        assert s.packs[0].trusted.is_empty() && s.packs[0].trusted_at.is_empty()
+        // A local mod with `.Mic` and `.Fs` asks for both; allowing `mic:dir:...` never allows `dir:...`.
+        std.sys.Fs.make_dir_all("/dev/voice")?
+        std.sys.Fs.write("/dev/voice/marrow.blood", std.bytes.of_str("Mod { id: \"voice\" name: \"Voice\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [.Mic, .Fs] }"))?
+        let vk = local_trust_key("/dev/voice")
+        let own_item = Item { id: "voice", name: "Voice", version: "0.1.0", dir: "/dev/voice" }
+        let start_none = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "u", memory_mb: 2_048, mods: [own_item.clone()] }
+        assert look_up_own(start_none) is .Not(.Wary(ids)) && ids == [vk.clone(), hears(vk)]
+        let start_mic = Start { trusted: [hears(vk)], ..start_none.clone() }
+        assert look_up_own(start_mic) is .Not(.Wary(ids)) && ids == [vk.clone()]
+        let start_both = Start { trusted: [vk.clone(), hears(vk)], ..start_none }
+        assert look_up_own(start_both) is .All(_)
+    }
+}

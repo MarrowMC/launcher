@@ -111,15 +111,25 @@ priv const TRUST_DIR: str = "dir:"
 /// The `Pack.trusted` key for a local mod folder, distinct from any registry mod id.
 priv fn local_trust_key(dir: str) -> str { "${TRUST_DIR}${smith.folder_key(dir)}" }
 
-/// Ends the entry in `Pack.trusted` for a mod that may hear the microphone. What else that mod may
-/// do is an entry of its own.
-priv const HEARS: str = ":mic"
+/// Prefix in `Pack.trusted` for a mod that may hear the microphone. Kept separate from host-access
+/// trust, and prefixed so it can never collide with `dir:` folder paths or registry mod ids.
+priv const HEARS: str = "mic:"
 
 /// The `Pack.trusted` key that lets the mod under `key` hear the microphone.
-priv fn hears(key: str) -> str { "${key}${HEARS}" }
+priv fn hears(key: str) -> str { "${HEARS}${key}" }
 
 /// The key of the mod that an entry of `Pack.trusted` is about.
-priv fn mod_of(entry: str) -> str { if entry.ends_with(HEARS) { entry[0..entry.len() - HEARS.len()].clone() } else { entry.clone() } }
+priv fn mod_of(entry: str) -> str { if entry.starts_with(HEARS) { entry[HEARS.len()..].clone() } else { entry.clone() } }
+
+/// Whether a capability name refers to the microphone, with or without a leading dot.
+priv fn is_mic_cap(cap: str) -> bool {
+    let t = cap.trim()
+    t == "Mic" || t == ".Mic"
+}
+
+/// Whether a registry mod has any recorded trust (host access or microphone) whose last-played
+/// version should be tracked in `Pack.trusted_at`. Never grants host access on its own.
+priv fn tracks_trust(trusted: Vec<str>, id: str) -> bool { trusted.contains(id) || trusted.contains(hears(id)) }
 
 /// The mod id part of a `Pack.trusted_at` entry (`id@version`).
 priv fn trusted_at_id(entry: str) -> str { entry[0..entry.find("@") ?? entry.len()].clone() }

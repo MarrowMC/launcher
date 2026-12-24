@@ -66,13 +66,13 @@ priv fn pack_gains(home: str, s: Start, p: store.Plan, last: Option<store.Lock>)
         let id = t[0..at].clone()
         // An empty or missing version stays empty so `gains_since` treats every capability as new.
         let version = if at < t.len() { t[at + 1..].clone() } else { "" }
-        if !is_id(id) || !s.trusted.contains(id) || before.any({ m => m.id == id }) { continue }
+        if !is_id(id) || !tracks_trust(s.trusted, id) || before.any({ m => m.id == id }) { continue }
         if last is .Some(lock) && lock.mods.any({ m => m.id == id }) { continue }
         before.push(store.Mod { id, version, layers: [] })
     }
     if last is .Some(lock) {
         for g in store.gains(home, p) {
-            if s.trusted.contains(g.id) && !lock.mods.any({ m => m.id == g.id }) && !before.any({ m => m.id == g.id }) { found.push(g.clone()) }
+            if tracks_trust(s.trusted, g.id) && !lock.mods.any({ m => m.id == g.id }) && !before.any({ m => m.id == g.id }) { found.push(g.clone()) }
         }
     }
     if !before.is_empty() {
@@ -126,7 +126,10 @@ priv fn look_up_mods(home: str, s: Start, schema: store.Schema, marrow: str, ord
         ring(s.host)
     }
     let wary = [f.mod.id.clone() for f in p.mods if f.mod.needs_pc_access && !s.trusted.contains(f.mod.id)]
-    for id in store.that_ask(home, p, "Mic") { if !s.trusted.contains(hears(id)) { wary.push(hears(id)) } }
+    for id in store.that_ask(home, p, "Mic") {
+        let key = hears(id)
+        if !s.trusted.contains(key) && !wary.contains(key) { wary.push(key) }
+    }
     let gained = pack_gains(home, s, p, last)
     if !gained.is_empty() { return .Not(.AskCaps { gains: move gained, wary: move wary }) }
     if !wary.is_empty() { return .Not(.Wary(move wary)) }
