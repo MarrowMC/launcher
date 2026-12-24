@@ -1,0 +1,354 @@
+namespace launcher
+
+priv fn put_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+test "home_for matches the marrow command on Windows, macOS, and Linux" {
+    // MARROW_HOME wins on every system when non-empty.
+    assert home_for(true, false, "D:\\marrow", "C:\\Local", "/xdg", "/home/user") == "D:\\marrow"
+    assert home_for(false, true, "/custom/marrow", "", "/xdg", "/Users/user") == "/custom/marrow"
+    assert home_for(false, false, "/custom/marrow", "", "/xdg", "/home/user") == "/custom/marrow"
+
+    // Windows uses LOCALAPPDATA and ignores XDG_DATA_HOME and HOME.
+    assert home_for(true, false, "", "C:\\Users\\user\\AppData\\Local", "/xdg", "/home/user") == "C:\\Users\\user\\AppData\\Local/marrow"
+    assert home_for(true, false, "", "", "/xdg", "/home/user") == "./marrow"
+
+    // macOS and Linux both prefer non-empty XDG_DATA_HOME (including relative values, matching
+    // resolve_marrow_home_for), then fall back to $HOME/.local/share/marrow.
+    for (macos, user) in [(true, "/Users/user"), (false, "/home/user")] {
+        assert home_for(false, macos, "", "", "", user) == "${user}/.local/share/marrow"
+        assert home_for(false, macos, "", "", "", "${user}/") == "${user}/.local/share/marrow"
+        assert home_for(false, macos, "", "", "/tmp/xdg", user) == "/tmp/xdg/marrow"
+        assert home_for(false, macos, "", "", "/tmp/xdg/", user) == "/tmp/xdg/marrow"
+        assert home_for(false, macos, "", "", "/tmp/xdg", "") == "/tmp/xdg/marrow"
+        assert home_for(false, macos, "", "", "rel/xdg", user) == "rel/xdg/marrow"
+        assert home_for(false, macos, "", "", ".", user) == "marrow"
+        assert home_for(false, macos, "", "", "", "") == "./.local/share/marrow"
+    }
+
+    // home() reads the environment and treats empty MARROW_HOME as unset.
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("MARROW_HOME", "/picked/marrow"), ("LOCALAPPDATA", "C:\\Local"), ("HOME", "/home/user")])?) } {
+        assert home() == "/picked/marrow"
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("MARROW_HOME", ""), ("LOCALAPPDATA", "C:\\Local"), ("XDG_DATA_HOME", ""), ("HOME", "/Users/user")])?) } {
+        let want = if std.os.windows() { "C:\\Local/marrow" } else { "/Users/user/.local/share/marrow" }
+        assert home() == want
+    }
+}
+
+test "migrate_old_home skips missing, file, equal, and nested paths" {
+    provide { std.sys.MemFs } {
+        migrate_old_home("/u/Library/Application Support/marrow", "/u/.local/share/marrow")
+        assert entry_stat("/u/.local")?.is_none()
+        assert entry_stat("/u/.local/share/marrow")?.is_none()
+
+        put_file("/f/old", "not a folder")?
+        migrate_old_home("/f/old", "/f/sub/new")
+        assert std.sys.Fs.read_text("/f/old")? == "not a folder"
+        assert entry_stat("/f/sub")?.is_none()
+
+        put_file("/s/marrow/launcher.json", "{}")?
+        for same in ["/s/marrow", "/s/marrow/", "/s/./marrow", "/s/x/../marrow", "/s/marrow/sub/marrow", "/s"] {
+            migrate_old_home("/s/marrow", same)
+            assert std.sys.Fs.read_text("/s/marrow/launcher.json")? == "{}"
+        }
+        assert entry_stat("/s/marrow/sub")?.is_none()
+        migrate_old_home("", "/s/other")
+        migrate_old_home("/s/marrow", "")
+        assert std.sys.Fs.read_text("/s/marrow/launcher.json")? == "{}"
+    }
+}
+
+test "migrate_old_home renames the old folder whole when the new one does not exist" {
+    provide { std.sys.MemFs } {
+        let old = "/Users/user/Library/Application Support/marrow"
+        let new = "/Users/user/.local/share/marrow"
+        put_file("${old}/launcher.json", "{\"memory_mb\":4096}")?
+        put_file("${old}/instances/alpha/pack.json", "{\"id\":\"alpha\"}")?
+        put_file("${old}/store/v1/layers/14/blob", "layer")?
+        put_file("${old}/games/jdk/Contents/Java/libjli.dylib", "jdk")?
+        std.sys.Fs.make_dir_all("${old}/games/jdk/Contents/MacOS")?
+        std.sys.Fs.symlink("../Java/libjli.dylib", "${old}/games/jdk/Contents/MacOS/libjli.dylib")?
+
+        for _ in 0..2 {
+            migrate_old_home(old, new)
+            assert entry_stat(old)?.is_none()
+            assert std.sys.Fs.read_text("${new}/launcher.json")? == "{\"memory_mb\":4096}"
+            assert std.sys.Fs.read_text("${new}/instances/alpha/pack.json")? == "{\"id\":\"alpha\"}"
+            assert std.sys.Fs.read_text("${new}/store/v1/layers/14/blob")? == "layer"
+            assert std.sys.Fs.lstat("${new}/games/jdk/Contents/MacOS/libjli.dylib")?.kind is .Symlink
+        }
+    }
+}
+
+test "migrate_old_home merges non-conflicting entries and packs without overwriting" {
+    provide { std.sys.MemFs } {
+        let old = "/Users/user/Library/Application Support/marrow"
+        let new = "/Users/user/.local/share/marrow"
+
+        // Partial merge: store, launcher.json, and instances/a conflict; instances/b, library, and
+        // registry do not.
+        put_file("${old}/store/v1/layers/aa/old", "old-store")?
+        put_file("${old}/launcher.json", "old-settings")?
+        put_file("${old}/library/marrow.lock.json", "old-lib")?
+        put_file("${old}/registry/v1/index.json", "old-index")?
+        put_file("${old}/instances/a/pack.json", "old-a")?
+        put_file("${old}/instances/b/pack.json", "old-b")?
+
+        put_file("${new}/store/v1/layers/14/new", "new-store")?
+        put_file("${new}/launcher.json", "new-settings")?
+        put_file("${new}/instances/a/pack.json", "new-a")?
+
+        migrate_old_home(old, new)
+
+        assert std.sys.Fs.read_text("${new}/store/v1/layers/14/new")? == "new-store"
+        assert entry_stat("${new}/store/v1/layers/aa/old")?.is_none()
+        assert std.sys.Fs.read_text("${old}/store/v1/layers/aa/old")? == "old-store"
+        assert std.sys.Fs.read_text("${new}/launcher.json")? == "new-settings"
+        assert std.sys.Fs.read_text("${old}/launcher.json")? == "old-settings"
+        assert std.sys.Fs.read_text("${new}/instances/a/pack.json")? == "new-a"
+        assert std.sys.Fs.read_text("${old}/instances/a/pack.json")? == "old-a"
+
+        assert std.sys.Fs.read_text("${new}/instances/b/pack.json")? == "old-b"
+        assert entry_stat("${old}/instances/b")?.is_none()
+        assert std.sys.Fs.read_text("${new}/library/marrow.lock.json")? == "old-lib"
+        assert entry_stat("${old}/library")?.is_none()
+        assert std.sys.Fs.read_text("${new}/registry/v1/index.json")? == "old-index"
+        assert entry_stat("${old}/registry")?.is_none()
+        assert is_real_dir("${old}/instances") && is_real_dir(old)
+
+        // When old/instances empties out it is removed, while a conflicting old/store keeps old.
+        put_file("/p/old/store/old.bin", "old")?
+        put_file("/p/old/instances/b/pack.json", "b")?
+        put_file("/p/new/store/new.bin", "new")?
+        put_file("/p/new/instances/a/pack.json", "a")?
+        migrate_old_home("/p/old", "/p/new")
+        assert std.sys.Fs.read_text("/p/new/instances/b/pack.json")? == "b"
+        assert entry_stat("/p/old/instances")?.is_none()
+        assert is_real_dir("/p/old") && std.sys.Fs.read_text("/p/old/store/old.bin")? == "old"
+
+        // When every entry and pack moves cleanly, both old/instances and old are removed.
+        put_file("/c/old/launcher.json", "cfg")?
+        put_file("/c/old/instances/b/pack.json", "b")?
+        put_file("/c/new/store/new.bin", "new")?
+        put_file("/c/new/instances/a/pack.json", "a")?
+        migrate_old_home("/c/old", "/c/new")
+        assert std.sys.Fs.read_text("/c/new/launcher.json")? == "cfg"
+        assert std.sys.Fs.read_text("/c/new/instances/a/pack.json")? == "a"
+        assert std.sys.Fs.read_text("/c/new/instances/b/pack.json")? == "b"
+        assert std.sys.Fs.read_text("/c/new/store/new.bin")? == "new"
+        assert entry_stat("/c/old/instances")?.is_none()
+        assert entry_stat("/c/old")?.is_none()
+    }
+}
+
+test "migrate_old_home never follows, moves, or overwrites symlinks" {
+    provide { std.sys.MemFs } {
+        put_file("/outside/keep.txt", "precious")?
+
+        // Symlinked old (live, dangling, and with trailing slash) is refused.
+        std.sys.Fs.make_dir_all("/a")?
+        std.sys.Fs.symlink("/outside", "/a/old")?
+        migrate_old_home("/a/old", "/a/new")
+        migrate_old_home("/a/old/", "/a/new")
+        assert std.sys.Fs.lstat("/a/old")?.kind is .Symlink && entry_stat("/a/new")?.is_none()
+        std.sys.Fs.make_dir_all("/a/new")?
+        migrate_old_home("/a/old", "/a/new")
+        assert entry_stat("/a/new/keep.txt")?.is_none() && std.sys.Fs.read_text("/outside/keep.txt")? == "precious"
+        std.sys.Fs.symlink("/nowhere", "/a/dangling")?
+        migrate_old_home("/a/dangling", "/a/new2")
+        assert std.sys.Fs.lstat("/a/dangling")?.kind is .Symlink && entry_stat("/a/new2")?.is_none()
+
+        // Symlinked new (live, dangling, and with trailing slash) and file new are refused.
+        put_file("/b/old/launcher.json", "mine")?
+        std.sys.Fs.symlink("/outside", "/b/new")?
+        migrate_old_home("/b/old", "/b/new")
+        migrate_old_home("/b/old", "/b/new/")
+        assert std.sys.Fs.lstat("/b/new")?.kind is .Symlink
+        assert entry_stat("/outside/launcher.json")?.is_none()
+        assert std.sys.Fs.read_text("/b/old/launcher.json")? == "mine"
+
+        std.sys.Fs.symlink("/nowhere", "/b/dangling")?
+        migrate_old_home("/b/old", "/b/dangling")
+        assert std.sys.Fs.lstat("/b/dangling")?.kind is .Symlink
+        assert std.sys.Fs.read_text("/b/old/launcher.json")? == "mine"
+
+        put_file("/b/file", "stay")?
+        migrate_old_home("/b/old", "/b/file")
+        assert std.sys.Fs.read_text("/b/file")? == "stay"
+        assert std.sys.Fs.read_text("/b/old/launcher.json")? == "mine"
+
+        // Symlinked or file parents of new (and symlinked parent of old) are refused.
+        std.sys.Fs.symlink("/outside", "/b/linkshare")?
+        migrate_old_home("/b/old", "/b/linkshare/marrow")
+        assert entry_stat("/outside/marrow")?.is_none() && std.sys.Fs.read_text("/b/old/launcher.json")? == "mine"
+
+        migrate_old_home("/b/old", "/b/linkshare/share/marrow")
+        assert entry_stat("/outside/share")?.is_none() && std.sys.Fs.read_text("/b/old/launcher.json")? == "mine"
+
+        std.sys.Fs.make_dir_all("/outside/existing")?
+        migrate_old_home("/b/old", "/b/linkshare/existing")
+        assert entry_stat("/outside/existing/launcher.json")?.is_none() && std.sys.Fs.read_text("/b/old/launcher.json")? == "mine"
+
+        migrate_old_home("/b/old", "/b/file/marrow")
+        assert std.sys.Fs.read_text("/b/old/launcher.json")? == "mine"
+
+        put_file("/outside/src/marrow/launcher.json", "away")?
+        std.sys.Fs.symlink("/outside/src", "/b/oldparent")?
+        migrate_old_home("/b/oldparent/marrow", "/b/fresh")
+        assert entry_stat("/b/fresh")?.is_none() && std.sys.Fs.read_text("/outside/src/marrow/launcher.json")? == "away"
+
+        // Inside a merge, symlinked entries, symlinked instances, stray files in instances, and
+        // dangling symlinks at the destination are never moved, followed, or overwritten.
+        put_file("/m/old/good.json", "ok")?
+        put_file("/m/old/blocked.json", "from-old")?
+        std.sys.Fs.symlink("/outside", "/m/old/toplink")?
+        put_file("/m/old/instances/ok/pack.json", "ok")?
+        put_file("/m/old/instances/blocked/pack.json", "from-old")?
+        put_file("/m/old/instances/stray.txt", "stray")?
+        std.sys.Fs.symlink("/outside", "/m/old/instances/packlink")?
+
+        std.sys.Fs.make_dir_all("/m/new/instances")?
+        std.sys.Fs.symlink("/nowhere/file", "/m/new/blocked.json")?
+        std.sys.Fs.symlink("/nowhere/pack", "/m/new/instances/blocked")?
+
+        migrate_old_home("/m/old", "/m/new")
+        assert std.sys.Fs.read_text("/m/new/good.json")? == "ok"
+        assert std.sys.Fs.read_text("/m/new/instances/ok/pack.json")? == "ok"
+        assert std.sys.Fs.lstat("/m/old/toplink")?.kind is .Symlink && entry_stat("/m/new/toplink")?.is_none()
+        assert std.sys.Fs.lstat("/m/old/instances/packlink")?.kind is .Symlink && entry_stat("/m/new/instances/packlink")?.is_none()
+        assert std.sys.Fs.read_text("/m/old/instances/stray.txt")? == "stray" && entry_stat("/m/new/instances/stray.txt")?.is_none()
+        assert std.sys.Fs.lstat("/m/new/blocked.json")?.kind is .Symlink && std.sys.Fs.read_text("/m/old/blocked.json")? == "from-old"
+        assert std.sys.Fs.lstat("/m/new/instances/blocked")?.kind is .Symlink && std.sys.Fs.read_text("/m/old/instances/blocked/pack.json")? == "from-old"
+
+        // Symlinked old/instances or new/instances is never traversed or moved.
+        std.sys.Fs.make_dir_all("/i/old")?
+        std.sys.Fs.symlink("/outside", "/i/old/instances")?
+        std.sys.Fs.make_dir_all("/i/new")?
+        migrate_old_home("/i/old", "/i/new")
+        assert std.sys.Fs.lstat("/i/old/instances")?.kind is .Symlink && entry_stat("/i/new/instances")?.is_none()
+
+        put_file("/j/old/instances/p1/pack.json", "p1")?
+        std.sys.Fs.make_dir_all("/j/new")?
+        std.sys.Fs.symlink("/outside", "/j/new/instances")?
+        migrate_old_home("/j/old", "/j/new")
+        assert std.sys.Fs.lstat("/j/new/instances")?.kind is .Symlink
+        assert entry_stat("/outside/p1")?.is_none()
+        assert std.sys.Fs.read_text("/j/old/instances/p1/pack.json")? == "p1"
+    }
+}
+
+test "move_home_for runs only on macOS without MARROW_HOME and with safe absolute paths" {
+    provide { std.sys.MemFs } {
+        let user = "/Users/user"
+        let old = "${user}/Library/Application Support/marrow"
+        let def = home_for(false, true, "", "", "", user)
+        put_file("${old}/instances/p1/pack.json", "p1")?
+        put_release("${old}/runtime/0.3.3", "old")?
+
+        // Non-macOS, explicit MARROW_HOME, and relative or empty paths all skip migration.
+        move_home_for(false, "", user, def)
+        move_home_for(true, "/custom/marrow", user, "/custom/marrow")
+        move_home_for(true, def, user, def)
+        move_home_for(true, "", "", def)
+        move_home_for(true, "", "rel/home", def)
+        move_home_for(true, "", user, home_for(false, true, "", "", "rel/xdg", user))
+        assert std.sys.Fs.read_text("${old}/instances/p1/pack.json")? == "p1"
+        assert entry_stat(def)?.is_none() && entry_stat("/custom/marrow")?.is_none()
+
+        // XDG_DATA_HOME pointing at the old parent makes old == new, so nothing changes.
+        let same = home_for(false, true, "", "", "${user}/Library/Application Support", user)
+        move_home_for(true, "", user, same)
+        assert std.sys.Fs.read_text("${old}/instances/p1/pack.json")? == "p1"
+
+        // A symlinked ~/.local is refused even when its target already has a real share/ folder.
+        std.sys.Fs.make_dir_all("/outside/share")?
+        std.sys.Fs.symlink("/outside", "${user}/.local")?
+        move_home_for(true, "", user, def)
+        assert entry_stat("/outside/share/marrow")?.is_none()
+        assert std.sys.Fs.read_text("${old}/instances/p1/pack.json")? == "p1"
+        std.sys.Fs.remove("${user}/.local")?
+
+        // On macOS with MARROW_HOME unset, the old folder moves and move_runtimes follows cleanly.
+        move_home_for(true, "", user, def)
+        move_runtimes(def)
+        assert entry_stat(old)?.is_none()
+        assert std.sys.Fs.read_text("${def}/instances/p1/pack.json")? == "p1"
+        assert runtime_dir(def) == "${def}/runtimes" && has_release(def, "0.3.3")
+
+        // A symlinked ~/Library is refused too.
+        put_file("/outside/lib/Application Support/marrow/launcher.json", "away")?
+        std.sys.Fs.make_dir_all("/tmp/u2")?
+        std.sys.Fs.symlink("/outside/lib", "/tmp/u2/Library")?
+        move_home_for(true, "", "/tmp/u2", "/tmp/u2/.local/share/marrow")
+        assert entry_stat("/tmp/u2/.local/share/marrow")?.is_none()
+        assert std.sys.Fs.read_text("/outside/lib/Application Support/marrow/launcher.json")? == "away"
+
+        // Absolute XDG_DATA_HOME receives the migrated folder.
+        put_file("/tmp/u3/Library/Application Support/marrow/launcher.json", "xdg")?
+        let xdg_home = home_for(false, true, "", "", "/tmp/u3-xdg", "/tmp/u3")
+        move_home_for(true, "", "/tmp/u3", xdg_home)
+        assert entry_stat("/tmp/u3/Library/Application Support/marrow")?.is_none()
+        assert std.sys.Fs.read_text("${xdg_home}/launcher.json")? == "xdg"
+    }
+}
+
+test "migrate_old_home works on a real disk and leaves a held folder intact" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-home-move")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().replace("\\", "/")
+
+        // Fresh move (with a held file blocking rename on Windows, then succeeding once closed).
+        let old = "${dir.path()}\\Library\\Application Support\\marrow"
+        let old_p = "${root}/Library/Application Support/marrow"
+        let new_p = "${root}/.local/share/marrow"
+        let new = if std.os.windows() { "${dir.path()}\\.local\\share\\marrow" } else { new_p.clone() }
+        let src = if std.os.windows() { old } else { old_p.clone() }
+        put_file("${old_p}/instances/alpha/pack.json", "alpha")?
+        {
+            let held = std.sys.Fs.open("${old_p}/instances/alpha/pack.json", .Read)?
+            defer std.sys.Fs.close_quiet(move held)
+            migrate_old_home(src, new)
+            if std.os.windows() {
+                assert std.sys.Fs.read_text("${old_p}/instances/alpha/pack.json")? == "alpha"
+                assert entry_stat(new_p)?.is_none()
+            }
+        }
+        migrate_old_home(src, new)
+        assert entry_stat(old_p)?.is_none()
+        assert std.sys.Fs.read_text("${new_p}/instances/alpha/pack.json")? == "alpha"
+
+        // Clean merge removes empty old/instances and old on the real filesystem.
+        put_file("${root}/m-old/instances/beta/pack.json", "beta")?
+        put_file("${root}/m-old/launcher.json", "cfg")?
+        put_file("${root}/m-new/store/blob", "keep")?
+        put_file("${root}/m-new/instances/alpha/pack.json", "alpha")?
+        migrate_old_home("${root}/m-old", "${root}/m-new")
+        assert std.sys.Fs.read_text("${root}/m-new/instances/alpha/pack.json")? == "alpha"
+        assert std.sys.Fs.read_text("${root}/m-new/instances/beta/pack.json")? == "beta"
+        assert std.sys.Fs.read_text("${root}/m-new/launcher.json")? == "cfg"
+        assert std.sys.Fs.read_text("${root}/m-new/store/blob")? == "keep"
+        assert entry_stat("${root}/m-old")?.is_none()
+
+        // Partial merge keeps conflicting entries and non-empty old directories.
+        put_file("${root}/p-old/instances/alpha/pack.json", "old-alpha")?
+        put_file("${root}/p-old/instances/gamma/pack.json", "gamma")?
+        migrate_old_home("${root}/p-old", "${root}/m-new")
+        assert std.sys.Fs.read_text("${root}/m-new/instances/alpha/pack.json")? == "alpha"
+        assert std.sys.Fs.read_text("${root}/p-old/instances/alpha/pack.json")? == "old-alpha"
+        assert std.sys.Fs.read_text("${root}/m-new/instances/gamma/pack.json")? == "gamma"
+        assert entry_stat("${root}/p-old/instances/gamma")?.is_none()
+        assert is_real_dir("${root}/p-old/instances") && is_real_dir("${root}/p-old")
+
+        // On case-insensitive Windows, an empty folder matched under another case is not removed.
+        if std.os.windows() {
+            std.sys.Fs.make_dir_all("${root}/CaseDir")?
+            migrate_old_home("${root}/CaseDir", "${root}/casedir")
+            assert is_real_dir("${root}/CaseDir")
+        }
+    }
+}
