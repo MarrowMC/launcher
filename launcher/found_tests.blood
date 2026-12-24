@@ -100,3 +100,25 @@ test "a published pack for another Minecraft is not begun, whatever is pressed" 
     tell(mut s, .AddEntry(at))
     assert s.coming.is_empty() && s.notice is .Some(n) && n.text.contains("runs on Minecraft 26.3")
 }
+
+test "what two packs wait for still comes when one of them takes it out" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    tell(mut s, .AddEntry(ember))
+    let both = s.packs[0].clone()
+    s.packs.push(Pack { id: "p2", name: "B", ..both })
+    tell(mut s, .Undo)
+    assert !s.packs[0].has("ember") && s.packs[1].has("ember")
+    assert s.coming.len() == 1 && s.ungets.is_empty()
+}
+
+test "Stop names the pack that is looked at, also when another one sent for the mod" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    tell(mut s, .AddEntry(ember))
+    tell(mut s, .IntoNew)
+    let name = s.packs[1].name.clone()
+    tell(mut s, .AddEntry(ember))
+    tell(mut s, .CallOff(s.coming[0].n))
+    assert s.notice is .Some(n) && n.text.contains("Stopped. Ember is still in ${name}.")
+}

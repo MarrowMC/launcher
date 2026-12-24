@@ -10,6 +10,8 @@ pub struct Coming {
     pub pack: str = ""
     /// Every entry in it. A published pack is among them too.
     pub ids: Vec<str>
+    /// The versions of them that were sent for.
+    pub mods: Vec<store.Wanted> = []
     /// What a published pack holds is being found out first.
     pub seeks: bool = false
     pub done: u64 = 0
@@ -75,6 +77,11 @@ pub fn State.coming_with(s: State, id: str) -> Option<u64> {
     .None
 }
 
+/// Whether this very version of `id` is on its way, to whichever pack. Another one is another file.
+priv fn State.comes(s: State, id: str, version: str) -> bool {
+    s.coming.any({ c => c.ids.contains(id) && !c.mods.any({ w => w.id == id && !w.version.is_empty() && !version.is_empty() && w.version != version }) })
+}
+
 /// What is on its way to a pack.
 pub fn State.coming_to(s: State, pack: str) -> Option<u64> {
     for i in 0..s.coming.len() { if s.coming[i].pack == pack { return .Some(i) } }
@@ -110,13 +117,13 @@ pub fn State.seek(mut s: State, entry: u64) {
 
 /// Sends for these. `also` is the published pack they make up.
 pub fn State.fetch(mut s: State, ix: Option<u64>, name: str, items: Vec<Item>, also: str = "") {
-    let new = [i.clone() for i in items if i.on && i.dir.is_empty() && !is_packed(i.id) && s.coming_with(i.id) is .None]
+    let new = [i.clone() for i in items if i.on && i.dir.is_empty() && !is_packed(i.id) && !s.comes(i.id, i.version)]
     if new.is_empty() { return }
     let ids = [i.id.clone() for i in new]
     if !also.is_empty() { ids.push(also.clone()) }
     s.tickets += 1
     let (pack, game, marrow) = match ix { .Some(at) => (s.packs[at].id.clone(), s.packs[at].game.clone(), s.packs[at].marrow.clone()), .None => ("", GAME_LATEST.clone(), "") }
-    s.coming.push(Coming { n: s.tickets, name: name.clone(), pack: pack.clone(), ids })
+    s.coming.push(Coming { n: s.tickets, name: name.clone(), pack: pack.clone(), ids, mods: [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in new] })
     s.gets.push(Get { n: s.tickets, pack, mods: wants(new), shaders: [i.clone() for i in new if is_shader(i.id)], game, marrow })
 }
 
@@ -276,7 +283,9 @@ pub fn State.look_over(mut s: State, ix: u64) {
 
 /// Calls a download off. What has come of it is kept, and the pack stays as it is.
 pub fn State.call_off(mut s: State, n: u64) {
-    if s.coming.find_index({ c => c.n == n }) is .Some(i) && !s.coming[i].pack.is_empty() && s.packs.find_index({ p => p.id == s.coming[i].pack }) is .Some(ix) {
+    if s.coming.find_index({ c => c.n == n }) is .Some(i) && !s.coming[i].pack.is_empty() && s.packs.find_index({ p => p.id == s.coming[i].pack }) is .Some(sent) {
+        // Another pack can have sent for it, and the player looks at this one.
+        let ix = if s.target() is .Some(at) && s.coming[i].ids.all({ id => s.packs[at].has(id) }) { at } else { sent }
         let (name, of) = (s.coming[i].name.clone(), s.packs[ix].name.clone())
         s.note(if name == of { "Stopped. ${of} still has the mods that did not arrive." } else { "Stopped. ${name} is still in ${of}." })
     }

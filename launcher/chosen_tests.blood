@@ -77,6 +77,31 @@ test "an older version goes straight into a pack that does not have the mod" {
     assert !s.packs[0].has("ember")
 }
 
+test "a pack that changed its Marrow meanwhile is asked about again before it gets the mod" {
+    let s = with_releases()
+    let at = s.catalogue.find("ember") ?? 99
+    tell_it(mut s, .UseRelease { entry: at, i: 1 })
+    s.packs[0].marrow = "0.3.5"
+    s.hear(.Chosen { n: s.gets[0].n, missed: [], said: "" })
+    assert !s.packs[0].has("ember") && s.release_way(at, 1) == .Checking
+    let last = s.gets[s.gets.len() - 1].clone()
+    assert last.look && last.marrow == "0.3.5"
+    s.hear(.Chosen { n: last.n, missed: [], said: "" })
+    assert s.packs[0].has("ember") && s.packs[0].items[0].version == "1.1.0"
+}
+
+test "an older version is sent for while the newest is on its way to another pack" {
+    let s = with_releases()
+    let at = s.catalogue.find("ember") ?? 99
+    tell_it(mut s, .AddEntry(at))
+    tell_it(mut s, .IntoNew)
+    s.gets.clear()
+    tell_it(mut s, .UseRelease { entry: at, i: 1 })
+    s.hear(.Chosen { n: s.gets[0].n, missed: [], said: "" })
+    assert s.packs[1].items[0].version == "1.1.0"
+    assert s.gets.any({ g => !g.look && g.mods.any({ m => m.id == "ember" && m.version == "1.1.0" }) })
+}
+
 test "a version the pack cannot play is not taken, and the player is told why" {
     let s = with_releases()
     let at = s.catalogue.find("ember") ?? 99
