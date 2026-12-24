@@ -67,10 +67,10 @@ pub struct Playing {
 /// Why the last try to play a pack came to nothing.
 pub struct Trouble { pub id: str, pub said: str, pub todo: str, pub log: str, pub fix: Fix = .Nothing }
 
-/// What would let the pack be played, when one press can do it. The lists are ids of mods.
 /// A mod a world was made with. One the player builds has its folder and its name with it.
 @derive(Eq, Show) pub struct Absent { pub id: str, pub name: str = "", pub dir: str = "" }
 
+/// What would let the pack be played, when one press can do it. The lists of words are ids of mods.
 pub enum Fix {
     Nothing
     /// The reason is known and lies outside the pack, so going back to an older Marrow is not offered.
@@ -256,10 +256,6 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Gained(more) => s.note(s.gains_words(more), true)
         .Pinned { id, mods } => {
             let _ = s.approved.remove(id)
-            // What it is played with now may be missed again some day.
-            let back: Set<str> = Set.new()
-            for (mod, version) in mods { let _ = back.insert(mod.clone()) }
-            for i in 0..s.packs.len() { if s.packs[i].id == id { s.packs[i].waived.retain { w => !back.contains(trusted_at_id(w)) } } }
             let had: Map<str, str> = Map.new()
             for (mod, version) in mods { had.insert(mod.clone(), version.clone()) }
             for i in 0..s.packs.len() {
@@ -527,6 +523,13 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     }
     let id = s.packs[ix].id.clone()
     let approved = s.approved.lookup(id) ?? []
+    // What it is played with now, the player's own mods too, may be missed again some day.
+    let on: Set<str> = Set.new()
+    for i in s.packs[ix].items { if i.on { let _ = on.insert(i.id.clone()) } }
+    if s.packs[ix].waived.any({ w => on.contains(trusted_at_id(w)) }) {
+        s.packs[ix].waived.retain { w => !on.contains(trusted_at_id(w)) }
+        s.touch(ix)
+    }
     s.playing = .Some(Playing { id: id.clone(), since: s.now })
     s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted: s.packs[ix].trusted.clone(), trusted_at: s.packs[ix].trusted_at.clone(), approved, waived: s.packs[ix].waived.clone(), into })
 }
