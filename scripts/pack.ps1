@@ -10,7 +10,7 @@ try {
     if ($LASTEXITCODE) { throw 'the build failed' }
     New-Item $To -ItemType Directory -Force | Out-Null
     foreach ($d in 'art', 'fonts') { if (Test-Path "$To\$d") { Remove-Item "$To\$d" -Recurse -Force }; Copy-Item "launcher\$d" "$To\$d" -Recurse }
-    Copy-Item launcher\catalogue.json $To -Force
+    Copy-Item launcher\catalogue.json, LICENSE, THIRD_PARTY_NOTICES.md $To -Force
     $exe = "$To\Marrow.exe"
     $b = [IO.File]::ReadAllBytes("$root\out\marrow.exe")
     $pe = [BitConverter]::ToInt32($b, 0x3c)
