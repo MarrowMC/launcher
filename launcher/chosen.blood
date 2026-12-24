@@ -1,0 +1,65 @@
+/// Another version of a mod in a pack, older or newer, picked on the mod's own page. Whether the
+/// pack's Marrow can load it is found out first, so a pack is never left with one it cannot play.
+namespace launcher
+
+/// A version that was picked, while it is being looked up.
+@derive(Eq, Show)
+pub struct Picking { pub n: u64, pub pack: str, pub id: str, pub version: str }
+
+/// How a version stands with the pack that mods go to.
+@derive(Copy, Eq, Show)
+pub enum Stand {
+    /// The pack has nothing to do with it.
+    None
+    Using
+    Checking
+    Use
+}
+
+/// How release `i` of an entry stands with the pack on hand.
+pub fn State.release_way(s: State, entry: u64, i: u64) -> Stand {
+    let e = s.catalogue.entries[entry]
+    let .Some(ix) = s.target() else { return .None }
+    if e.pack || is_shader(e.id) || i >= e.releases.len() { return .None }
+    let .Some(at) = s.packs[ix].index(e.id) else { return .None }
+    let r = e.releases[i]
+    if !s.packs[ix].items[at].dir.is_empty() || (!r.game.is_empty() && r.game != s.packs[ix].game) { return .None }
+    // A pack that never played has the newest.
+    let has = s.packs[ix].items[at].version
+    if has == r.version || (has.is_empty() && i == 0) { return .Using }
+    if s.picking is .Some(c) && c.pack == s.packs[ix].id && c.id == e.id && c.version == r.version { return .Checking }
+    .Use
+}
+
+/// Looks a version up for the pack on hand. Picking another one meanwhile is what counts.
+pub fn State.choose(mut s: State, entry: u64, i: u64) {
+    if entry >= s.catalogue.entries.len() || s.release_way(entry, i) != .Use { return }
+    let ix = s.target() ?? return
+    let (id, version) = (s.catalogue.entries[entry].id.clone(), s.catalogue.entries[entry].releases[i].version.clone())
+    s.tickets += 1
+    s.picking = .Some(Picking { n: s.tickets, pack: s.packs[ix].id.clone(), id: id.clone(), version: version.clone() })
+    s.gets.push(Get { n: s.tickets, mods: [store.Wanted { id, version }], game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), look: true, picks: true })
+}
+
+/// Gives the pack the version that was picked, or says why it cannot have it.
+priv fn chosen(mut s: State, n: u64, missed: Vec<Missed>, said: str) {
+    let .Some(c) = s.picking.clone() else { return }
+    if c.n != n { return }
+    s.picking = .None
+    if !said.is_empty() { s.note(said.clone()); return }
+    if !missed.is_empty() {
+        let m = missed[0]
+        s.note(m.why.advice(if m.id == c.id { "${s.name_of(c.id)} ${c.version}" } else { s.name_of(m.id) }).said.clone())
+        return
+    }
+    // The pack can be gone by now, or the mod out of it.
+    let .Some(ix) = s.packs.find_index({ p => p.id == c.pack }) else { return }
+    let .Some(at) = s.packs[ix].index(c.id) else { return }
+    if !s.packs[ix].items[at].dir.is_empty() { return }
+    let before = s.packs[ix].clone()
+    s.packs[ix].items[at].version = c.version.clone()
+    s.touch(ix)
+    if s.at == .Some(ix) { s.remod(true) }
+    s.fetch(.Some(ix), before.items[at].name.clone(), [s.packs[ix].items[at].clone()])
+    say(mut s, mut ui.Cmds.new<Msg>(), "${before.name} plays ${before.items[at].name} ${c.version} now.", .Some(move before))
+}

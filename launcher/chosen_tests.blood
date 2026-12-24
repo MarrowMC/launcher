@@ -1,0 +1,77 @@
+namespace launcher
+
+priv fn with_releases() -> State {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, marrow: "0.3.6" }], 1_000_000)
+    let at = s.catalogue.find("ember") ?? 99
+    let e = s.catalogue.entries[at].clone()
+    e.latest = "1.2.0"
+    e.releases = [Release { version: v.clone(), notes: "What changed in it, told at some length so that it takes more than one line of the page.", game: GAME_LATEST } for v in ["1.2.0", "1.1.0", "1.0.0"]]
+    e.releases.push(Release { version: "0.9.0", notes: "Old", game: "1.21.4" })
+    s.catalogue.tell(e)
+    s.at = .Some(0)
+    move s
+}
+
+test "another version of a mod is taken once the pack can play it, and nothing on the page moves" {
+    let s = with_releases()
+    let at = s.catalogue.find("ember") ?? 99
+    tell_it(mut s, .OpenMod(at))
+    assert [s.release_way(at, i) for i in 0..5].all({ w => w is .None })
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let rows = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story").child("releases")
+    let was = [w.rect_of(rows.child("release").index(i)) for i in 0..4]
+    assert was[3] is .Some(r) && r.h > 0.0
+    // Adding it says which one there is, and leaves the lines where they were.
+    tell_it(mut s, .AddEntry(at))
+    s.coming.clear()
+    s.gets.clear()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert [w.rect_of(rows.child("release").index(i)) for i in 0..4] == was
+    assert s.release_way(at, 0) == .Using && s.release_way(at, 1) == .Use && s.release_way(at, 3) == .None
+    // This one is further down than the window shows.
+    tell_it(mut s, .UseRelease { entry: at, i: 2 })
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Activate { id: rows.child("release").index(1).child("way").child("use") }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert [w.rect_of(rows.child("release").index(i)) for i in 0..4] == was
+    assert s.gets.len() == 2 && s.gets[1].picks && s.gets[1].marrow == "0.3.6" && s.gets[1].mods[0].version == "1.1.0"
+    assert s.release_way(at, 1) == .Checking && s.release_way(at, 2) == .Use && s.packs[0].items[0].version == "1.2.0"
+    // Only the one picked last counts.
+    s.hear(.Chosen { n: s.gets[0].n, missed: [], said: "" })
+    assert s.packs[0].items[0].version == "1.2.0"
+    s.hear(.Chosen { n: s.gets[1].n, missed: [], said: "" })
+    assert s.packs[0].items[0].version == "1.1.0" && s.release_way(at, 1) == .Using && s.release_way(at, 0) == .Use
+    assert s.gets.any({ g => !g.look && g.pack == "p1" && g.mods.any({ m => m.id == "ember" && m.version == "1.1.0" }) })
+    tell_it(mut s, .Undo)
+    assert s.packs[0].items[0].version == "1.2.0"
+}
+
+test "a version the pack cannot play is not taken, and the player is told why" {
+    let s = with_releases()
+    let at = s.catalogue.find("ember") ?? 99
+    tell_it(mut s, .AddEntry(at))
+    let had = s.packs[0].items[0].version.clone()
+    s.gets.clear()
+    s.choose(at, 2)
+    s.hear(.Chosen { n: s.gets[0].n, missed: [Missed { id: "ember", why: .OtherMarrow }], said: "" })
+    assert s.packs[0].items[0].version == had && s.picking is .None && s.notice is .Some(n) && n.text == "Ember 1.0.0 is made for another Marrow than this pack has."
+    s.choose(at, 2)
+    s.hear(.Chosen { n: s.gets[1].n, missed: [], said: "Marrow could not reach the registry." })
+    assert s.packs[0].items[0].version == had && s.release_way(at, 2) == .Use
+    // The mod can be out of the pack, or the player's own, before the answer comes.
+    s.choose(at, 2)
+    s.packs[0].remove("ember")
+    s.hear(.Chosen { n: s.gets[2].n, missed: [], said: "" })
+    assert !s.packs[0].has("ember")
+    // Nothing for a mod that is built here, nor in the library, which has no pack.
+    s.packs[0].items.push(Item { id: "ember", name: "Ember", version: "1.0.0", dir: "C:/x" })
+    assert s.release_way(at, 1) == .None
+    s.packs[0].items[0].dir = ""
+    s.loose = true
+    s.choose(at, 1)
+    assert s.release_way(at, 1) == .None && s.gets.len() == 3
+}
