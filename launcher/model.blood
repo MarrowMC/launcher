@@ -80,6 +80,8 @@ pub enum Msg {
     /// Looks through the packs.
     Sought(ui.FieldChange)
     FindMods
+    /// Puts the keyboard on this page's own field, or on the catalogue's when it has none.
+    Find
     Escape
     /// Wheel travel over the page's list, in points.
     Scroll(f32)
@@ -100,6 +102,8 @@ pub enum Msg {
     /// Leaves a mod of the player's out of the library, or everything in a folder.
     HideMade(u64)
     HideIn(str)
+    /// Shows what is hidden, at the end of the player's own.
+    ToHidden
     /// Brings back what was hidden, by its place in the settings.
     Unhide(u64)
     DropFolder(u64)
@@ -202,6 +206,8 @@ pub struct Notice {
     pub leads: bool = false
     /// What was hidden just now, which Undo brings back.
     pub hid: str = ""
+    /// A shader pack of the player's own that was removed just now, which Undo puts back.
+    pub back: str = ""
     /// The enclosing folder that holds more visible local mods, if any.
     pub around: str = ""
     /// How many local mods in `around` would be hidden together.
@@ -209,7 +215,7 @@ pub struct Notice {
 }
 
 /// Whether this notice offers an Undo action.
-pub fn Notice.undoes(n: Notice) -> bool { n.before is .Some(_) || !n.hid.is_empty() }
+pub fn Notice.undoes(n: Notice) -> bool { n.before is .Some(_) || !n.hid.is_empty() || !n.back.is_empty() }
 
 /// Says something that no press asked for. A pack that can still be put back stays so, beside the
 /// words that Undo belongs to.
@@ -220,14 +226,18 @@ pub fn State.note(mut s: State, move text: str, sticky: bool = false) {
     let shown = move text
     let leads = false
     let hid = ""
+    let back = ""
     if s.notice is .Some(o) && (o.sticky || o.undoes()) {
         keep_sticky = sticky || o.sticky
         leads = o.leads
         hid = o.hid.clone()
+        back = o.back.clone()
         shown = if o.text.contains(shown) { o.text.clone() } else { "${o.text} ${shown}" }
     }
     s.serial += 1
-    s.notice = .Some(Notice { serial: s.serial, text: move shown, before, sticky: keep_sticky, leads, hid })
+    // What was typed after the one before was typed after what this one still speaks of.
+    if s.notice is .Some(o) && s.wrote == o.serial { s.wrote = s.serial }
+    s.notice = .Some(Notice { serial: s.serial, text: move shown, before, sticky: keep_sticky, leads, hid, back })
 }
 
 /// Writes down why a pack could not be played. Its own page says so, and from any other page this
@@ -289,6 +299,8 @@ pub struct State {
     pub fitting: [u64; 3] = [0, 0, 0]
     /// Whether Play was pressed only just now.
     pub hasty: bool = false
+    /// Something just left the library, and the row after it slid under the pointer.
+    pub slid: bool = false
     /// What was put in a pack a moment ago, by a pointer that is still on its key.
     pub just: str = ""
     /// What is on its way, how many times something was sent for, and work for that worker.
@@ -419,6 +431,8 @@ pub struct State {
     pub bound_for: Into = .Menu
     /// What the keyboard is on, or none while the player uses the mouse.
     pub focus: ui.Id = ui.Id.none()
+    /// The notice that stood when something was last typed in a field.
+    pub wrote: u64 = 0
     /// The pack being played, and why the last one was not.
     pub playing: Option<Playing> = .None
     pub trouble: Option<Trouble> = .None
@@ -602,13 +616,13 @@ pub fn State.enter(mut s: State, to: Page) {
         .Browse => if s.found_for == s.game() { s.show_found() } else { s.refind() }
         .Home => if s.at is .Some(ix) { s.play_pack(ix) }
         .Library => {
-            s.kept.set("")
             s.seek_made()
-            s.repile(false)
+            s.repile(true)
         }
         .Packs => {
-            s.sought.set("")
-            s.reshelve(false)
+            // With few packs there is no field to see the search in, or to clear it.
+            if s.packs.len() < SOUGHT_FROM { s.sought.set("") }
+            s.reshelve(true)
             for i in 0..s.packs.len() { s.look_newer(i) }
             if s.packs.is_empty() { for i in s.catalogue.ready() { s.want_row(i) } }
         }
@@ -913,6 +927,8 @@ pub fn State.remod(mut s: State, keep: bool) {
     if keep { let _ = s.mods.scroll_to(was) }
     let ids = [i.id.clone() for i in s.packs[ix].items]
     for id in ids { s.want_icon(id) }
+    let own = [s.own_art(i.dir) for i in s.packs[ix].items if !i.dir.is_empty()]
+    for art in own { if !art.is_empty() { s.want("${art}@icon") } }
 }
 
 /// Runs the search again and returns to its first result. Mods that do not run on the pack's

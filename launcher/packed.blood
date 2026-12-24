@@ -183,16 +183,66 @@ priv fn kept_packed(home: str) -> Vec<store.Stock> needs { std.sys.Fs } {
     move out
 }
 
+priv fn library_dir(home: str) -> str { "${home}/library" }
+
+/// Where one waits for as long as its removal can be undone.
+priv fn gone_dir(home: str) -> str { "${home}/library/shaderpacks-removed" }
+
+/// Deletes what was removed before, for good.
+priv fn forget_packed(home: str) needs { std.sys.Fs } {
+    let dir = gone_dir(home)
+    let real = try { check_real_dir(library_dir(home))? && check_real_dir(dir)? } catch { std.sys.IoError { .. } => false }
+    if !real { return }
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for f in all {
+        if !(f.kind is .File) || !f.name.ends_with(".zip") || !is_stem(f.name[0..f.name.len() - 4]) { continue }
+        let path = "${dir}/${f.name}"
+        let st = std.sys.Fs.lstat(path) ?? continue
+        if !(st.kind is .File) { continue }
+        std.sys.Fs.remove(path) ?? ()
+    }
+}
+
+/// Puts one back that was removed last, unless another came in its place.
+priv fn regain_packed(home: str, id: str) needs { std.sys.Fs } fails { store.Error } {
+    let stem = stem_of(id)
+    if !is_stem(stem) { return }
+    let from = "${gone_dir(home)}/${stem}.zip"
+    let dir = packed_dir(home)
+    let to = "${dir}/${stem}.zip"
+    try {
+        if !check_real_dir(library_dir(home))? || !check_real_dir(gone_dir(home))? {
+            fail std.sys.IoError { kind: .NotFound, path: from }
+        }
+        if check_real_dir(dir)? {
+            if entry_stat(to)? is .Some(there) {
+                if there.kind is .File { return }
+                fail std.sys.IoError { kind: .Invalid, path: to.clone() }
+            }
+        }
+        let .Some(st) = entry_stat(from)? else { fail std.sys.IoError { kind: .NotFound, path: from } }
+        if !(st.kind is .File) { fail std.sys.IoError { kind: .Invalid, path: from } }
+        ensure_real_dir(dir)?
+        std.sys.Fs.rename(from, to)?
+    } catch { std.sys.IoError { .. } => fail .Disk { path: to } }
+}
+
+/// Takes one out of the library. It is the player's own file, so it is kept until the next goes.
 priv fn drop_packed(home: str, id: str) needs { std.sys.Fs } fails { store.Error } {
     let stem = stem_of(id)
     if !is_stem(stem) { return }
     let dir = packed_dir(home)
     let path = "${dir}/${stem}.zip"
+    let gone = gone_dir(home)
+    let dst = "${gone}/${stem}.zip"
     try {
-        if !check_real_dir(dir)? { return }
+        if !check_real_dir(library_dir(home))? || !check_real_dir(dir)? { return }
         let .Some(st) = entry_stat(path)? else { return }
         if !(st.kind is .File) { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
-        std.sys.Fs.remove(path)?
+        ensure_real_dir(gone)?
+        forget_packed(home)
+        if entry_stat(dst)? is .Some(_) { fail std.sys.IoError { kind: .Invalid, path: dst } }
+        std.sys.Fs.rename(path, dst)?
     } catch {
         std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail .Disk { path } }
     }

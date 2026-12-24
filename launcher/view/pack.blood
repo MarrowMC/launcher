@@ -13,26 +13,32 @@ priv fn switch(mut v: ui.View<Msg>, key: str, on: bool, k: Kit, move msg: Msg) {
     heed(mut v, k.focus, v.scope_id().child(key))
 }
 
-/// Where one of the player's own mods is, or what is wrong with it.
+/// What one of the player's own mods says of itself, or else where it is, or what is wrong with it.
 priv fn own_line(mut v: ui.View<Msg>, s: State, dir: str, k: Kit) {
     match s.broken.lookup(dir) {
         .Some(why) => v.text_box("why", why, .Fill, .Fixed(20.0), k.body)
-        .None => v.text_box("dir", folder_words(dir, s.user), .Fill, .Fixed(20.0), k.soft)
+        .None => {
+            let about = match s.made_at(dir) { .Some(at) => s.made[at].about.clone(), .None => "" }
+            v.text_box("dir", if about.is_empty() { folder_words(dir, s.user) } else { about }, .Fill, .Fixed(20.0), k.soft)
+        }
     }
 }
 
+/// Room for `Remove`.
+priv const OUT_W: f32 = 72.0
+
 priv fn item_of(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
     let it = p.items[i]
-    let near = v.style(ui.Style { radius: R_KEY, opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true, hover_bg: .Some(k.look.key) })
     let dim = v.style(ui.Style { opacity: if it.on { 1.0 } else { 0.4 } })
     let known = s.catalogue.find(it.id)
     let own = !it.dir.is_empty()
     let packed = is_packed(it.id)
+    let face = if own { s.own_art(it.dir) } else { "" }
     let ground = row_st(mut v, "mod", i, k)
     v.row_at("mod", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
         if own { v.on_click(.OpenItem(i)) } else if known is .Some(at) { v.on_click(.OpenMod(at)) }
         v.row("what", ui.Box { align: .Center, gap: 16.0, style: dim }) { mut v =>
-            if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else if own || packed { letter(mut v, "block", it.name, ICON, k) } else { block(mut v, "block", s, "", ICON) }
+            if !face.is_empty() { block(mut v, "block", s, face, ICON) } else if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else if own || packed { letter(mut v, "block", it.name, ICON, k) } else { block(mut v, "block", s, "", ICON) }
             v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
                 titled(mut v, s, it.name, if own { "built here" } else { match known { .Some(at) => "${if is_shader(it.id) { "shader by" } else { "by" }} ${s.catalogue.entries[at].author}", .None => "" } }, k)
                 if own { own_line(mut v, s, it.dir, k) } else { v.text_box("about", match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => if packed { FROM_FILES } else { "No longer in the catalogue" } }, .Fill, .Fixed(20.0), k.soft) }
@@ -49,11 +55,7 @@ priv fn item_of(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
                 .None => v.text_box("version", it.version, .Fixed(120.0), .Fixed(19.0), k.soft)
             }
         }
-        v.row("remove", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: near }) { mut v =>
-            v.on_click(.Remove(i))
-            mark(mut v, "mark", .Close, k.look.soft)
-        }
-        heed(mut v, k.focus, v.scope_id().child("remove"))
+        away(mut v, "Remove", OUT_W, k, .Remove(i))
         switch(mut v, "on", it.on, k, .Toggle(i))
     }
     heed(mut v, k.focus, v.id_at("mod", i))

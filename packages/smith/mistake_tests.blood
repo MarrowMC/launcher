@@ -59,3 +59,9 @@ test "a crash has its reason, its file and its line" {
 test "the answer is the last line that is one" {
     assert answer_in("fetching\n{\"ok\":true}\r\n{\"ok\":false}\n\n") == "{\"ok\":false}" && answer_in("no") == ""
 }
+
+test "a placed mistake drops control characters and keeps UTF-8 whole" {
+    let m = Mistake { message: "bad\u{1b}\tname\n`café`\u{0}", file: "gui/é\r.blood", line: 7 }
+    assert m.placed() == "gui/é .blood, line 7: bad name `café`"
+    assert (Mistake { message: "  ok\u{7f}  ", file: "\n\t" }).placed() == "ok"
+}

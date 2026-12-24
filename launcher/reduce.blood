@@ -22,6 +22,15 @@ priv fn say_hid(mut s: State, mut cmds: ui.Cmds<Msg>, move text: str, hid: str, 
     cmds.after(std.time.millis(NOTICE_MS), .Expire(s.serial))
 }
 
+/// Whether a row may leave the library now. The second press of a double click would take the next
+/// one, which has slid under the pointer.
+priv fn State.may_slide(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
+    if s.slid { return false }
+    s.slid = true
+    cmds.after(std.time.millis(HASTE_MS), .Steady)
+    true
+}
+
 /// Has typing go to a field that nobody pressed. It shows no caret until somebody presses it or
 /// writes in it.
 priv fn State.attend(mut s: State, mut cmds: ui.Cmds<Msg>, f: Field) {
@@ -61,7 +70,13 @@ priv fn add_to(mut s: State, ix: u64, mut cmds: ui.Cmds<Msg>) {
     let page = s.page
     s.loose = false
     s.show_pack(ix)
-    if page is .Library | .Mod(_) { s.page = page; s.into = false; if page is .Library { s.repile(true) }; return }
+    if page is .Library | .Mod(_) {
+        s.page = page
+        s.into = false
+        // Which of the player's own fit depends on the pack's Minecraft.
+        if page is .Library { s.repile(true) }
+        return
+    }
     s.enter(.Browse)
     s.attend(mut cmds, .Search)
 }
@@ -347,8 +362,10 @@ pub fn State.undelete(mut s: State, id: str) {
 }
 
 priv fn undo(mut s: State) {
+    s.slid = false
     let .Some(n) = std.mem.take(mut s.notice) else { return }
     if !n.hid.is_empty() { s.unhide(n.hid); return }
+    if !n.back.is_empty() { s.errands.push(.Regain(n.back.clone())); return }
     let .Some(before) = n.before else { return }
     if !s.packs.any({ p => p.id == before.id }) {
         s.deleted = [id.clone() for id in s.deleted if id != before.id]
@@ -382,10 +399,15 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Packs => {
             s.trail.clear()
+            s.sought.set("")
+            s.reshelve(false)
             s.enter(.Packs)
         }
         .Library => {
+            // Only Back comes to it as it was left.
             s.trail.clear()
+            s.kept.set("")
+            s.repile(false)
             s.enter(.Library)
         }
         .Account => {
@@ -433,7 +455,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 say(mut s, mut cmds, "${s.name_of(id)} is still in ${count_of(used, "pack", "packs")}. Remove it there first.")
                 return
             }
-            s.errands.push(.LetGo(id.clone()))
+            // The game may still read the files it was started with, whatever the pack has by now.
+            if s.playing is .Some(_) && s.tried.any({ it => it.id == id && it.dir.is_empty() }) {
+                say(mut s, mut cmds, "${s.name_of(id)} is being played. Close the game first.")
+                return
+            }
+            if s.may_slide(mut cmds) { s.errands.push(.LetGo(id.clone())) }
         }
         .AddFolder => if !s.choosing && !s.errands.any({ e => e is .Choose | .ChoosePack }) { s.choosing = true; s.errands.push(.Choose) }
         .BringPack => if !s.choosing && !s.errands.any({ e => e is .Choose | .ChoosePack }) { s.choosing = true; s.errands.push(.ChoosePack) }
@@ -451,15 +478,24 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.keep = part
             s.repile(false)
         }
-        .HideMade(i) => if i < s.made.len() {
+        .HideMade(i) => if i < s.made.len() && s.may_slide(mut cmds) {
             let m = s.made[i].clone()
             if !s.hide(m.id) { say(mut s, mut cmds, TOO_MANY_HID.clone()); return }
             let (around, n) = s.around(m.dir) ?? ("", 0)
             say_hid(mut s, mut cmds, "${m.name} is hidden.", m.id, around, n)
         }
         .HideIn(dir) => {
+            // The one hidden before is in there too, so one Undo brings back all of them.
+            if s.notice is .Some(n) && !n.hid.is_empty() && s.made.any({ m => m.id == n.hid && lies_in(m.dir, dir) }) { s.settings.hidden.retain { h => h != n.hid } }
             if !s.hide(dir) { say(mut s, mut cmds, TOO_MANY_HID.clone()); return }
             say_hid(mut s, mut cmds, "Everything in ${folder_words(dir, s.user)} is hidden.", dir)
+        }
+        .ToHidden => {
+            s.kept.set("")
+            s.keep = .Yours
+            s.repile(false)
+            let _ = s.piles.scroll_by(1_000_000.0)
+            s.show_pile()
         }
         .Unhide(i) => if i < s.settings.hidden.len() { s.unhide(s.settings.hidden[i].clone()) }
         .OpenMade(i) => if i < s.made.len() { s.errands.push(.Reveal(s.made[i].dir.clone())) }
@@ -494,10 +530,14 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.errands.push(.Link(on))
             s.errands.push(.Settle(s.settings.clone()))
         }
-        .Note(change) => { let _ = s.note.apply_change(change) }
+        .Note(change) => {
+            let was = s.note.value.clone()
+            let _ = s.note.apply_change(change)
+            s.typed(.Note, was)
+        }
         .OpenFiles => if s.at is .Some(ix) { s.errands.push(.Reveal("${s.folder}/instances/${s.packs[ix].id}")) }
         .OpenFolder => s.errands.push(.Reveal(s.folder.clone()))
-        .Steady => s.hasty = false
+        .Steady => { s.hasty = false; s.slid = false }
         // The second half of a double click on Play lands here.
         .PlayAgain => if s.playing is .Some(p) && s.at is .Some(ix) && s.runs(ix) {
             s.again = p.id.clone()
@@ -572,6 +612,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.trail.clear()
             s.show_browse()
             s.attend(mut cmds, .Search)
+        }
+        .Find => match s.page {
+            .Library => { s.kept.select_all(); cmds.focus(kept_id()) }
+            .Packs => if s.packs.len() >= SOUGHT_FROM { s.sought.select_all(); cmds.focus(sought_id()) } else { update(mut s, .FindMods, mut cmds) }
+            .Pack => if s.tab is .Mods && s.at is .Some(ix) && !s.packs[ix].items.is_empty() { s.within.select_all(); cmds.focus(within_id()) } else { update(mut s, .FindMods, mut cmds) }
+            _ => update(mut s, .FindMods, mut cmds)
         }
         .FindMods => {
             // Adding to a pack means mods, not another pack.
@@ -800,7 +846,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 .None => if s.loose { update(mut s, .LetGo(id), mut cmds) }
             }
         }
-        .Remove(item) => remove(mut s, item, mut cmds)
+        .Remove(item) => if s.may_slide(mut cmds) { remove(mut s, item, mut cmds) }
         .Toggle(item) => {
             let .Some(ix) = s.at else { return }
             if item >= s.packs[ix].items.len() { return }

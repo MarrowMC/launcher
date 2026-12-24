@@ -255,6 +255,7 @@ test "ten thousand mods scroll and search within a frame" {
         assert frames[100] < 8_000_000 && find < 16_000_000
     }
 }
+
 test "dragging across a mod's capture moves the line between without and with" {
     let s = State.open(sample(), [], 1_000_000)
     // The page is laid out for a short window in a tall one, so the capture is on screen.
@@ -279,6 +280,7 @@ priv fn send_shot(mut s: State, i: u64) {
     let cmds = ui.Cmds.new<Msg>()
     update(mut s, .Shot(i), mut cmds)
 }
+
 test "Tab shows where it is on every page, and Enter presses it" {
     provide { std.sys.Host } {
         let mods: Vec<Item> = [Item { id: "echo", name: "Echo", version: "1.0.0" }]
@@ -572,4 +574,29 @@ test "the tabs of a pack stay on one line beside a key to update, in every width
         assert w.rect_of(tabs.child(if s.packs[0].from_at.is_empty() { "fresh" } else { "grown" }).child("key")) is .Some(k) && k.x + k.w <= find.x && find.w > 80.0 && find.x + find.w <= line.x + line.w
         width += 12.0
     }
+}
+
+test "Ctrl+Z in a field takes back what was typed there, and the notice's deed when nothing was" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    s.show_pack(0)
+    update(mut s, .DeletePack, mut ui.Cmds.new<Msg>())
+    s.show_pack(0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Focus { id: name_id() }, paint, react)
+    s.focus = w.focused()
+    assert s.focus == name_id() && s.takes_back()
+    w.input_with(mut s, .Commit { text: "xy" }, paint, react)
+    let typed = s.name.value.clone()
+    assert typed.contains("xy") && !s.takes_back()
+    w.input_with(mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }, paint, react)
+    assert !s.name.value.contains("xy") && s.packs.len() == 1
+    // Away from the field, the key is the notice's again.
+    s.focus = ui.Id.none()
+    assert s.takes_back()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }, paint, react)
+    assert s.packs.len() == 2
 }

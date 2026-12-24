@@ -109,6 +109,75 @@ test "only a file with shaders in it is kept, and it can be let go again" {
         drop_packed(root, BSL)?
         drop_packed(root, BSL)?
         assert kept_packed(root).is_empty()
+        // It can be had back until the next one goes, or Marrow starts again.
+        regain_packed(root, "shader/+../../x")?
+        regain_packed(root, BSL)?
+        assert kept_packed(root) == kept
+        drop_packed(root, BSL)?
+        forget_packed(root)
+        assert (try regain_packed(root, BSL)) is .Err(_) && kept_packed(root).is_empty()
+    }
+}
+
+test "removing, forgetting, and regaining a shader pack never follow or overwrite links" {
+    let root = if std.os.windows() { "C:" } else { "" }
+    provide { std.sys.MemFs } {
+        let out = "${root}/outside"
+        std.sys.Fs.make_dir_all("${out}/shaderpacks")?
+        std.sys.Fs.make_dir_all("${out}/shaderpacks-removed")?
+        std.sys.write_text("${out}/shaderpacks/BSL_v10.zip", "keep-sp")?
+        std.sys.write_text("${out}/shaderpacks-removed/BSL_v10.zip", "keep-gone")?
+        // A symlinked `library` parent is refused by drop, forget, and regain.
+        let lib_sym = "${root}/libsym"
+        std.sys.Fs.make_dir_all(lib_sym)?
+        std.sys.Fs.symlink(out, "${lib_sym}/library")?
+        forget_packed(lib_sym)
+        assert (try drop_packed(lib_sym, BSL)) is .Err(_)
+        assert (try regain_packed(lib_sym, BSL)) is .Err(_)
+        assert std.sys.Fs.read_text("${out}/shaderpacks/BSL_v10.zip")? == "keep-sp"
+        assert std.sys.Fs.read_text("${out}/shaderpacks-removed/BSL_v10.zip")? == "keep-gone"
+        // A symlinked `shaderpacks-removed` folder is refused too.
+        let gone_sym = "${root}/gonesym"
+        std.sys.Fs.make_dir_all(packed_dir(gone_sym))?
+        std.sys.write_text("${packed_dir(gone_sym)}/One.zip", "one")?
+        std.sys.Fs.symlink("${out}/shaderpacks-removed", gone_dir(gone_sym))?
+        forget_packed(gone_sym)
+        assert (try drop_packed(gone_sym, PACK_ONE)) is .Err(_)
+        assert (try regain_packed(gone_sym, BSL)) is .Err(_)
+        assert std.sys.Fs.read_text("${out}/shaderpacks-removed/BSL_v10.zip")? == "keep-gone"
+        assert std.sys.Fs.read_text("${packed_dir(gone_sym)}/One.zip")? == "one"
+        // Inside a real `shaderpacks-removed`, symlinks and directories are neither deleted nor regained.
+        let home = "${root}/home"
+        std.sys.Fs.make_dir_all(packed_dir(home))?
+        std.sys.Fs.make_dir_all(gone_dir(home))?
+        std.sys.Fs.symlink("${out}/shaderpacks/BSL_v10.zip", "${gone_dir(home)}/Sly.zip")?
+        std.sys.Fs.make_dir_all("${gone_dir(home)}/Dir.zip")?
+        assert (try regain_packed(home, "shader/+Sly")) is .Err(_)
+        assert (try regain_packed(home, "shader/+Dir")) is .Err(_)
+        assert entry_stat("${packed_dir(home)}/Sly.zip")?.is_none()
+        assert entry_stat("${packed_dir(home)}/Dir.zip")?.is_none()
+        forget_packed(home)
+        assert std.sys.Fs.lstat("${gone_dir(home)}/Sly.zip")?.kind is .Symlink
+        assert std.sys.Fs.lstat("${gone_dir(home)}/Dir.zip")?.kind is .Dir
+        assert std.sys.Fs.read_text("${out}/shaderpacks/BSL_v10.zip")? == "keep-sp"
+        // Dropping refuses to overwrite a symlink left in `shaderpacks-removed`, and clears an older regular file.
+        std.sys.write_text("${packed_dir(home)}/Sly.zip", "real")?
+        assert (try drop_packed(home, "shader/+Sly")) is .Err(_)
+        assert std.sys.Fs.lstat("${gone_dir(home)}/Sly.zip")?.kind is .Symlink
+        std.sys.write_text("${packed_dir(home)}/One.zip", "one")?
+        std.sys.write_text("${packed_dir(home)}/Two.zip", "two")?
+        drop_packed(home, PACK_ONE)?
+        drop_packed(home, PACK_TWO)?
+        assert entry_stat("${gone_dir(home)}/One.zip")?.is_none()
+        // Regaining never overwrites a replacement file or a dangling symlink.
+        std.sys.write_text("${packed_dir(home)}/Two.zip", "newer")?
+        regain_packed(home, PACK_TWO)?
+        assert std.sys.Fs.read_text("${packed_dir(home)}/Two.zip")? == "newer"
+        std.sys.Fs.remove("${packed_dir(home)}/Two.zip")?
+        std.sys.Fs.symlink("${out}/missing.zip", "${packed_dir(home)}/Two.zip")?
+        assert (try regain_packed(home, PACK_TWO)) is .Err(_)
+        assert std.sys.Fs.lstat("${packed_dir(home)}/Two.zip")?.kind is .Symlink
+        assert std.sys.Fs.read_text("${gone_dir(home)}/Two.zip")? == "two"
     }
 }
 
