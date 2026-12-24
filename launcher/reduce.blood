@@ -690,15 +690,15 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // One the player has already is a choice, so it is shown first.
             if s.twin(shared) is .Some(_) { s.show_offer(shared) } else { take(mut s, shared, mut cmds) }
         }
-        .Shot(i) => if s.page is .Mod(entry) && i < s.catalogue.entries[entry].shots.len() {
-            s.shot = i
-            let art = s.catalogue.entries[entry].shots[i].art.clone()
-            s.want("${art}@stage")
-        }
+        .Shot(i) => s.show_shot(i)
+        .TurnShot(by) => s.turn_shot(by)
+        .Large => s.large = !s.large && s.pictured() is .Some(_)
         .Split { entry, at } => if entry < s.catalogue.entries.len() { s.splits.insert(s.catalogue.entries[entry].id.clone(), ui.clamp01(at)) }
         .Visit(url) => s.errands.push(.Visit(move url))
         .Escape => {
-            if s.page is .Browse && !s.search.value.is_empty() {
+            if s.large && s.pictured() is .Some(_) {
+                s.large = false
+            } else if s.page is .Browse && !s.search.value.is_empty() {
                 s.search.set("")
                 s.refind()
             } else if s.page is .Pack && !s.within.value.is_empty() {

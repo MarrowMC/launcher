@@ -1,0 +1,83 @@
+/// A page's pictures as large as the window allows, over everything else. Arrows go from one to the
+/// next, and Escape or a press beside the picture puts it away.
+namespace launcher
+
+priv const LARGE_EDGE: f32 = 48.0
+/// The line of words and keys under the picture, and the air above it.
+priv const LARGE_FOOT: f32 = 36.0
+priv const LARGE_GAP: f32 = 16.0
+
+/// The page's entry, when it has a picture to show large.
+pub fn State.pictured(s: State) -> Option<u64> {
+    let .Mod(entry) = s.page else { return .None }
+    if entry >= s.catalogue.entries.len() { return .None }
+    let e = s.catalogue.entries[entry]
+    if s.shot < e.shots.len() || (is_shader(e.id) && !e.art.is_empty()) { .Some(entry) } else { .None }
+}
+
+/// Goes `by` pictures on, and from the last to the first.
+pub fn State.turn_shot(mut s: State, by: i64) {
+    let .Mod(entry) = s.page else { return }
+    if entry >= s.catalogue.entries.len() { return }
+    let n = s.catalogue.entries[entry].shots.len()
+    if n < 2 { return }
+    let ni = n.to_i64()
+    s.show_shot(((s.shot.to_i64() + (by % ni) + ni) % ni).to_u64())
+}
+
+/// Shows the page's picture `i`, when there is one.
+pub fn State.show_shot(mut s: State, i: u64) {
+    let .Mod(entry) = s.page else { return }
+    if entry >= s.catalogue.entries.len() || i >= s.catalogue.entries[entry].shots.len() { return }
+    s.shot = i
+    let art = s.catalogue.entries[entry].shots[i].art.clone()
+    s.want("${art}@stage")
+}
+
+priv fn large_size(win: ui.WindowInfo) -> ui.Size {
+    let w = std.num.max(1.0, std.f32.floor(std.num.min(win.w - 2.0 * LARGE_EDGE, (win.h - 2.0 * LARGE_EDGE - LARGE_GAP - LARGE_FOOT) / 0.5625)))
+    ui.Size { w, h: std.f32.floor(w * 0.5625) }
+}
+
+/// Says that a picture can be had larger. On one that is dragged it is a key of its own.
+priv fn corner(mut v: ui.View<Msg>, pressed: bool, k: Kit) {
+    v.row("corner", ui.Box { justify: .End, pad: ui.Insets.all(12.0) }) { mut v =>
+        let st = focal(mut v, v.scope_id().child("grow"), ui.Style { radius: R_KEY, bg: .Some(ui.Color.from_rgb(CANVAS, 0.72)), hover_bg: .Some(k.look.canvas) })
+        v.row("grow", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            if pressed { v.on_click(.Large) }
+            mark(mut v, "mark", .Grow, k.look.text)
+        }
+        if pressed { heed(mut v, k.focus, v.scope_id().child("grow")) }
+    }
+}
+
+priv fn large(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
+    let e = s.catalogue.entries[entry]
+    let size = large_size(s.win)
+    let shader = is_shader(e.id)
+    let many = !shader && e.shots.len() > 1
+    let over = v.style(ui.Style { overlay: true, bg: .Some(k.look.canvas), fade_enter: true, transition: .Curve(ui.motion.SWIFT.enter) })
+    v.stack("large", ui.Box { h: .Fill, style: over }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Escape)
+        if many {
+            v.key(.Left, ui.Mods {}, .TurnShot(-1))
+            v.key(.Right, ui.Mods {}, .TurnShot(1))
+        }
+        v.col("away", ui.Box { h: .Fill }) { mut v => v.on_click(.Large) }
+        v.col("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("show", ui.Box { w: .Fixed(size.w), gap: LARGE_GAP }) { mut v =>
+                if shader { look_at(mut v, s, entry, size, false, k) } else { shown(mut v, s, entry, e, size, false, k) }
+                v.row("foot", ui.Box { h: .Fixed(LARGE_FOOT), align: .Center, gap: 12.0 }) { mut v =>
+                    let words = if shader || e.shots[s.shot].title.is_empty() { e.name.clone() } else { e.shots[s.shot].title.clone() }
+                    v.text_box("title", words, .Fill, .Fixed(20.0), k.soft)
+                    if many {
+                        step_key(mut v, "before", .Back, k, .TurnShot(-1))
+                        v.row("count", ui.Box { w: .Fixed(56.0), justify: .Center }) { mut v => v.text("words", "${s.shot + 1} of ${e.shots.len()}", k.small) }
+                        step_key(mut v, "after", .Next, k, .TurnShot(1))
+                    }
+                    press(mut v, "close", "Close", .Hug, KEY_H, k.quiet, .Large)
+                }
+            }
+        }
+    }
+}
