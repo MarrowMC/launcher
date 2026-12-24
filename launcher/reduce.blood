@@ -85,7 +85,9 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = fals
         let e = s.catalogue.entries[entry].clone()
         for i in 0..s.packs.len() { if s.packs[i].from == e.id { s.trail.clear(); s.play_pack(i); return } }
         if !asked { s.pressed(entry); s.seek(entry); return }
-        let pack = Pack { id: "", name: e.name.clone(), game: e.games[0].clone(), art: e.art.clone() }
+        // One whose maker has no picture on Marrow's site gets a world, as a new pack does.
+        let art = if e.art.is_empty() { WORLDS[s.packs.len() % WORLDS.len()].clone() } else { e.art.clone() }
+        let pack = Pack { id: "", name: e.name.clone(), game: e.games[0].clone(), art }
         for m in e.mods {
             match s.catalogue.find(m.id) {
                 .Some(at) => { let _ = pack.add(s.catalogue, at) }
