@@ -294,6 +294,53 @@ test "a mod's key and facts stay in place while its page rolls by, even under th
     assert s.packs[0].has(s.catalogue.entries[at].id)
 }
 
+test "a picture opens over the whole window, turns with the arrows and goes away without leaving the page" {
+    let s = State.open(sample(30), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    let e = s.catalogue.entries[0].clone()
+    e.shots = [Shot { art: "one", title: "First" }, Shot { art: "two", title: "Second", same_spot: true }, Shot { art: "three", title: "Third" }]
+    e.before = .Some("none")
+    s.catalogue.entries[0] = e
+    s.go(.Mod(0))
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let stage = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story").child("stage")
+    let small = w.rect_of(stage.child("whole")) ?? assert false
+    w.input_with(mut s, .Down { x: small.x + 40.0, y: small.y + 40.0 }, paint, react)
+    w.input_with(mut s, .Up { x: small.x + 40.0, y: small.y + 40.0 }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert s.large
+    let show = ui.key("root").child("large").child("place").child("show")
+    let big = w.rect_of(show.child("picture")) ?? assert false
+    assert big.w > small.w * 1.4 && big.x >= 0.0 && big.x + big.w <= WINDOW_W
+    let keys = w.rect_of(show.child("foot").child("close")) ?? assert false
+    assert keys.y + keys.h <= WINDOW_H
+    // The second has another to compare it with, and the key at its end stays where it was.
+    w.input_with(mut s, .Key { key: .Right }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert s.shot == 1 && w.rect_of(show.child("compare")) is .Some(_)
+    assert w.rect_of(show.child("foot").child("close")) == .Some(keys)
+    for _ in 0..2 { w.input_with(mut s, .Key { key: .Right }, paint, react); let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint) }
+    assert s.shot == 0
+    w.input_with(mut s, .Key { key: .Left }, paint, react)
+    assert s.shot == 2
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    // Beside the picture is a way out, and so is Escape. Neither leaves the page.
+    w.input_with(mut s, .Down { x: 8.0, y: 200.0 }, paint, react)
+    w.input_with(mut s, .Up { x: 8.0, y: 200.0 }, paint, react)
+    assert !s.large && s.page is .Mod(0)
+    s.show_shot(1)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    // On a picture with a line to drag the corner is the key.
+    w.input_with(mut s, .Activate { id: stage.child("compare").child("corner").child("grow") }, paint, react)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert s.large
+    w.input_with(mut s, .Key { key: .Escape }, paint, react)
+    assert !s.large && s.page is .Mod(0)
+}
+
 /// Notes that something was asked for, and does nothing about it.
 priv fn count_asks(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg { .Glide(_) | .Scroll(_) | .Rested => {}, _ => s.serial += 1 }

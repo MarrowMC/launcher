@@ -22,7 +22,7 @@ priv fn card_size(win: ui.WindowInfo) -> ui.Size {
 priv fn card_row_h(win: ui.WindowInfo) -> f32 { REACH + card_size(win).h + CARD_GAP + CARD_FOOT + REACH + CARD_AIR }
 
 /// A shader's two pictures, or as much of them as there is.
-priv fn look_at(mut v: ui.View<Msg>, s: State, entry: u64, size: ui.Size, k: Kit) {
+priv fn look_at(mut v: ui.View<Msg>, s: State, entry: u64, size: ui.Size, grows: bool, k: Kit) {
     let e = s.catalogue.entries[entry]
     if e.art.is_empty() {
         let ground = v.style(ui.Style { bg: .Some(k.look.raised) })
@@ -30,7 +30,7 @@ priv fn look_at(mut v: ui.View<Msg>, s: State, entry: u64, size: ui.Size, k: Kit
         return
     }
     match e.before {
-        .Some(before) => compare(mut v, s, entry, before, e.art, ("Vanilla", e.name), size, k)
+        .Some(before) => compare(mut v, s, entry, before, e.art, ("Vanilla", e.name), size, grows, k)
         .None => v.image("whole", size, s.image(e.art, "@stage"))
     }
 }
@@ -41,7 +41,7 @@ priv fn shader_card(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit)
     let ground = focal(mut v, v.scope_id().child("card"), ui.Style { radius: R_KEY, bg: if on { .Some(k.look.row_on) } else { .None }, hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on) })
     v.col("card", ui.Box { w: .Fixed(size.w + 2.0 * REACH), gap: CARD_GAP, pad: ui.Insets.all(REACH), style: ground }) { mut v =>
         v.on_click(.OpenMod(entry))
-        look_at(mut v, s, entry, size, k)
+        look_at(mut v, s, entry, size, false, k)
         v.row("foot", ui.Box { h: .Fixed(CARD_FOOT), align: .Center, gap: 24.0 }) { mut v =>
             v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
                 v.text("name", e.name, k.strong)
@@ -114,7 +114,7 @@ priv fn shader_page(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     let e = s.catalogue.entries[entry]
     let size = shader_size(s.win)
     // Its name and its key stay while the rest rolls by.
-    v.col("top", ui.Box { max_w: size.w + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: 28.0, right: EDGE, bottom: 24.0 } }) { mut v =>
+    v.col("top", ui.Box { max_w: size.w + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: BACK_TOP, right: EDGE, bottom: 24.0 } }) { mut v =>
             back(mut v, k)
             v.row("who", ui.Box { align: .Center, gap: 24.0 }) { mut v =>
                 v.col("words", ui.Box { gap: 6.0, style: k.clip }) { mut v =>
@@ -130,7 +130,7 @@ priv fn shader_page(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     }
     v.scroll(turn_key("mod", s.turn), ui.Box { h: .Fill }) { mut v =>
         v.col("all", ui.Box { max_w: size.w + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: EDGE } }) { mut v =>
-            look_at(mut v, s, entry, size, k)
+            look_at(mut v, s, entry, size, true, k)
             v.spacer("air", .Fixed(1.0), .Fixed(4.0))
             if wide(s.win) {
                 v.row("body", ui.Box { gap: COLUMN_GAP }) { mut v =>

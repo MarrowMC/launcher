@@ -31,7 +31,7 @@ priv const NUDGE: f32 = 0.05
 
 /// The game without something to the left of a line, and with it to the right. The line follows the
 /// pointer anywhere on the picture, and the arrow keys once the keyboard is there.
-priv fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: str, names: (str, str), size: ui.Size, k: Kit) {
+priv fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: str, names: (str, str), size: ui.Size, grows: bool, k: Kit) {
     let at = s.split(s.catalogue.entries[entry].id)
     let x = std.f32.floor(size.w * at)
     let st = focal(mut v, v.scope_id().child("compare"), ui.Style { clip_children: true })
@@ -48,6 +48,7 @@ priv fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: s
             v.space()
             if size.w - x > plate_room(names.1) { plate(mut v, "with", names.1, k) }
         }
+        if grows { corner(mut v, true, k) }
     }
     v.on_drag { e => .Some(.Split { entry, at: e.ratio_x() }) }
     v.on_key(.Left, ui.Mods {}, .Split { entry, at: at - NUDGE })
@@ -59,17 +60,31 @@ priv fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: s
 /// About as wide as a plate with these words, and the edge beside it.
 priv fn plate_room(words: str) -> f32 { 38.0 + 7.5 * words.len().to_f32() }
 
-/// The capture being looked at, large, and the others under it.
+/// The capture being looked at. Where it `grows`, a press on it or its corner shows it large.
+priv fn shown(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, size: ui.Size, grows: bool, k: Kit) {
+    let shot = e.shots[s.shot]
+    let before: Option<str> = if shot.same_spot { e.before.clone() } else { .None }
+    match before {
+        .Some(art) => compare(mut v, s, entry, art, shot.art, ("Without", "With"), size, grows, k)
+        .None => if grows {
+            let st = focal(mut v, v.scope_id().child("whole"), ui.Style {})
+            v.stack("whole", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: st }) { mut v =>
+                v.on_click(.Large)
+                v.image("picture", size, s.image(shot.art, "@stage"))
+                corner(mut v, false, k)
+            }
+            heed(mut v, k.focus, v.scope_id().child("whole"))
+        } else { v.image("picture", size, s.image(shot.art, "@stage")) }
+    }
+}
+
+/// The capture being looked at, and the others under it.
 priv fn stage(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
     let w = story_w(s.win)
     let size = ui.Size { w, h: std.f32.floor(w * 0.5625) }
     let shot = e.shots[s.shot]
     v.col("stage", ui.Box { gap: 10.0 }) { mut v =>
-        let before: Option<str> = if shot.same_spot { e.before.clone() } else { .None }
-        match before {
-            .Some(art) => compare(mut v, s, entry, art, shot.art, ("Without", "With"), size, k)
-            .None => v.image("whole", size, s.image(shot.art, "@stage"))
-        }
+        shown(mut v, s, entry, e, size, true, k)
         if e.shots.len() > 1 {
             let n = e.shots.len().to_f32()
             let tw = std.num.min(std.f32.floor((w - SHOT_GAP * (n - 1.0)) / n), SHOT_MAX_W)
@@ -256,13 +271,14 @@ priv fn version_words(s: State, e: Entry) -> str {
 
 /// What it is and who made it, before anything else. `keyed` puts its key at the end.
 priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k: Kit) {
-    v.col("who", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: 28.0, right: EDGE, bottom: 32.0 } }) { mut v =>
+    v.col("who", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: BACK_TOP, right: EDGE, bottom: 32.0 } }) { mut v =>
         back(mut v, k)
         v.row("line", ui.Box { align: .Center, gap: 24.0 }) { mut v =>
             icon(mut v, "block", s, e, if keyed { WHO_SMALL } else { WHO_H }, k)
             v.col("words", ui.Box { gap: 6.0, style: k.clip }) { mut v =>
                 if keyed { v.text_box("name", e.name, .Fill, .Fixed(34.0), k.head) } else { v.text("name", e.name, k.head) }
-                v.text_box("summary", e.summary, .Fill, .Fixed(20.0), k.soft)
+                // All of it. Beside a column with its own key, never more lines than the picture has.
+                v.text("summary", if keyed { e.summary.clone() } else { shorter(e.summary, letters_in(who_w(s.win), 2)) }, k.soft)
                 v.row("facts", ui.Box { gap: 20.0, align: .Center }) { mut v =>
                     link(mut v, k, "maker", "By ${e.author}", k.link_small, .OpenMaker(entry))
                     if !keyed && e.upstream is .Some(_) { v.text("port", "Unofficial port", k.small) }
@@ -283,12 +299,16 @@ priv fn way_beside(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     }
 }
 
-priv const WHO_H: f32 = 96.0
+/// How wide the words beside a mod's picture may be, in a wide window.
+priv fn who_w(win: ui.WindowInfo) -> f32 { std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX) - WHO_H - 48.0 - (SIDE_W + COLUMN_GAP - 24.0) }
+
+/// The name, two lines about it, and who made it.
+priv const WHO_H: f32 = 104.0
 /// The same in a small window, where the key stands beside it.
 priv const WHO_SMALL: f32 = 72.0
 priv const BESIDE_W: f32 = 236.0
 /// From the top of the page to the key beside the name.
-priv const BESIDE_TOP: f32 = 28.0 + KEY_H + 24.0 + (WHO_H - PLAY_H) / 2.0
+priv const BESIDE_TOP: f32 = BACK_TOP + KEY_H + 24.0 + (WHO_H - PLAY_H) / 2.0
 
 /// About how tall the narrow column is, never less than it turns out.
 priv fn side_h(s: State, e: Entry) -> f32 {
@@ -341,7 +361,7 @@ priv fn maker_page(mut v: ui.View<Msg>, s: State, one: u64, k: Kit) {
     let name = s.catalogue.entries[one].author
     let all = s.catalogue.by(name)
     v.scroll(turn_key("maker", s.turn), ui.Box { h: .Fill }) { mut v =>
-        v.col("all", ui.Box { gap: 24.0, pad: ui.Insets { left: EDGE, top: 28.0, right: EDGE, bottom: 16.0 } }) { mut v =>
+        v.col("all", ui.Box { gap: 24.0, pad: ui.Insets { left: EDGE, top: BACK_TOP, right: EDGE, bottom: 16.0 } }) { mut v =>
             back(mut v, k)
             v.text("name", name, k.head)
         }
