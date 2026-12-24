@@ -32,6 +32,20 @@ test "search ranks a name's start over its words over its inside over the summar
     assert found.len() == c.entries.len()
 }
 
+test "only a plain https address is opened, and as it was understood" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("SystemRoot", "D:\\Win")])?) } {
+        for (url, opened) in [
+            ("https://marrowmc.com/a?otc=AB-1&b=%2F#c", "https://marrowmc.com/a?otc=AB-1&b=%2F#c"), ("HTTPS://Example.com", "https://example.com/")
+            ("https://example.com/a\" b", "https://example.com/a%22%20b"), ("https://example.com\\@evil.example/", "https://example.com/@evil.example/")
+        ] {
+            let c = browser_for(url) ?? std.sys.command("")
+            assert c.args[c.args.len() - 1] == opened
+            if std.os.windows() { assert c.program == "D:\\Win\\System32\\rundll32.exe" }
+        }
+        for url in ["", "http://example.com/", "file:///c:/windows/system32/calc.exe", "https:", "https://", "javascript:alert(1)", "https://example.com@evil.example/", "calc.exe", "ms-settings:"] { assert browser_for(url) is .None }
+    }
+}
+
 /// As the registry really answers, with one entry that tries to be more than it should.
 const FEED: str = "{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"laserio\",\"name\":\"LaserIO\",\"summary\":\"Lasers.\",\"category\":\"tech\",\"author\":\"MarrowMC\",\"official\":true,\"side\":\"both\",\"license\":\"MIT\",\"cover\":\"https://marrowmc.com/media/standalone-laserio-beams.webp\",\"needs_pc_access\":false,\"latest\":null,\"new_field\":[1,2]},{\"id\":\"echo\",\"name\":\"Echo\",\"category\":\"library\",\"cover\":null,\"side\":\"client\"},{\"id\":\"../../evil\",\"name\":\"Evil\"},{\"id\":\"sly\",\"name\":\"Sly\",\"cover\":\"https://marrowmc.com/media/../../x.webp\",\"repo\":\"file:///c:/\"}],\"packs\":[{\"id\":\"marrow-tech\",\"name\":\"Marrow Tech\",\"mc\":\"26.4.1\",\"banner\":\"https://marrowmc.com/media/factory-cross-mod-poster.webp\",\"latest\":\"0.0.1\",\"mod_count\":6}]}"
 

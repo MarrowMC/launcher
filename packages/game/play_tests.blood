@@ -76,6 +76,18 @@ test "a game that will not close is made to, and counts as closed" {
         std.sys.Fs.remove_tree(c.dir)?
     }
 }
+test "Windows' own programs are started by their full path" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("SystemRoot", "D:\\Win")])?) } {
+        assert windows_program("taskkill.exe") == .Some("D:\\Win\\System32\\taskkill.exe") && windows_program("explorer.exe") == .Some("D:\\Win\\explorer.exe")
+    }
+    provide { std.sys.Env.Empty } { assert windows_program("reg.exe") is .None }
+    if std.os.windows() {
+        provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+            for name in ["taskkill.exe", "explorer.exe", "rundll32.exe", "reg.exe"] { assert std.sys.Fs.exists(windows_program(name) ?? "")? }
+        }
+    }
+}
+
 test "Java that is not there is said to be" {
     provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let c = shell("none", "")?
