@@ -138,11 +138,11 @@ fn icon(mut v: ui.View<Msg>, key: str, s: State, e: Entry, side: f32, k: Kit) {
 }
 
 /// What stands for something without a picture.
-fn letter(mut v: ui.View<Msg>, key: str, name: str, side: f32, k: Kit) {
+priv fn letter(mut v: ui.View<Msg>, key: str, name: str, side: f32, k: Kit) {
     let ground = v.style(ui.Style { bg: .Some(k.look.raised) })
     let ink = v.style(type_st(FACE_STRONG, if side >= ENTRY_ICON { PT_HEAD } else if side >= ICON { 20.0 } else { PT_SMALL }, k.look.faint))
-    let first = name[0..std.num.min(name.len(), 1)]
-    v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: ground }) { mut v => v.text("letter", if first.is_empty() || first.byte(0) >= 128 { "?" } else { first.clone() }, ink) }
+    let first = if name.is_empty() || name.byte(0) >= 128 { "?" } else { name[0..1].clone() }
+    v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: ground }) { mut v => v.text("letter", first, ink) }
     v.decorative()
 }
 
@@ -286,27 +286,43 @@ priv fn busy(mut v: ui.View<Msg>, s: State, entry: u64, c: Coming, w: f32, h: f3
 /// The one key of an entry, wherever it stands: it downloads or adds it, says how far that is, and
 /// then that it is there. `long` names the pack. It is as wide whatever it says, so nothing beside it
 /// ever moves.
-fn way_key(mut v: ui.View<Msg>, s: State, entry: u64, main: bool, long: bool, w: f32, h: f32, k: Kit) {
+priv fn way_key(mut v: ui.View<Msg>, s: State, entry: u64, main: bool, long: bool, w: f32, h: f32, k: Kit) {
     let e = s.catalogue.entries[entry]
     let face = if main { k.bone } else { k.quiet }
-    let to = match s.target() { .Some(ix) if long => " to ${short(s.packs[ix].name)}", .None if long && !s.loose && !e.pack => " to a new pack", _ => "" }
+    let to = match s.target() { .Some(ix) if long && !e.pack => " to ${short(s.packs[ix].name)}", .None if long && !s.loose && !e.pack => " to a new pack", _ => "" }
     match s.standing(entry) {
         // Nothing to press: the pack is on a Minecraft this mod does not run on yet.
         .Wrong => v.row("wrong", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v => if long { v.text("words", "Not for this Minecraft yet", k.soft) } }
         .Coming(i) => busy(mut v, s, entry, s.coming[i], w, h, k)
         .Waits => held(mut v, s, entry, match s.target() { .Some(ix) if long => "In ${short(s.packs[ix].name)}", _ => "Not ready yet" }, false, .Fixed(w), h, k)
-        .Held => held(mut v, s, entry, match s.target() { .Some(ix) => if long { "In ${short(s.packs[ix].name)}" } else { "Added" }, .None => if long { "In your library" } else { "Got it" } }, true, .Fixed(w), h, k)
+        .Held => match s.target() {
+            .Some(ix) => held(mut v, s, entry, if long { "In ${short(s.packs[ix].name)}" } else { "Added" }, true, .Fixed(w), h, k)
+            .None => {
+                let words = if long { "In your library" } else { "Got it" }
+                // Do not offer Remove in library-only mode while a pack still uses it.
+                if s.packs_with(e.id) > 0 {
+                    v.row("held", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                        mark(mut v, "mark", .Check, k.look.soft)
+                        v.text("words", words, k.soft)
+                    }
+                } else { held(mut v, s, entry, words, true, .Fixed(w), h, k) }
+            }
+        }
         .Made(ix) => press(mut v, "open", if long { "Open this pack" } else { "Open" }, .Fixed(w), h, k.quiet, .OpenPack(ix))
         .Get => press(mut v, "add", "${if e.pack && long { "Download this pack" } else { "Download" }}${to}", .Fixed(w), h, face, .AddEntry(entry), .Some(.Get))
-        .Add => press(mut v, "add", "Add${to}", .Fixed(w), h, face, .AddEntry(entry), .Some(.Plus))
+        .Add => press(mut v, "add", "${if e.pack && long { "Add this pack" } else { "Add" }}${to}", .Fixed(w), h, face, .AddEntry(entry), .Some(.Plus))
     }
 }
 
 /// Under a page's main key: the way to have it without a pack, or what is worth knowing first.
-fn way_aside(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
+priv fn way_aside(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     let e = s.catalogue.entries[entry]
     v.row("aside", ui.Box { h: .Fixed(ASIDE_H), align: .Center, justify: .Center }) { mut v =>
-        if e.pack || !s.fits(entry) { return }
+        if e.pack {
+            if e.ready == .Some(false) { v.text("why", later_words(.NoBuild), k.small) }
+            return
+        }
+        if !s.fits(entry) { return }
         let why = s.waits_for(e.id)
         if !why.is_empty() { v.text("why", why, k.small); return }
         if s.target() is .None { return }
@@ -315,17 +331,17 @@ fn way_aside(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     }
 }
 
-const ASIDE_H: f32 = 20.0
+priv const ASIDE_H: f32 = 20.0
 
 /// The quiet word that the pack has a mod. Under the pointer it offers to take it out again, but
 /// not to a pointer that has only just put it in: that one has to leave first.
-fn held(mut v: ui.View<Msg>, s: State, entry: u64, words: str, good: bool, w: ui.Sizing, h: f32, k: Kit) {
+priv fn held(mut v: ui.View<Msg>, s: State, entry: u64, words: str, good: bool, w: ui.Sizing, h: f32, k: Kit) {
     held_key(mut v, s.just == s.catalogue.entries[entry].id, .LeaveOut(entry), words, good, w, h, k)
 }
 
 /// The same for anything that can be taken out again. `just` while the pointer that put it there
 /// has not left yet.
-fn held_key(mut v: ui.View<Msg>, just: bool, move out: Msg, words: str, good: bool, w: ui.Sizing, h: f32, k: Kit) {
+priv fn held_key(mut v: ui.View<Msg>, just: bool, move out: Msg, words: str, good: bool, w: ui.Sizing, h: f32, k: Kit) {
     let ground = focal(mut v, v.scope_id().child("held"), ui.Style { radius: R_KEY, fade_enter: true, hover_bg: if just { .None } else { .Some(k.look.key) } })
     let there = v.style(ui.Style { hover_opacity: if just { .None } else { .Some(0.0) }, inherit_hover: true })
     let gone = v.style(ui.Style { opacity: 0.0, hover_opacity: if just { .None } else { .Some(1.0) }, inherit_hover: true })
@@ -344,7 +360,7 @@ fn held_key(mut v: ui.View<Msg>, just: bool, move out: Msg, words: str, good: bo
 }
 
 /// Letters of a pack's name that fit on a key.
-const SHORT_MAX: u64 = 13
+priv const SHORT_MAX: u64 = 13
 
 /// A name cut to fit on a key, never through a letter.
 fn short(name: str) -> str {

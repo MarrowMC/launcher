@@ -159,18 +159,26 @@ pub enum Msg {
 }
 
 /// One line at the foot of the window. `before` is the pack as it was, when Undo can restore it.
+/// A `sticky` notice stays until dismissed and is not overwritten by a later status line.
 pub struct Notice {
     serial: u64
     text: str
     before: Option<Pack> = .None
+    sticky: bool = false
 }
 
 /// Says something that no press asked for. A pack that can still be put back stays so.
-pub fn State.note(mut s: State, move text: str) {
+pub fn State.note(mut s: State, move text: str, sticky: bool = false) {
     if text.is_empty() { return }
     let before: Option<Pack> = match s.notice { .Some(o) => o.before.clone(), .None => .None }
+    let keep_sticky = sticky
+    let shown = move text
+    if s.notice is .Some(o) && o.sticky {
+        keep_sticky = true
+        shown = if o.text.contains(shown) { o.text.clone() } else { "${o.text} ${shown}" }
+    }
     s.serial += 1
-    s.notice = .Some(Notice { serial: s.serial, text, before })
+    s.notice = .Some(Notice { serial: s.serial, text: move shown, before, sticky: keep_sticky })
 }
 
 pub struct State {
@@ -229,14 +237,18 @@ pub struct State {
     /// Mods being made on this computer, the last edited first, and whether all of them show.
     made: Vec<smith.Made> = []
     all_made: bool = false
+    /// Whether a local-mod `.Seek` scan is currently running on an errand worker.
+    seeking: bool = false
     /// The one that is being built, and what is wrong with those that would not build, by folder.
     smithing: str = ""
     broken: Map<str, str> = Map.new()
     /// The last thing to say about them while the game runs, whether only a restart brings what was
-    /// saved into it, and whether one was asked for.
+    /// saved into it, and the pack id to restart once the game closes (empty for none).
     latest: str = ""
     old_code: bool = false
-    again: bool = false
+    again: str = ""
+    /// Newly requested `id@version:cap` tokens approved by the player, by pack id.
+    approved: Map<str, Vec<str>> = Map.new()
     /// Mods nobody can play yet and why, those looked up already, and the Marrow that is for.
     later: Map<str, str> = Map.new()
     looked: Set<str> = Set.new()
@@ -441,7 +453,7 @@ pub fn State.enter(mut s: State, to: Page) {
         .Home => if s.at is .Some(ix) { s.play_pack(ix) }
         .Library => {
             s.kept.set("")
-            s.errands.push(.Seek)
+            s.seek_made()
             s.repile(false)
         }
         .Packs => {
@@ -497,7 +509,14 @@ priv fn moved_page(was: Catalogue, now: Catalogue, p: Page) -> Option<Page> {
     .Some(if maker { Page.Maker(at) } else { Page.Mod(at) })
 }
 
-fn State.want_icon(mut s: State, id: str) {
+/// Queues a local-mod scan unless one is already queued or running.
+pub fn State.seek_made(mut s: State) {
+    if s.seeking || s.errands.any({ e => e is .Seek }) { return }
+    s.errands.push(.Seek)
+}
+
+/// Requests the square icon for catalogue entry `id`, if known.
+pub fn State.want_icon(mut s: State, id: str) {
     let .Some(at) = s.catalogue.find(id) else { return }
     let art = s.catalogue.entries[at].art.clone()
     s.want("${art}@icon")
@@ -766,6 +785,7 @@ pub fn State.touch(mut s: State, ix: u64) {
 pub fn page_id() -> ui.Id { ui.key("root").child("body").child("page") }
 pub fn search_id() -> ui.Id { page_id().child("head").child("line").child("find").child("floor").child("search") }
 pub fn within_id() -> ui.Id { page_id().child("head").child("tabs").child("within").child("well").child("floor").child("find") }
+/// Element id of the library search field.
 pub fn kept_id() -> ui.Id { page_id().child("head").child("line").child("kept").child("floor").child("find") }
 pub fn sought_id() -> ui.Id { page_id().child("head").child("sought").child("well").child("floor").child("find") }
 pub fn note_id() -> ui.Id { page_id().child("versions").child("all").child("draft").child("note").child("floor").child("text") }

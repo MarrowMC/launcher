@@ -28,8 +28,8 @@ The launcher finds the mods you are working on and lists them in the library. Pu
 While the game runs, saving a file builds it again and swaps the code in. New blocks, items and pictures need a
 restart, and the launcher says so.
 
-It looks in your home folder, under `dev`, `code`, `projects`, `src`, `repos`, `source/repos`, `git`, `workspace`,
-`Developer` and, except on macOS, `Documents`.
+It looks in your home folder, under `dev`, `code`, `projects`, `src`, `repos`, `source/repos`, `git`, `workspace`
+and `Developer`.
 
 You need [Blood](https://github.com/anomalyco/blood) and clang (LLVM 16 or newer) on your own computer. The launcher
 gets Marrow's own tools, and never installs the other two. Playing mods from the registry needs none of this.
@@ -73,7 +73,7 @@ blood build launcher.main --release -o out\marrow.exe
 ```
 
 Two tests in `launcher/bench_live_tests.blood` play the real game: one plays a mod being made and saves into it, the
-other downloads a published pack. They do nothing, and still pass, unless `MARROW_LIVE` names a folder set up as the
+other downloads a published pack. They do nothing, and still pass, unless `MARROW_BENCH_LIVE` names a folder set up as the
 file describes. Other live tests say in their comments what they need.
 ## Licence
 

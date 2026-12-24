@@ -1,10 +1,10 @@
 /// Downloads and the library, from the press to the pack.
 namespace launcher
 
-fn in_stock(id: str, version: str = "1.0.0") -> store.Stock { store.Stock { id: id.clone(), version: version.clone(), bytes: 3_350_208, schema: "0x1" } }
+priv fn in_stock(id: str, version: str = "1.0.0") -> store.Stock { store.Stock { id: id.clone(), version: version.clone(), bytes: 3_350_208, schema: "0x1" } }
 
 /// Everything that is on its way comes.
-fn arrive(mut s: State) {
+priv fn arrive(mut s: State) {
     let all = s.stock.clone()
     for c in s.coming { for id in c.ids { if !all.any({ o => o.id == id }) { all.push(in_stock(id)) } } }
     let done = [(c.n, c.ids.clone()) for c in s.coming]
@@ -114,8 +114,25 @@ test "an update that asks for more says so in words, and can still be undone" {
     let ember = s.catalogue.find("ember") ?? 99
     tell(mut s, .AddEntry(ember))
     s.hear(.Gained([store.Gain { id: "ember", caps: ["WorldWrite", "Net", "Fancy"] }]))
-    assert s.notice is .Some(n) && n.text == "Ember can now also change your worlds, talk to the server you play on and use Fancy." && n.before is .Some(_)
+    assert s.notice is .Some(n) && n.sticky && n.text == "Ember can now also change your worlds, talk to the server you play on and use Fancy." && n.before is .Some(_)
+    // A later download failure note does not wipe out the sticky capability warning.
+    s.hear(.Fetched { n: 99, ids: ["ember"], missed: [], said: "Cut off." })
+    assert s.notice is .Some(n) && n.sticky && n.text.contains("Ember can now also") && n.text.contains("Cut off.")
+    assert cap_words("Host") == "inspect and reload your mods" && cap_words(".Host") == "inspect and reload your mods"
+    assert cap_words("Bad\u{1b}\nCap") == "use Bad  Cap" && cap_words("\n\t") == "use an unknown capability"
+    assert cap_words(std.text.repeat("a", 200)).len() == "use ".len() + CAP_WORD_MAX
     assert either(["a"]) == "a" && either(["a", "b"]) == "a and b" && either([]) == ""
+    // Before running, newly requested capabilities block Play even for an already-trusted mod.
+    s.packs[0].trusted = ["ember"]
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "A" }] }
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.AskCaps { gains: [store.Gain { id: "ember", version: "2.0.0", caps: ["Process"] }], wary: [] })
+    assert s.playing is .None && s.trouble is .Some(t) && t.said.contains("start other programs")
+    s.starts.clear()
+    tell(mut s, .Mend)
+    assert s.starts.len() == 1 && s.starts[0].approved == ["ember@2.0.0:Process"]
+    s.hear(.Pinned { id: "p1", mods: [("ember", "2.0.0")] })
+    assert s.approved.lookup("p1") is .None
 }
 
 test "the list knows which mods are built for this computer" {
@@ -134,6 +151,20 @@ test "the list knows which mods are built for this computer" {
     let same = s.catalogue.entries[1].clone()
     same.ready = .None
     assert same.over(s.catalogue.entries[1]).ready == .Some(false)
+    // Pack-level `builds` and `sdk_schema_hashes` from index.json are read and kept.
+    let more = "{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"mm\",\"name\":\"Mm\",\"latest\":\"1.0.0\",\"builds\":[\"${me}\"],\"sdk_schema_hashes\":[\"0xAA\",\"0xBB\"]}],\"packs\":[{\"id\":\"pp\",\"name\":\"Pp\",\"latest\":\"1.0.0\",\"builds\":[]}]}"
+    let parsed = read_feed(more)?.entries()
+    assert parsed[0].schemas == ["0xAA", "0xBB"] && parsed[1].ready == .Some(false)
+    let sp = State.open(Catalogue.from(parsed), [], 1_000_000)
+    assert sp.waits(1) && sp.standing(1) == .Add
+    // `Entry.known` checks exact equality with `latest` so rollbacks and prereleases re-fetch.
+    let pk = sp.catalogue.entries[1].clone()
+    pk.mods = [PartOf { id: "mm", version: "1.0.0" }]
+    pk.releases = [Release { version: "2.0.0", notes: "", at: "", game: GAME_LATEST }]
+    pk.latest = "1.0.0"
+    assert !pk.known()
+    pk.latest = "2.0.0"
+    assert pk.known()
 }
 
 test "a published pack is made of what its newest version holds, which is found out first" {
@@ -220,7 +251,7 @@ priv fn shelved_names(s: State) -> Vec<str> {
     [match r { .Working => "Working on", .Downloaded => "Downloaded", .More => "more", .Made(i) => s.made[i].name.clone(), .Stock(i) => s.name_of(s.stock[i].id) } for r in s.pile]
 }
 
-fn in_making(name: str, game: str = "26.4.1") -> smith.Made { smith.Made { dir: "/me/dev/${name}", id: fold(name), name: name.clone(), version: "0.1.0", about: "", games: [game.clone()], kind: .Mod, edited: 999_000_000_000_000 } }
+priv fn in_making(name: str, game: str = "26.4.1") -> smith.Made { smith.Made { dir: "/me/dev/${name}", id: fold(name), name: name.clone(), version: "0.1.0", games: [game.clone()], kind: .Mod, edited: 999_000_000_000_000 } }
 
 test "mods being made here come first, the last edited few of them, and the rest on asking" {
     let s = one_pack()
@@ -233,7 +264,7 @@ test "mods being made here come first, the last edited few of them, and the rest
     s.kept.set("m7")
     s.repile(false)
     assert shelved_names(s) == ["Working on", "M7"]
-    assert folder_words("/me/dev/M1", "/me") == "~/dev/M1" && folder_words("/other", "/me") == "/other"
+    assert folder_words("/me/dev/M1", "/me") == "~/dev/M1" && folder_words("/me2/dev/M1", "/me") == "/me2/dev/M1" && folder_words("/other", "/me") == "/other"
     tell(mut s, .OpenMade(1))
     assert s.errands.any({ e => e is .Reveal(dir) && dir == "/me/dev/M1" })
 }
@@ -251,7 +282,9 @@ test "one's own mod goes into the pack from its folder, asks the registry nothin
     s.look_over(0)
     s.fetch_missing(0)
     assert s.gets.is_empty() && s.packs[0].items[0].update(s.catalogue, GAME_LATEST) is .None
-    assert s.packs[0].shared().mods.is_empty()
+    assert s.packs[0].shared().mods.is_empty() && !s.packs[0].link().contains("ember")
+    // A local mod does not block removing a registry mod of the same id from the library.
+    assert s.packs_with("ember") == 0
     // Its name and version follow the folder.
     let next = s.made[0].clone()
     next.version = "0.2.0"
@@ -283,10 +316,13 @@ test "what a save came to stands on Play, and a restart is offered until the gam
     // The game is closed, and the same pack starts again.
     s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "A" }] }
     tell(mut s, .PlayAgain)
-    assert s.stop_game && s.again && doing(s, Playing { id: "p1", at: .Running, stopping: true }).starts_with("Restarting.")
+    assert s.stop_game && s.again == "p1" && doing(s, Playing { id: "p1", at: .Running, stopping: true }).starts_with("Restarting.")
+    // Switching to another pack while closing still restarts `p1`, not `p2`.
+    s.packs.push(Pack { id: "p2", name: "B", game: GAME_LATEST })
+    s.at = .Some(1)
     s.starts.clear()
     s.hear(.Closed)
-    assert s.starts.len() == 1 && s.starts[0].mods[0].dir == dir && !s.old_code && s.latest.is_empty()
+    assert s.starts.len() == 1 && s.starts[0].id == "p1" && s.starts[0].mods[0].dir == dir && !s.old_code && s.latest.is_empty()
     // Closing it means closing it.
     s.playing = .Some(Playing { id: "p1", at: .Running })
     s.starts.clear()
@@ -312,7 +348,82 @@ test "the library lists what is here by name, shaders last, and finds it" {
     assert s.pile.len() == 1
     tell(mut s, .Escape)
     assert s.pile.len() == 4
-    assert size_small(500) == "1 KB" && size_small(63_000) == "61 KB" && size_small(3_350_208) == "3.1 MB"
+    assert size_small(0) == "0 KB" && size_small(500) == "1 KB" && size_small(63_000) == "61 KB" && size_small(3_350_208) == "3.1 MB"
+}
+
+test "local trust is keyed by normalized folder, and library removal and seek guards hold" {
+    let p = Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }], trusted: ["ember"] }
+    let m1 = in_making("Ember")
+    let m2 = smith.Made { dir: "/other/dev/Ember", ..m1.clone() }
+    p.put_made(m1)
+    assert p.trusted.is_empty()
+    let k1 = local_trust_key(m1.dir)
+    assert k1 != "ember" && k1 != local_trust_key(m2.dir) && k1 == local_trust_key("/me/dev/Ember/")
+    p.trusted.push(k1.clone())
+    p.put_made(m2)
+    assert p.trusted.is_empty()
+    // Removing an in-use mod from the library is refused, and removing an unused one waits for the worker.
+    let s = one_pack()
+    s.packs[0].items = [Item { id: "ember", name: "Ember", version: "1.0.0" }]
+    s.hear(.Stocked([in_stock("ember", "1.0.0"), in_stock("rift", "1.0.0")]))
+    s.errands.clear()
+    s.notice = .None
+    tell(mut s, .LetGo("ember"))
+    assert !s.errands.any({ e => e is .LetGo(_) }) && s.notice is .Some(n) && n.text.contains("still in 1 pack")
+    s.notice = .None
+    tell(mut s, .LetGo("rift"))
+    assert s.errands.any({ e => e is .LetGo(id) && id == "rift" }) && s.notice is .None
+    // `fetch_missing` fetches when the installed version differs or is unpinned.
+    s.gets.clear()
+    s.packs[0].items[0].version = "2.0.0"
+    s.fetch_missing(0)
+    assert s.gets.len() == 1 && s.gets[0].pack == "p1" && s.gets[0].mods[0].version == "2.0.0"
+    // `seek_made` deduplicates queued and in-flight scans.
+    s.errands.clear()
+    s.seek_made()
+    s.seek_made()
+    assert s.errands.len() == 1
+    s.errands.clear()
+    s.seeking = true
+    s.seek_made()
+    assert s.errands.is_empty()
+    // `found_out` drops a seeking entry when the pack is gone from the catalogue.
+    s.coming.push(Coming { n: 77, name: "Gone", ids: ["pack/gone"], seeks: true })
+    s.found_out("gone", true, false)
+    assert !s.coming.any({ c => c.n == 77 })
+    // `told` rejects a registry body whose id does not match what was asked for.
+    assert told("{\"id\":\"other\",\"name\":\"Other\"}", "ember", false, false) is .Untold { .. }
+    assert told("{\"id\":\"ember\",\"name\":\"Ember\"}", "ember", false, false) is .Told { .. }
+    // `State.called` resolves local `dir:` trust keys to the item's display name.
+    s.packs[0].put_made(m1)
+    assert s.called("p1", k1) == "Ember"
+}
+
+test "a corrupt lockfile fails closed instead of skipping a mod" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks, Bell, store.Host } {
+        std.sys.Fs.make_dir_all("h/instances/p1")?
+        std.sys.write_text("h/instances/p1/marrow.lock.json", "{")?
+        let orders = std.sync.Channel.new<game.Order>(1)
+        defer orders.release()
+        let words = std.sync.Channel.new<Word>(4)
+        defer words.release()
+        let tell = words.sink()
+        defer tell.release()
+        let st = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "", memory_mb: 0, mods: [Item { id: "rift", name: "Rift", version: "1.0.0" }] }
+        assert look_up_mods("h", st, "0x1", orders, tell) is .Not(.Stuck { .. })
+    }
+}
+
+test "a non-ASCII mod name does not trap in letter, and shader-only failures report" {
+    let s = one_pack()
+    s.made = [smith.Made { dir: "/me/dev/etoile", id: "etoile", name: "Étoile", version: "0.1.0", games: [GAME_LATEST], kind: .Mod }]
+    tell(mut s, .Library)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    s.notice = .None
+    s.hear(.Fetched { n: 5, ids: ["${SHADER}amber"], missed: [Missed { id: "${SHADER}amber", why: .Unseen }], said: "" })
+    assert s.notice is .Some(n) && n.text.contains("online")
 }
 
 test "a key is as wide whatever it says, on a row and on a mod's page" {

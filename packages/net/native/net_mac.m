@@ -173,6 +173,7 @@ static void start_session(void) {
         c.URLCredentialStorage = nil;
         c.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
         c.HTTPMaximumConnectionsPerHost = 64;
+        c.waitsForConnectivity = NO;
         // Without these the system would add the player's language to every request.
         c.HTTPAdditionalHeaders = @{@"User-Agent" : @NET_AGENT, @"Accept-Language" : @"en"};
         delegate = [NetDelegate new];
@@ -195,6 +196,8 @@ static uint32_t sys_start(Exchange *x, const uint8_t *url, size_t url_len, const
         if (!to.host.length || (![scheme isEqualToString:@"https"] && !loopback)) return NetInvalid;
         NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:to];
         request.HTTPMethod = text_of(method, method_len);
+        // NSURLSession has no separate connect-only timeout; it races addresses internally and
+        // fails immediately offline with waitsForConnectivity = NO.
         request.timeoutInterval = (double)x->timeout_ms / 1000.0;
         request.HTTPShouldHandleCookies = NO;
         if (x->request_len) request.HTTPBody = [NSData dataWithBytes:x->request length:x->request_len];

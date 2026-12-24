@@ -91,47 +91,107 @@ test "files are told apart by what the game does with them" {
     assert is_look("mods/a/data/x.json") && is_look("import.bcfg") && !is_look("notes.txt") && !is_look("database/x")
 }
 
-/// A clot with one byte in each of the parts named.
-priv fn small_clot(parts: Vec<(u64, u8)>) -> Vec<u8> {
+/// Encodes a one-entry `SECT_BIN_TABLES` payload.
+priv fn bin_table(tag: u32, byte: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(1u32)
+    for _ in 0..3 { out.push_u32_le(0u32) }
+    out.push_u32_le(tag)
+    out.push_u32_le(32u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(0u32)
+    out.push_byte(byte)
+    while out.len() < 48 { out.push_byte(0u8) }
+    out.into_vec()
+}
+
+/// A valid clot with the given section payloads (each up to 64 bytes).
+priv fn make_clot(parts: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
     let head = [0u8; 320]
     let magic = std.bytes.of_str(CLOT_MAGIC)
     for i in 0..CLOT_MAGIC.len() { head[i] = magic.view_of()[i] }
+    std.bytes.store_u32_le_slice(mut head, 8, CLOT_FORMAT_VERSION)
+    std.bytes.store_u64_le_slice(mut head, 16, HEAD_LEN + parts.len() * 64)
+    std.bytes.store_u32_le_slice(mut head, 28, SECTIONS.to_u32())
     let out = std.bytes.Bytes.new()
     let n: u64 = 0
-    for (i, _) in parts {
+    for (i, data) in parts {
         std.bytes.store_u32_le_slice(mut head, 64 + i * 16, (5 + n).to_u32())
-        std.bytes.store_u64_le_slice(mut head, 64 + i * 16 + 8, 1)
+        std.bytes.store_u32_le_slice(mut head, 64 + i * 16 + 4, 1u32)
+        std.bytes.store_u64_le_slice(mut head, 64 + i * 16 + 8, data.len())
         n += 1
     }
     out.push_bytes(head)
-    for (_, x) in parts { for k in 0..64 { out.push_byte(if k == 0 { x } else { 0 }) } }
+    for (_, data) in parts {
+        out.push_bytes(data.view_of())
+        for _ in data.len()..64 { out.push_byte(0u8) }
+    }
     out.into_vec()
 }
 
 test "a new block is told from a new picture and from new code" {
-    let first = small_clot([(4, 1), (5, 1), (10, 1)])
+    let bwin: u32 = 0x4E49_5742u32
+    let mtag: u32 = 0x4741_544Du32
+    let first = make_clot([(4, [1u8]), (5, bin_table(bwin, 1)), (10, [1u8])])
     assert compare(first.view_of(), first.view_of()) == .Nothing
-    assert compare(first.view_of(), small_clot([(4, 1), (5, 2), (10, 1)]).view_of()) == .Nothing
-    assert compare(first.view_of(), small_clot([(4, 2), (5, 1), (10, 1)]).view_of()) == .Looks
-    assert compare(first.view_of(), small_clot([(4, 2), (5, 1), (10, 2)]).view_of()) == .Content
-    assert compare(first.view_of(), small_clot([(4, 1), (5, 1)]).view_of()) == .Content
-    // Nothing here reads past the end of a broken one.
-    for n in [0u64, 8, 319, 320, 400] { assert compare(first[0..n], first.view_of()) != .Nothing }
+    assert compare(first.view_of(), make_clot([(4, [1u8]), (5, bin_table(bwin, 2)), (10, [1u8])]).view_of()) == .Nothing
+    // Non-code subtables in SECT_BIN_TABLES (such as MTAG) count as content.
+    assert compare(first.view_of(), make_clot([(4, [1u8]), (5, bin_table(mtag, 1)), (10, [1u8])]).view_of()) == .Content
+    // Assets, texture atlas (7), shader cache (8), and data arena (9) without class patches are looks.
+    assert compare(first.view_of(), make_clot([(4, [2u8]), (5, bin_table(bwin, 1)), (10, [1u8])]).view_of()) == .Looks
+    assert compare(make_clot([(7, [1u8])]).view_of(), make_clot([(7, [2u8])]).view_of()) == .Looks
+    assert compare(make_clot([(8, [1u8])]).view_of(), make_clot([(8, [2u8])]).view_of()) == .Looks
+    assert compare(make_clot([(9, [1u8])]).view_of(), make_clot([(9, [2u8])]).view_of()) == .Looks
+    // Data arena changes alongside class patches (6) are content.
+    assert compare(make_clot([(6, [1u8]), (9, [1u8])]).view_of(), make_clot([(6, [1u8]), (9, [2u8])]).view_of()) == .Content
+    assert compare(first.view_of(), make_clot([(4, [2u8]), (5, bin_table(bwin, 1)), (10, [2u8])]).view_of()) == .Content
+    assert compare(first.view_of(), make_clot([(4, [1u8]), (5, bin_table(bwin, 1))]).view_of()) == .Content
+    // Broken headers and out-of-bounds sections never compare as unchanged, even against themselves.
+    for n in [0u64, 8, 319, 320, 400] {
+        assert compare(first[0..n], first.view_of()) == .Content
+        assert compare(first[0..n], first[0..n]) == .Content
+    }
+    let bad_ver = first.clone()
+    std.bytes.store_u32_le_slice(mut bad_ver, 8, 99u32)
+    assert compare(bad_ver.view_of(), bad_ver.view_of()) == .Content
+    let bad_count = first.clone()
+    std.bytes.store_u32_le_slice(mut bad_count, 28, 3u32)
+    assert compare(bad_count.view_of(), bad_count.view_of()) == .Content
+    let bad_off = first.clone()
+    std.bytes.store_u32_le_slice(mut bad_off, 64 + 4 * 16, 1u32)
+    assert compare(bad_off.view_of(), bad_off.view_of()) == .Content
 }
 
-test "lines are whole before they are read" {
+test "lines are whole before they are read, decoded per line, and capped" {
     let rest = std.bytes.Bytes.new()
-    rest.push_str("{\"a\":1}\r\n{\"b\"")
+    rest.push_str("{\"a\":1}\r\n")
+    rest.push_byte(0xffu8)
+    rest.push_str("bad\n{\"b\"")
     assert take_lines(mut rest) == ["{\"a\":1}"] && take_lines(mut rest) == []
     rest.push_str(":2}\n")
     assert take_lines(mut rest) == ["{\"b\":2}"] && rest.is_empty()
+    let fill: u8 = 'x'
+    rest.push_bytes(Vec.filled(REST_MAX + 64, fill).view_of())
+    assert take_lines(mut rest).is_empty() && rest.len() == REST_MAX
+    let recent = ""
+    remember_line(mut recent, "first error")
+    remember_line(mut recent, "second error")
+    assert recent == "first error\nsecond error"
+    // Once content_told is set, later swaps do not schedule another full compare.
+    let d = working()
+    d.content_told = true
+    let _ = saw_all(mut d, code_at(10_000), 10_200)
+    let _ = heard_all(mut d, .Swapped { build_ms: 100 }, 10_500)
+    assert d.compare_at is .None
 }
 
 test "a game that was killed is not up" {
     provide { std.sys.MemFs } {
-        assert !is_up("g", 7)
+        assert !is_up("g", 7) && !is_up("g", 0)
         save("g/.marrow/control.json", "{\"protocol\":1,\"pid\":7,\"port\":1,\"token\":\"x\"}", 1)?
-        assert is_up("g", 7) && !is_up("g", 8)
+        assert is_up("g", 7) && !is_up("g", 8) && !is_up("g", 0)
+        save("g/.marrow/control.json", "{\"protocol\":1,\"pid\":0}", 1)?
+        assert !is_up("g", 0)
     }
-    provide { std.sys.SystemProcess } { assert is_alive(std.os.current_pid()) && !is_alive(4_000_000) }
+    provide { std.sys.SystemProcess } { assert is_alive(std.os.current_pid()) && !is_alive(0) && !is_alive(0x8000_0000u32) }
 }

@@ -134,10 +134,13 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = fals
 
 /// Goes on with a pack that was waiting for this answer. There is `more` to come when it was only
 /// the last one, read again. Without an answer the last one has to do, if it is of the newest.
-fn State.found_out(mut s: State, id: str, pack: bool, more: bool) {
+pub fn State.found_out(mut s: State, id: str, pack: bool, more: bool) {
     let name = id_of(id, pack)
     if !s.coming.any({ c => c.seeks && c.ids.contains(name) }) { return }
-    let entry = s.catalogue.find(id, pack) ?? return
+    let .Some(entry) = s.catalogue.find(id, pack) else {
+        s.coming.retain { c => !(c.seeks && c.ids.contains(name)) }
+        return
+    }
     if more { return }
     let known = s.catalogue.entries[entry].known()
     s.coming.retain { c => !(c.seeks && c.ids.contains(name)) }
@@ -383,8 +386,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .GetOnly(entry) => if entry < s.catalogue.entries.len() { get_only(mut s, entry) }
         .CallOff(n) => s.call_off(n)
         .LetGo(id) => {
+            let used = s.packs_with(id)
+            if used > 0 {
+                say(mut s, mut cmds, "${s.name_of(id)} is still in ${count_of(used, "pack", "packs")}. Remove it there first.")
+                return
+            }
             s.errands.push(.LetGo(id.clone()))
-            say(mut s, mut cmds, "Removed ${s.name_of(id)} from your library.")
         }
         .AllMade => {
             s.all_made = !s.all_made
@@ -428,12 +435,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Steady => s.hasty = false
         // The second half of a double click on Play lands here.
         .PlayAgain => if s.playing is .Some(p) && s.at is .Some(ix) && s.runs(ix) {
-            s.again = true
+            s.again = p.id.clone()
             s.stop_game = true
             s.playing = .Some(Playing { id: p.id.clone(), at: p.at, got: p.got, since: p.since, stopping: true })
         }
         .Stop => if !s.hasty && s.playing is .Some(p) {
-            s.again = false
+            s.again = ""
             s.stop_game = true
             s.playing = .Some(Playing { id: p.id.clone(), at: p.at, got: p.got, since: p.since, stopping: true })
         }

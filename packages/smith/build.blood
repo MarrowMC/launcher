@@ -3,7 +3,7 @@
 /// one does.
 namespace smith
 
-const LOCK_WAIT_MS: i64 = 100
+priv const LOCK_WAIT_MS: i64 = 100
 
 /// A mod the game can load.
 @derive(Eq, Show) pub struct Clot {
@@ -19,20 +19,21 @@ const LOCK_WAIT_MS: i64 = 100
 @derive(Eq, Show) pub struct Failed { pub why: Error, pub last: Option<Clot> = .None }
 
 /// What is written down of the last build that worked.
-@derive(std.Json) priv struct Last { priv clot: str = "", priv marrow: str = "", priv game: str = "", priv at: i64 = 0 }
+@derive(std.Json) priv struct Last { priv clot: str = "", priv marrow: str = "", priv game: str = "", priv at: i64 = 0, priv trusted: bool = false }
 
 /// Where the builds of a mod are kept. Two folders can hold a mod of the same id.
 priv fn made_dir(home: str, m: Made) -> str {
-    let sum = std.enc.hex_str(std.crypto.sha256(same_name(m.dir)))
+    let sum = std.enc.hex_str(std.crypto.sha256(folder_key(m.dir)))
     "${plain(home)}/made/${cut(m.id, 32)}-${sum[0..10]}"
 }
 
-/// The last build of a mod that worked with this release of Marrow and this Minecraft.
-pub fn last_good(home: str, m: Made, marrow: str, game: str) -> Option<Clot> needs { std.sys.Fs } {
+/// The last build of a mod that worked with this release of Marrow and this Minecraft. A build made
+/// with host capabilities allowed is never returned when `trusted` is false.
+pub fn last_good(home: str, m: Made, marrow: str, game: str, trusted: bool = false) -> Option<Clot> needs { std.sys.Fs } {
     let dir = made_dir(home, m)
     let l = std.json.decode<Last>(read_small("${dir}/last.json", MANIFEST_MAX)) ?? return .None
     let path = "${dir}/${l.clot}.clot"
-    if l.clot.is_empty() || l.clot.contains("/") || l.clot.contains("\\") || l.marrow != marrow || l.game != game || !is_there(path) { return .None }
+    if l.clot.is_empty() || l.clot.contains("/") || l.clot.contains("\\") || l.clot.contains("..") || l.marrow != marrow || l.game != game || (l.trusted && !trusted) || !is_there(path) { return .None }
     .Some(Clot { path, at: l.at })
 }
 
@@ -84,7 +85,8 @@ priv fn sweep(dir: str, kept: str) needs { std.sys.Fs } {
 priv fn build_held(t: Tools, m: Made, game: str, trusted: bool, dir: str, tidy_up: bool, halt: std.sync.Atomic<bool>) -> Clot needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
     let source = source_of(m)
     if !is_there(source) { fail .Gone { dir: m.dir.clone() } }
-    let name = fingerprint(t, m, game)
+    let name = fingerprint(t, m, game, trusted)
+    if std.tasks.scope_cancelled() || halt.load(.Relaxed) { fail .Stopped }
     let path = "${dir}/${name}.clot"
     let took: u64 = 0
     if !is_there(path) {
@@ -102,8 +104,8 @@ priv fn build_held(t: Tools, m: Made, game: str, trusted: bool, dir: str, tidy_u
     }
     let known: Last = std.json.decode<Last>(read_small("${dir}/last.json", MANIFEST_MAX)) ?? Last {}
     let at = if took == 0 && known.clot == name { known.at } else { std.sys.Clock.wall().ns }
-    if known.clot != name {
-        let text = std.json.encode(Last { clot: name.clone(), marrow: t.version.clone(), game: game.clone(), at })
+    if known.clot != name || known.trusted != trusted {
+        let text = std.json.encode(Last { clot: name.clone(), marrow: t.version.clone(), game: game.clone(), at, trusted })
         std.sys.Fs.write_atomic("${dir}/last.json", text) ?? fail .Disk { path: "${dir}/last.json" }
     }
     if tidy_up { sweep(dir, name) }
@@ -126,5 +128,11 @@ pub fn build(home: str, t: Tools, m: Made, game: str, trusted: bool = false) -> 
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failed } {
     let halt = std.sync.Atomic.new(false)
     let r: Result<Clot, Error> = try build_at(home, t, m, game, trusted, true, halt)
-    match r { .Ok(c) => c.clone(), .Err(e) => fail Failed { why: e.clone(), last: last_good(home, m, t.version, game) } }
+    match r {
+        .Ok(c) => c.clone()
+        .Err(e) => {
+            let last: Option<Clot> = if e is .Outside { .. } { .None } else { last_good(home, m, t.version, game, trusted) }
+            fail Failed { why: e.clone(), last }
+        }
+    }
 }

@@ -31,8 +31,42 @@ test "a mod that did not change has the same fingerprint" {
         let t = some_tools()
         t.version = "0.3.4"
         assert seen.insert(fingerprint(t, m, "26.4.1"))
+        // Trust and folder path both change the fingerprint.
+        assert seen.insert(fingerprint(some_tools(), m, "26.4.1", true))
+        let moved = m.clone()
+        moved.dir = "w2"
+        save("w2/package.blood", "Package {}", 1)?
+        let other_dir = m.clone()
+        other_dir.dir = "w3"
+        save("w3/package.blood", "Package {}", 1)?
+        assert fingerprint(some_tools(), moved, "26.4.1") != fingerprint(some_tools(), other_dir, "26.4.1")
         std.sys.Fs.remove_tree("w")?
         assert seen.insert(fingerprint(some_tools(), m, "26.4.1"))
+    }
+}
+
+test "borrowed paths skip comments, deduplicate, and reject escapes and UNC shares" {
+    let pkg = "// source: .Path { path: \"../ignored\" }\nPackage {\n  note: \".Path { path: \\\"../quoted\\\" }\"\n  deps: [\n    Dep { name: \"a\", source: .Path { path: \"../shared\" } }\n    Dep { name: \"b\", source: .Path { path: \"../shared\" } }\n  ]\n}\n"
+    assert borrowed(pkg) == ["../shared", "../shared"]
+    assert safe_borrow("../shared", "/work/code/mod", "/work/code/mod") == .Some("/work/code/shared")
+    assert safe_borrow("../../shared", "/work/code/mod/mods/a", "/work/code/mod") == .Some("/work/code/shared")
+    for bad in ["", "//host/share", "\\\\host\\share", "/etc", "C:/Windows", "C:foo", "..", "../../etc", "../..", "a//b", "a\nb"] {
+        assert safe_borrow(bad, "/work/code/mod", "/work/code/mod") is .None
+    }
+    // A mod sitting directly under `/` may not borrow arbitrary siblings of `/`.
+    assert safe_borrow("../etc", "/mod", "/mod") is .None
+    assert safe_borrow("sub", "/mod", "/mod") == .Some("/mod/sub")
+    provide { std.sys.MemFs } {
+        let m = coords()
+        m.dir = "work/mod"
+        save("work/mod/package.blood", "// .Path { path: \"../ignored\" }\nPackage { deps: [Dep { name: \"s\", source: .Path { path: \"../shared\" } }, Dep { name: \"s2\", source: .Path { path: \"../shared\" } }] }", 1)?
+        save("work/ignored/lib.blood", "a", 1)?
+        save("work/shared/lib.blood", "a", 1)?
+        let before = fingerprint(some_tools(), m, "26.4.1")
+        save("work/ignored/lib.blood", "changed", 9)?
+        assert fingerprint(some_tools(), m, "26.4.1") == before
+        save("work/shared/lib.blood", "changed", 9)?
+        assert fingerprint(some_tools(), m, "26.4.1") != before
     }
 }
 
@@ -46,6 +80,10 @@ test "the last good build is one for this Marrow and this Minecraft" {
         save("${dir}/last.json", std.json.encode(Last { clot: "aa", marrow: "0.3.3", game: "26.4.1", at: 7 }), 1)?
         assert last_good("h", m, "0.3.3", "26.4.1") == .Some(Clot { path: "${dir}/aa.clot", at: 7 })
         assert last_good("h", m, "0.3.4", "26.4.1") is .None && last_good("h", m, "0.3.3", "26.5") is .None
+        // A build made with host capabilities is never handed back when untrusted.
+        save("${dir}/last.json", std.json.encode(Last { clot: "aa", marrow: "0.3.3", game: "26.4.1", at: 7, trusted: true }), 1)?
+        assert last_good("h", m, "0.3.3", "26.4.1", false) is .None
+        assert last_good("h", m, "0.3.3", "26.4.1", true) == .Some(Clot { path: "${dir}/aa.clot", at: 7 })
         for odd in ["", "{", "{\"clot\":\"../aa\",\"marrow\":\"0.3.3\",\"game\":\"26.4.1\"}", "{\"clot\":\"bb\",\"marrow\":\"0.3.3\",\"game\":\"26.4.1\"}"] {
             save("${dir}/last.json", odd, 1)?
             assert last_good("h", m, "0.3.3", "26.4.1") is .None
@@ -55,9 +93,9 @@ test "the last good build is one for this Marrow and this Minecraft" {
 
 test "a build that fails gives the last one that worked" {
     provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
-        let top = temp("kept")
-        std.sys.Fs.remove_tree(top)?
-        defer std.sys.Fs.remove_tree(top)?
+        let tmp = std.r#test.TempDir.with_prefix("marrow-smith-kept")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let top = plain(tmp.path())
         save("${top}/w/marrow.blood", mod_text("coords"), 1)?
         let m = look("${top}/w")[0].clone()
         // A tool that prints something, and no answer.
@@ -81,14 +119,14 @@ test "a build that fails gives the last one that worked" {
         save("${top}/w/lib.blood", "new", 1)?
         let gone = try build("${top}/h", t, m, "26.4.1")
         assert gone is .Err(f) && f.why is .NoStart { .. } && f.last == .Some(c)
+        // `.Outside` never falls back to a previous build, even when one exists for this folder.
+        m.caps = ["Render", "Fs"]
+        assert (try build("${top}/h", t, m, "26.4.1")) is .Err(Failed { why: .Outside { .. }, last: .None })
+        m.caps = []
         m.dir = "${top}/away"
         assert (try build("${top}/h", t, m, "26.4.1")) is .Err(Failed { why: .Gone { .. }, .. })
-        m.caps = ["Render", "Fs"]
-        assert (try build("${top}/h", t, m, "26.4.1")) is .Err(Failed { why: .Outside { .. }, .. })
     }
 }
-
-priv fn temp(name: str) -> str needs { std.sys.Env } { "${plain(std.sys.Env.var("TEMP") ?? std.sys.Env.var("TMPDIR") ?? "/tmp")}/marrow-smith-${name}" }
 
 priv fn run_long() -> bool needs { std.sys.Env, std.sys.Process } {
     let (program, args): (str, Vec<str>) = if std.os.windows() { ("C:\\Windows\\System32\\PING.EXE", ["-n", "60", "127.0.0.1"]) } else { ("/bin/sleep", ["60"]) }
@@ -117,5 +155,8 @@ test "the tools get a clean environment" {
         assert env.contains("KEEP=this") && env.contains("BLOOD_CC=c") && env.contains("MARROW_BLOOD=/x/bin/blood") && env.contains("TEMP=scratch")
         assert !env.contains("BLOOD_DB=mine") && !env.contains("BLOOD_CC=old") && !env.contains("TEMP=far") && !env.contains("Path=p")
         assert env.contains("PATH=/x/bin${if std.os.windows() { ";" } else { ":" }}p")
+        // A bare executable name must not emit `PATH=:p` (which prepends CWD on POSIX).
+        t.blood = "blood"
+        assert tool_env(t, "scratch").contains("PATH=p")
     }
 }

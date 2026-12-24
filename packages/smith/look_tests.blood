@@ -18,11 +18,10 @@ test "a folder that is a mod is the one mod in it" {
         save("w/coords/gui/screen.blood", "", 9)?
         save("w/coords/gui/deep/far.blood", "", 90)?
         save("w/coords/lang.json", "{}", 80)?
-        save("w/coords/README.md", "# Coords\n\n[![ok](x)](y)\n\nShows **where** you\nare.\n\nMore.", 70)?
         save("w/coords/mods/inner/marrow.blood", mod_text("inner"), 1)?
         let all = look("w/coords/")
         assert all.len() == 1 && all[0].dir == "w/coords" && all[0].name == "coords" && all[0].kind == .Mod
-        assert all[0].about == "Shows where you are." && all[0].edited == 9 && all[0].also.is_empty()
+        assert all[0].edited == 9
         assert all[0].caps == ["Render", "Net", "Fs", "Process"] && all[0].outside() == ["Fs", "Process"]
         assert source_of(all[0]) == "w/coords"
     }
@@ -68,14 +67,9 @@ test "a file that is huge or not text is passed over" {
 }
 
 test "a mod says which Minecraft it is for" {
-    let m = Made { dir: "", id: "a", name: "a", version: "1", about: "", games: ["26.1.2", "^26.4", "junk*", ">="], kind: .Mod }
-    for (game, yes) in [("26.1.2", true), ("26.1.3", false), ("26.4.1", true), ("26.9.0", true), ("27.1.0", false), ("", false), ("snapshot", false)] { assert m.runs_on(game) == yes }
+    let m = Made { dir: "", id: "a", name: "a", version: "1", games: ["27.1.0", "^26.4", "junk*", ">=", "26.4-é"], kind: .Mod }
+    for (game, yes) in [("27.1.0", true), ("27.1.1", false), ("26.4.1", true), ("26.9.0", true), ("28.0.0", false), ("", false), ("snapshot", false)] { assert m.runs_on(game) == yes }
+    assert !is_range("26.4-é") && is_range("^26.4-é")
     m.games = []
     assert !m.runs_on("26.4.1")
-}
-
-test "a README is told in its first plain words" {
-    assert first_words("") == "" && first_words("# A\n") == "" && first_words("```\ncode\n```\n<img>\n- a\nWords `here`.") == "Words here."
-    assert first_words("**Bold** start\n# Next") == "Bold start"
-    assert first_words("For [Marrow](https://a/b), [x] and [y](z") == "For Marrow, [x] and [y](z"
 }

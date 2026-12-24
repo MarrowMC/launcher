@@ -35,13 +35,14 @@ const FOREIGN: [str; 5] = ["_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIO
 /// Where a pack's printed output goes. The game keeps its own, tidier log beside it.
 pub fn output_path(dir: str) -> str { "${dir}/logs/launcher.log" }
 
-priv fn clean_env() -> Vec<str> needs { std.sys.Env } {
+priv fn clean_env(headless: bool = false) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
-        let foreign = false
+        let foreign = headless && name.eq_ignore_ascii_case("ALSOFT_DRIVERS")
         for f in FOREIGN { if name.eq_ignore_ascii_case(f) { foreign = true } }
         if !foreign { out.push("${name}=${value}") }
     }
+    if headless { out.push("ALSOFT_DRIVERS=null") }
     move out
 }
 
@@ -52,7 +53,7 @@ priv fn start(c: Command) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Env, st
     let cmd = std.sys.command(c.program)
     for a in c.args { std.sys.arg(mut cmd, a) }
     std.sys.in_dir(mut cmd, c.dir)
-    cmd.env = .Some(clean_env())
+    cmd.env = .Some(clean_env(c.headless))
     let how = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log, append: true }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: true }
     std.sys.spawn_io(cmd, how) ?? fail .NoStart { path: c.program.clone() }
 }

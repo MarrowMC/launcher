@@ -1,25 +1,58 @@
 /// What of a build the game reads only while it starts. Swapping code leaves all of that as it was.
 namespace smith
 
-const CLOT_MAGIC: str = "CLOTIMG1"
-const SECTIONS: u64 = 16
-const HEAD_LEN: u64 = 320
+priv const CLOT_MAGIC: str = "CLOTIMG1"
+priv const CLOT_FORMAT_VERSION: u32 = 1u32
+priv const MIN_SECTIONS: u64 = 10
+priv const SECTIONS: u64 = 16
+priv const HEAD_LEN: u64 = 320
+priv const SECT_BIN_TABLES: u64 = 5
+priv const SECT_CLASS_PATCHES: u64 = 6
+priv const SECT_DATA_ARENA: u64 = 9
+priv const BIN_ENTRIES_MAX: u64 = 1_024
 
 /// What is different between two builds of a mod, apart from its code.
 @derive(Copy, Eq, Show) priv enum Apart { Nothing, Looks, Content }
 
-/// Pictures, models and texts. The rest that is not code tells of blocks, items and the like.
-const LOOKS: [u64; 4] = [4, 9, 12, 13]
-/// The code, and what only says how the file is laid out.
-const NOT_CONTENT: [u64; 5] = [0, 1, 2, 3, 5]
+/// Pictures, textures, shaders, models and texts.
+priv const LOOKS: [u64; 5] = [4, 7, 8, 12, 13]
+/// Layout and dispatch tables that are not static content.
+priv const NOT_CONTENT: [u64; 4] = [0, 1, 2, 3]
+/// `SECT_BIN_TABLES` FourCC subtables that carry compiled code or symbol maps (`BWIN`, `BMAC`,
+/// `BLNX`, `BMOD`, `MMAP`). Any other subtable, such as `MCNT` or `MTAG`, is content.
+priv const CODE_FOURCCS: [u32; 5] = [0x4E49_5742u32, 0x4341_4D42u32, 0x584E_4C42u32, 0x444F_4D42u32, 0x5041_4D4Du32]
 
-/// The part `i` of a clot, or nothing if it has none or makes no sense.
+/// Validates the `.clot` header and section directory, returning `true` only when every slot is in
+/// bounds of the declared `total` and past `HEAD_LEN`.
+priv fn is_sound_clot(clot: [u8]) -> bool {
+    if clot.len() < HEAD_LEN || clot[0..CLOT_MAGIC.len()] != std.bytes.of_str(CLOT_MAGIC).view_of() { return false }
+    if std.bytes.load_u32_le(clot, 8) != CLOT_FORMAT_VERSION { return false }
+    let total = std.bytes.load_u64_le(clot, 16)
+    if total < HEAD_LEN || total > clot.len() || (total & 63) != 0 { return false }
+    let sect_count = std.bytes.load_u32_le(clot, 28).to_u64()
+    if sect_count < MIN_SECTIONS || sect_count > SECTIONS { return false }
+    for i in 0..SECTIONS {
+        let at = 64 + i * 16
+        let off_g = std.bytes.load_u32_le(clot, at)
+        let elem = std.bytes.load_u32_le(clot, at + 4)
+        let size = std.bytes.load_u64_le(clot, at + 8)
+        if i >= sect_count {
+            if off_g != 0u32 || elem != 0u32 || size != 0 { return false }
+            continue
+        }
+        if size == 0 { continue }
+        let from = off_g.to_u64() * 64
+        if from < HEAD_LEN || from > total || size > total - from { return false }
+    }
+    true
+}
+
+/// The part `i` of a validated clot, or empty when that slot has no bytes.
 priv fn section(clot: [u8], i: u64) -> [u8] from { clot } {
-    if clot.len() < HEAD_LEN || clot[0..CLOT_MAGIC.len()] != std.bytes.of_str(CLOT_MAGIC).view_of() { return clot[0..0] }
     let at = 64 + i * 16
-    let from = std.bytes.load_u32_le(clot, at).to_u64() * 64
     let size = std.bytes.load_u64_le(clot, at + 8)
-    if from > clot.len() || size > clot.len() - from { return clot[0..0] }
+    if size == 0 { return clot[0..0] }
+    let from = std.bytes.load_u32_le(clot, at).to_u64() * 64
     clot[from..from + size]
 }
 
@@ -28,11 +61,58 @@ priv fn is_one(i: u64, of: [u64]) -> bool {
     false
 }
 
+priv fn is_code_tag(tag: u32) -> bool {
+    for t in CODE_FOURCCS { if t == tag { return true } }
+    false
+}
+
+/// Non-code subtable `(fourcc, off, len)` entries in `SECT_BIN_TABLES`, or nothing if malformed.
+priv fn bin_content(raw: [u8]) -> Option<Vec<(u32, u64, u64)>> {
+    if raw.is_empty() { return .Some([]) }
+    if raw.len() < 16 { return .None }
+    let count = std.bytes.load_u32_le(raw, 0).to_u64()
+    if count > BIN_ENTRIES_MAX || count * 16 > raw.len() - 16 { return .None }
+    let dir_end = 16 + count * 16
+    let out: Vec<(u32, u64, u64)> = []
+    for i in 0..count {
+        let at = 16 + i * 16
+        let tag = std.bytes.load_u32_le(raw, at)
+        let off = std.bytes.load_u32_le(raw, at + 4).to_u64()
+        let len = std.bytes.load_u32_le(raw, at + 8).to_u64()
+        if len > 0 && (off < dir_end || off > raw.len() || len > raw.len() - off) { return .None }
+        if !is_code_tag(tag) { out.push((tag, off, len)) }
+    }
+    out.sort_by { (x: (u32, u64, u64), y: (u32, u64, u64)) -> Ordering => x.0.cmp(y.0) }
+    .Some(move out)
+}
+
+priv fn same_bin_content(a: [u8], b: [u8]) -> bool {
+    let .Some(xs) = bin_content(a) else { return false }
+    let .Some(ys) = bin_content(b) else { return false }
+    if xs.len() != ys.len() { return false }
+    for i in 0..xs.len() {
+        let (xt, xo, xl) = xs[i]
+        let (yt, yo, yl) = ys[i]
+        if xt != yt || xl != yl { return false }
+        if xl > 0 && a[xo..xo + xl] != b[yo..yo + yl] { return false }
+    }
+    true
+}
+
 priv fn compare(a: [u8], b: [u8]) -> Apart {
+    // A broken build is never treated as unchanged, even when both sides are broken.
+    if !is_sound_clot(a) || !is_sound_clot(b) { return .Content }
+    if !same_bin_content(section(a, SECT_BIN_TABLES), section(b, SECT_BIN_TABLES)) { return .Content }
     let out = Apart.Nothing
     for i in 0..SECTIONS {
-        if is_one(i, NOT_CONTENT) || section(a, i) == section(b, i) { continue }
+        if i == SECT_BIN_TABLES || i == SECT_DATA_ARENA || is_one(i, NOT_CONTENT) { continue }
+        if section(a, i) == section(b, i) { continue }
         if !is_one(i, LOOKS) { return .Content }
+        out = .Looks
+    }
+    if section(a, SECT_DATA_ARENA) != section(b, SECT_DATA_ARENA) {
+        // Class patches share the data arena with assets, textures and shaders.
+        if !section(a, SECT_CLASS_PATCHES).is_empty() || !section(b, SECT_CLASS_PATCHES).is_empty() { return .Content }
         out = .Looks
     }
     out

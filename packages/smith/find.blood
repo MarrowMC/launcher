@@ -2,16 +2,16 @@
 namespace smith
 
 /// How many folders may lie between a place that is searched and a mod's own folder.
-const BETWEEN: u64 = 4
+priv const BETWEEN: u64 = 4
 /// How many folders are read at once. More does not help a disk.
-const AT_ONCE: u64 = 8
-const FOLDERS_MAX: u64 = 60_000
-const FIND_NS: u64 = 20_000_000_000
+priv const AT_ONCE: u64 = 8
+priv const FOLDERS_MAX: u64 = 60_000
+priv const FIND_NS: u64 = 20_000_000_000
 /// How many folders are read between two looks at the clock.
-const BATCH: u64 = 512
+priv const BATCH: u64 = 512
 
 /// Folders that hold what programs made or fetched, and mods that only show how it is done.
-const LEFT_OUT: [str; 11] = ["examples", "node_modules", "out", "build", "target", "dist", "run", "saves", "versions", "libraries", "assets"]
+priv const LEFT_OUT: [str; 11] = ["examples", "node_modules", "out", "build", "target", "dist", "run", "saves", "versions", "libraries", "assets"]
 
 /// Links are never followed: they lead around in circles, or out of the place that was asked for.
 priv fn is_left_out(e: std.sys.DirEntry) -> bool {
@@ -38,29 +38,24 @@ priv fn turn(dir: str, last: bool) -> Turn needs { std.sys.Fs } {
 /// The same folder reads the same, however it was typed.
 priv fn same_name(dir: str) -> str { if std.os.windows() { std.text.ascii_lower_str(dir) } else { dir.clone() } }
 
+/// A normalized key for a mod's folder, so two spellings of the same folder match.
+pub fn folder_key(dir: str) -> str { same_name(plain(std.path.normalize(plain(dir)))) }
+
 /// Each id once, as the copy that was edited last.
 priv fn once_each(all: Vec<Made>) -> Vec<Made> {
     let sorted = all.clone()
     sorted.sort_by { (a: Made, b: Made) -> Ordering => if a.edited == b.edited { a.dir.cmp(b.dir) } else { b.edited.cmp(a.edited) } }
-    let at: Map<str, u64> = Map.new()
+    let seen: Set<str> = Set.new()
     let out: Vec<Made> = []
-    for m in sorted {
-        match at.lookup(m.id) {
-            .Some(i) => out[i].also.push(m.dir.clone())
-            .None => {
-                at.insert(m.id.clone(), out.len())
-                out.push(m.clone())
-            }
-        }
-    }
+    for m in sorted { if seen.insert(m.id.clone()) { out.push(m.clone()) } }
     move out
 }
 
-/// The mods under `roots`, the last edited first and each id once: `also` names the folders of its
-/// other copies. Kits and libraries are left out. What is nearest to a root is looked at first, and
-/// it stops after 60,000 folders or 20 seconds with what it has. A cancelled one gives nothing, so that
-/// half a list is never taken for the whole. Reads only, and belongs on a worker.
-pub fn find(roots: Vec<str>) -> Vec<Made> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+/// The mods under `roots`, the last edited first and each id once. Kits and libraries are left out.
+/// What is nearest to a root is looked at first, and it stops after 60,000 folders or 20 seconds
+/// with what it has. Returns `.None` when cancelled, so a half list is never taken for the whole
+/// while `.Some([])` means no mods remain. Reads only, and belongs on a worker.
+pub fn find(roots: Vec<str>) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let began = std.sys.Clock.now()
     let seen: Set<str> = Set.new()
     let level: Vec<str> = []
@@ -74,9 +69,9 @@ pub fn find(roots: Vec<str>) -> Vec<Made> needs { std.sys.Fs, std.sys.Clock, std
         let next: Vec<str> = []
         let from: u64 = 0
         while from < level.len() {
-            if std.tasks.scope_cancelled() { return [] }
+            if std.tasks.scope_cancelled() { return .None }
             let n = std.num.min(std.num.min(BATCH, level.len() - from), FOLDERS_MAX - looked)
-            if n == 0 || std.sys.Clock.now() - began > FIND_NS { return once_each(found) }
+            if n == 0 || std.sys.Clock.now() - began > FIND_NS { return .Some(once_each(found)) }
             let start = from
             for t in std.tasks.for_n_bounded(n, AT_ONCE, { i => turn(level[start + i], depth == BETWEEN + 1) }) {
                 if t.made is .Some(m) { found.push(m.clone()) }
@@ -87,6 +82,6 @@ pub fn find(roots: Vec<str>) -> Vec<Made> needs { std.sys.Fs, std.sys.Clock, std
         }
         level = move next
     }
-    if std.tasks.scope_cancelled() { return [] }
-    once_each(found)
+    if std.tasks.scope_cancelled() { return .None }
+    .Some(once_each(found))
 }

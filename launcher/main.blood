@@ -41,10 +41,10 @@ const ROLL_MOST_NS: u64 = 17_000_000
 /// tries again without waiting. This many turns in a row that each took next to no time are that,
 /// since otherwise every frame waits for the screen, and they are given a rest between them.
 const RUSHED: u64 = 24
-const NOTICE_NS: u64 = 8_000_000_000
-const NOTICE_LOOK_MS: u64 = 1_000
+priv const NOTICE_NS: u64 = 8_000_000_000
+priv const NOTICE_LOOK_MS: u64 = 1_000
 /// How often it is seen whether a silent registry is to be asked again.
-const SILENT_LOOK_MS: u64 = 2_000
+priv const SILENT_LOOK_MS: u64 = 2_000
 const RUSHED_NS: u64 = 2_500_000
 const REST_MS: i64 = 8
 
@@ -262,7 +262,12 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         }
         let errands = std.mem.take(mut s.errands)
         for errand in move errands {
-            if !a.shot.is_empty() && !a.live && errand is .Detail { .. } { continue }
+            if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek) { continue }
+            if errand is .Seek {
+                if s.seeking { continue }
+                if chores.send(Sent { host, errand }) is .Ok(_) { s.seeking = true; s.away += 1 }
+                continue
+            }
             if chores.send(Sent { host, errand }) is .Ok(_) { s.away += 1 }
         }
         if news.try_recv() is .Ok(n) {
@@ -296,9 +301,14 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     s.took = shots.clone()
                     for art in shots { s.want("${art}@card") }
                 }
-                .Stocked(all) => s.take_stock(all)
-                // Looking was cut short when it comes back with nothing at all.
-                .Made(all) => if !all.is_empty() || s.made.is_empty() { s.take_made(all) }
+                .Dropped { id, stock, error } => {
+                    s.take_stock(stock)
+                    if error.is_empty() { s.note("Removed ${s.name_of(id)} from your library.") } else { s.note(error.clone()) }
+                }
+                .Made(found) => {
+                    s.seeking = false
+                    if found is .Some(all) { s.take_made(all) }
+                }
                 .Weighed(spare) => s.spare = spare
                 .Tidied(spare) => {
                     s.spare = store.Spare { files: 0, bytes: 0 }
@@ -337,11 +347,12 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         // One that a press brought has a timer of its own. This is for all the others.
         if s.notice is .Some(n) {
             if n.serial != noticed { noticed = n.serial; noticed_at = std.sys.Clock.now() }
-            else if std.sys.Clock.now() - noticed_at > NOTICE_NS { s.notice = .None; r.invalidate(.Main) }
+            else if !n.sticky && std.sys.Clock.now() - noticed_at > NOTICE_NS { s.notice = .None; r.invalidate(.Main) }
         }
         if a.shot.is_empty() {
             s.ask_again(s.now)
-            r.set_idle_wait_ms(if s.notice is .Some(_) { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+            let fading = s.notice is .Some(n) && !n.sticky
+            r.set_idle_wait_ms(if fading { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }
         if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 && s.out_getting == 0 { still += 1 }
         if still >= SETTLED {
@@ -382,7 +393,7 @@ pub fn main() -> u8 {
         let book: Option<account.Book> = try account.read_book(root)
         if book is .Some(b) { s.book = b }
         // Pictures of the window are taken of what is here, so they come out the same every time.
-        if a.shot.is_empty() || a.live { s.errands.push(.Refresh); s.errands.push(.Seek) }
+        if a.shot.is_empty() || a.live { s.errands.push(.Refresh); s.seek_made() }
         s.win.w = a.size.w
         s.win.h = a.size.h
         match a.page {
@@ -486,8 +497,8 @@ pub fn main() -> u8 {
             long.gets.close()
             // Nobody waits for a server once the window is closed.
             net.Native.cancel_all()
-            let _ = runner.join()
-            let _ = second.join()
+            runner.cancel()
+            second.cancel()
             let _ = door.join()
             let _ = games.join()
             let _ = loads.join()

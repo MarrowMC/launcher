@@ -26,8 +26,7 @@ pub enum Errand {
     /// Add up the files no pack uses any more, or delete them.
     Weigh
     Tidy
-    /// Look at what is in the library, or take one thing out of it first.
-    Stock
+    /// Take one mod or shader out of the library.
     LetGo(str)
     /// Look for mods somebody is making on this computer.
     Seek
@@ -47,8 +46,10 @@ pub enum News {
     /// Files no pack uses, and what deleting them freed.
     Weighed(store.Spare)
     Tidied(store.Spare)
-    Stocked(Vec<store.Stock>)
-    Made(Vec<smith.Made>)
+    /// Outcome of removing `id` from the library; `error` is empty when it succeeded.
+    Dropped { id: str, stock: Vec<store.Stock>, error: str }
+    /// Local mods found by a scan, or `.None` when the scan was cancelled.
+    Made(Option<Vec<smith.Made>>)
     /// Everything in the registry, or one entry of it in full.
     Fresh(Vec<Entry>)
     Told { entry: Entry, more: bool }
@@ -74,12 +75,11 @@ fn downloads() -> str needs { std.sys.Env } {
     "${home}/Downloads"
 }
 
-/// Where people keep what they write. On a Mac the system asks the player before a program may look
-/// into Documents, so nothing looks there.
+/// Where people keep what they write. `Documents` is left out without opt-in: macOS prompts for it,
+/// and cloud-synced folders such as OneDrive can hydrate files and stall startup scans.
 priv fn code_folders() -> Vec<str> needs { std.sys.Env } {
     let user = (std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? return []).replace("\\", "/")
     let names: Vec<str> = ["dev", "code", "projects", "src", "repos", "source/repos", "git", "workspace", "Developer"]
-    if !std.os.macos() { names.push("Documents") }
     ["${user}/${n}" for n in names]
 }
 
@@ -222,7 +222,10 @@ priv fn refresh(home: str, host: u64, done: std.sync.Sink<News>) -> News needs {
 }
 
 priv fn told(text: str, id: str, pack: bool, more: bool) -> News {
-    match if is_shader(id) { read_shader(text) } else { read_entry(text, pack) } { .Some(e) => .Told { entry: e.clone(), more }, .None => .Untold { id: id.clone(), pack } }
+    match if is_shader(id) { read_shader(text) } else { read_entry(text, pack) } {
+        .Some(e) if e.id == id => .Told { entry: e.clone(), more }
+        _ => .Untold { id: id.clone(), pack }
+    }
 }
 
 /// The rest of an entry's page. What is known from before is shown at once, and the registry is
@@ -271,11 +274,11 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Link(on) => .Say(if open_links(on) { "" } else { "The system did not let Marrow open its links." })
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
             .Tidy => try { .Tidied(store.tidy(home)?) } catch { e => { let a = e.advice(); .Say("${a.said} ${a.todo}") } }
-            .Stock => .Stocked(whole_stock(home))
             .Seek => .Made(smith.find(code_folders()))
             .LetGo(id) => {
-                if is_shader(id) { drop_look(home, id) } else { store.let_go(home, id) ?? {} }
-                .Stocked(whole_stock(home))
+                let r: Result<(), store.Error> = try { if is_shader(id) { drop_look(home, id)? } else { store.let_go(home, id)? } }
+                let error = match r { .Ok(_) => "", .Err(e) => { let a = e.advice(); "${a.said} ${a.todo}" } }
+                .Dropped { id: id.clone(), stock: whole_stock(home), error }
             }
             .Refresh => refresh(home, host, done)
             .Detail { id, pack } => detail(home, id, pack, host, done)

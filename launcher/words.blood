@@ -27,6 +27,8 @@ pub enum Word {
     With { id: str, marrow: str }
     /// These mods may reach outside Minecraft, and the player has not said they may.
     Wary(Vec<str>)
+    /// Updated mods ask for new capabilities that the player has not approved before playing.
+    AskCaps { gains: Vec<store.Gain>, wary: Vec<str> }
     Starting
     Started
     /// The game has begun to load.
@@ -67,6 +69,8 @@ pub enum Fix {
     Nothing
     /// Let these reach outside Minecraft.
     Allow(Vec<str>)
+    /// Allow newly requested capabilities (and any newly required outside access) for this pack.
+    AllowCaps { trust: Vec<str>, caps: Vec<str> }
     /// Take the newest of these, whichever that is.
     Newest(Vec<str>)
     /// Turn these off.
@@ -81,7 +85,7 @@ pub enum Fix {
 pub fn State.cure(s: State, p: Pack, f: Fix) -> str {
     match f {
         .Nothing => ""
-        .Allow(_) => "Allow and play"
+        .Allow(_) | .AllowCaps { .. } => "Allow and play"
         .Newest(ids) => if ids.len() == 1 { "Play with the newest" } else { "Play with the newest ones" }
         .Without(ids) => {
             if ids.len() != 1 { return "Play without them" }
@@ -101,6 +105,13 @@ pub fn State.mend(mut s: State, ix: u64, f: Fix) -> str {
     match f {
         .Nothing => {}
         .Allow(ids) => for id in ids { if !s.packs[ix].trusted.contains(id) { s.packs[ix].trusted.push(id.clone()) } }
+        .AllowCaps { trust, caps } => {
+            for id in trust { if !s.packs[ix].trusted.contains(id) { s.packs[ix].trusted.push(id.clone()) } }
+            let pack = s.packs[ix].id.clone()
+            let had = s.approved.lookup(pack) ?? []
+            for key in caps { if !had.contains(key) { had.push(key.clone()) } }
+            s.approved.insert(pack, move had)
+        }
         .Newest(ids) => for id in ids { if s.packs[ix].index(id) is .Some(i) { s.packs[ix].items[i].version = "" } }
         .Without(ids) => {
             let names: Vec<str> = []
@@ -140,10 +151,20 @@ pub fn State.memory_of(s: State, p: Pack) -> u64 {
     if p.memory_mb > 0 { p.memory_mb } else if s.settings.memory_mb > 0 { s.settings.memory_mb } else { game.usual_memory(s.ram_mb * 1_048_576) }
 }
 
-/// What a mod in a pack is called, by the pack first and the catalogue after that.
+/// What a mod in a pack is called, by the pack first and the catalogue after that. Also resolves
+/// `dir:` trust keys for local mods.
 pub fn State.called(s: State, pack: str, id: str) -> str {
-    for p in s.packs { if p.id == pack && p.index(id) is .Some(i) { return p.items[i].name.clone() } }
-    s.name_of(id)
+    for p in s.packs {
+        if p.id != pack { continue }
+        if id.starts_with(TRUST_DIR) {
+            for it in p.items { if !it.dir.is_empty() && local_trust_key(it.dir) == id { return it.name.clone() } }
+        } else if p.index(id) is .Some(i) { return p.items[i].name.clone() }
+    }
+    if id.starts_with(TRUST_DIR) { id[TRUST_DIR.len()..].clone() } else { s.name_of(id) }
+}
+
+priv fn State.gains_words(s: State, more: Vec<store.Gain>) -> str {
+    std.text.join(["${s.name_of(g.id)} can now also ${either([cap_words(c) for c in g.caps])}." for g in more], " ")
 }
 
 /// Whether this pack is the one being played.
@@ -196,11 +217,9 @@ pub fn State.hear(mut s: State, move w: Word) {
         }
         .Built { dir, said, todo } => if said.is_empty() { let _ = s.broken.remove(dir) } else { s.broken.insert(dir.clone(), "${said} ${todo}") }
         .Tried { dir, said } => s.tried(dir, said)
-        .Gained(more) => {
-            let said = std.text.join(["${s.name_of(g.id)} can now also ${either([cap_words(c) for c in g.caps])}." for g in more], " ")
-            s.note(said)
-        }
+        .Gained(more) => s.note(s.gains_words(more), true)
         .Pinned { id, mods } => {
+            let _ = s.approved.remove(id)
             let had: Map<str, str> = Map.new()
             for (mod, version) in mods { had.insert(mod.clone(), version.clone()) }
             for i in 0..s.packs.len() {
@@ -222,6 +241,20 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.playing = .None
             s.want_print()
         }
+        .AskCaps { gains, wary } => {
+            if s.playing is .Some(p) {
+                let said = s.gains_words(gains)
+                if !wary.is_empty() {
+                    let names = [s.called(p.id, id) for id in wary]
+                    said.push(" ${together(names)} can reach outside Minecraft.")
+                }
+                let caps: Vec<str> = []
+                for g in gains { for c in g.caps { caps.push(gain_key(g.id, g.version, c)) } }
+                s.trouble = .Some(Trouble { id: p.id.clone(), said, todo: "Allow this only if you trust the new access.", log: "", fix: .AllowCaps { trust: wary.clone(), caps } })
+            }
+            s.playing = .None
+            s.want_print()
+        }
         .Starting => s.advance(.Starting, game.Progress { step: .Ready })
         .Started => {
             let .Some(p) = s.playing else { return }
@@ -238,19 +271,18 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Closed => {
             s.playing = .None
             s.latest = ""
-            if s.again {
-                s.again = false
-                s.old_code = false
-                s.start(.Menu)
+            s.old_code = false
+            let again = std.mem.take(mut s.again)
+            if !again.is_empty() && s.packs.find_index({ p => p.id == again }) is .Some(ix) {
+                s.start_at(ix, .Menu)
                 return
             }
-            s.old_code = false
             if s.page is .Home && s.at is .Some(ix) { s.errands.push(.Worlds(s.packs[ix].id.clone())) }
             s.want_print()
         }
         .Stuck { said, todo, log, fix } => {
             s.latest = ""
-            s.again = false
+            s.again = ""
             s.old_code = false
             if s.playing is .Some(p) {
                 // The game broke for no reason it gives, and this pack has a new Marrow.
@@ -294,7 +326,7 @@ pub fn State.catch_up(mut s: State, reached: bool) {
 }
 
 /// `a`, `a and b`, `a, b and c`.
-fn either(words: Vec<str>) -> str {
+priv fn either(words: Vec<str>) -> str {
     let n = words.len()
     if n < 2 { return words.get_cloned(0) ?? "" }
     "${std.text.join([words[i].clone() for i in 0..n - 1], ", ")} and ${words[n - 1]}"
@@ -336,6 +368,12 @@ priv fn State.advance(mut s: State, at: Stage, got: game.Progress) {
 /// Sends the open pack off to be played, by way of the account page when nobody has signed in.
 pub fn State.start(mut s: State, move into: Into = .Menu) {
     let .Some(ix) = s.at else { return }
+    s.start_at(ix, move into)
+}
+
+/// Sends the pack at `ix` off to be played, by way of the account page when nobody has signed in.
+pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
+    if ix >= s.packs.len() { return }
     s.trouble = .None
     let .Some(who) = s.me() else {
         s.bound = .Some(ix)
@@ -343,8 +381,10 @@ pub fn State.start(mut s: State, move into: Into = .Menu) {
         s.go(.Account)
         return
     }
-    s.playing = .Some(Playing { id: s.packs[ix].id.clone(), since: s.now })
-    s.starts.push(Start { host: 0, id: s.packs[ix].id.clone(), game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted: s.packs[ix].trusted.clone(), into })
+    let id = s.packs[ix].id.clone()
+    let approved = s.approved.lookup(id) ?? []
+    s.playing = .Some(Playing { id: id.clone(), since: s.now })
+    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted: s.packs[ix].trusted.clone(), approved, into })
 }
 
 /// Asks for every account's face, and for the one that plays at the size its page shows it.

@@ -55,6 +55,18 @@ test "an archived Java loses its outer folder" {
     }
 }
 
+test "a tar archive with leading dot-slash entries unpacks cleanly" {
+    provide { std.sys.MemFs, Machine.Plain } {
+        let all = tarred([
+            (tar.Header.dir("./"), "")
+            (tar.Header.dir("./packages/"), "")
+            (tar.Header.file("./packages/sdk/package.blood", 10), "Package {}")
+        ])?
+        unpack_tar(all, "sdk", 0)?
+        assert std.sys.Fs.read_text("sdk/packages/sdk/package.blood")? == "Package {}"
+    }
+}
+
 test "a Mac's Java keeps its links, wherever they stand in the archive" {
     provide { std.sys.MemFs, Machine.Plain } {
         let all = tarred([

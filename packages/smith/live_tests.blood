@@ -15,8 +15,10 @@ priv fn copy_mod(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoErro
 /// time. Without it there is nothing to build with.
 test "a real mod is built, kept, broken and mended" {
     provide { net.Native, net.Net.System, net.Net.Redirects, game.Machine.Plain, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
-        let from = std.sys.Env.var("SMITH_LIVE") ?? return
-        let home = temp("live")
+        let from = std.sys.Env.var_non_empty("SMITH_LIVE") ?? return
+        let tmp = std.r#test.TempDir.with_prefix("marrow-smith-live")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = plain(tmp.path())
         let dir = "${home}/work/mod"
         std.sys.Fs.remove_tree("${home}/made")?
         copy_mod(plain(from), dir)?
@@ -117,7 +119,8 @@ priv fn write_glint(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 /// then goes into `pid.txt`. Once there is a `done.txt` the game has to be closed.
 test "a running game follows its maker" {
     provide { net.Native, net.Net.System, net.Net.Redirects, game.Machine.Plain, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
-        let work = plain(std.sys.Env.var("SMITH_GAME") ?? return)
+        let work = plain(std.sys.Env.var_non_empty("SMITH_GAME") ?? return)
+        if work.is_empty() || is_fs_root(work) { return }
         let home = "${work}/home"
         let dir = "${work}/mod"
         write_glint(dir)?

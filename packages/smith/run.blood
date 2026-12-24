@@ -1,10 +1,10 @@
 /// Runs one of the tools quietly: no window, nothing left behind, and stopped when its task is.
 namespace smith
 
-const LOOK_NS: u64 = 100_000_000
+priv const LOOK_NS: u64 = 100_000_000
 
 /// Settings of the maker's own that would send a build somewhere else, or leave a helper running.
-const FOREIGN: [str; 9] = ["MARROW_BLOOD", "MARROW_SDK", "MARROW_GAME_DIR", "BLOOD_CC", "BLOOD_BIN", "BLOOD_DB", "BLOOD_DAEMON", "TEMP", "TMP"]
+priv const FOREIGN: [str; 9] = ["MARROW_BLOOD", "MARROW_SDK", "MARROW_GAME_DIR", "BLOOD_CC", "BLOOD_BIN", "BLOOD_DB", "BLOOD_DAEMON", "TEMP", "TMP"]
 
 /// The environment for `marrow`: ours, with the tools in it and its scratch files in `scratch`.
 priv fn tool_env(t: Tools, scratch: str) -> Vec<str> needs { std.sys.Env } {
@@ -17,7 +17,10 @@ priv fn tool_env(t: Tools, scratch: str) -> Vec<str> needs { std.sys.Env } {
         if !foreign { out.push("${name}=${value}") }
     }
     let bin = std.path.parent(t.blood) ?? ""
-    out.push("PATH=${bin}${if std.os.windows() { ";" } else { ":" }}${path}")
+    let sep = if std.os.windows() { ";" } else { ":" }
+    // Never emit a leading `:` when `bin` is empty, which prepends the current directory on POSIX.
+    let next_path = if bin.is_empty() { path.clone() } else if path.is_empty() { bin.clone() } else { "${bin}${sep}${path}" }
+    out.push("PATH=${next_path}")
     out.push("MARROW_BLOOD=${t.blood}")
     out.push("BLOOD_CC=${t.clang}")
     for name in ["TEMP", "TMP", "TMPDIR"] { out.push("${name}=${native(scratch)}") }

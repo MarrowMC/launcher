@@ -6,6 +6,8 @@ namespace launcher
 pub struct Get {
     host: u64 = 0
     n: u64
+    /// The pack it is for, or empty when it only goes to the library.
+    pack: str = ""
     mods: Vec<store.Wanted> = []
     shaders: Vec<Item> = []
     game: str
@@ -15,9 +17,24 @@ pub struct Get {
     look: bool = false
 }
 
+priv const CAP_WORD_MAX: u64 = 48
+
+/// Sanitizes an unknown capability name from untrusted registry JSON for display.
+priv fn clean_cap(raw: str) -> str {
+    let out = ""
+    for c in raw.chars() {
+        if out.len() >= CAP_WORD_MAX { break }
+        let ctrl = c < 32u32 || c == 127u32 || (c >= 0x80u32 && c <= 0x9fu32)
+        std.text.push_scalar(mut out, if ctrl { 32u32 } else { c })
+    }
+    out.trim().clone()
+}
+
 /// What is asked for in a capability, as the player would say it after "can now also".
-fn cap_words(cap: str) -> str {
-    match cap {
+priv fn cap_words(cap: str) -> str {
+    let trimmed = cap.trim()
+    let name = if trimmed.starts_with(".") { trimmed[1..].clone() } else { trimmed.clone() }
+    match name {
         "WorldRead" => "read the world around you"
         "WorldWrite" => "change your worlds"
         "Input" => "react to your keys"
@@ -26,6 +43,7 @@ fn cap_words(cap: str) -> str {
         "Net" => "talk to the server you play on"
         "Gen" => "shape new land"
         "Machine" => "run machines"
+        "Host" => "inspect and reload your mods"
         "Render" => "draw in the world"
         "Hud" => "draw on your screen"
         "Assets" => "read game files"
@@ -35,18 +53,21 @@ fn cap_words(cap: str) -> str {
         "Fs" => "read and write your files"
         "NetRaw" => "use the internet"
         "Process" => "start other programs"
-        other => "use ${other}"
+        other => {
+            let clean = clean_cap(other)
+            if clean.is_empty() { "use an unknown capability" } else { "use ${clean}" }
+        }
     }
 }
 
-/// A mod that did not come, and why.
+/// A mod or shader that did not come, and why.
 pub struct Missed { id: str, why: store.Why }
 
 /// Whether a mod will be there some day without the player doing anything.
-fn comes_later(w: store.Why) -> bool { w is .NoRelease | .NoBuild | .Unmarked | .OtherMarrow }
+priv fn comes_later(w: store.Why) -> bool { w is .NoRelease | .NoBuild | .Unmarked | .OtherMarrow }
 
 /// What the player is told where the mod stands, in a few words.
-fn later_words(w: store.Why) -> str {
+priv fn later_words(w: store.Why) -> str {
     match w {
         .NoRelease => "Not released yet"
         .OtherMarrow => "Not ready for this Marrow yet"
@@ -65,23 +86,6 @@ priv fn Off.has(o: Off, stops: std.sync.Channel<u64>, n: u64) -> bool needs { st
     }
 }
 
-/// Hands on how far a download is, and calls it off when the player does.
-priv fn pass_get(steps: std.sync.Channel<store.Progress>, stops: std.sync.Channel<u64>, o: Off, off: std.tasks.CancelToken, host: u64, n: u64, tell: std.sync.Sink<Word>) needs { std.tasks.Tasks, Bell } {
-    loop {
-        if o.has(stops, n) { off.cancel() }
-        match steps.recv_timeout(LOOK_NS) {
-            .Ok(p) => {
-                let last = p
-                loop { let .Ok(next) = steps.try_recv() else { break }; last = next }
-                let _ = tell.send(.Fetching { n, done: last.done, total: last.total })
-                ring(host)
-            }
-            .Err(.Timeout) => {}
-            .Err(_) => return
-        }
-    }
-}
-
 /// What the Marrow that will load these expects.
 priv fn schema_for(home: str, g: Get) -> str needs { net.Net, std.sys.Fs } {
     if !g.marrow.is_empty() { return schema_of(home, g.marrow) }
@@ -91,14 +95,22 @@ priv fn schema_for(home: str, g: Get) -> str needs { net.Net, std.sys.Fs } {
     schema_of(home, match offer { .Newest(v) => v.clone(), _ => game.marrow_here(runtime_dir(home), g.game, game.Platform.here()) ?? "" })
 }
 
-/// Looks the mods up and brings what is not here. What did come is the player's to keep.
+/// Looks the mods up and brings what is not here. Capability gains are checked against the pack's
+/// locked version (or the shelf for library-only downloads) before fetching and keeping.
 priv fn bring_get(home: str, g: Get, into: std.sync.Sink<store.Progress>, tell: std.sync.Sink<Word>) -> Vec<Missed> needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
     let p = store.plan(home, g.mods, g.game, schema_for(home, g))?
     if !g.look && !p.mods.is_empty() {
-        store.fetch(home, p, into)?
-        let more = store.gains(home, p)
-        store.keep(home, p)?
+        let more = if g.pack.is_empty() {
+            store.gains(home, p)
+        } else {
+            match store.read_lock(pack_dir(home, g.pack))? {
+                .Some(lock) => store.gains_since(home, p, lock)
+                .None => store.gains(home, p)
+            }
+        }
         if !more.is_empty() { let _ = tell.send(.Gained(more)) }
+        store.fetch(home, p, into)?
+        store.keep(home, p)?
     }
     [Missed { id: l.id.clone(), why: l.why.clone() } for l in p.lost]
 }
@@ -109,7 +121,7 @@ priv fn get_mods(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: 
     let into = steps.sink()
     let got: Result<Vec<Missed>, store.Error> = scope {
         let off = std.tasks.scope_token()
-        let passer = fork { pass_get(steps, stops, o, off, g.host, g.n, tell) }
+        let passer = fork { pass_progress(steps, off, g.host, tell, { => o.has(stops, g.n) }, { p => .Fetching { n: g.n, done: p.done, total: p.total } }) }
         let r: Result<Vec<Missed>, store.Error> = try bring_get(home, g, into, tell)
         into.close()
         let _ = passer.join()
@@ -120,24 +132,69 @@ priv fn get_mods(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: 
     match move got { .Ok(m) => m, .Err(e) => fail e }
 }
 
-/// One download, from being asked for to what became of it.
-priv fn get_one(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: std.sync.Sink<Word>) -> Word needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } {
-    let ids = if g.look { [] } else { [m.id.clone() for m in g.mods] }
-    if o.has(stops, g.n) { return .Fetched { n: g.n, ids: [], missed: [], said: "" } }
+priv fn bring_shaders(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off) -> (Vec<Missed>, str) needs { net.Net, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
     let missed: Vec<Missed> = []
-    if !g.look {
-        for it in g.shaders {
-            let kept = try { keep_look(home, it)?; Option<store.Why>.None } catch { why => Option.Some(why) }
-            if kept is .Some(why) { missed.push(Missed { id: it.id.clone(), why: why.clone() }) }
+    let said = ""
+    for it in g.shaders {
+        if o.has(stops, g.n) || std.tasks.scope_cancelled() { fail .Stopped }
+        let kept: Result<(), LookFault> = try keep_look(home, it)
+        if o.has(stops, g.n) || std.tasks.scope_cancelled() { fail .Stopped }
+        match kept {
+            .Ok(_) => {}
+            .Err(.Stopped) => fail .Stopped
+            .Err(.Why(why)) => missed.push(Missed { id: it.id.clone(), why: why.clone() })
+            .Err(.Disk(path)) => if said.is_empty() {
+                let a = (store.Error.Disk { path: path.clone() }).advice()
+                said = "${a.said} ${a.todo}"
+            }
         }
     }
-    let said = try {
+    (missed, said)
+}
+
+priv fn get_shaders(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: std.sync.Sink<Word>) -> (Vec<Missed>, str) needs { net.Net, std.sys.Fs, std.tasks.Tasks, Bell } fails { store.Error } {
+    if g.shaders.is_empty() { return ([], "") }
+    let steps = std.sync.Channel.new<store.Progress>(1)
+    let into = steps.sink()
+    let got: Result<(Vec<Missed>, str), store.Error> = scope {
+        let off = std.tasks.scope_token()
+        let passer = fork { pass_progress(steps, off, g.host, tell, { => o.has(stops, g.n) }, { p => .Fetching { n: g.n, done: p.done, total: p.total } }) }
+        let r: Result<(Vec<Missed>, str), store.Error> = try bring_shaders(home, g, stops, o)
+        into.close()
+        let _ = passer.join()
+        r
+    }
+    into.release()
+    steps.release()
+    match move got { .Ok(v) => v, .Err(e) => fail e }
+}
+
+/// One download, from being asked for to what became of it.
+priv fn get_one(home: str, g: Get, stops: std.sync.Channel<u64>, o: Off, tell: std.sync.Sink<Word>) -> Word needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } {
+    let ids: Vec<str> = []
+    if !g.look {
+        for m in g.mods { ids.push(m.id.clone()) }
+        for it in g.shaders { ids.push(it.id.clone()) }
+    }
+    if o.has(stops, g.n) { return .Fetched { n: g.n, ids: [], missed: [], said: "" } }
+    let missed: Vec<Missed> = []
+    let said = ""
+    if !g.look {
+        let got: (Vec<Missed>, str) = try { get_shaders(home, g, stops, o, tell)? } catch {
+            store.Error.Stopped => return .Fetched { n: g.n, ids: [], missed: [], said: "" }
+            e => { let a = e.advice(); let none: Vec<Missed> = []; (none, "${a.said} ${a.todo}") }
+        }
+        for m in got.0 { missed.push(Missed { id: m.id.clone(), why: m.why.clone() }) }
+        said = got.1.clone()
+    }
+    let mod_said = try {
         for m in get_mods(home, g, stops, o, tell)? { missed.push(Missed { id: m.id.clone(), why: m.why.clone() }) }
         ""
     } catch {
         store.Error.Stopped => return .Fetched { n: g.n, ids: [], missed: [], said: "" }
         e => { let a = e.advice(); "${a.said} ${a.todo}" }
     }
+    if said.is_empty() { said = mod_said }
     .Fetched { n: g.n, ids, missed, said }
 }
 
@@ -148,6 +205,7 @@ pub fn whole_stock(home: str) -> Vec<store.Stock> needs { std.sys.Fs } {
     move all
 }
 
+/// Runs queued downloads one at a time until `gets` closes, reporting stock and outcomes on `tell`.
 pub fn run_downloads(home: str, gets: std.sync.Channel<Get>, stops: std.sync.Channel<u64>, tell: std.sync.Sink<Word>) needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } {
     let o = Off { all: std.sync.Mutex.new([]) }
     loop {

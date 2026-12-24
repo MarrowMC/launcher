@@ -72,6 +72,13 @@ fn link_target(link: str, target: str) -> Option<str> {
 
 struct TarEntry { name: str, link: str = "", run: bool = false, bytes: Vec<u8> = [] }
 
+/// Drops leading `./` segments written by `tar -czf ... -C dir .`.
+priv fn without_dot(path: str) -> str {
+    let out = path.clone()
+    while out.starts_with("./") { out = out[2..].clone() }
+    move out
+}
+
 priv fn read_tar(plain: [u8]) -> Vec<TarEntry> fails { tar.Error } {
     let r = tar.Reader.with_options(tar.Options.extract())
     r.push(plain)
@@ -82,7 +89,7 @@ priv fn read_tar(plain: [u8]) -> Vec<TarEntry> fails { tar.Error } {
         match r.next()? {
             .Entry { header } => {
                 keep = header.kind is .Regular || header.kind is .Symlink
-                if keep { out.push(TarEntry { name: header.path.clone(), link: if header.kind is .Symlink { header.link.clone() } else { "" }, run: header.mode & 0x49u32 != 0u32 }) }
+                if keep { out.push(TarEntry { name: without_dot(header.path), link: if header.kind is .Symlink { header.link.clone() } else { "" }, run: header.mode & 0x49u32 != 0u32 }) }
             }
             .Data { at, len } => if keep { out[out.len() - 1].bytes.push_bytes(r.buffer()[at..at + len]) }
             .EntryEnd => keep = false

@@ -18,9 +18,10 @@ priv fn tools_dir(home: str) -> str { "${home}/tools" }
 priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
 
 /// A program named by an environment variable, if it exists.
-priv fn named(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let path = std.sys.Env.var(name) ?? return .None
-    if !path.is_empty() && is_there(path) { .Some(plain(path)) } else { .None }
+priv fn named(name: str, win: bool) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var_non_empty(name) ?? return .None
+    let norm = plain_on(path, win)
+    if is_there(norm) { .Some(norm) } else { .None }
 }
 
 priv fn first_there(paths: Vec<str>) -> Option<str> needs { std.sys.Fs } {
@@ -28,8 +29,8 @@ priv fn first_there(paths: Vec<str>) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-priv fn on_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    match std.sys.which(name, .BinaryOnly) { .Some(p) => .Some(plain(p)), .None => .None }
+priv fn on_path(name: str, win: bool) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.which(name, .BinaryOnly) { .Some(p) => .Some(plain_on(p, win)), .None => .None }
 }
 
 /// `9.0` comes before `21.1.8`.
@@ -46,11 +47,11 @@ priv fn is_older(a: str, b: str) -> bool {
 /// The compiler that answers to `blood` in the maker's own terminal, or the one its installer puts
 /// down. A launcher that was open during the install does not have the new `PATH` yet.
 priv fn find_blood(on: game.Platform) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    if named("MARROW_BLOOD") is .Some(p) { return .Some(p) }
     let win = on.os == .Windows
-    if on_path(if win { "blood.exe" } else { "blood" }) is .Some(p) { return .Some(p) }
-    if win { return first_there(["${plain(std.sys.Env.var("LOCALAPPDATA") ?? return .None)}/Programs/Blood/bin/blood.exe"]) }
-    let home = std.sys.Env.var("HOME") ?? return .None
+    if named("MARROW_BLOOD", win) is .Some(p) { return .Some(p) }
+    if on_path(if win { "blood.exe" } else { "blood" }, win) is .Some(p) { return .Some(p) }
+    if win { return first_there(["${plain_on(std.sys.Env.var_non_empty("LOCALAPPDATA") ?? return .None, true)}/Programs/Blood/bin/blood.exe"]) }
+    let home = std.sys.Env.var_non_empty("HOME") ?? return .None
     first_there(["${home}/.blood/bin/blood", "${home}/.local/blood/blood"])
 }
 
@@ -64,13 +65,14 @@ priv fn newest_clang(dir: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 priv fn find_clang(on: game.Platform) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    if named("BLOOD_CC") is .Some(p) { return .Some(p) }
-    if on.os != .Windows { return on_path("clang") }
-    if std.sys.Env.var("LOCALAPPDATA") is .Some(local) {
-        if newest_clang("${plain(local)}/Programs/Blood-LLVM") is .Some(p) { return .Some(p) }
+    let win = on.os == .Windows
+    if named("BLOOD_CC", win) is .Some(p) { return .Some(p) }
+    if !win { return on_path("clang", false) }
+    if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(local) {
+        if newest_clang("${plain_on(local, true)}/Programs/Blood-LLVM") is .Some(p) { return .Some(p) }
     }
-    if on_path("clang.exe") is .Some(p) { return .Some(p) }
-    first_there(["${plain(std.sys.Env.var("ProgramFiles") ?? return .None)}/LLVM/bin/clang.exe"])
+    if on_path("clang.exe", true) is .Some(p) { return .Some(p) }
+    first_there(["${plain_on(std.sys.Env.var_non_empty("ProgramFiles") ?? return .None, true)}/LLVM/bin/clang.exe"])
 }
 
 /// The maker's own compilers, which nothing works without.
@@ -84,7 +86,7 @@ priv fn compilers(on: game.Platform) -> (str, str) needs { std.sys.Env, std.sys.
 /// be fetched first. Asks no network.
 pub fn tools_here(home: str, version: str, on: game.Platform) -> Option<Tools> needs { std.sys.Env, std.sys.Fs } fails { Error } {
     let (blood, clang) = compilers(on)?
-    let w = match game.workshop_here(tools_dir(plain(home)), version, on) { .Some(w) => w.clone(), .None => return .None }
+    let w = match game.workshop_here(tools_dir(plain_on(home, on.os == .Windows)), version, on) { .Some(w) => w.clone(), .None => return .None }
     .Some(Tools { version: version.clone(), marrow: w.marrow.clone(), sdk: w.sdk.clone(), blood, clang })
 }
 
@@ -94,7 +96,7 @@ pub fn get_tools(home: str, version: str, on: game.Platform, tell: std.sync.Sink
     needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
     // Before the download, so nobody waits for tools that would be of no use.
     if tools_here(home, version, on)? is .Some(t) { return t }
-    let got: Result<game.Workshop, game.Error> = try game.get_workshop(tools_dir(plain(home)), version, on, tell)
+    let got: Result<game.Workshop, game.Error> = try game.get_workshop(tools_dir(plain_on(home, on.os == .Windows)), version, on, tell)
     match got {
         .Ok(_) => {}
         .Err(.Stopped) => fail .Stopped

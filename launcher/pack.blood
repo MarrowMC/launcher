@@ -103,10 +103,31 @@ pub fn Pack.add(mut p: Pack, c: Catalogue, entry: u64) -> Vec<str> {
     move added
 }
 
+/// Prefix for a trusted local mod folder in `Pack.trusted`. Registry mod ids cannot contain `:`.
+priv const TRUST_DIR: str = "dir:"
+
+/// The `Pack.trusted` key for a local mod folder, distinct from any registry mod id.
+priv fn local_trust_key(dir: str) -> str { "${TRUST_DIR}${smith.folder_key(dir)}" }
+
 /// Puts a mod somebody is making here into the pack, in place of the registry's mod of that id.
+/// Clears prior trust when replacing a registry mod or a different folder so trust never carries over.
 pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
     let it = Item { id: m.id.clone(), name: m.name.clone(), version: m.version.clone(), dir: m.dir.clone() }
-    match p.index(m.id) { .Some(i) => p.items[i] = move it, .None => p.items.push(move it) }
+    let key = local_trust_key(m.dir)
+    match p.index(m.id) {
+        .Some(i) => {
+            let old_dir = p.items[i].dir.clone()
+            if old_dir.is_empty() || local_trust_key(old_dir) != key {
+                let old_key = if old_dir.is_empty() { m.id.clone() } else { local_trust_key(old_dir) }
+                p.trusted.retain { t => t != m.id && t != old_key && t != key }
+            }
+            p.items[i] = move it
+        }
+        .None => {
+            p.trusted.retain { t => t != m.id && t != key }
+            p.items.push(move it)
+        }
+    }
 }
 
 /// The mods in it that are built on this computer.

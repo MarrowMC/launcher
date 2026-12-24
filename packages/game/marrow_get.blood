@@ -161,27 +161,42 @@ priv fn bring_marrow(dir: str, version: str, game: str, on: Platform) needs { ne
 /// Marrow's own command and what mods are built against, as one release has them.
 @derive(Eq, Show) pub struct Workshop { pub marrow: str, pub sdk: str }
 
-/// The workshop of a release in `dir`, if it is there. It only gets its name once it is whole.
-pub fn workshop_here(dir: str, version: str, on: Platform) -> Option<Workshop> needs { std.sys.Fs } {
-    if !is_plain(version) { return .None }
-    let marrow = "${dir}/${version}/bin/${if on.os == .Windows { "marrow.exe" } else { "marrow" }}"
-    let sdk = "${dir}/${version}/sdk"
+priv fn workshop_at(root: str, on: Platform) -> Option<Workshop> needs { std.sys.Fs } {
+    let marrow = "${root}/bin/${if on.os == .Windows { "marrow.exe" } else { "marrow" }}"
+    let sdk = "${root}/sdk"
     for path in [marrow.clone(), "${sdk}/packages/sdk/package.blood"] { if !(std.sys.Fs.exists(path) ?? false) { return .None } }
     .Some(Workshop { marrow, sdk })
 }
 
+/// The workshop of a release in `dir`, if it is there. It only gets its name once it is whole.
+pub fn workshop_here(dir: str, version: str, on: Platform) -> Option<Workshop> needs { std.sys.Fs } {
+    if !is_plain(version) { return .None }
+    workshop_at("${dir}/${version}", on)
+}
+
 priv fn bring_workshop(dir: str, version: str, on: Platform, tell: std.sync.Sink<Progress>) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
     let part = "${dir}/${version}.part"
+    let dl = "${part}/dl"
+    let stage = "${part}/native"
+    let sdk_stage = "${part}/sdk"
     let native = native_name(version, on)
     let sdk = "marrow-sdk-v${version}.${if on.os == .Windows { "zip" } else { "tar.gz" }}"
+    std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part.clone() }
+    defer { std.sys.Fs.remove_tree(part) ?? () }
     let _ = tell.try_send(Progress { step: .Looking })
-    bring_files(part, version, [native.clone(), sdk.clone()], tell)?
+    bring_files(dl, version, [native.clone(), sdk.clone()], tell)?
     let _ = tell.try_send(Progress { step: .Unpacking })
-    open_up(part, native, part)?
+    // Separate staging folders keep the native archive from overwriting the verified SDK archive
+    // or planting an `sdk` entry or symlink before the SDK is unpacked.
+    open_up(dl, native, stage)?
     if std.tasks.scope_cancelled() { fail .Stopped }
-    open_up(part, sdk, "${part}/sdk")?
+    open_up(dl, sdk, sdk_stage)?
     if std.tasks.scope_cancelled() { fail .Stopped }
-    put_whole(part, "${dir}/${version}")?
+    let entries = std.sys.Fs.list(stage) ?? fail .Bad { what: "Marrow" }
+    for e in entries { if e.name.eq_ignore_ascii_case("sdk") { fail .Bad { what: "Marrow" } } }
+    std.sys.Fs.rename(sdk_stage, "${stage}/sdk") ?? fail .Bad { what: "Marrow" }
+    if workshop_at(stage, on) is .None { fail .Bad { what: "Marrow" } }
+    put_whole(stage, "${dir}/${version}")?
 }
 
 /// Puts what it takes to build mods for a release into a folder of its own in `dir`, whole or not at
