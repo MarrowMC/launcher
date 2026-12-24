@@ -50,6 +50,15 @@ test "after a crash nobody can explain, the pack can go back to what last worked
     assert s.packs[0].items.len() == 3 && s.packs[0].items[0].version == "1.1.0"
 }
 
+test "a mod that came with an update that broke comes again with the next one" {
+    // The update brought `rift`, and the player had taken `vein` out long before.
+    let p = Pack { id: "p", name: "P", game: GAME_LATEST, from: "starter", from_at: "1.1.0", given: ["ember", "rift", "vein"], items: [Item { id: "ember", name: "Ember", version: "1.1.0" }, Item { id: "rift", name: "Rift", version: "1.0.0" }], worked: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }
+    p.as_it_worked(1)
+    assert p.items.len() == 1 && p.items[0].version == "1.0.0"
+    let next: Vec<Item> = [Item { id: "ember", name: "Ember", version: "1.2.0" }, Item { id: "rift", name: "Rift", version: "1.0.1" }, Item { id: "vein", name: "Vein", version: "1.0.0" }]
+    assert ["${i.id}@${i.version}" for i in p.grown(next, sample())] == ["ember@1.2.0", "rift@1.0.1"]
+}
+
 test "a reason that is known goes before what is new in the pack" {
     let s = a_pack()
     play_through(mut s, true, .Closed)
