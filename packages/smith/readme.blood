@@ -1,0 +1,129 @@
+/// What a mod's folder says about itself to people: the first words of its README, and its picture.
+namespace smith
+
+priv const README: str = "README.md"
+priv const README_MAX: u64 = 262_144
+/// Matches the launcher's cap on local icon files, so an oversized file is skipped during discovery.
+priv const ICON_MAX: u64 = 8_388_608
+/// Words enough for a line. A first sentence shorter than this takes the next one along.
+priv const ABOUT_LEAST: u64 = 40
+priv const ABOUT_MOST: u64 = 200
+
+/// Where makers keep a mod's picture.
+pub const ICONS: [str; 5] = ["icon.png", "logo.png", "media/icon.png", "docs/icon.png", "assets/icon.png"]
+
+/// Whether a line of a README is one of prose, and not a heading, a picture, a list or a table.
+priv fn is_prose(line: str) -> bool {
+    for start in ["#", "!", "[!", "<", "|", ">", "- ", "* ", "+ ", "---", "===", "***", "```", "~~~"] { if line.starts_with(start) { return false } }
+    !line.is_empty()
+}
+
+/// Whether `c` is a control or invisible line-break scalar that must not enter a snippet.
+priv fn is_dropped(c: u32) -> bool {
+    c < 0x20u32 || c == 0x7fu32 || (c >= 0x80u32 && c <= 0x9fu32) || c == 0x2028u32 || c == 0x2029u32 || c == 0xfeffu32
+}
+
+/// One line of prose without its marks: a link is its words, a picture is nothing.
+priv fn bare_words(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '!' && at + 1 < text.len() && text.byte(at + 1) == '[' {
+            let close = text.find_from("]", at + 2) ?? break
+            if close + 1 < text.len() && text.byte(close + 1) == '(' {
+                let end = text.find_from(")", close + 2) ?? break
+                at = end + 1
+            } else {
+                at = close + 1
+            }
+            continue
+        }
+        if b == ']' && at + 1 < text.len() && text.byte(at + 1) == '(' {
+            let end = text.find_from(")", at + 2) ?? break
+            at = end + 1
+            continue
+        }
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        let c: u32 = d.c
+        if c == 0x09u32 {
+            std.text.push_scalar(mut out, 0x20u32)
+        } else if !is_dropped(c) && c != 0x5bu32 && c != 0x5du32 && c != 0x60u32 && c != 0x2au32 {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out.trim()
+}
+
+/// The first sentence of `text`, or the first few when that one says little.
+priv fn first_words(text: str) -> str {
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.find_from(". ", at) ?? break
+        at = end + 1
+        if at >= ABOUT_LEAST { break }
+        at += 1
+    }
+    let out = if at >= ABOUT_LEAST { text[0..at].trim() } else { text.trim() }
+    if out.len() <= ABOUT_MOST { return move out }
+    // Cut between words when there is a space, otherwise on a UTF-8 character boundary.
+    let cut: u64 = 0
+    for i in 0..=ABOUT_MOST { if out.byte(i) == ' ' { cut = i } }
+    if cut == 0 { cut = out.floor_char_boundary(ABOUT_MOST) }
+    if cut == 0 { "" } else { "${out[0..cut]}\u{2026}" }
+}
+
+/// What a README says first, in a line.
+pub fn about_in(readme: str) -> str {
+    let text = readme.replace("\r", "")
+    if text.starts_with("\u{feff}") { text = text[3..].clone() }
+    let words = ""
+    let fenced = false
+    let lines = [l.trim() for l in text.split("\n")]
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.starts_with("```") || line.starts_with("~~~") { fenced = !fenced; if words.is_empty() { continue } else { break } }
+        if fenced { continue }
+        // A line that is underlined is a heading.
+        let headed = i + 1 < lines.len() && (lines[i + 1].starts_with("===") || lines[i + 1].starts_with("---"))
+        if !is_prose(line) || headed { if words.is_empty() { continue } else { break } }
+        let bare = bare_words(line)
+        if bare.is_empty() { continue }
+        words = if words.is_empty() { bare } else { "${words} ${bare}" }
+        if words.len() > ABOUT_MOST { break }
+    }
+    first_words(words)
+}
+
+/// Reads a regular README file without following symlinks or blocking on special files.
+priv fn read_readme(path: str) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) ?? return ""
+    if !(st.kind is .File) || st.len > README_MAX { return "" }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, README_MAX) ?? return ""
+    bytes.to_str() ?? ""
+}
+
+/// `m` with its first words and its picture. What is only in the cloud is left there, unless the
+/// player `picked` the folder.
+priv fn dressed(m: Made, picked: bool) -> Made needs { std.sys.Fs, game.Machine } {
+    let out = m.clone()
+    let readme = join(m.dir, README)
+    if picked || !game.Machine.is_away(readme) { out.about = about_in(read_readme(readme)) }
+    for name in ICONS {
+        let slash: Option<u64> = try name.find("/")
+        if slash is .Some(at) {
+            let sub = join(m.dir, name[0..at])
+            if !picked && game.Machine.is_away(sub) { continue }
+            let sst = std.sys.Fs.lstat(sub) ?? continue
+            if !(sst.kind is .Dir) { continue }
+        }
+        let path = join(m.dir, name)
+        if !picked && game.Machine.is_away(path) { continue }
+        let st = std.sys.Fs.lstat(path) ?? continue
+        if !(st.kind is .File) || st.len > ICON_MAX { continue }
+        out.icon = path
+        break
+    }
+    move out
+}

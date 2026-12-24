@@ -1,0 +1,172 @@
+namespace smith
+
+test "a README's first words are what a mod says of itself" {
+    let arcana = "# Arcana\n\nDraw a rune in the air with your eyes, and it becomes a spell. A mod for [Marrow](https://example.com/marrow), written in Blood.\n\n> **Warning**\n"
+    assert about_in(arcana) == "Draw a rune in the air with your eyes, and it becomes a spell."
+    // One that says little takes the next along, and links are their words.
+    assert about_in("Title\n=====\r\n\r\n![shot](a.png)\nHear others. Voice chat for [Marrow](https://example.com) in\n`Blood`. More.") == "Hear others. Voice chat for Marrow in Blood."
+    assert about_in("[![build](x)](y)\n<p align=\"center\">\n```\ncode here\n```\n- a list\n") == ""
+    assert about_in("") == "" && about_in("# Only a title") == ""
+    assert about_in("Fan\u{e9} **bold** \u{1b}[31mred") == "Fan\u{e9} bold 31mred"
+    let long = about_in(std.text.repeat("word ", 100))
+    assert long.len() <= ABOUT_MOST + 3 && long.ends_with("word\u{2026}")
+}
+
+test "a mod found on this computer brings its words and its picture" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
+        std.sys.Fs.make_dir_all("/dev/arcana/media")?
+        std.sys.Fs.write("/dev/arcana/marrow.blood", std.bytes.of_str("Mod { id: \"arcana\", name: \"Arcana\", version: \"0.0.1\", mc: [\"26.4.1\"] }"))?
+        std.sys.Fs.write("/dev/arcana/README.md", std.bytes.of_str("# Arcana\n\nDraw a rune in the air with your eyes, and it becomes a spell.\n"))?
+        std.sys.Fs.write("/dev/arcana/media/icon.png", std.bytes.of_str("png"))?
+        let .Some(all) = find(["/dev"]) else { assert false; return }
+        assert all.len() == 1 && all[0].about.starts_with("Draw a rune") && all[0].icon == "/dev/arcana/media/icon.png"
+    }
+}
+priv fn put_mod(dir: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write("${dir}/marrow.blood", std.bytes.of_str("Mod { id: \"${id}\", name: \"${id}\", version: \"0.0.1\", mc: [\"26.4.1\"] }"))?
+}
+
+priv fn ids_of(all: Option<Vec<Made>>) -> Vec<str> {
+    let .Some(v) = all else { return ["none"] }
+    let out = [m.id.clone() for m in v]
+    out.sort()
+    move out
+}
+
+test "what tools leave behind and what comes with Marrow is not the player's" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
+        put_mod("/dev/arcana", "arcana")?
+        put_mod("/dev/work/probe", "probe")?
+        put_mod("/dev/work/copy/arcana", "arcana")?
+        put_mod("/dev/marrow/mods/jei", "jei")?
+        std.sys.Fs.make_dir_all("/dev/marrow/kits")?
+        std.sys.Fs.make_dir_all("/dev/marrow/host")?
+        assert ids_of(find(["/dev"])) == ["arcana", "probe"]
+        // A folder the player does not want to see, and then the mark of a tool.
+        let .Some(all) = find(["/dev"], [], ["/dev/work/copy/arcana"], ["/dev/work"]) else { assert false; return }
+        assert all.len() == 1 && all[0].dir == "/dev/arcana"
+        std.sys.Fs.write("/dev/work/${HIDE}", [])?
+        assert ids_of(find(["/dev"])) == ["arcana"]
+        assert ids_of(find_for(0, ["/dev"], [], ["/dev/work/probe", "/dev/arcana", "/dev/marrow/mods/jei"])) == ["arcana"]
+        // Whoever picks the folder itself wants what is in it.
+        assert ids_of(find(["/dev"], ["/dev/work"])) == ["arcana", "probe"]
+    }
+}
+
+test "a mod with folders named like Marrow's own is still the player's" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
+        put_mod("/dev/heroes", "heroes")?
+        std.sys.Fs.make_dir_all("/dev/heroes/kits")?
+        std.sys.Fs.make_dir_all("/dev/heroes/host")?
+        assert ids_of(find(["/dev"])) == ["heroes"]
+        std.sys.Fs.write("/dev/heroes/${HIDE}", [])?
+        assert ids_of(find(["/dev"])).is_empty()
+    }
+}
+
+test "README snippets keep multi-byte UTF-8 intact and drop control characters" {
+    // BOM before a heading, C0, DEL, C1, U+2028, U+2029, tab, and multi-byte scalars.
+    let raw = "\u{feff}# Title\n\nCaf\u{e9}\u{0}\u{7}\u{7f}\u{80}\u{85}\u{9b}\u{9f}\u{2028}\u{2029}\t\u{2014} \u{65e5}\u{672c}\u{8a9e} \u{1f525}"
+    assert about_in(raw) == "Caf\u{e9} \u{2014} \u{65e5}\u{672c}\u{8a9e} \u{1f525}"
+    // Inline image with parens in alt text, and unclosed image/link markers (trimmed).
+    assert about_in("See ![a (b)](c.png) here.") == "See  here."
+    assert about_in("Hello ![unclosed") == "Hello"
+    assert about_in("Hello [link](https://example.com") == "Hello link"
+    // Long CJK and emoji lines with no ASCII spaces truncate on a UTF-8 boundary without trapping.
+    let cjk = about_in(std.text.repeat("\u{65e5}", 120))
+    assert !cjk.is_empty() && cjk.len() <= ABOUT_MOST + 3 && cjk.ends_with("\u{2026}")
+    assert (cjk.len() - 3) % 3 == 0
+    let emoji = about_in(std.text.repeat("\u{1f525}", 80))
+    assert !emoji.is_empty() && emoji.len() <= ABOUT_MOST + 3 && emoji.ends_with("\u{2026}")
+    assert (emoji.len() - 3) % 4 == 0
+    // Many inline images on one line stay linear and return empty.
+    assert about_in(std.text.repeat("![a](b)", 4_000)) == ""
+}
+
+/// A machine where READMEs, `icon.png`, and `media` folders under `away` are cloud-only.
+priv layer AwayFiles: game.Machine {
+    fn memory() -> u64 { 0 }
+    fn files(_dir: str) -> Vec<game.Seen> { [] }
+    fn is_away(path: str) -> bool {
+        path.ends_with("/away/README.md") || path.ends_with("/away/icon.png") || path.ends_with("/away/media")
+    }
+    fn allow_run(_path: str) {}
+}
+
+test "READMEs and icons refuse symlinks, invalid UTF-8, oversized files, and cloud placeholders" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, AwayFiles } {
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.write_text("/outside/secret.md", "Secret text that must never be read.")?
+        std.sys.Fs.write("/outside/icon.png", std.bytes.of_str("png"))?
+
+        // Symlinked README, symlinked icon.png, and symlinked media/ subdir are all skipped;
+        // a real docs/icon.png still wins.
+        put_mod("/work/linked", "linked")?
+        std.sys.Fs.symlink("/outside/secret.md", "/work/linked/README.md")?
+        std.sys.Fs.symlink("/outside/icon.png", "/work/linked/icon.png")?
+        std.sys.Fs.symlink("/outside", "/work/linked/media")?
+        std.sys.Fs.make_dir_all("/work/linked/docs")?
+        std.sys.Fs.write("/work/linked/docs/icon.png", std.bytes.of_str("png"))?
+
+        // Invalid UTF-8 and truncated multi-byte UTF-8 READMEs yield empty snippets.
+        put_mod("/work/badutf", "badutf")?
+        std.sys.Fs.write("/work/badutf/README.md", [0xffu8, 0xfeu8, 0x41u8])?
+        put_mod("/work/trunc", "trunc")?
+        std.sys.Fs.write("/work/trunc/README.md", [0x41u8, 0xc3u8])?
+
+        // Oversized README (> 256 KiB) is skipped.
+        put_mod("/work/huge", "huge")?
+        std.sys.write_text("/work/huge/README.md", std.text.repeat("a", README_MAX + 1))?
+
+        // Cloud-only README, icon.png, and media/ are skipped unless the folder was picked.
+        put_mod("/work/away", "away")?
+        std.sys.write_text("/work/away/README.md", "Cloud summary.")?
+        std.sys.Fs.write("/work/away/icon.png", std.bytes.of_str("png"))?
+        std.sys.Fs.make_dir_all("/work/away/media")?
+        std.sys.Fs.write("/work/away/media/icon.png", std.bytes.of_str("png"))?
+
+        let .Some(all) = find(["/work"]) else { assert false; return }
+        for m in all {
+            if m.id == "linked" { assert m.about.is_empty() && m.icon == "/work/linked/docs/icon.png" }
+            if m.id == "badutf" { assert m.about.is_empty() }
+            if m.id == "trunc" { assert m.about.is_empty() }
+            if m.id == "huge" { assert m.about.is_empty() }
+            if m.id == "away" { assert m.about.is_empty() && m.icon.is_empty() }
+        }
+        let .Some(picked) = find([], ["/work/away"]) else { assert false; return }
+        assert picked.len() == 1 && picked[0].about == "Cloud summary." && picked[0].icon == "/work/away/icon.png"
+    }
+}
+
+test "hide markers and Marrow checkout detection do not follow symlinks or walk above roots" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
+        std.sys.Fs.make_dir_all("/outside/dir")?
+        std.sys.Fs.write("/outside/mark", [])?
+        put_mod("/outside/dir/escaped", "escaped")?
+
+        // Symlinked .marrow-hide, kits, and host are ignored.
+        put_mod("/work/symhide/m1", "m1")?
+        std.sys.Fs.symlink("/outside/mark", "/work/symhide/${HIDE}")?
+        put_mod("/work/symrepo/mods/m2", "m2")?
+        std.sys.Fs.symlink("/outside/dir", "/work/symrepo/kits")?
+        std.sys.Fs.make_dir_all("/work/symrepo/host")?
+        // Symlinked ancestor of a known mod is not returned when a scan cuts short.
+        std.sys.Fs.symlink("/outside/dir", "/work/link")?
+        assert ids_of(find(["/work"])) == ["m1", "m2"]
+        assert ids_of(find_for(0, ["/work"], [], ["/work/link/escaped", "/work/symhide/m1"])) == ["m1"]
+
+        // A marker above the root does not hide a known mod that IS the root itself.
+        std.sys.Fs.make_dir_all("/parent")?
+        std.sys.Fs.write("/parent/${HIDE}", [])?
+        put_mod("/parent/rootmod", "rootmod")?
+        assert ids_of(find_for(0, ["/parent/rootmod"], [], ["/parent/rootmod"])) == ["rootmod"]
+
+        // A marker on an automatic root hides known mods under it, and `without` skips an auto-root.
+        put_mod("/hushed/inner", "inner")?
+        std.sys.Fs.write("/hushed/${HIDE}", [])?
+        assert ids_of(find_for(0, ["/hushed"], [], ["/hushed/inner"])).is_empty()
+        assert ids_of(find(["/work"], [], [], ["/work"])).is_empty()
+        assert ids_of(find(["/work"], ["/work/symhide/m1"], [], ["/work"])) == ["m1"]
+    }
+}

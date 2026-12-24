@@ -22,14 +22,70 @@ priv fn is_left_out(e: std.sys.DirEntry) -> bool {
     false
 }
 
+/// A file of this name keeps a folder and all that is in it out of the library. Tools leave it where
+/// they make mods that are not for playing, such as probes and copies for a test.
+pub const HIDE: str = ".marrow-hide"
+
+/// Whether `path` itself has `kind` according to `lstat`, never following a symlink or junction.
+priv fn is_entry_kind(path: str, kind: std.sys.FileKind) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) ?? return false
+    st.kind == kind
+}
+
+/// Checks `all` for `name` first to avoid extra syscalls, then confirms `kind` with `lstat`.
+priv fn has_real(dir: str, all: Vec<std.sys.DirEntry>, name: str, kind: std.sys.FileKind) -> bool needs { std.sys.Fs } {
+    all.any({ e => e.name == name }) && is_entry_kind(join(dir, name), kind)
+}
+
+/// Whether a folder is not the player's to show: it says so, or it holds Marrow's own sources or its
+/// kit for developers, with mods that come with those. A mod can have folders of those names too.
+priv fn is_hushed(dir: str, all: Vec<std.sys.DirEntry>) -> bool needs { std.sys.Fs } {
+    has_real(dir, all, HIDE, .File) || (has_real(dir, all, "kits", .Dir) && has_real(dir, all, "host", .Dir) && !has_real(dir, all, MANIFEST, .File))
+}
+
+/// Same as `is_hushed`, using `lstat` directly without listing the whole folder.
+priv fn is_hushed_dir(dir: str) -> bool needs { std.sys.Fs } {
+    is_entry_kind(join(dir, HIDE), .File) || (is_entry_kind(join(dir, "kits"), .Dir) && is_entry_kind(join(dir, "host"), .Dir) && !is_entry_kind(join(dir, MANIFEST), .File))
+}
+
+/// Whether an ancestor between `dir` and its search root is hushed, a symlink, or cloud-only.
+/// A folder the player picked directly (`own`) is never hushed.
+priv fn lies_hushed(dir: str, roots: Vec<str>, own: Vec<str>, picked: bool) -> bool needs { std.sys.Fs, game.Machine } {
+    let at = dir.clone()
+    if roots.any({ r => same_name(at) == same_name(r) }) { return false }
+    for _ in 0..BETWEEN + 1 {
+        let name = name_of(at)
+        if name.len() + 1 >= at.len() { return false }
+        at = at[0..at.len() - name.len() - 1].clone()
+        if at.is_empty() || (std.os.windows() && at.len() == 2 && at.ends_with(":")) { return false }
+        let key = same_name(at)
+        if own.contains(key) { return false }
+        if !picked && game.Machine.is_away(at) { return true }
+        if !is_entry_kind(at, .Dir) || is_hushed_dir(at) { return true }
+        if roots.any({ r => key == same_name(r) }) { return false }
+    }
+    false
+}
+
+/// Adds README snippets and icons to `all`, stopping with `.None` if the scan is cancelled.
+priv fn dress_all(all: Vec<Made>, own: Vec<str>) -> Option<Vec<Made>> needs { std.sys.Fs, game.Machine } {
+    let out: Vec<Made> = []
+    for m in all {
+        if std.tasks.scope_cancelled() { return .None }
+        out.push(dressed(m, is_under(m.dir, own)))
+    }
+    .Some(move out)
+}
+
 /// What one folder holds: a mod, or more folders to look in.
 priv struct Turn { priv made: Option<Made> = .None, priv further: Vec<str> = [] }
 
 /// Reading what is only in the cloud downloads it, so that is left alone unless the player `picked` a
-/// folder it is in.
-priv fn turn(dir: str, last: bool, picked: bool) -> Turn needs { std.sys.Fs, game.Machine } {
+/// folder it is in. A folder they picked itself, a `root`, shows whatever is in it.
+priv fn turn(dir: str, last: bool, picked: bool, root: bool = false) -> Turn needs { std.sys.Fs, game.Machine } {
     if std.tasks.scope_cancelled() || (!picked && game.Machine.is_away(dir)) { return Turn {} }
     let all = list(dir)
+    if !root && is_hushed(dir, all) { return Turn {} }
     if !picked && has(all, MANIFEST, .File) && game.Machine.is_away(join(dir, MANIFEST)) { return Turn {} }
     if manifest_in(dir, all) is .Some(m) {
         // The folders of a mod are its own, whether it is one to show or not.
@@ -97,11 +153,13 @@ priv fn reaches(root: str, dir: str) -> bool {
 /// search from here could come to are looked at first of all. Then comes what is nearest to a root,
 /// and it stops after 60,000 folders or 20 seconds with what it has. So a slow disk can hide a new
 /// mod for a while, but not take away one that was there. Returns `.None` when cancelled, so a half
-/// list is never taken for the whole while `.Some([])` means no mods remain. Reads only, and belongs
-/// on a worker.
-pub fn find(roots: Vec<str>, chosen: Vec<str> = [], known: Vec<str> = []) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, game.Machine } { find_for(FIND_NS, roots, chosen, known) }
+/// list is never taken for the whole while `.Some([])` means no mods remain. Folders in `without`
+/// are not looked in, so a copy of a mod in one never stands for the mod itself. Reads only, and
+/// belongs on a worker.
+pub fn find(roots: Vec<str>, chosen: Vec<str> = [], known: Vec<str> = [], without: Vec<str> = []) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, game.Machine } { find_for(FIND_NS, roots, chosen, known, without) }
 
-priv fn find_for(ns: u64, roots: Vec<str>, chosen: Vec<str>, known: Vec<str>) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, game.Machine } {
+priv fn find_for(ns: u64, roots: Vec<str>, chosen: Vec<str>, known: Vec<str>, without: Vec<str> = []) -> Option<Vec<Made>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, game.Machine } {
+    let shut = [same_name(plain(w)) for w in without]
     let began = std.sys.Clock.now()
     let seen: Set<str> = Set.new()
     let level: Vec<str> = []
@@ -115,7 +173,7 @@ priv fn find_for(ns: u64, roots: Vec<str>, chosen: Vec<str>, known: Vec<str>) ->
     }
     for r in roots {
         let dir = plain(r)
-        if is_real_root(r, dir) && seen.insert(same_name(dir)) { level.push(dir) }
+        if !is_under(dir, shut) && is_real_root(r, dir) && seen.insert(same_name(dir)) { level.push(dir) }
     }
     let found: Vec<Made> = []
     // Only for a search that is cut short: one that ends has seen for itself what is still there.
@@ -123,12 +181,17 @@ priv fn find_for(ns: u64, roots: Vec<str>, chosen: Vec<str>, known: Vec<str>) ->
     let first: Vec<str> = []
     for raw in known {
         let dir = plain(raw)
-        if first.len() < KNOWN_MAX && !first.contains(dir) && level.any({ r => reaches(r, dir) }) && is_real_root(raw, dir) { first.push(dir) }
+        if first.len() >= KNOWN_MAX || first.contains(dir) || !level.any({ r => reaches(r, dir) }) || !is_real_root(raw, dir) { continue }
+        let picked = is_under(dir, own)
+        let is_own_root = own.contains(same_name(dir))
+        let hidden = shut.any({ s => is_under(dir, [s.clone()]) && (!picked || (is_under(s, own) && !own.contains(s))) })
+        if !is_own_root && (hidden || lies_hushed(dir, level, own, picked)) { continue }
+        first.push(dir)
     }
     // One inside another mod belongs to that one, as it does below.
     let inner = first.clone()
     first.retain { d => !inner.any({ o => o != d && is_under(d, [same_name(o)]) }) || own.contains(same_name(d)) }
-    for t in std.tasks.for_n_bounded(first.len(), AT_ONCE, { i => turn(first[i], true, is_under(first[i], own)) }) {
+    for t in std.tasks.for_n_bounded(first.len(), AT_ONCE, { i => turn(first[i], true, is_under(first[i], own), own.contains(same_name(first[i]))) }) {
         if t.made is .Some(m) { before.push(m.clone()) }
     }
     let looked: u64 = 0
@@ -140,12 +203,12 @@ priv fn find_for(ns: u64, roots: Vec<str>, chosen: Vec<str>, known: Vec<str>) ->
             let n = std.num.min(std.num.min(BATCH, level.len() - from), FOLDERS_MAX - looked)
             if n == 0 || std.sys.Clock.now() - began >= ns {
                 for m in before { found.push(m.clone()) }
-                return .Some(once_each(found, own))
+                return dress_all(once_each(found, own), own)
             }
             let start = from
-            for t in std.tasks.for_n_bounded(n, AT_ONCE, { i => turn(level[start + i], depth == BETWEEN + 1, is_under(level[start + i], own)) }) {
+            for t in std.tasks.for_n_bounded(n, AT_ONCE, { i => turn(level[start + i], depth == BETWEEN + 1, is_under(level[start + i], own), depth == 0 && own.contains(same_name(level[start + i]))) }) {
                 if t.made is .Some(m) { found.push(m.clone()) }
-                for dir in t.further { if seen.insert(same_name(dir)) { next.push(dir.clone()) } }
+                for dir in t.further { if !shut.contains(same_name(dir)) && seen.insert(same_name(dir)) { next.push(dir.clone()) } }
             }
             looked += n
             from += n
@@ -153,5 +216,5 @@ priv fn find_for(ns: u64, roots: Vec<str>, chosen: Vec<str>, known: Vec<str>) ->
         level = move next
     }
     if std.tasks.scope_cancelled() { return .None }
-    .Some(once_each(found, own))
+    dress_all(once_each(found, own), own)
 }

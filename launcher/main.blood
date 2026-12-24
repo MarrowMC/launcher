@@ -17,6 +17,8 @@ priv struct Args {
     priv art: str = ""
     priv tab: str = ""
     priv pose: str = ""
+    /// Where the pointer rests in that frame, in points, when it is over the window at all.
+    priv over: Option<(f32, f32)> = .None
     priv size: ui.app.Size = ui.app.Size.new(WINDOW_W, WINDOW_H)
     /// Let a capture ask the registry, and press Download on the entry with this id first.
     priv live: bool = false
@@ -74,6 +76,11 @@ priv fn read_args() -> Args needs { std.sys.Env } {
             "--art" => { a.art = move value; 2 }
             "--pose" => { a.pose = move value; 2 }
             "--tab" => { a.tab = move value; 2 }
+            "--over" => {
+                let xy = value.split(",")
+                if xy.len() == 2 { a.over = .Some(((std.num.parse_u64(xy[0]) ?? 0).to_f32(), (std.num.parse_u64(xy[1]) ?? 0).to_f32())) }
+                2
+            }
             "--find" => { a.find = move value; 2 }
             "--width" => { a.size.w = (std.num.parse_u64(value) ?? 1120).to_f32(); 2 }
             "--height" => { a.size.h = (std.num.parse_u64(value) ?? 740).to_f32(); 2 }
@@ -341,7 +348,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     s.take_stock(stock)
                     if error.is_empty() { s.note("Removed ${s.name_of(id)} from your library.") } else { s.note(error.clone()) }
                 }
-                .Chose { dir, names } => s.chose(dir, names)
+                .Chose { dir, names, ids } => s.chose(dir, names, ids)
                 .Brought { id, stock, chosen } => s.brought(id, stock, mut ui.Cmds.new<Msg>(), chosen)
                 .ChoseNone(text) => { s.choosing = false; s.note(text.clone()) }
                 .Made(found) => {
@@ -396,6 +403,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             r.set_idle_wait_ms(if fading { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }
         if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 && s.out_getting == 0 { still += 1 }
+        if still == SETTLED / 2 && a.over is .Some((x, y)) { let _ = r.with_window(.Main) { w => let _ = w.post_event(ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } }
         if still >= SETTLED {
             let ok = false
             let _ = r.with_window(.Main) { mut w => ok = w.screenshot(a.shot) }
@@ -462,6 +470,9 @@ pub fn main() -> u8 {
         match a.tab {
             "versions" => { s.go(.Pack); s.tab = .Versions }
             "worlds" => { s.tab = .Worlds; if s.at is .Some(ix) { s.show_pack(ix) } }
+            "mods" => update(mut s, .Keep(.Mods), mut ui.Cmds.new<Msg>())
+            "shaders" => update(mut s, .Keep(.Shaders), mut ui.Cmds.new<Msg>())
+            "yours" => update(mut s, .Keep(.Yours), mut ui.Cmds.new<Msg>())
             "setup" => { s.tab = .Setup; if s.at is .Some(ix) { s.show_pack(ix) } }
             _ => {}
         }

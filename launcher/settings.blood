@@ -11,9 +11,39 @@ namespace launcher
     pub channel: str = ""
     /// Folders the player added, for mods they are making.
     pub folders: Vec<str> = []
+    /// Mods of theirs that the library leaves out, by id, and whole folders, by path.
+    pub hidden: Vec<str> = []
 }
 
-priv const SETTINGS_MAX: u64 = 65_536
+/// The most of them that are kept.
+pub const HIDDEN_KEPT: u64 = 256
+
+/// Whether an entry of `hidden` is a folder. An id of a mod has no path separator in it.
+pub fn is_hidden_folder(entry: str) -> bool { entry.contains("/") || (std.os.windows() && entry.contains("\\")) }
+
+/// Only what the launcher could have written there itself: valid mod ids and safe, narrow local
+/// folders, normalized and deduplicated up to `HIDDEN_KEPT`.
+priv fn clean_hidden(all: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for e in all {
+        if out.len() >= HIDDEN_KEPT { break }
+        if e.is_empty() || e.len() > FOLDER_LEN_MAX { continue }
+        if is_hidden_folder(e) {
+            if !is_safe_folder(e) { continue }
+            let dir = plain_dir(e)
+            if is_too_wide(dir, "") { continue }
+            let key = if std.os.windows() { std.text.ascii_lower_str(dir) } else { dir.clone() }
+            if seen.insert(key) { out.push(dir) }
+        } else if smith.is_mod_id(e) && seen.insert(e.clone()) {
+            out.push(e.clone())
+        }
+    }
+    move out
+}
+
+/// Room for as many folders as are kept, each with the longest path there is.
+priv const SETTINGS_MAX: u64 = 2_097_152
 priv const GB: u64 = 1_024
 /// What the memory keys go through.
 priv const MEMORIES: [u64; 9] = [2_048, 3_072, 4_096, 5_120, 6_144, 8_192, 10_240, 12_288, 16_384]
@@ -24,6 +54,7 @@ pub fn read_settings(home: str) -> Settings needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read_regular_bounded(settings_path(home), SETTINGS_MAX) ?? return Settings {}
     let s = std.json.decode_bytes<Settings>(bytes.view_of()) ?? return Settings {}
     s.folders = clean_folders(s.folders, "")
+    s.hidden = clean_hidden(s.hidden)
     move s
 }
 

@@ -280,7 +280,7 @@ pub fn State.take_made(mut s: State, all: Vec<smith.Made>) {
 
 /// Takes in a folder the player chose. One without a mod is not kept, and neither are those that
 /// lie in one that is.
-pub fn State.chose(mut s: State, raw: str, names: Vec<str>) {
+pub fn State.chose(mut s: State, raw: str, names: Vec<str>, ids: Vec<str> = []) {
     s.choosing = false
     if !is_safe_folder(raw) { s.note("Choose a folder on this computer, not a network share or link."); return }
     let dir = plain_dir(raw)
@@ -293,8 +293,62 @@ pub fn State.chose(mut s: State, raw: str, names: Vec<str>) {
         s.settings.folders = move kept
         s.errands.push(.Settle(s.settings.clone()))
     }
+    // Whoever adds a folder wants to see what is in it, whatever they hid before.
+    let mine = [m.id.clone() for m in s.made if lies_in(m.dir, dir)]
+    for id in ids { if !mine.contains(id) { mine.push(id.clone()) } }
+    let hidden = [h.clone() for h in s.settings.hidden if !(if is_hidden_folder(h) { lies_in(h, dir) || lies_in(dir, h) } else { mine.contains(h) })]
+    if hidden.len() < s.settings.hidden.len() {
+        s.settings.hidden = move hidden
+        s.errands.push(.Settle(s.settings.clone()))
+        s.repile(true)
+    }
     s.reseek_made()
     s.note(if names.len() == 1 { "Added ${names[0]} to your library." } else { "Added ${names.len()} of your mods to your library." })
+}
+
+/// Whether the player does not want to see this one here. A pack that has it still plays it.
+pub fn State.is_hidden(s: State, m: smith.Made) -> bool { s.settings.hidden.any({ h => if is_hidden_folder(h) { lies_in(m.dir, h) } else { h == m.id } }) }
+
+/// Leaves out one mod, by its id, or a folder. Says whether there was room for it.
+pub fn State.hide(mut s: State, what: str) -> bool {
+    let folder = is_hidden_folder(what)
+    let entry = if folder { plain_dir(what) } else { what.clone() }
+    if entry.is_empty() { return false }
+    if s.settings.hidden.contains(entry) { return true }
+    if s.settings.hidden.len() >= HIDDEN_KEPT { return false }
+    s.settings.hidden.push(entry)
+    s.errands.push(.Settle(s.settings.clone()))
+    s.repile(true)
+    // Another copy of the same mod, somewhere else, may be the one that is theirs.
+    if folder { s.reseek_made() }
+    true
+}
+
+/// Brings back a hidden mod id or folder, saving settings and refreshing the library.
+pub fn State.unhide(mut s: State, what: str) {
+    let was = s.settings.hidden.len()
+    s.settings.hidden.retain { h => h != what }
+    if s.settings.hidden.len() == was { return }
+    s.errands.push(.Settle(s.settings.clone()))
+    s.repile(true)
+    if is_hidden_folder(what) { s.reseek_made() }
+}
+
+/// The folder in which somebody keeps `dir` with others, and how many mods that show are in it: the
+/// one just inside the likes of `~/dev`. Nothing when there are no others.
+pub fn State.around(s: State, dir: str) -> Option<(str, u64)> {
+    let home = plain_dir(s.user)
+    let d = plain_dir(dir)
+    if home.is_empty() || home.ends_with("/") || !lies_in(d, home) || d.len() <= home.len() + 1 || d.byte(home.len()) != '/' { return .None }
+    let rest = d[home.len() + 1..].clone()
+    let steps = rest.split("/")
+    let deep: u64 = if steps[0] == "OneDrive" { 3 } else { 2 }
+    if steps.len() <= deep { return .None }
+    let at = home
+    for i in 0..deep { at = "${at}/${steps[i]}" }
+    let n: u64 = 0
+    for m in s.made { if lies_in(m.dir, at) && (plain_dir(m.dir) == d || !s.is_hidden(m)) { n += 1 } }
+    if n < 2 { .None } else { .Some((at, n)) }
 }
 
 /// Whether the pack that is open plays the mod in this very folder.
@@ -311,35 +365,56 @@ pub fn State.name_of(s: State, id: str) -> str { match s.catalogue.find(id) { .S
 /// How many packs have this downloaded mod or shader. Local mods of the same id do not count.
 pub fn State.packs_with(s: State, id: str) -> u64 { [p.id.clone() for p in s.packs if p.items.any({ it => it.id == id && it.dir.is_empty() })].len() }
 
-/// One line of the library: a heading, a mod being made here, the way to more of them, or something
-/// downloaded.
-@derive(Copy, Eq, Show) pub enum Shelved { Working, Made(u64), More, Downloaded, Stock(u64), Own }
+/// One line of the library: a heading, a mod being made here, the way to more of them, something
+/// downloaded, what stands where a part has nothing yet, or something the player has hidden.
+@derive(Copy, Eq, Show) pub enum Shelved { Working, Made(u64), More, Elsewhen, Downloaded, Stock(u64), Bare(Part), Hidden, Hid(u64) }
 
 /// Mods being made that show at once.
 priv const MADE_SHOWN: u64 = 4
 priv const HEADING_H: f32 = 44.0
+priv const BARE_H: f32 = 72.0
+priv const HID_H: f32 = 40.0
 
 /// Row height in points for one line of the library.
-pub fn Shelved.height(r: Shelved) -> f32 { match r { .Working | .Downloaded => HEADING_H, .More | .Own => HEADING_H, .Made(_) | .Stock(_) => LINE_H } }
+pub fn Shelved.height(r: Shelved) -> f32 { match r { .Working | .Downloaded | .Elsewhen | .More | .Hidden => HEADING_H, .Hid(_) => HID_H, .Bare(_) => BARE_H, .Made(_) | .Stock(_) => LINE_H } }
 
 /// Lays the library out again, staying where it was if `keep`. Shaders stand after the mods.
 pub fn State.repile(mut s: State, keep: bool) {
     let was = s.piles.offset()
     let part = fold(s.kept.value.trim())
     s.pile = []
-    let mine = [i for i in 0..s.made.len() if fold("${s.made[i].name} ${s.made[i].id}").contains(part)]
-    let few = part.is_empty() && !s.all_made && mine.len() > MADE_SHOWN + 1
-    if !mine.is_empty() { s.pile.push(.Working) }
-    for i in 0..(if few { MADE_SHOWN } else { mine.len() }) { s.pile.push(.Made(mine[i])) }
-    if part.is_empty() && mine.len() > MADE_SHOWN + 1 { s.pile.push(.More) }
+    let game = s.game()
+    let fitting = [i for i in 0..s.made.len() if fold("${s.made[i].name} ${s.made[i].id}").contains(part) && !s.is_hidden(s.made[i])]
+    // What the pack can play comes first, each part with the last edited at its top.
+    let mine = [i for i in fitting if s.made[i].runs_on(game)]
+    let plays = mine.len()
+    for i in fitting { if !s.made[i].runs_on(game) { mine.push(i) } }
+    let shown = if s.keep is .All && part.is_empty() && mine.len() > MADE_SHOWN + 1 { MADE_SHOWN } else { mine.len() }
+    if (s.keep is .All && !mine.is_empty()) || s.keep is .Yours {
+        if !mine.is_empty() || part.is_empty() { s.pile.push(.Working) }
+        for i in 0..shown {
+            if s.keep is .Yours && i == plays && plays > 0 { s.pile.push(.Elsewhen) }
+            s.pile.push(.Made(mine[i]))
+        }
+        if shown < mine.len() { s.pile.push(.More) }
+        if mine.is_empty() && part.is_empty() { s.pile.push(.Bare(.Yours)) }
+    }
+    if s.keep is .Yours && part.is_empty() && !s.settings.hidden.is_empty() {
+        s.pile.push(.Hidden)
+        for i in 0..s.settings.hidden.len() { s.pile.push(.Hid(i)) }
+    }
     let names = [fold(s.name_of(o.id)) for o in s.stock]
     let last = [is_shader(o.id) for o in s.stock]
     let got = [i for i in 0..names.len() if names[i].contains(part)]
     got.sort_by { (a: u64, b: u64) -> std.Ordering => if last[a] == last[b] { names[a].cmp(names[b]) } else if last[b] { .Less } else { .Greater } }
-    // With nothing above it, what is downloaded needs no name.
-    if !got.is_empty() && !mine.is_empty() { s.pile.push(.Downloaded) }
-    for i in got { s.pile.push(.Stock(i)) }
-    if part.is_empty() && !s.pile.is_empty() { s.pile.push(.Own) }
+    let shaders = [i for i in got if last[i]].len()
+    s.keeping = [mine.len() + got.len(), got.len() - shaders, shaders, mine.len()]
+    if !(s.keep is .Yours) {
+        let part_of = [i for i in got if s.keep is .All || last[i] == (s.keep is .Shaders)]
+        if !part_of.is_empty() || part.is_empty() { s.pile.push(.Downloaded) }
+        for i in part_of { s.pile.push(.Stock(i)) }
+        if part_of.is_empty() && part.is_empty() { s.pile.push(.Bare(s.keep)) }
+    }
     let n = s.pile.len()
     let heights = [ui.engine.units(r.height()) for r in s.pile]
     if n > 0 { heights[n - 1] += ui.engine.units(FOOT) }
@@ -352,7 +427,15 @@ pub fn State.repile(mut s: State, keep: bool) {
 pub fn State.show_pile(mut s: State) {
     let at = s.piles.shown()
     for row in at.first..std.num.min(at.end, s.pile.len()) {
-        let id = match s.pile[row] { .Stock(i) => s.stock[i].id.clone(), .Made(i) => s.made[i].id.clone(), _ => continue }
+        let id = match s.pile[row] {
+            .Stock(i) if i < s.stock.len() => s.stock[i].id.clone(),
+            .Made(i) if i < s.made.len() => {
+                let own = made_art(s.made[i].icon)
+                if !own.is_empty() { s.want("${own}@icon"); continue }
+                s.made[i].id.clone()
+            }
+            _ => continue
+        }
         s.want_icon(id)
     }
 }

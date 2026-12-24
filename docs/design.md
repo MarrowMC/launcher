@@ -18,6 +18,7 @@ What has been decided for the launcher. A change to one of these is a decision, 
 - A build that fails says why, and the last one that worked stays loaded.
 - The tools that build them are for people who make mods. The launcher does not ship them.
 - A local mod never leaves the computer with a shared pack.
+- The library finds local mods by itself. A tool that makes mods nobody plays, such as probes or copies for a test, puts an empty file named `.marrow-hide` in the folder it makes them in. The library then leaves out that folder and all in it, unless the player adds the folder by hand.
 
 ## The look
 

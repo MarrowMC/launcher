@@ -34,16 +34,15 @@ priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
         if known is .Some(at) { v.on_click(.OpenMod(at)) }
         if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else if is_packed(o.id) { letter(mut v, "block", s.name_of(o.id), ICON, k) } else { block(mut v, "block", s, "", ICON) }
         v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
-            titled(mut v, s, s.name_of(o.id), match known { .Some(at) => "${if is_shader(o.id) { "shader by" } else { "by" }} ${s.catalogue.entries[at].author}", .None => "" }, k)
+            titled(mut v, s, s.name_of(o.id), match known { .Some(at) => "${o.version} ${if is_shader(o.id) { "shader by" } else { "by" }} ${s.catalogue.entries[at].author}", .None => o.version.clone() }, k)
             v.text_box("about", match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => if is_packed(o.id) { FROM_FILES } else { "No longer in the catalogue" } }, .Fill, .Fixed(20.0), k.soft)
         }
         if wide(s.win) {
-            v.text_box("version", o.version, .Fixed(56.0), .Fixed(19.0), k.soft)
-            v.text_box("size", size_small(o.bytes), .Fixed(64.0), .Fixed(18.0), k.small)
+            v.row("size", ui.Box { w: .Fixed(64.0), h: .Fixed(18.0), justify: .End }) { mut v => v.text("words", size_small(o.bytes), k.small) }
         }
         // What a pack has cannot be taken away from under it.
-        if packs > 0 { v.text_box("packs", "In ${count_of(packs, "pack", "packs")}", .Fixed(72.0), .Fixed(18.0), k.small) } else {
-            v.row("room", ui.Box { w: .Fixed(72.0), justify: .End }) { mut v =>
+        if packs > 0 { v.row("packs", ui.Box { w: .Fixed(ROOM_W), h: .Fixed(18.0), justify: .End }) { mut v => v.text("words", "In ${count_of(packs, "pack", "packs")}", k.small) } } else {
+            v.row("room", ui.Box { w: .Fixed(ROOM_W), justify: .End }) { mut v =>
                 v.row("remove", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: near }) { mut v =>
                     v.on_click(.LetGo(o.id.clone()))
                     mark(mut v, "mark", .Close, k.look.soft)
@@ -62,8 +61,11 @@ priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     heed(mut v, k.focus, v.id_at("stock", i))
 }
 
-/// Room for `For Minecraft 26.4.1`.
+/// Room for `In 12 packs` or the mark that takes a thing away, before the key of a row.
+priv const ROOM_W: f32 = 80.0
+/// Room for `For Minecraft 26.4.1`, and for `Edited 23 days ago`.
 priv const FOR_W: f32 = 148.0
+priv const WHEN_W: f32 = 132.0
 
 /// A folder as the player would say it, from their own on.
 priv fn folder_words(dir: str, home: str) -> str {
@@ -71,27 +73,54 @@ priv fn folder_words(dir: str, home: str) -> str {
     if !h.is_empty() && !h.ends_with("/") && dir.len() > h.len() && dir.starts_with(h) && dir.byte(h.len()) == '/' { "~${dir[h.len()..]}" } else { dir.clone() }
 }
 
+priv fn last_step(dir: str) -> str {
+    let steps = dir.split("/")
+    steps[steps.len() - 1].clone()
+}
+
 /// A mod somebody is making here, by its own folder.
 priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let m = s.made[i]
     let known = s.catalogue.find(m.id)
     let runs = m.runs_on(s.game())
+    let near = v.style(ui.Style { radius: R_KEY, opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true, hover_bg: .Some(k.look.key) })
     let ground = row_st(mut v, "made", i, k)
     let dim = v.style(ui.Style { opacity: if runs { 1.0 } else { 0.5 } })
+    let folder = folder_words(m.dir, s.user)
+    // Its own words come first, then what the registry says of it.
+    let about = if !m.about.is_empty() { m.about.clone() } else { match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => "" } }
     v.row_at("made", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
         v.on_click(.OpenMade(i))
         v.row("what", ui.Box { align: .Center, gap: 16.0, style: dim }) { mut v =>
-            if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else { letter(mut v, "block", m.name, ICON, k) }
+            if !m.icon.is_empty() { block(mut v, "block", s, made_art(m.icon), ICON) }
+            else if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) }
+            else { letter(mut v, "block", m.name, ICON, k) }
             v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
-                titled(mut v, s, m.name, m.version, k)
+                titled(mut v, s, m.name, if about.is_empty() { m.version.clone() } else { "${m.version} in ${folder}" }, k)
                 match s.broken.lookup(m.dir) {
                     .Some(why) => v.text_box("why", why, .Fill, .Fixed(20.0), k.body)
-                    .None => v.text_box("dir", folder_words(m.dir, s.user), .Fill, .Fixed(20.0), k.soft)
+                    .None => v.text_box("about", if about.is_empty() { folder.clone() } else { about.clone() }, .Fill, .Fixed(20.0), k.soft)
                 }
             }
         }
-        if wide(s.win) && m.edited > 0 { v.text("edited", "Edited ${ago(s.now, (m.edited / 1_000_000_000).to_u64())}", k.small) }
-        v.row("way", ui.Box { w: .Fixed(FOR_W), align: .Center, justify: .End }) { mut v =>
+        // Under the pointer it says what a press on the row does, in the same place.
+        if wide(s.win) {
+            let there = v.style(ui.Style { hover_opacity: .Some(0.0), inherit_hover: true })
+            let then = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+            v.stack("when", ui.Box { w: .Fixed(WHEN_W), h: .Fixed(18.0) }) { mut v =>
+                v.row("edited", ui.Box { justify: .End, style: there }) { mut v => if m.edited > 0 { v.text("words", "Edited ${ago(s.now, (m.edited / 1_000_000_000).to_u64())}", k.small) } }
+                v.row("folder", ui.Box { justify: .End, style: then }) { mut v => v.text("words", "Open its folder", k.small_lit) }
+            }
+        }
+        let last = if runs { WAY_W } else { FOR_W }
+        v.row("room", ui.Box { w: .Fixed(ROOM_W + WAY_W - last), justify: .End }) { mut v =>
+            v.row("hide", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: near }) { mut v =>
+                v.on_click(.HideMade(i))
+                mark(mut v, "mark", .Close, k.look.soft)
+            }
+            heed(mut v, k.focus, v.scope_id().child("hide"))
+        }
+        v.row("way", ui.Box { w: .Fixed(last), align: .Center, justify: .End }) { mut v =>
             if !runs { v.text("game", if m.games.is_empty() { "Says no Minecraft" } else { "For Minecraft ${m.games[m.games.len() - 1]}" }, k.small) }
             else if s.plays_made(i) { held_key(mut v, s.just == m.dir, .DropMade(i), "Added", true, .Fixed(WAY_W), KEY_H, k) }
             else { press(mut v, "add", "Add", .Fixed(WAY_W), KEY_H, k.quiet, .AddMade(i), .Some(.Plus)) }
@@ -100,8 +129,48 @@ priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     heed(mut v, k.focus, v.id_at("made", i))
 }
 
-priv fn heading(mut v: ui.View<Msg>, words: str, k: Kit) {
-    v.row("heading", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => v.text("words", words, k.small) }
+/// Something the player does not want to see here, and the way back.
+priv fn hid_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
+    let what = s.settings.hidden[i]
+    let known: Option<u64> = if is_hidden_folder(what) { .None } else { s.made.find_index({ m => m.id == what }) }
+    let name = if is_hidden_folder(what) { "Everything in ${folder_words(what, s.user)}" } else { s.name_of(what) }
+    let more = ""
+    if known is .Some(at) {
+        name = s.made[at].name.clone()
+        more = folder_words(s.made[at].dir, s.user)
+    }
+    v.row_at("hid", i, ui.Box { h: .Fill, align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+        v.row("words", ui.Box { gap: 10.0, align: .End, style: k.clip }) { mut v =>
+            v.text("name", name, k.soft)
+            if !more.is_empty() { v.text("more", more, k.small) }
+        }
+        link(mut v, k, "back", "Show again", k.link_small, .Unhide(i))
+    }
+}
+
+/// The name of a part, how much is in it, and at its end the way to bring something of one's own.
+priv fn heading(mut v: ui.View<Msg>, words: str, sum: str, k: Kit, way: str = "", move msg: Msg = .Nothing) {
+    v.row("heading", ui.Box { h: .Fill, align: .End, gap: 10.0, pad: ui.Insets { left: REACH, top: 0.0, right: REACH, bottom: 10.0 } }) { mut v =>
+        v.text("words", words, k.soft)
+        if !sum.is_empty() { v.text("sum", sum, k.small) }
+        if !way.is_empty() {
+            v.space()
+            link(mut v, k, "way", way, k.link_small, move msg)
+        }
+    }
+}
+
+/// What a part of the library is for, while it has nothing.
+priv fn bare_row(mut v: ui.View<Msg>, part: Part, k: Kit) {
+    let (words, key, msg): (str, str, Msg) = match part {
+        .Yours => ("A mod you make shows up here by itself, and Play builds it.", "Add a folder", .AddFolder)
+        .Shaders => ("Shaders you download are kept here, and so are shader packs you bring.", "Browse shaders", .BrowseFor(.Shaders))
+        .All | .Mods => ("Mods and shaders you download are kept here, ready for any pack.", "Browse mods", .BrowseFor(.Mods))
+    }
+    v.row("bare", ui.Box { h: .Fill, align: .Center, gap: 20.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+        v.text_box("words", words, .Fill, .Hug, k.soft)
+        press(mut v, "key", key, .Hug, KEY_H, k.quiet, move msg)
+    }
 }
 
 /// `0 KB`, `84 KB`, `3.2 MB`, `1.1 GB`.
@@ -112,13 +181,18 @@ priv fn size_small(bytes: u64) -> str {
     size_of(bytes)
 }
 
-/// How much is here, in one line.
-priv fn stock_line(s: State) -> str {
+/// How much is here of what `part` shows, in one line.
+priv fn stock_line(s: State, part: Part = .All) -> str {
     let bytes: u64 = 0
     let shaders: u64 = 0
-    for o in s.stock { bytes += o.bytes; if is_shader(o.id) { shaders += 1 } }
-    if s.stock.is_empty() { return "Nothing downloaded yet" }
-    "${mods_and_shaders(s.stock.len() - shaders, shaders)}, ${size_small(bytes)}"
+    let mods: u64 = 0
+    for o in s.stock {
+        let shader = is_shader(o.id)
+        if (part is .Mods && shader) || (part is .Shaders && !shader) { continue }
+        bytes += o.bytes
+        if shader { shaders += 1 } else { mods += 1 }
+    }
+    if mods + shaders == 0 { "" } else { "${mods_and_shaders(mods, shaders)}, ${size_small(bytes)}" }
 }
 
 priv fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
@@ -126,13 +200,19 @@ priv fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
         v.row("line", ui.Box { h: .Fixed(PLAY_H) }) { mut v =>
             finder(mut v, "kept", "find", "Search your library", s.kept, .Fill, PLAY_H, k) { move c => .Kept(move c) }
         }
-        v.row("tabs", ui.Box { h: .Fixed(TABS_H) }) { mut v =>
-            v.row("sum", ui.Box { w: .Hug, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 9.0 } }) { mut v => v.text("words", stock_line(s), k.small) }
+        v.row("tabs", ui.Box { h: .Fixed(TABS_H), gap: 24.0 }) { mut v =>
+            let all = [(Part.All, "all", "All"), (Part.Mods, "mods", "Mods"), (Part.Shaders, "shaders", "Shaders"), (Part.Yours, "yours", "Yours")]
+            for i in 0..all.len() {
+                let (part, key, name) = all[i]
+                // While searching, the other tabs say whether they are worth a look.
+                let n = s.keeping[i]
+                tab(mut v, key, if s.keep == part || s.kept.value.trim().is_empty() || n == 0 { name.clone() } else { "${name} ${n}" }, s.keep == part, k, .Keep(part))
+            }
             if s.at is .Some(ix) { into(mut v, s, ix, k) }
         }
     }
     v.col("library", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * EDGE, style: k.clip }) { mut v =>
-        if s.stock.is_empty() && s.made.is_empty() {
+        if s.stock.is_empty() && s.made.is_empty() && s.keep is .All {
             v.col("none", ui.Box { gap: 20.0, pad: ui.Insets.xy(EDGE, 8.0) }) { mut v =>
                 v.text("words", "Mods and shaders you download are kept here, ready for any pack.", k.soft)
                 press(mut v, "browse", "Browse mods", .Hug, PLAY_H, k.bone, .Browse)
@@ -147,17 +227,15 @@ priv fn library_page(mut v: ui.View<Msg>, s: State, k: Kit) {
                     let r = s.pile[row]
                     v.row_ix(row, ui.Box { h: .Fixed(r.height() + (if row + 1 == s.pile.len() { FOOT } else { 0.0 })), pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: if row + 1 == s.pile.len() { FOOT } else { 0.0 } } }) { mut v =>
                         match r {
-                            .Working => v.row("heading", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
-                                v.text("words", "Working on", k.small)
-                                v.space()
-                                link(mut v, k, "folder", "Add a folder", k.link_small, .AddFolder)
-                            }
-                            .Downloaded => heading(mut v, "Downloaded", k)
-                            .Made(i) => made_row(mut v, s, i, k)
-                            .Stock(i) => stock_row(mut v, s, i, k)
-                            // What somebody looks for when theirs is not here, in words that tell all others it is not for them.
-                            .Own => v.row("ways", ui.Box { h: .Fill, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => own_ways(mut v, s, k) }
-                            .More => v.row("more", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => link(mut v, k, "key", if s.all_made { "Show fewer" } else { "Show all ${s.made.len()}" }, k.link_small, .AllMade) }
+                            .Working => heading(mut v, "Working on", "", k, "Add a folder", .AddFolder)
+                            .Elsewhen => heading(mut v, "For another Minecraft", "", k)
+                            .Downloaded => if s.keep is .Mods { heading(mut v, "Downloaded", stock_line(s, .Mods), k) } else { heading(mut v, "Downloaded", stock_line(s, s.keep), k, if wide(s.win) { "Add a shader pack from a .zip" } else { "Add a .zip" }, .BringPack) }
+                            .Bare(part) => bare_row(mut v, part, k)
+                            .Hidden => heading(mut v, "Hidden", "", k)
+                            .Hid(i) => if i < s.settings.hidden.len() { hid_row(mut v, s, i, k) }
+                            .Made(i) => if i < s.made.len() { made_row(mut v, s, i, k) }
+                            .Stock(i) => if i < s.stock.len() { stock_row(mut v, s, i, k) }
+                            .More => v.row("more", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => link(mut v, k, "key", "Show all ${s.keeping[3]}", k.link_small, .Keep(.Yours)) }
                         }
                     }
                 }
