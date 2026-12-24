@@ -32,7 +32,7 @@ priv fn number(raw: [u8], at: u64, n: u64) -> u64 {
 
 /// Whether the built mod at `path` adds anything a world keeps. Yes when it cannot be told: to ask
 /// once too often costs less than a world.
-priv fn adds_things(path: str) -> bool needs { std.sys.Fs } {
+pub fn adds_things(path: str) -> bool needs { std.sys.Fs } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return true
     defer std.sys.Fs.close_quiet(move fd)
     let head = std.bytes.Bytes.new()
@@ -50,16 +50,21 @@ priv fn adds_things(path: str) -> bool needs { std.sys.Fs } {
     false
 }
 
+/// The files `world` was last saved with. The store names every one by its sum, and mods a player
+/// builds have other names.
+pub fn world_files(world: str) -> Vec<str> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("${world}/.marrow/pack.lock.json", WORLD_LOCK_MAX) ?? return []
+    let lock = std.json.decode_bytes<WorldLock>(raw.view_of()) ?? return []
+    lock.clots.clone()
+}
+
 /// Mods from the registry that `world` was last saved with, that put blocks or items in it, and
 /// that are not among `now`.
 pub fn world_misses(home: str, world: str, now: Vec<Mod>) -> Vec<str> needs { std.sys.Fs } {
-    let raw = std.sys.Fs.read_regular_bounded_nofollow("${world}/.marrow/pack.lock.json", WORLD_LOCK_MAX) ?? return []
-    let lock = std.json.decode_bytes<WorldLock>(raw.view_of()) ?? return []
     let here: Set<str> = Set.new()
     for m in now { for l in m.layers { let _ = here.insert(l.blake3.clone()) } }
-    // The store names every file by its sum. Mods a player builds have other names.
     let sums: Set<str> = Set.new()
-    for c in lock.clots { if is_sum(c) && !here.contains(c) { let _ = sums.insert(c.clone()) } }
+    for c in world_files(world) { if is_sum(c) && !here.contains(c) { let _ = sums.insert(c.clone()) } }
     if sums.is_empty() { return [] }
     let out: Vec<str> = []
     let told: Vec<std.sys.DirEntry> = std.sys.Fs.list("${home}/registry/v1/mods") ?? []

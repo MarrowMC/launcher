@@ -19,7 +19,37 @@ priv const LOCK_WAIT_MS: i64 = 100
 @derive(Eq, Show) pub struct Failed { pub why: Error, pub last: Option<Clot> = .None }
 
 /// What is written down of the last build that worked.
-@derive(std.Json) priv struct Last { priv clot: str = "", priv marrow: str = "", priv game: str = "", priv at: i64 = 0, priv trusted: bool = false }
+@derive(std.Json) priv struct Last {
+    priv clot: str = "", priv marrow: str = "", priv game: str = "", priv at: i64 = 0, priv trusted: bool = false
+    /// Whose it is, for a world that knows the file only.
+    priv id: str = "", priv name: str = "", priv dir: str = ""
+    /// The builds before it, newest first.
+    priv before: Vec<str> = []
+}
+
+priv const BEFORE_MAX: u64 = 64
+
+/// A mod built here that a world was saved with.
+@derive(Eq, Show) pub struct Maker {
+    pub id: str
+    pub name: str
+    pub dir: str
+    /// The newest build of it.
+    pub path: str
+}
+
+/// The mods built here that the files called `names` came from. The files may be long gone.
+pub fn makers(home: str, names: Vec<str>) -> Vec<Maker> needs { std.sys.Fs } {
+    let out: Vec<Maker> = []
+    if names.is_empty() { return out }
+    let at = "${plain(home)}/made"
+    for d in list(at) {
+        let l = std.json.decode<Last>(read_small("${at}/${d.name}/last.json", MANIFEST_MAX)) ?? continue
+        if l.id.is_empty() || !names.any({ n => n == "${l.clot}.clot" || l.before.any({ b => n == "${b}.clot" }) }) { continue }
+        out.push(Maker { id: l.id.clone(), name: l.name.clone(), dir: l.dir.clone(), path: "${at}/${d.name}/${l.clot}.clot" })
+    }
+    move out
+}
 
 /// Where the builds of a mod are kept. Two folders can hold a mod of the same id.
 priv fn made_dir(home: str, m: Made) -> str {
@@ -104,8 +134,11 @@ priv fn build_held(t: Tools, m: Made, game: str, trusted: bool, dir: str, tidy_u
     }
     let known: Last = std.json.decode<Last>(read_small("${dir}/last.json", MANIFEST_MAX)) ?? Last {}
     let at = if took == 0 && known.clot == name { known.at } else { std.sys.Clock.wall().ns }
-    if known.clot != name || known.trusted != trusted {
-        let text = std.json.encode(Last { clot: name.clone(), marrow: t.version.clone(), game: game.clone(), at, trusted })
+    if known.clot != name || known.trusted != trusted || known.id != m.id || known.name != m.name {
+        let before: Vec<str> = []
+        if !known.clot.is_empty() && known.clot != name { before.push(known.clot.clone()) }
+        for b in known.before { if b != name && before.len() < BEFORE_MAX { before.push(b.clone()) } }
+        let text = std.json.encode(Last { clot: name.clone(), marrow: t.version.clone(), game: game.clone(), at, trusted, id: m.id.clone(), name: m.name.clone(), dir: m.dir.clone(), before })
         std.sys.Fs.write_atomic("${dir}/last.json", text) ?? fail .Disk { path: "${dir}/last.json" }
     }
     if tidy_up { sweep(dir, name) }
