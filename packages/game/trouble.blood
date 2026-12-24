@@ -140,6 +140,37 @@ pub fn kept_out(dir: str, ids: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
     read_kept_out(std.text.from_utf8_lossy(bytes.view_of()), ids)
 }
 
+priv const REFUSED: str = "[Marrow ERROR] "
+
+/// Mods among `mods` that Marrow would not start, so the game ran without them. It says so in the
+/// game too, but calls most of them by the name of their file, which is a checksum.
+pub fn left_out(dir: str, mods: Vec<Loaded>) -> Vec<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(output_path(dir), 2 * LOG_MAX) ?? return []
+    read_left_out(std.text.from_utf8_lossy(bytes.view_of()), mods)
+}
+
+priv fn read_left_out(text: str, mods: Vec<Loaded>) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let from = (text.find_from(REFUSED, at) ?? break) + REFUSED.len()
+        at = from
+        // Mods log what they like. This one begins a line, and is often the first of them all.
+        let start = from - REFUSED.len()
+        if start > 0 && text.byte(start - 1) != '\n' { continue }
+        let to = text.find_from("\n", from) ?? text.len()
+        let line = text[from..to].clone().replace("\\", "/")
+        for m in mods {
+            let leaf = std.path.file_name(m.path) ?? m.path.clone()
+            let hit = if line.starts_with("MOD_") { line.contains(": ${m.id} did not start: ") }
+                else if line.starts_with("CLOT_MOUNT_FAIL: ") { line.contains("/${leaf} rc=") }
+                else { line.starts_with("CLOT_") && line.contains(": Refused ${leaf}: ") }
+            if hit && !out.contains(m.id) { out.push(m.id.clone()) }
+        }
+    }
+    move out
+}
+
 priv const ELEMENT: str = "Errors in element "
 
 priv fn read_kept_out(text: str, ids: Vec<str>) -> Vec<str> {

@@ -163,6 +163,18 @@ test "mods whose data keeps worlds from opening are named, until one opens" {
     assert read_kept_out(">> Errors in element jei:old:\nTester joined the game\n>> Errors in element enderio:new:\n${end}", ids) == ["enderio"]
 }
 
+test "mods that Marrow would not start are named, whatever it calls them" {
+    let mods: Vec<Loaded> = [Loaded { id: "ember", path: "C:/m/store/aa11" }, Loaded { id: "rift", path: "C:/m/store/bb22" }, Loaded { id: "glow", path: "C:/m/store/cc33" }]
+    // The first as Marrow 0.3.5 wrote it, before the game said anything, the others from its source.
+    let mount = "[Marrow ERROR] CLOT_MOUNT_FAIL: Failed to mount clot slot 1: C:\\m\\store\\aa11 rc=-11\r\ny\n"
+    assert read_left_out(mount, mods) == ["ember"] && read_left_out("x\n${mount}", mods) == ["ember"] && read_left_out("${mount}${mount}", mods) == ["ember"]
+    assert read_left_out("\n[Marrow ERROR] CLOT_ABI_MISMATCH: Refused bb22: pack uses Marrow .bmod ABI v3 (Marrow 0.3.1), but\r\n", mods) == ["rift"]
+    assert read_left_out("\n[Marrow ERROR] MOD_SDK_MISMATCH: glow did not start: bmod SDK schema hash mismatch (this host is Marrow 0.3.5).", mods) == ["glow"]
+    // Not in the middle of a line, not for another reason, and not a mod with a longer name.
+    assert read_left_out("a mod says [Marrow ERROR] MOD_LOAD_FAILED: glow did not start: x", mods).is_empty()
+    assert read_left_out("\n[Marrow ERROR] CMD_CLIENT_ERROR: aa11 failed\n[Marrow ERROR] MOD_LOAD_FAILED: afterglow did not start: x", mods).is_empty()
+}
+
 test "a crash inside Marrow is not called unknown" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("p/crash-reports")?
