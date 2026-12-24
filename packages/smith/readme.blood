@@ -1,0 +1,98 @@
+/// What a mod's folder says about itself to people: the first words of its README, and its picture.
+namespace smith
+
+priv const README: str = "README.md"
+priv const README_MAX: u64 = 262_144
+/// Words enough for a line. A first sentence shorter than this takes the next one along.
+priv const ABOUT_LEAST: u64 = 40
+priv const ABOUT_MOST: u64 = 200
+
+/// Where makers keep a mod's picture.
+pub const ICONS: [str; 5] = ["icon.png", "logo.png", "media/icon.png", "docs/icon.png", "assets/icon.png"]
+
+/// Whether a line of a README is one of prose, and not a heading, a picture, a list or a table.
+priv fn is_prose(line: str) -> bool {
+    for start in ["#", "!", "[!", "<", "|", ">", "- ", "* ", "+ ", "---", "===", "***", "```", "~~~"] { if line.starts_with(start) { return false } }
+    !line.is_empty()
+}
+
+/// One line of prose without its marks: a link is its words, a picture is nothing.
+priv fn bare_words(text: str) -> str {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '!' && at + 1 < text.len() && text.byte(at + 1) == '[' {
+            let rest = text[at..].clone()
+            let end = rest.find(")") ?? return out.to_str() ?? ""
+            at += end + 1
+            continue
+        }
+        if b == ']' && at + 1 < text.len() && text.byte(at + 1) == '(' {
+            let rest = text[at..].clone()
+            let end = rest.find(")") ?? return out.to_str() ?? ""
+            at += end + 1
+            continue
+        }
+        // Whatever cannot be seen goes too.
+        if b != '[' && b != ']' && b != '`' && b != '*' && b != 0x7fu8 {
+            if b >= 32u8 { out.push(b) } else if b == '\t' { out.push(' ') }
+        }
+        at += 1
+    }
+    (out.to_str() ?? "").trim().clone()
+}
+
+/// The first sentence of `text`, or the first few when that one says little.
+priv fn first_words(text: str) -> str {
+    let at: u64 = 0
+    while at < text.len() {
+        let rest = text[at..].clone()
+        let end = rest.find(". ") ?? break
+        at += end + 1
+        if at >= ABOUT_LEAST { break }
+        at += 1
+    }
+    let out = if at >= ABOUT_LEAST { text[0..at].trim().clone() } else { text.trim().clone() }
+    if out.len() <= ABOUT_MOST { return move out }
+    // Cut between words, which is never inside a letter of more than one byte.
+    let cut: u64 = 0
+    for i in 0..ABOUT_MOST { if out.byte(i) == ' ' { cut = i } }
+    if cut == 0 { "" } else { "${out[0..cut]}\u{2026}" }
+}
+
+/// What a README says first, in a line.
+pub fn about_in(readme: str) -> str {
+    let text = readme.replace("\r", "")
+    let words = ""
+    let fenced = false
+    let lines = [l.trim().clone() for l in text.split("\n")]
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.starts_with("```") || line.starts_with("~~~") { fenced = !fenced; if words.is_empty() { continue } else { break } }
+        if fenced { continue }
+        // A line that is underlined is a heading.
+        let headed = i + 1 < lines.len() && (lines[i + 1].starts_with("===") || lines[i + 1].starts_with("---"))
+        if !is_prose(line) || headed { if words.is_empty() { continue } else { break } }
+        let bare = bare_words(line)
+        if bare.is_empty() { continue }
+        words = if words.is_empty() { bare } else { "${words} ${bare}" }
+    }
+    first_words(words)
+}
+
+/// `m` with its first words and its picture. What is only in the cloud is left there, unless the
+/// player `picked` the folder.
+priv fn dressed(m: Made, picked: bool) -> Made needs { std.sys.Fs, game.Machine } {
+    let out = m.clone()
+    let readme = join(m.dir, README)
+    if picked || !game.Machine.is_away(readme) { out.about = about_in(read_small(readme, README_MAX)) }
+    for name in ICONS {
+        let path = join(m.dir, name)
+        let st = std.sys.Fs.lstat(path) ?? continue
+        if !(st.kind is .File) || (!picked && game.Machine.is_away(path)) { continue }
+        out.icon = path
+        break
+    }
+    move out
+}

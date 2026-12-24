@@ -70,3 +70,34 @@ test "a link that is pasted opens wherever the keyboard is, and what is nothing 
     s.pasted_text("", ui.Id.none())
     assert s.errands.len() == 1 && s.errands[0] is .Held
 }
+
+test "Browse takes what is typed, and shows no caret before that" {
+    let s = State.open(sample(), [], 1_000_000)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    tell_it(mut s, .Browse)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Focus { id: search_id() }, paint, react)
+    assert s.hushed && w.focused() == search_id()
+    w.input_with(mut s, .Commit { text: "r" }, paint, react)
+    assert s.search.value == "r" && !s.hushed && w.focused() == search_id()
+    w.input_with(mut s, .Commit { text: "i" }, paint, react)
+    assert s.search.value == "ri"
+    let .Some(r) = w.rect_of(search_id()) else { assert false; return }
+    // A press beside it, on nothing at all, is the end of it.
+    w.input_with(mut s, .Down { x: r.x + 300.0, y: 12.0 }, paint, react)
+    w.input_with(mut s, .Up { x: r.x + 300.0, y: 12.0 }, paint, react)
+    assert w.focused() != search_id()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    // One on it, or on its edge, starts it.
+    w.input_with(mut s, .Down { x: r.x + 30.0, y: r.y + r.h / 2.0 }, paint, react)
+    w.input_with(mut s, .Up { x: r.x + 30.0, y: r.y + r.h / 2.0 }, paint, react)
+    assert w.focused() == search_id()
+    tell_it(mut s, .List(.Shaders))
+    assert s.hushed
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Down { x: r.x - 20.0, y: r.y + r.h / 2.0 }, paint, react)
+    w.input_with(mut s, .Up { x: r.x - 20.0, y: r.y + r.h / 2.0 }, paint, react)
+    assert !s.hushed && w.focused() == search_id()
+}

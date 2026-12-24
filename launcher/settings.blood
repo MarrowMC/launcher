@@ -11,6 +11,24 @@ namespace launcher
     pub channel: str = ""
     /// Folders the player added, for mods they are making.
     pub folders: Vec<str> = []
+    /// Mods of theirs that the library leaves out, by id, and whole folders, by path.
+    pub hidden: Vec<str> = []
+}
+
+/// The most of them that are kept.
+pub const HIDDEN_KEPT: u64 = 256
+
+/// Whether an entry of `hidden` is a folder. An id of a mod has no `/` in it.
+pub fn is_hidden_folder(entry: str) -> bool { entry.contains("/") }
+
+/// Only what the launcher could have written there itself.
+priv fn clean_hidden(all: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in all {
+        if e.is_empty() || out.contains(e) || out.len() >= HIDDEN_KEPT || (is_hidden_folder(e) && !is_safe_folder(e)) { continue }
+        out.push(e.clone())
+    }
+    move out
 }
 
 priv const SETTINGS_MAX: u64 = 65_536
@@ -24,6 +42,7 @@ pub fn read_settings(home: str) -> Settings needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read_regular_bounded(settings_path(home), SETTINGS_MAX) ?? return Settings {}
     let s = std.json.decode_bytes<Settings>(bytes.view_of()) ?? return Settings {}
     s.folders = clean_folders(s.folders, "")
+    s.hidden = clean_hidden(s.hidden)
     move s
 }
 

@@ -1,0 +1,55 @@
+namespace smith
+
+test "a README's first words are what a mod says of itself" {
+    let arcana = "# Arcana\n\nDraw a rune in the air with your eyes, and it becomes a spell. A mod for [Marrow](https://example.com/marrow), written in Blood.\n\n> **Warning**\n"
+    assert about_in(arcana) == "Draw a rune in the air with your eyes, and it becomes a spell."
+    // One that says little takes the next along, and links are their words.
+    assert about_in("Title\n=====\r\n\r\n![shot](a.png)\nHear others. Voice chat for [Marrow](https://example.com) in\n`Blood`. More.") == "Hear others. Voice chat for Marrow in Blood."
+    assert about_in("[![build](x)](y)\n<p align=\"center\">\n```\ncode here\n```\n- a list\n") == ""
+    assert about_in("") == "" && about_in("# Only a title") == ""
+    assert about_in("Fan\u{e9} **bold** \u{1b}[31mred") == "Fan\u{e9} bold 31mred"
+    let long = about_in(std.text.repeat("word ", 100))
+    assert long.len() <= ABOUT_MOST + 3 && long.ends_with("word\u{2026}")
+}
+
+test "a mod found on this computer brings its words and its picture" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
+        std.sys.Fs.make_dir_all("/dev/arcana/media")?
+        std.sys.Fs.write("/dev/arcana/marrow.blood", std.bytes.of_str("Mod { id: \"arcana\", name: \"Arcana\", version: \"0.0.1\", mc: [\"26.4.1\"] }"))?
+        std.sys.Fs.write("/dev/arcana/README.md", std.bytes.of_str("# Arcana\n\nDraw a rune in the air with your eyes, and it becomes a spell.\n"))?
+        std.sys.Fs.write("/dev/arcana/media/icon.png", std.bytes.of_str("png"))?
+        let .Some(all) = find(["/dev"]) else { assert false; return }
+        assert all.len() == 1 && all[0].about.starts_with("Draw a rune") && all[0].icon == "/dev/arcana/media/icon.png"
+    }
+}
+priv fn put_mod(dir: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write("${dir}/marrow.blood", std.bytes.of_str("Mod { id: \"${id}\", name: \"${id}\", version: \"0.0.1\", mc: [\"26.4.1\"] }"))?
+}
+
+priv fn ids_of(all: Option<Vec<Made>>) -> Vec<str> {
+    let .Some(v) = all else { return ["none"] }
+    let out = [m.id.clone() for m in v]
+    out.sort()
+    move out
+}
+
+test "what tools leave behind and what comes with Marrow is not the player's" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, game.Machine.Plain } {
+        put_mod("/dev/arcana", "arcana")?
+        put_mod("/dev/work/probe", "probe")?
+        put_mod("/dev/work/copy/arcana", "arcana")?
+        put_mod("/dev/marrow/mods/jei", "jei")?
+        std.sys.Fs.make_dir_all("/dev/marrow/kits")?
+        std.sys.Fs.make_dir_all("/dev/marrow/host")?
+        assert ids_of(find(["/dev"])) == ["arcana", "probe"]
+        // A folder the player does not want to see, and then the mark of a tool.
+        let .Some(all) = find(["/dev"], [], ["/dev/work/copy/arcana"], ["/dev/work"]) else { assert false; return }
+        assert all.len() == 1 && all[0].dir == "/dev/arcana"
+        std.sys.Fs.write("/dev/work/${HIDE}", [])?
+        assert ids_of(find(["/dev"])) == ["arcana"]
+        assert ids_of(find_for(0, ["/dev"], [], ["/dev/work/probe", "/dev/arcana", "/dev/marrow/mods/jei"])) == ["arcana"]
+        // Whoever picks the folder itself wants what is in it.
+        assert ids_of(find(["/dev"], ["/dev/work"])) == ["arcana", "probe"]
+    }
+}

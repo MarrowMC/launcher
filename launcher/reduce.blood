@@ -13,6 +13,20 @@ priv fn say(mut s: State, mut cmds: ui.Cmds<Msg>, move text: str, move before: O
     cmds.after(std.time.millis(NOTICE_MS), .Expire(s.serial))
 }
 
+/// Says that `hid` is out of the library, and that `around` has more like it.
+priv fn say_hid(mut s: State, mut cmds: ui.Cmds<Msg>, move text: str, hid: str, around: str = "", around_n: u64 = 0) {
+    s.serial += 1
+    s.notice = .Some(Notice { serial: s.serial, text, hid: hid.clone(), around: around.clone(), around_n })
+    cmds.after(std.time.millis(NOTICE_MS), .Expire(s.serial))
+}
+
+/// Has typing go to a field that nobody pressed. It shows no caret until somebody presses it or
+/// writes in it.
+priv fn State.attend(mut s: State, mut cmds: ui.Cmds<Msg>, f: Field) {
+    s.hushed = true
+    cmds.focus(match f { .Code => code_id(), _ => search_id() })
+}
+
 /// Pack ids name folders, so they stay unique for the life of the library and never change.
 priv fn pack_id(s: State) -> str {
     let n = s.now
@@ -47,7 +61,7 @@ priv fn add_to(mut s: State, ix: u64, mut cmds: ui.Cmds<Msg>) {
     s.show_pack(ix)
     if page is .Library | .Mod(_) { s.page = page; s.into = false; return }
     s.enter(.Browse)
-    cmds.focus(search_id())
+    s.attend(mut cmds, .Search)
 }
 
 priv fn into_new(mut s: State, mut cmds: ui.Cmds<Msg>) {
@@ -304,12 +318,12 @@ priv fn go_back(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.page is .Open && s.offered is .Some(_) && !s.pasted.value.is_empty() {
         s.offered = .None
         s.pasted.set("")
-        cmds.focus(code_id())
+        s.attend(mut cmds, .Code)
         return
     }
     s.back()
-    if s.page is .Browse { cmds.focus(search_id()) }
-    if s.page is .Open { cmds.focus(code_id()) }
+    if s.page is .Browse { s.attend(mut cmds, .Search) }
+    if s.page is .Open { s.attend(mut cmds, .Code) }
 }
 
 /// Puts back the pack `id`, whose folder would not go, and says why. The player stays where they are.
@@ -332,6 +346,7 @@ pub fn State.undelete(mut s: State, id: str) {
 
 priv fn undo(mut s: State) {
     let .Some(n) = std.mem.take(mut s.notice) else { return }
+    if !n.hid.is_empty() { s.unhide(n.hid); return }
     let .Some(before) = n.before else { return }
     if !s.packs.any({ p => p.id == before.id }) {
         s.deleted = [id.clone() for id in s.deleted if id != before.id]
@@ -430,10 +445,21 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.take_made([m.clone() for m in s.made if !lies_in(m.dir, dir)])
             s.reseek_made()
         }
-        .AllMade => {
-            s.all_made = !s.all_made
-            s.repile(true)
+        .Keep(part) => if s.keep != part {
+            s.keep = part
+            s.repile(false)
         }
+        .HideMade(i) => if i < s.made.len() {
+            let m = s.made[i].clone()
+            if !s.hide(m.id) { say(mut s, mut cmds, "You can hide at most ${HIDDEN_KEPT}. Bring some back first."); return }
+            let (around, n) = s.around(m.dir) ?? ("", 0)
+            say_hid(mut s, mut cmds, "${m.name} is hidden.", m.id, around, n)
+        }
+        .HideIn(dir) => {
+            if !s.hide(dir) { return }
+            say_hid(mut s, mut cmds, "Everything in ${folder_words(dir, s.user)} is hidden.", dir)
+        }
+        .Unhide(i) => if i < s.settings.hidden.len() { s.unhide(s.settings.hidden[i].clone()) }
         .OpenMade(i) => if i < s.made.len() { s.errands.push(.Reveal(s.made[i].dir.clone())) }
         .AddMade(i) => add_made(mut s, i, mut cmds)
         .DropMade(i) => if i < s.made.len() && s.plays_made(i) && s.at is .Some(ix) && s.packs[ix].index(s.made[i].id) is .Some(item) { remove(mut s, item, mut cmds) }
@@ -537,14 +563,20 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Browse => {
             s.trail.clear()
             s.show_browse()
-            cmds.focus(search_id())
+            s.attend(mut cmds, .Search)
+        }
+        .BrowseFor(sort) => {
+            if s.sort != sort { s.sort = sort; s.kind = .None; s.refind() }
+            s.trail.clear()
+            s.show_browse()
+            s.attend(mut cmds, .Search)
         }
         .FindMods => {
             // Adding to a pack means mods, not another pack.
             if !(s.sort is .Mods) { s.sort = .Mods; s.kind = .None; s.refind() }
             s.show_browse()
             s.search.select_all()
-            cmds.focus(search_id())
+            s.attend(mut cmds, .Search)
         }
         .OpenPack(ix) => if ix < s.packs.len() {
             s.trail.clear()
@@ -566,7 +598,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let _ = s.name.apply_change(change)
             s.typed(.Name, was)
         }
+        .Begin(field) => {
+            s.hushed = false
+            cmds.focus(match field { .Code => code_id(), _ => search_id() })
+        }
         .Search(change) => {
+            s.hushed = false
             let was = s.search.value.clone()
             let _ = s.search.apply_change(change)
             s.typed(.Search, was)
@@ -574,13 +611,13 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Filter(kind) => {
             s.kind = kind
             s.refind()
-            cmds.focus(search_id())
+            s.attend(mut cmds, .Search)
         }
         .List(sort) => {
             s.sort = sort
             s.kind = .None
             s.refind()
-            cmds.focus(search_id())
+            s.attend(mut cmds, .Search)
         }
         .Into => if s.into { s.into = false } else { s.open_choices() }
         .AddTo(ix) => add_to(mut s, ix, mut cmds)
@@ -589,7 +626,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.loose = true
             s.into = false
             s.refind()
-            if s.page is .Browse { cmds.focus(search_id()) }
+            if s.page is .Browse { s.attend(mut cmds, .Search) }
         }
         .StepChoice(by) => {
             s.stepped = true
@@ -685,9 +722,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.offered = .None
             s.pasted.set("")
             s.go(.Open)
-            cmds.focus(code_id())
+            s.attend(mut cmds, .Code)
         }
         .Code(change) => {
+            s.hushed = false
             let was = s.pasted.value.clone()
             let _ = s.pasted.apply_change(change)
             s.typed(.Code, was)

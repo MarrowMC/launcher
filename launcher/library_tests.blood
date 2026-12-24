@@ -316,7 +316,7 @@ test "Play leaves out only what the pack was never played with" {
 }
 
 priv fn shelved_names(s: State) -> Vec<str> {
-    [match r { .Working => "Working on", .Downloaded => "Downloaded", .More => "more", .Own => "own", .Made(i) => s.made[i].name.clone(), .Stock(i) => s.name_of(s.stock[i].id) } for r in s.pile]
+    [match r { .Working => "Working on", .Downloaded => "Downloaded", .More => "more", .Elsewhen => "other", .Bare(_) => "bare", .Hidden => "Hidden", .Hid(i) => "hid ${i}", .Made(i) => s.made[i].name.clone(), .Stock(i) => s.name_of(s.stock[i].id) } for r in s.pile]
 }
 
 priv fn in_making(name: str, game: str = "26.4.1") -> smith.Made { smith.Made { dir: "/me/dev/${name}", id: fold(name), name: name.clone(), version: "0.1.0", games: [game.clone()], kind: .Mod, edited: 999_000_000_000_000 } }
@@ -326,9 +326,10 @@ test "mods being made here come first, the last edited few of them, and the rest
     s.hear(.Stocked([in_stock("ember")]))
     s.made = [in_making("M${i}") for i in 0..9]
     tell(mut s, .Library)
-    assert shelved_names(s) == ["Working on", "M0", "M1", "M2", "M3", "more", "Downloaded", "Ember", "own"]
-    tell(mut s, .AllMade)
-    assert s.pile.len() == 14
+    assert shelved_names(s) == ["Working on", "M0", "M1", "M2", "M3", "more", "Downloaded", "Ember"]
+    // The rest of them have a part of the library to themselves.
+    tell(mut s, .Keep(.Yours))
+    assert s.pile.len() == 10
     s.kept.set("m7")
     s.repile(false)
     assert shelved_names(s) == ["Working on", "M7"]
@@ -343,7 +344,7 @@ test "a folder somebody adds is looked through from then on, and one without a m
     s.user = "${root}/me"
     s.hear(.Stocked([in_stock("ember")]))
     tell(mut s, .Library)
-    assert shelved_names(s) == ["Ember", "own"]
+    assert shelved_names(s) == ["Downloaded", "Ember"]
     tell(mut s, .AddFolder)
     tell(mut s, .AddFolder)
     assert [1u64 for e in s.errands if e is .Choose].len() == 1 && s.choosing
@@ -516,11 +517,18 @@ test "the library lists what is here by name, shaders last, and finds it" {
     let s = one_pack()
     s.hear(.Stocked([in_stock("rift"), in_stock("${SHADER}aaa"), in_stock("ember"), in_stock("zebra")]))
     tell(mut s, .Library)
-    assert shelved_names(s) == ["Ember", "Rift", "zebra", "aaa", "own"]
+    assert shelved_names(s) == ["Downloaded", "Ember", "Rift", "zebra", "aaa"]
     assert stock_line(s) == "3 mods and 1 shader, 12.7 MB"
+    tell(mut s, .Keep(.Shaders))
+    assert shelved_names(s) == ["Downloaded", "aaa"] && stock_line(s, .Shaders).starts_with("1 shader")
+    // A part without anything says what it is for, and the other parts say where a search leads.
+    tell(mut s, .Keep(.Yours))
+    assert shelved_names(s) == ["Working on", "bare"]
     s.kept.set("ri")
     s.repile(false)
-    assert s.pile.len() == 1
+    assert s.pile.is_empty() && s.keeping == [1, 1, 0, 0]
+    tell(mut s, .Keep(.All))
+    assert shelved_names(s) == ["Downloaded", "Rift"]
     tell(mut s, .Escape)
     assert s.pile.len() == 5
     assert size_small(0) == "0 KB" && size_small(500) == "1 KB" && size_small(63_000) == "61 KB" && size_small(3_350_208) == "3.1 MB"
@@ -645,4 +653,36 @@ test "looking for the player's own mods starts where they were, in the library a
     s.made.clear()
     s.reseek_made()
     assert s.errands.any({ e => e is .Seek { known, .. } && known == ["/dev/mine"] })
+}
+
+test "what the player hides leaves the library, not the packs, and comes back" {
+    let s = State.open(sample(), [Pack { id: "p1000", name: "Pack", game: GAME_LATEST }], 1_000_000)
+    s.user = "/home/user"
+    s.enter(.Library)
+    let all: Vec<smith.Made> = [in_making("Vein"), in_making("Probe"), in_making("Copy")]
+    all[0].dir = "/home/user/dev/vein"
+    all[1].dir = "/home/user/dev/work/probe"
+    all[2].dir = "/home/user/dev/work/deep/copy"
+    s.take_made(all)
+    tell(mut s, .Keep(.Yours))
+    let at = s.made.find_index({ m => m.name == "Probe" }) ?? 0
+    tell(mut s, .AddMade(at))
+    tell(mut s, .HideMade(at))
+    assert !shelved_names(s).contains("Probe") && s.packs[0].items.len() == 1
+    let .Some(n) = s.notice else { assert false; return }
+    assert n.undoes() && n.around == "/home/user/dev/work" && n.around_n == 2
+    tell(mut s, .Undo)
+    assert shelved_names(s).contains("Probe") && s.settings.hidden.is_empty()
+    // The folder takes all of them, and is not looked through from then on.
+    tell(mut s, .HideMade(at))
+    s.errands.clear()
+    tell(mut s, .HideIn("/home/user/dev/work"))
+    assert shelved_names(s) == ["Working on", "Vein", "Hidden", "hid 0", "hid 1"]
+    assert s.errands.any({ e => e is .Seek { without, .. } && without == ["/home/user/dev/work"] })
+    tell(mut s, .Unhide(1))
+    tell(mut s, .Unhide(0))
+    assert s.settings.hidden.is_empty() && shelved_names(s).contains("Copy") && shelved_names(s).contains("Probe")
+    // One alone in its folder has no others to hide.
+    tell(mut s, .HideMade(s.made.find_index({ m => m.name == "Vein" }) ?? 0))
+    assert s.notice is .Some(o) && o.around.is_empty() && o.undoes()
 }

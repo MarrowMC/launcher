@@ -200,18 +200,25 @@ priv fn cap(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, justify: ui.Jus
 }
 
 /// Something cut into the page: its upper edge throws a shadow on its floor.
-priv fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside: |mut ui.View<Msg>| -> ()) {
+priv fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside: |mut ui.View<Msg>| -> (), hushed: Option<Field> = .None) {
     let shade = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.shade) })
     let floor = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.floor) })
-    v.col(key, ui.Box { w, h: .Fixed(h), justify: .End, style: shade }) { mut v =>
-        v.row("floor", ui.Box { h: .Fixed(h - LIP), align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0, 0.0), style: floor }) { mut v => inside(mut v) }
+    v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
+        v.col("cut", ui.Box { h: .Fill, justify: .End, style: shade }) { mut v =>
+            v.row("floor", ui.Box { h: .Fixed(h - LIP), align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0, 0.0), style: floor }) { mut v => inside(mut v) }
+        }
+        // It lies over a field that keeps quiet, since a press in an empty field changes nothing in it.
+        if hushed is .Some(f) {
+            v.row("ask", ui.Box { h: .Fill, style: focal(mut v, v.scope_id().child("ask"), ui.Style { radius: R_KEY }) }) { mut v => v.on_click(.Begin(f)) }
+            heed(mut v, k.focus, v.scope_id().child("ask"))
+        }
     }
 }
 
 /// How the text in a well is drawn. An empty one shows its hint, quietly.
-priv fn field(mut v: ui.View<Msg>, f: ui.TextField, k: Kit) -> ui.StyleId {
+priv fn field(mut v: ui.View<Msg>, f: ui.TextField, k: Kit, hushed: bool = false) -> ui.StyleId {
     let ink = if f.value.is_empty() { k.look.faint } else { k.look.text }
-    v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(k.look.floor), caret_ink: .Some(k.look.marrow_hover), ..type_st(FACE_TEXT, PT_BODY, ink) })
+    v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(k.look.floor), caret_ink: .Some(if hushed { clear() } else { k.look.marrow_hover }), ..type_st(FACE_TEXT, PT_BODY, ink) })
 }
 
 /// One of a line of places. The current one is lit from below.

@@ -31,6 +31,9 @@ priv const CAPTURE_MAX: u64 = 8_388_608
 priv const SHOT_MAX: u64 = 67_108_864
 /// What a player's own screenshot is named by: `own/<pack>/<file>`, without its `.png`.
 pub const OWN: str = "own/"
+/// What the picture of a mod somebody is making is named by: this, and its path in base64, so that
+/// nothing in a path can be taken for the end of the name.
+pub const MADE: str = "made/"
 /// Marrow's captures carry a frame counter along the top. This much of the height leaves it out.
 priv const COUNTER: f32 = 0.075
 pub const STAGE: ui.Size = ui.Size { w: 1280.0, h: 720.0 }
@@ -132,6 +135,23 @@ pub fn is_shot(name: str) -> bool {
     true
 }
 
+/// The name of a made mod's picture, for the file at `path`.
+pub fn made_art(path: str) -> str {
+    if path.is_empty() { return "" }
+    let bytes = std.bytes.of_str(path)
+    let out = [0u8 for _ in 0..std.enc.base64_encoded_len(bytes.len(), .UrlNoPad)]
+    let _ = std.enc.base64_encode_into(bytes.view_of(), .UrlNoPad, mut out)
+    "${MADE}${out.to_str() ?? ""}"
+}
+
+/// The file behind it, if it is one that a mod's picture can be.
+priv fn made_path(art: str) -> Option<str> {
+    if !art.starts_with(MADE) { return .None }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(art[MADE.len()..]).view_of(), .UrlNoPad) ?? return .None
+    let path = bytes.to_str() ?? return .None
+    if smith.ICONS.any({ n => path.ends_with("/${n}") }) { .Some(path) } else { .None }
+}
+
 /// Where a capture lies: with the launcher, kept from the site, or in a pack of the player's. One of
 /// theirs that is gone, or a name no capture can have, gives way to one of ours.
 priv fn capture_path(dirs: Dirs, art: str) -> str needs { std.sys.Fs } {
@@ -160,6 +180,10 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
     let dir = dirs.art
     let cut = key.find("@")?
     let art = key[0..cut]
+    if key.starts_with(MADE) {
+        let i = image.resize(crop(load(made_path(art) ?? "", true)?, ui.Size { w: 1.0, h: 1.0 }, false), ICON_PX, ICON_PX)?
+        return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
+    }
     let is_world = key.starts_with(PLACE)
     let marked = !key.starts_with(OWN) && !is_world
     if key.ends_with("@icon") {
@@ -208,7 +232,7 @@ priv fn art_named(key: str) -> str {
 }
 
 /// Whether a key is made from a capture, and not from a pack, a face, a world's own icon or the bone.
-priv fn is_captured(key: str) -> bool { !key.starts_with(CODE) && key != BONE && !key.ends_with("@face") && !key.ends_with("@head") && !key.starts_with(PLACE) }
+priv fn is_captured(key: str) -> bool { !key.starts_with(CODE) && !key.starts_with(MADE) && key != BONE && !key.ends_with("@face") && !key.ends_with("@head") && !key.starts_with(PLACE) }
 
 /// The picture for a key, if there is any. A capture that did not come, or cannot be read, gives way
 /// to one of Marrow's worlds.

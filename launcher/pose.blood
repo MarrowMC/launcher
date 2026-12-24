@@ -4,6 +4,10 @@ namespace launcher
 
 priv const POSED: str = "00000000000000000000000000000001"
 
+priv fn State.posed(s: State, dir: str, name: str, about: str, hours: i64) -> smith.Made {
+    smith.Made { dir: "${s.user}/dev/${dir}", id: fold(name), name: name.clone(), version: "0.1.0", games: [GAME_LATEST.clone()], kind: .Mod, about: about.clone(), edited: (s.now.to_i64() - hours * 3_600) * 1_000_000_000 }
+}
+
 pub fn State.pose(mut s: State, how: str) {
     let me = account.Account { uuid: POSED, name: "Echo_Ridge" }
     match how {
@@ -22,6 +26,15 @@ pub fn State.pose(mut s: State, how: str) {
             s.broken.insert(m.dir.clone(), "No name `glow_radius` here. Fix lib.blood, line 41, and save.")
             s.take_made([m, old])
             s.remod(true)
+        }
+        // Many mods of the player's own, one of them just hidden.
+        "hidden" => {
+            let old = s.posed("pipes", "Copper Pipes", "Pipes that carry water, lava and items.", 90)
+            old.games = ["27.1"]
+            let all: Vec<smith.Made> = [s.posed("lantern", "Lantern", "Lanterns that light the way in front of you.", 1), s.posed("tests/glow-probe", "Glow Probe", "", 3), s.posed("tests/tick-probe", "Tick Probe", "", 5), s.posed("tests/copy/lantern-2", "Lantern Copy", "", 6), s.posed("weather", "Weather Vane", "A vane that turns before the rain comes.", 30), old]
+            s.take_made(all)
+            let cmds = ui.Cmds.new<Msg>()
+            update(mut s, .HideMade(1), mut cmds)
         }
         // The choice of pack, on whatever page this is.
         "goes" => s.open_choices()

@@ -9,10 +9,11 @@ priv fn notice(mut v: ui.View<Msg>, n: Notice, k: Kit) {
         let float = v.style(ui.Style { fade_exit: true, ..floating(k, 4.0) })
         v.row("float", ui.Box { w: .Hug, min_h: NOTICE_H, align: .Center, gap: 16.0, pad: ui.Insets { left: 16.0, top: 2.0, right: 6.0, bottom: 2.0 }, style: float }) { mut v =>
             v.text("text", n.text, k.body)
-            if n.before is .Some(_) { press(mut v, "undo", "Undo", .Hug, KEY_H, k.quiet, .Undo) }
+            if n.undoes() { press(mut v, "undo", "Undo", .Hug, KEY_H, k.quiet, .Undo) }
+            if !n.around.is_empty() { press(mut v, "around", "Hide all ${n.around_n} in ${last_step(n.around)}", .Hug, KEY_H, k.quiet, .HideIn(n.around.clone())) }
             if n.leads { press(mut v, "look", "Show", .Hug, KEY_H, k.bone, .Trouble) }
             if n.sticky { press(mut v, "dismiss", if n.leads { "Later" } else { "OK" }, .Hug, KEY_H, k.quiet, .Expire(n.serial)) }
-            if n.before is .None && !n.sticky { v.spacer("end", .Fixed(2.0), .Fixed(1.0)) }
+            if !n.undoes() && !n.sticky { v.spacer("end", .Fixed(2.0), .Fixed(1.0)) }
         }
     }
 }
@@ -36,7 +37,7 @@ pub fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: '4' }, ui.Mods { cmd: true }, .Packs)
         // Enter plays as soon as the launcher is open, unless the keyboard is on something else.
         if s.page is .Home && s.at is .Some(_) && s.playing is .None && s.focus.is_none() { v.key(.Enter, ui.Mods {}, .Play) }
-        if s.notice is .Some(n) && n.before is .Some(_) { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }
+        if s.notice is .Some(n) && n.undoes() { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }
         v.row("body", ui.Box { h: .Fill }) { mut v =>
             rail(mut v, s, k)
             v.col("page", ui.Box { h: .Fill, style: k.clip }) { mut v =>
