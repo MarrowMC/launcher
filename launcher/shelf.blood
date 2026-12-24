@@ -18,12 +18,24 @@ pub fn home() -> str needs { std.sys.Env } {
     "${data}/marrow"
 }
 
+/// The player's own folder, and the one where programs keep things for them.
+priv fn user_places() -> Option<(str, str)> needs { std.sys.Env } {
+    let user = (std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? return .None).replace("\\", "/")
+    let apps = if std.os.windows() { (std.sys.Env.var_non_empty("APPDATA") ?? "${user}/AppData/Roaming").replace("\\", "/") } else if std.os.macos() { "${user}/Library/Application Support" } else { "${user}/.local/share" }
+    .Some((user, apps))
+}
+
+/// The game folder of Minecraft's own launcher, or nothing when nobody knows where that would be.
+priv fn ordinary_game() -> str needs { std.sys.Env } {
+    let .Some((user, apps)) = user_places() else { return "" }
+    if std.os.windows() { "${apps}/.minecraft" } else if std.os.macos() { "${apps}/minecraft" } else { "${user}/.minecraft" }
+}
+
 /// Where other launchers on this computer keep Minecraft's own files. Those are the same for
 /// everyone, so what is there need not be downloaded again.
 priv fn other_games() -> Vec<str> needs { std.sys.Env } {
-    let user = (std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? return []).replace("\\", "/")
-    let apps = if std.os.windows() { (std.sys.Env.var_non_empty("APPDATA") ?? "${user}/AppData/Roaming").replace("\\", "/") } else if std.os.macos() { "${user}/Library/Application Support" } else { "${user}/.local/share" }
-    let official = if std.os.windows() { "${apps}/.minecraft" } else if std.os.macos() { "${apps}/minecraft" } else { "${user}/.minecraft" }
+    let (user, apps) = user_places() ?? return []
+    let official = ordinary_game()
     let curse = if std.os.windows() { "${user}/curseforge/minecraft/Install" } else { "${user}/Documents/curseforge/minecraft/Install" }
     [official, curse, "${apps}/ModrinthApp/meta", "${apps}/PrismLauncher"]
 }
