@@ -59,6 +59,11 @@ test "an entry nobody can read is left out, and the others are still found" {
     assert [e.id.clone() for e in feed.entries()] == ["glow", "new", "fresh", "${SHADER}dawn"]
     let bad: Option<Feed> = try read_feed("<html>")
     assert bad is .None
+    // Too many are refused before any of them is read by itself.
+    let many = "0"
+    for _ in 0..ENTRIES_MAX { many.push(",0") }
+    let long: Option<Feed> = try read_feed("{\"schema\":1,\"mods\":[${many}]}")
+    assert long is .None
 }
 
 priv fn glow_index(v: str, builds: str) -> Vec<Entry> { (read_feed("{\"schema\":1,\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"latest\":\"${v}\",\"builds\":[${builds}]}]}") ?? Feed { schema: 1 }).entries() }
