@@ -1,0 +1,29 @@
+/// One launcher for each home, also while it has no window yet.
+namespace launcher
+
+test "a launcher that starts beside another waits for its window, or for it to be gone" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.Clock.Live } {
+        let t = std.r#test.TempDir.with_prefix("marrow-home")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = "${t.path().replace("\\", "/")}/new"
+        let first = key_of(home)
+        defer put_down(move first)
+        let second = key_of(home)
+        defer put_down(move second)
+        assert first is .Some(_) && second is .Some(_)
+        let asked = std.sync.Atomic.new(0u64)
+        assert is_my_turn(first, 0, { => { let _ = asked.fetch_add(1, .Relaxed); true } }) && asked.load(.Relaxed) == 0
+        // The other has a window by the third time it is asked.
+        assert !is_my_turn(second, TURN_NS, { => asked.fetch_add(1, .Relaxed) == 2 }) && asked.load(.Relaxed) == 3
+        // It is stuck: nobody is kept out by that for good.
+        assert is_my_turn(second, 0, { => false })
+        // It closes, and the next has the home for itself.
+        leave_home(first)
+        assert is_my_turn(second, TURN_NS, { => false })
+        assert !is_my_turn(first, TURN_NS, { => true })
+        // Nowhere to put the file is no reason to stay away.
+        let none: Option<std.os.Fd> = .None
+        defer put_down(move none)
+        assert is_my_turn(none, TURN_NS, { => false })
+    }
+}

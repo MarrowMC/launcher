@@ -11,15 +11,19 @@ priv const WORD_BYTES: u64 = 16
 priv const ANSWER: str = "marrow"
 /// Nothing on this computer takes longer than this to answer, unless it is not a launcher.
 priv const MEET_NS: u64 = 400_000_000
+/// How long one that starts waits for another that is still starting or closing. Whoever takes
+/// longer is stuck, and nobody should be kept from their packs by that.
+pub const TURN_NS: u64 = 10_000_000_000
+priv const TURN_NAP_MS: i64 = 50
 priv const NAP_MS: i64 = 5
 
 priv fn port_path(home: str) -> str { "${home}/launcher.port" }
 
 /// Reads until the other side is done, for a moment at most.
-priv fn hear_all(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } {
+priv fn hear_all(fd: std.os.Fd, wait_ns: u64 = MEET_NS) -> str needs { std.sys.Net, std.sys.Clock } {
     std.sys.Net.set_nonblocking(fd, true) ?? return ""
     let said = std.bytes.Bytes.new()
-    let until = std.sys.Clock.now() + MEET_NS
+    let until = std.sys.Clock.now() + wait_ns
     while std.sys.Clock.now() < until && said.len() <= LINK_MAX {
         let got = try { std.sys.Net.recv_upto(fd, mut said, 4_096)? } catch {
             std.sys.IoError { kind, .. } => {
@@ -34,8 +38,42 @@ priv fn hear_all(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } {
     "${text}"
 }
 
-/// Tells the window that is already open about `link`, and says whether there was one.
-pub fn hand_over(home: str, link: str) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Fs, Front } {
+/// The file that a launcher holds for as long as it changes what is in `home`. The system lets go of
+/// it if the launcher dies.
+pub fn key_of(home: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(home) ?? return .None
+    let fd = std.sys.Fs.open("${home}/launcher.lock", .ReadWriteCreate) ?? return .None
+    .Some(move fd)
+}
+
+pub fn put_down(move key: Option<std.os.Fd>) needs { std.sys.Fs } {
+    match move key { .Some(fd) => std.sys.Fs.close_quiet(move fd), .None => {} }
+}
+
+/// Lets the next launcher have the home, before this one is quite done.
+pub fn leave_home(key: Option<std.os.Fd>) needs { std.sys.Fs } {
+    if key is .Some(fd) { std.sys.Fs.lock(fd, .Unlock) ?? () }
+}
+
+/// Waits until no other launcher has the home. One that is still starting has no window to answer
+/// with yet, and two that read the packs at once would write over each other's. `tell` asks whether
+/// the other has a window by now and took over: then this one has nothing left to do, and it is
+/// `false`. Where files cannot be locked, or the other is stuck, it is as if there were no other.
+pub fn is_my_turn(key: Option<std.os.Fd>, wait_ns: u64, tell: () -> bool from { tell }) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(fd) = key else { return true }
+    let until = std.sys.Clock.now() + wait_ns
+    loop {
+        let got = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { kind, .. } => !(kind is .WouldBlock) }
+        if got { return true }
+        if tell() { return false }
+        if std.sys.Clock.now() >= until { return true }
+        std.sys.Clock.sleep(std.time.millis(TURN_NAP_MS))
+    }
+}
+
+/// Tells the window that is already open about `link`, and says whether there was one. One that is
+/// still starting answers when it has drawn, if that is within `wait_ns`.
+pub fn hand_over(home: str, link: str, wait_ns: u64 = MEET_NS) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Fs, Front } {
     let note = std.sys.Fs.read_text(port_path(home)) ?? return false
     let cut = note.find(" ") ?? return false
     let port = std.num.parse_u64(note[0..cut]) ?? return false
@@ -46,7 +84,7 @@ pub fn hand_over(home: str, link: str) -> bool needs { std.sys.Net, std.sys.Cloc
     if std.os.windows() { let _ = Front.allow(0xffff_ffffu32) }
     std.sys.Net.send(fd, std.bytes.of_str("${note[cut + 1..]} ${link}")) ?? return false
     std.sys.Net.shutdown_write(fd) ?? return false
-    hear_all(fd) == ANSWER
+    hear_all(fd, wait_ns) == ANSWER
 }
 
 /// Opens the port and writes down where it is. Without one, a second launcher opens a window of
