@@ -126,3 +126,22 @@ test "the keys of the account page stand as high whatever it says" {
         }
     }
 }
+
+test "a double click neither calls off the sign-in it began, nor begins another, nor signs two out" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.enter(.Account)
+    tell_it(mut s, .SignIn(.Browser))
+    tell_it(mut s, .StayOut)
+    assert s.entering is .Some(_) && !s.stop_entering
+    tell_it(mut s, .Steady)
+    tell_it(mut s, .StayOut)
+    tell_it(mut s, .SignIn(.Browser))
+    assert s.entering is .None && s.stop_entering && s.knocks.len() == 1
+    tell_it(mut s, .Steady)
+    s.know(signed_in(["Al", "Alder"]))
+    s.knocks.clear()
+    tell_it(mut s, .SignOut)
+    s.hear(.Known(account.Book { chosen: "u1", accounts: [account.Account { uuid: "u1", name: "Alder" }] }))
+    tell_it(mut s, .SignOut)
+    assert s.knocks.len() == 1
+}
