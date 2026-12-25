@@ -206,17 +206,22 @@ test "a row that opens nothing shows its way out, whatever the pointer is on" {
 }
 
 test "a mod that needs a fix says so in a small window too" {
-    let s = State.open(sample(), [], 1_000_000)
-    s.made = [in_making("Lantern", GAME_LATEST)]
-    s.broken.insert(s.made[0].dir.clone(), "lib.blood, line 41: no")
-    s.keep = .Yours
-    s.enter(.Library)
-    small_window(mut s)
-    s.refit()
-    let at = s.pile.find_index({ p => p == .Made(0) }) ?? 99
-    let w = plain_scene(s)
-    let words = page_id().child("library").child("list").index(at).child("made").index(0).child("what").child("words")
-    assert w.rect_of(words.child("line").child("fix")) is .Some(r) && r.w > 60.0
+    for name in ["Lantern", "My Very Long Experimental Lantern Mod Name Here"] {
+        let s = State.open(sample(), [], 1_000_000)
+        s.made = [in_making(name, GAME_LATEST)]
+        s.broken.insert(s.made[0].dir.clone(), "lib.blood, line 41: no")
+        s.keep = .Yours
+        s.enter(.Library)
+        small_window(mut s)
+        s.refit()
+        let at = s.pile.find_index({ p => p == .Made(0) }) ?? 99
+        let w = plain_scene(s)
+        let line = page_id().child("library").child("list").index(at).child("made").index(0).child("what").child("words").child("line")
+        let lr = w.rect_of(line) ?? assert false
+        let nr = w.rect_of(line.child("name")) ?? assert false
+        let fr = w.rect_of(line.child("fix")) ?? assert false
+        assert fr.w > 60.0 && nr.x + nr.w <= fr.x && fr.x + fr.w <= lr.x + lr.w
+    }
 }
 
 test "where one's own mods are looked for is said as it is on each system" {
@@ -224,12 +229,12 @@ test "where one's own mods are looked for is said as it is on each system" {
 }
 
 test "a world elsewhere has the picture of its pack to stand for it" {
-    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, art: "dusk" }, Pack { id: "p2", name: "B", game: GAME_LATEST, art: "noon" }], 1_000_000)
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, art: "dusk" }, Pack { id: "p2", name: "B", game: GAME_LATEST, art: "noon" }, Pack { id: "p3", name: "C", game: GAME_LATEST, art: "" }], 1_000_000)
     s.show_pack(0)
     s.wanted.clear()
     s.take_saves("p1", [World { folder: "a", name: "A" }], [Elsewhere { pack: "p2", world: World { folder: "b", name: "B" } }])
-    assert s.wanted.contains("dusk@icon") && s.wanted.contains("noon@icon")
-    assert s.pack_art("p2") == "noon" && s.pack_art(ORDINARY).is_empty()
+    assert s.wanted.contains("dusk@icon") && s.wanted.contains("noon@icon") && !s.wanted.contains("@icon")
+    assert s.pack_art("p2") == "noon" && s.pack_art("p3").is_empty() && s.pack_art(ORDINARY).is_empty()
 }
 
 test "a shared pack names what it brings and which of it reaches out or listens" {
@@ -242,12 +247,12 @@ test "a shared pack names what it brings and which of it reaches out or listens"
     s.catalogue.entries[b].asks = [cap_label("Fs"), cap_label("NetRaw")]
     assert dangers(s, ["ember", "rift"]) == ["Rift can reach outside Minecraft.", "Ember can hear your microphone."]
     assert danger_of(s.catalogue.entries[b]) == "Read & write PC files, Direct internet access" && danger_of(s.catalogue.entries[a]) == ASKS_MIC
-    s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: "ember", v: "1" }, SharedMod { i: "rift", v: "1" }] })
+    s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: "ember", v: "0.2.0" }, SharedMod { i: "rift", v: "0.2.0" }] })
     s.go(.Open)
     for small in [false, true] {
         if small { small_window(mut s) }
         let w = plain_scene(s)
-        let all = page_id().child("open").child("all")
+        let all = page_id().child(turn_key("offer", s.offer_turn)).child("all")
         let said = w.rect_of(all.child("dangers").child("line").index(1)) ?? assert false
         let take = w.rect_of(all.child("keys").child("take")) ?? assert false
         assert said.y + said.h <= take.y && take.y + take.h <= s.win.h
@@ -255,7 +260,7 @@ test "a shared pack names what it brings and which of it reaches out or listens"
     // On its own page it shows without scrolling, however small the window.
     s.go(.Mod(a))
     let w = plain_scene(s)
-    assert w.rect_of(page_id().child("who").child("line").child("words").child("warn").index(0)) is .Some(r) && r.y + r.h < s.win.h
+    assert w.rect_of(page_id().child("who").child("line").child("words").child(turn_key("warns", s.turn)).child("warn").index(0)) is .Some(r) && r.y + r.h < s.win.h
 }
 
 test "a shared pack is only called harmless when all that it brings is known" {
@@ -263,16 +268,129 @@ test "a shared pack is only called harmless when all that it brings is known" {
     let at = s.catalogue.find("ember") ?? 99
     s.catalogue.entries[at].reaches_out = false
     s.catalogue.entries[at].asks = ["Play sound"]
-    let none = page_id().child("open").child("all").child("dangers").child("none")
-    let all: Vec<(Vec<str>, bool)> = [(["ember"], true), (["ember", "nobody"], false)]
+    let all: Vec<(Vec<(str, str)>, bool)> = [
+        ([("ember", "0.2.0")], true),
+        ([("ember", "")], true),
+        ([("ember", "0.2.0"), ("nobody", "1")], false),
+        // Older or newer pinned versions without per-release caps are not assumed harmless.
+        ([("ember", "0.1.0")], false),
+        ([("ember", "0.3.0")], false),
+    ]
     for (mods, harmless) in all {
-        s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: m.clone(), v: "1" } for m in mods] })
+        s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: m.0.clone(), v: m.1.clone() } for m in mods] })
         s.go(.Open)
+        let none = page_id().child(turn_key("offer", s.offer_turn)).child("all").child("dangers").child("none")
         assert (plain_scene(s).rect_of(none) is .Some(_)) == harmless
     }
-    // A permission nobody here knows is shown beside the mod, and is not called harmless.
+    // A missing mod alone leaves no empty dangers spacer between the head and the keys.
+    s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: "nobody", v: "1" }] })
+    assert plain_scene(s).rect_of(page_id().child(turn_key("offer", s.offer_turn)).child("all").child("dangers")) is .None
+    // A permission nobody here knows is shown beside the mod, noted above Add pack, and not called harmless.
     s.catalogue.entries[at].asks = ["Play sound", "FutureCap"]
-    s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: "ember", v: "1" }] })
+    s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: "ember", v: "0.2.0" }] })
     s.go(.Open)
-    assert plain_scene(s).rect_of(none) is .None && noted_of(s.catalogue.entries[at]) == "FutureCap" && danger_of(s.catalogue.entries[at]).is_empty()
+    let box = page_id().child(turn_key("offer", s.offer_turn)).child("all").child("dangers")
+    let w = plain_scene(s)
+    assert w.rect_of(box.child("none")) is .None && w.rect_of(box.child("note").index(0)) is .Some(_)
+    assert noted_of(s.catalogue.entries[at]) == "FutureCap" && danger_of(s.catalogue.entries[at]).is_empty()
+    // An unrecognized raw capability named like a canonical label cannot pass for it.
+    let spoof = asks_from_caps(["Play sound"])
+    assert spoof == ["Unknown: Play sound"] && unknown_asks(spoof.view_of()) == ["Unknown: Play sound"]
+    // A mod marked needs_pc_access with no caps, or carrying a host label with reaches_out false, still warns.
+    s.catalogue.entries[at].asks = []
+    s.catalogue.entries[at].reaches_out = true
+    assert dangers(s, ["ember"]) == ["Ember can reach outside Minecraft."] && danger_of(s.catalogue.entries[at]) == REACHES_OUT
+    let was = Entry { id: "x", name: "X", kind: .Tech, author: "A", summary: "s", games: [GAME_LATEST.clone()], asks: [cap_label("Fs")], reaches_out: true, latest: "1.0.0" }
+    let fresh = Entry { id: "x", name: "X", kind: .Tech, author: "A", summary: "s", games: [GAME_LATEST.clone()], asks: [], reaches_out: false, latest: "1.0.0" }
+    let merged = fresh.over(was)
+    assert merged.outside() && merged.reaches_out && merged.warns() == [REACHES_OUT.clone()]
+    s.catalogue.entries[at].asks = [cap_label("Process")]
+    s.catalogue.entries[at].reaches_out = false
+    assert s.catalogue.entries[at].outside() && dangers(s, ["ember"]) == ["Ember can reach outside Minecraft."]
+}
+
+test "pinned mod versions use their own permissions and never hide a warning" {
+    let me = store.this_system()
+    let items: Vec<str> = [
+        "{\"id\":\"glow\",\"name\":\"Glow\",\"needs_pc_access\":false,\"versions\":[{\"version\":\"0.1.0\",\"caps\":[\"Fs\"],\"needs_pc_access\":true},{\"version\":\"0.2.0\",\"caps\":[\"Audio\"],\"needs_pc_access\":false}]}",
+        "{\"id\":\"flag\",\"name\":\"Flag\",\"needs_pc_access\":false,\"versions\":[{\"version\":\"0.1.0\",\"caps\":[],\"needs_pc_access\":true}]}",
+        "{\"id\":\"idx\",\"name\":\"Idx\",\"latest\":\"1.0.0\",\"caps\":[\"NetRaw\"],\"permissions\":[]}",
+        "{\"id\":\"lag\",\"name\":\"Lag\",\"needs_pc_access\":false,\"versions\":[{\"version\":\"0.1.0\",\"caps\":[\"Fs\"],\"layers\":[{\"kind\":\"clot-${me}\"}]},{\"version\":\"0.2.0\",\"caps\":[\"Hud\"],\"layers\":[{\"kind\":\"code\"}]}]}",
+        "{\"id\":\"ear\",\"name\":\"Ear\",\"latest\":\"0.2.0\",\"permissions\":[\"Use your microphone\"]}",
+    ]
+    let raw = "{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[${std.text.join(items, ",")}]}"
+    let s = State.open(Catalogue.from(read_feed(raw)?.entries()), [], 1_000_000)
+    // Older pinned version with Fs still warns even though 0.2.0 only plays sound.
+    let old = pack_asks(s, [PartOf { id: "glow", version: "0.1.0" }])
+    assert old.warns == ["Glow can reach outside Minecraft."] && old.known
+    let cur = pack_asks(s, [PartOf { id: "glow", version: "0.2.0" }])
+    assert cur.warns.is_empty() && cur.known
+    // Duplicate ids with mixed versions keep the warning without repeating the name.
+    let dup = pack_asks(s, [PartOf { id: "glow", version: "0.2.0" }, PartOf { id: "glow", version: "0.1.0" }, PartOf { id: "glow", version: "0.1.0" }])
+    assert dup.warns == ["Glow can reach outside Minecraft."]
+    // Version-level needs_pc_access with empty caps, and index-level caps without permissions, both warn.
+    assert pack_asks(s, [PartOf { id: "flag", version: "0.1.0" }]).warns == ["Flag can reach outside Minecraft."]
+    assert pack_asks(s, [PartOf { id: "idx", version: "1.0.0" }]).warns == ["Idx can reach outside Minecraft."]
+    // Latest built version's permissions are shown when a newer release has no build yet.
+    assert s.catalogue.entries[s.catalogue.find("lag") ?? 99].version() == "0.1.0"
+    assert pack_asks(s, [PartOf { id: "lag", version: "" }]).warns == ["Lag can reach outside Minecraft."]
+    // Unknown pinned version keeps the latest warning, adds a note, and is not called harmless.
+    let newer_pin = pack_asks(s, [PartOf { id: "ear", version: "0.3.0" }])
+    assert newer_pin.warns == ["Ear can hear your microphone."] && !newer_pin.known && newer_pin.notes.len() == 1
+    assert noted_at(s.catalogue.entries[s.catalogue.find("ear") ?? 99], "0.3.0") == "Use your microphone, Version 0.3.0 not checked"
+}
+
+test "large packs keep warnings and keys reachable in small and wide windows" {
+    let entries: Vec<Entry> = []
+    for i in 0..50u64 {
+        entries.push(Entry {
+            id: "m-${i}", name: "Extraordinary Machine ${i}", kind: .Tech, author: "A", summary: "A mod.",
+            games: [GAME_LATEST.clone()], asks: [cap_label("Fs"), ASKS_MIC.clone()], reaches_out: true,
+            releases: [Release { version: "1.0.0", notes: "x", asks: [cap_label("Fs"), ASKS_MIC.clone()], reaches_out: true, has_caps: true }]
+        })
+    }
+    entries.push(Entry {
+        id: "big", name: "Big Pack", kind: .Utility, author: "A",
+        summary: "A fairly long summary sentence that fills up the available lines on a small window nicely for testing.",
+        art: "dusk", pack: true, games: [GAME_LATEST.clone()],
+        mods: [PartOf { id: "m-${i}", version: "1.0.0" } for i in 0..50u64], count: 50,
+        releases: [Release { version: "1.0.0", notes: "x" }]
+    })
+    let s = State.open(Catalogue.from(move entries), [], 1_000_000)
+    s.framed = true
+    small_window(mut s)
+    let shared = Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: "m-${i}", v: "1.0.0" } for i in 0..50u64] }
+    s.show_offer(shared)
+    s.go(.Open)
+    let w = plain_scene(s)
+    let open_id = page_id().child(turn_key("offer", s.offer_turn))
+    let all = open_id.child("all")
+    let back_r = w.rect_of(all.child("back")) ?? assert false
+    let w0 = w.rect_of(all.child("dangers").child("line").index(0)) ?? assert false
+    let w1 = w.rect_of(all.child("dangers").child("line").index(1)) ?? assert false
+    let take = w.rect_of(all.child("keys").child("take")) ?? assert false
+    assert back_r.y >= SILL_H && w0.y < w1.y && w1.y + w1.h <= take.y && take.y + take.h <= s.win.h
+    // Scrolling down one shared pack and opening another starts back at the top.
+    w.input_with(mut s, .Wheel { x: take.x + 10.0, y: take.y + 10.0, dy: 200.0, precise: true }, paint, react)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    assert w.scroll_of(open_id) > 0.0
+    s.show_offer(Shared { name: "Next", game: GAME_LATEST, mods: [SharedMod { i: "m-0", v: "1.0.0" }] })
+    w.invalidate()
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    assert w.scroll_of(page_id().child(turn_key("offer", s.offer_turn))) == 0.0
+    // Published pack at 800x540 keeps both warnings visible and leaves room for the scrollable body.
+    let pk = s.catalogue.find("big", true) ?? 99
+    s.go(.Mod(pk))
+    let pw = plain_scene(s)
+    let warns = pw.rect_of(page_id().child("who").child("line").child("words").child(turn_key("warns", s.turn))) ?? assert false
+    let body = pw.rect_of(page_id().child(turn_key("mod", s.turn))) ?? assert false
+    assert warns.h <= WARN_MAX_H && warns.y + warns.h < s.win.h && body.h >= 120.0
+    // Even with 64-byte names in a wide window, the narrow column scrolls rather than clipping.
+    s.catalogue.entries[0].name = std.text.repeat("W", 64)
+    s.catalogue.entries[1].name = std.text.repeat("M", 64)
+    s.win = ui.WindowInfo { w: 1160.0, h: 1050.0, ..s.win }
+    let ww = plain_scene(s)
+    let col = page_id().child("about").child("stays").child("column")
+    if ww.rect_of(col.child("side")) is .Some(sr) { assert sr.y + sr.h <= s.win.h }
+    else { assert ww.rect_of(col.child(turn_key("rest", s.turn))) is .Some(_) }
 }

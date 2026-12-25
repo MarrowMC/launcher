@@ -219,60 +219,112 @@ priv fn story(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
 
 /// What it may do. Whether any of that is outside the game comes first.
 priv fn powers(mut v: ui.View<Msg>, e: Entry, k: Kit) {
+    let out = e.outside()
     v.col("powers", ui.Box { gap: 9.0 }) { mut v =>
         v.text("label", "Permissions", k.small)
-        if e.reaches_out { v.text("where", REACHES_OUT, k.strong) }
+        if out { v.text("where", REACHES_OUT, k.strong) }
         if e.hears() { v.text("hears", HEARS_YOU, k.strong) }
-        if !e.reaches_out && !e.hears() && e.unknown().is_empty() { v.text("where", "Asks for nothing outside Minecraft", k.strong) }
+        if !out && !e.hears() && e.unknown().is_empty() { v.text("where", "Asks for nothing outside Minecraft", k.strong) }
         for i in 0..e.asks.len() { if e.asks[i] != ASKS_MIC { v.row_at("ask", i, ui.Box {}) { mut v => v.text("words", e.asks[i], k.soft) } } }
     }
 }
 
-/// Whether the catalogue has all of these, and all they ask for is known here. Nobody can say what
-/// anything else could do, so then nothing is said to be harmless.
-priv fn all_known(s: State, ids: Vec<str>) -> bool { ids.all({ id => s.catalogue.find(id) is .Some(at) && s.catalogue.entries[at].unknown().is_empty() }) }
+/// What the catalogue knows of one entry at a pinned version. When `exact` is false, only the
+/// latest version was there to read, so its warnings stay shown and the pack is not called harmless.
+priv struct KnownAsks {
+    priv asks: Vec<str> = []
+    priv outside: bool = false
+    priv exact: bool = false
+}
 
-/// Which of these mods can do what matters most, each named: `Earshot can hear your microphone.`
-priv fn dangers(s: State, ids: Vec<str>) -> Vec<str> {
-    let (out, ears): (Vec<str>, Vec<str>) = ([], [])
-    for id in ids {
-        let .Some(at) = s.catalogue.find(id) else { continue }
-        let e = s.catalogue.entries[at]
-        if e.reaches_out { out.push(e.name.clone()) }
-        if e.hears() { ears.push(e.name.clone()) }
+priv fn asks_at(e: Entry, version: str) -> KnownAsks {
+    if is_shader(e.id) || version.is_empty() || version == e.version() {
+        return KnownAsks { asks: e.asks.clone(), outside: e.outside(), exact: true }
     }
-    let lines: Vec<str> = []
-    if !out.is_empty() { lines.push("${either(out)} can reach outside Minecraft.") }
-    if !ears.is_empty() { lines.push("${either(ears)} can hear your microphone.") }
-    move lines
+    if e.releases.find_index({ r => r.version == version }) is .Some(i) {
+        let r = e.releases[i]
+        if r.has_caps {
+            let out = r.reaches_out || REACHES.any({ c => r.asks.contains(cap_label(c)) })
+            return KnownAsks { asks: r.asks.clone(), outside: out, exact: true }
+        }
+        return KnownAsks { asks: e.asks.clone(), outside: e.outside() || r.reaches_out, exact: false }
+    }
+    KnownAsks { asks: e.asks.clone(), outside: e.outside(), exact: false }
+}
+
+/// Permission warnings and gaps across a pack's entries, at their pinned versions when known.
+priv struct PackAsks {
+    priv warns: Vec<str> = []
+    priv notes: Vec<str> = []
+    priv missing: u64 = 0
+    priv known: bool = true
+}
+
+/// Summarises what a pack's entries can do outside Minecraft or with the microphone, and what
+/// could not be checked (missing entries, unknown permissions, or unchecked pinned versions).
+priv fn pack_asks(s: State, parts: Vec<PartOf>) -> PackAsks {
+    let (out, ears, unk): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    let (out_ids, ear_ids, unk_ids): (Set<str>, Set<str>, Set<str>) = (Set.new(), Set.new(), Set.new())
+    let (lost_ids, other_ids): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    for p in parts {
+        let .Some(at) = s.catalogue.find(p.id) else {
+            let _ = lost_ids.insert(p.id.clone())
+            continue
+        }
+        let e = s.catalogue.entries[at]
+        let got = asks_at(e, p.version)
+        if got.outside && out_ids.insert(p.id.clone()) { out.push(e.name.clone()) }
+        if got.asks.contains(ASKS_MIC) && ear_ids.insert(p.id.clone()) { ears.push(e.name.clone()) }
+        if !unknown_asks(got.asks.view_of()).is_empty() && unk_ids.insert(p.id.clone()) { unk.push(e.name.clone()) }
+        if !got.exact { let _ = other_ids.insert(p.id.clone()) }
+    }
+    let warns: Vec<str> = []
+    if !out.is_empty() { warns.push("${together(out)} can reach outside Minecraft.") }
+    if !ears.is_empty() { warns.push("${together(ears)} can hear your microphone.") }
+    let notes: Vec<str> = []
+    if !unk.is_empty() { notes.push("${together(unk)} ${if unk.len() == 1 { "asks" } else { "ask" }} for a permission Marrow does not know.") }
+    if !other_ids.is_empty() { notes.push("Only the latest permissions are known for ${count_of(other_ids.len(), "pinned mod", "pinned mods")}.") }
+    let missing = lost_ids.len()
+    let known = missing == 0 && other_ids.is_empty() && unk.is_empty()
+    PackAsks { warns, notes, missing, known }
+}
+
+/// Which of these mods can do what matters most, at their latest version.
+priv fn dangers(s: State, ids: Vec<str>) -> Vec<str> { pack_asks(s, [PartOf { id: id.clone() } for id in ids]).warns }
+
+priv fn danger_from(asks: Vec<str>, outside: bool) -> str {
+    let all = [cap_label(c) for c in REACHES if asks.contains(cap_label(c))]
+    if outside && all.is_empty() { all.push(REACHES_OUT.clone()) }
+    if asks.contains(ASKS_MIC) { all.push(ASKS_MIC.clone()) }
+    std.text.join(all, ", ")
 }
 
 /// What of that one mod asks for, in the words of its own page, or nothing.
-priv fn danger_of(e: Entry) -> str {
-    let all = [cap_label(c) for c in e.reach()]
-    if e.reaches_out && all.is_empty() { all.push(REACHES_OUT.clone()) }
-    if e.hears() { all.push(ASKS_MIC.clone()) }
+priv fn danger_of(e: Entry) -> str { danger_from(e.asks, e.outside()) }
+
+/// The same at `version`, plus any unknown permission or note when only the latest is known.
+priv fn noted_at(e: Entry, version: str) -> str {
+    let got = asks_at(e, version)
+    let danger = danger_from(got.asks, got.outside)
+    let all: Vec<str> = if danger.is_empty() { [] } else { [danger] }
+    for a in unknown_asks(got.asks.view_of()) { all.push(a.clone()) }
+    if !got.exact { all.push("Version ${version} not checked") }
     std.text.join(all, ", ")
 }
 
 /// The same, and after it what the mod asks for that nobody here knows.
-priv fn noted_of(e: Entry) -> str {
-    let danger = danger_of(e)
-    let all: Vec<str> = if danger.is_empty() { [] } else { [danger] }
-    for a in e.unknown() { all.push(a.clone()) }
-    std.text.join(all, ", ")
-}
+priv fn noted_of(e: Entry) -> str { noted_at(e, "") }
 
 /// The same for all that a published pack brings.
 priv fn pack_powers(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
     if !e.known() { return }
-    let ids = [m.id.clone() for m in e.mods]
-    let all = dangers(s, ids)
-    if all.is_empty() && !all_known(s, ids) { return }
+    let got = pack_asks(s, e.mods)
     v.col("powers", ui.Box { gap: 9.0 }) { mut v =>
         v.text("label", "Permissions", k.small)
-        if all.is_empty() { v.text("none", "Asks for nothing outside Minecraft", k.strong) }
-        for i in 0..all.len() { v.row_at("line", i, ui.Box {}) { mut v => v.text("words", all[i], k.strong) } }
+        if got.warns.is_empty() && got.known { v.text("none", "Asks for nothing outside Minecraft", k.strong) }
+        for i in 0..got.warns.len() { v.row_at("line", i, ui.Box {}) { mut v => v.text("words", got.warns[i], k.strong) } }
+        for i in 0..got.notes.len() { v.row_at("note", i, ui.Box {}) { mut v => v.text("words", got.notes[i], k.soft) } }
+        if got.missing > 0 { v.text("missing", "${count_of(got.missing, "mod is", "mods are")} not in the catalogue, so not all permissions are known.", k.soft) }
     }
 }
 
@@ -287,7 +339,7 @@ priv fn contents(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
                     v.on_click(.OpenMod(at))
                     icon(mut v, "block", s, s.catalogue.entries[at], 32.0, k)
                     v.text("name", s.catalogue.entries[at].name, k.link)
-                    let danger = noted_of(s.catalogue.entries[at])
+                    let danger = noted_at(s.catalogue.entries[at], e.mods[i].version)
                     if !danger.is_empty() { v.text_box("danger", danger, .Fill, .Fixed(18.0), k.small_lit) }
                 }
                 heed(mut v, k.focus, v.id_at("mod", i))
@@ -363,8 +415,12 @@ priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k:
                 if keyed && e.upstream is .Some(_) { v.text("port", "Unofficial port", k.small) }
                 // The column that says this is far down the page here, and this has to be seen first.
                 if keyed {
-                    let first = if e.pack { dangers(s, [m.id.clone() for m in e.mods]) } else { e.warns() }
-                    for i in 0..first.len() { v.row_at("warn", i, ui.Box {}) { mut v => v.text("words", first[i], k.strong) } }
+                    let first = if e.pack { pack_asks(s, e.mods).warns } else { e.warns() }
+                    if !first.is_empty() {
+                        v.scroll(turn_key("warns", s.turn), ui.Box { gap: 6.0, max_h: WARN_MAX_H }) { mut v =>
+                            for i in 0..first.len() { v.row_at("warn", i, ui.Box {}) { mut v => v.text("words", first[i], k.strong) } }
+                        }
+                    }
                 }
             }
             if keyed { way_beside(mut v, s, entry, k) } else { v.spacer("room", .Fixed(SIDE_W + COLUMN_GAP - 24.0), .Fixed(1.0)) }
@@ -389,11 +445,21 @@ priv const BESIDE_W: f32 = 236.0
 priv const HEAD_TOP: f32 = BACK_TOP + KEY_H + 24.0
 /// The keys beside the name begin where its picture does.
 priv const BESIDE_TOP: f32 = HEAD_TOP
+/// Tallest the warning block in a narrow header may grow before it scrolls, leaving room for the page.
+priv const WARN_MAX_H: f32 = 120.0
 
 /// About how tall the narrow column is, never less than it turns out.
 priv fn side_h(s: State, e: Entry) -> f32 {
     let holding = [i for i in 0..s.packs.len() if s.packs[i].has(e.id)].len()
-    let lines = 8 + e.mods.len() / 2 + e.asks.len() + e.needs.len() + holding + (if e.suggests.is_empty() { 0u64 } else { 2u64 })
+    let pack_lines: u64 = if e.pack && e.known() {
+        let got = pack_asks(s, e.mods)
+        let n: u64 = 2
+        for line in got.warns { n += line.len() / 16 + 2 }
+        for line in got.notes { n += line.len() / 16 + 2 }
+        if got.missing > 0 { n += 3 }
+        n
+    } else { 0u64 }
+    let lines = 8 + pack_lines + e.asks.len() + e.needs.len() + holding + (if e.suggests.is_empty() { 0u64 } else { 2u64 })
     WAYS_H + 8.0 + ASIDE_H + 6.0 * 28.0 + 34.0 * lines.to_f32()
 }
 
