@@ -43,6 +43,16 @@ priv fn look_up_own(s: Start) -> Own needs { std.sys.Fs } {
     if wary.is_empty() { .All(all) } else { .Not(.Wary(wary)) }
 }
 
+/// What those that need a yes could do outside Minecraft, by what a yes is kept under.
+priv fn own_reach(s: Start) -> Vec<(str, Vec<str>)> needs { std.sys.Fs } {
+    let out: Vec<(str, Vec<str>)> = []
+    for i in s.mods {
+        if i.dir.is_empty() { continue }
+        for m in smith.look(i.dir) { if m.id == i.id && !m.outside().is_empty() { out.push((local_trust_key(m.dir), m.outside())); break } }
+    }
+    move out
+}
+
 priv fn build_each(home: str, s: Start, marrow: str, mods: Vec<smith.Made>, into: std.sync.Sink<game.Progress>, tell: std.sync.Sink<Word>) -> Bench
     needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } fails { Unbuilt } {
     let tools: Result<smith.Tools, smith.Error> = try smith.get_tools(home, marrow, game.Platform.here(), into)

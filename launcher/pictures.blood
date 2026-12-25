@@ -48,6 +48,8 @@ pub const BONE: str = "marrow@bone"
 /// Dots across a player's face, 28 to each of its own, and its size in points.
 priv const HEAD_DOTS: u64 = 224
 pub const HEAD_SIZE: ui.Size = ui.Size { w: 688.0, h: 448.0 }
+/// What follows an account's id in the name of its face at half that size, for a small window.
+pub const SMALL_HEAD: str = ":small"
 /// Dark dots left of a face, for its print to fall away in.
 priv const HEAD_AIR: u64 = 120
 priv const ICON_PX: u32 = 128
@@ -287,10 +289,11 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
         return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
     }
     if key.ends_with("@face") || key.ends_with("@head") {
-        let png = std.sys.Fs.read(skin_path(dirs.home, art))?
+        let png = std.sys.Fs.read(skin_path(dirs.home, art_named(key)))?
         let large = key.ends_with("@head")
-        let small = account.face(png.view_of(), if large { HEAD_DOTS } else { ICON_PX.to_u64() }) ?? fail std.NotFound {}
-        let i = if large { print(beside(small, HEAD_AIR), ask.dot, true) } else { move small }
+        let half: u64 = if art.ends_with(SMALL_HEAD) { 2 } else { 1 }
+        let small = account.face(png.view_of(), if large { HEAD_DOTS / half } else { ICON_PX.to_u64() }) ?? fail std.NotFound {}
+        let i = if large { print(beside(small, HEAD_AIR / half), ask.dot, true) } else { move small }
         return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
     }
     if key.ends_with("@band") {
