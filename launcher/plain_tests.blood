@@ -440,10 +440,15 @@ test "the folder of one's own mod stands in the same place, whether it describes
     s.take_made([told, in_making("Probe", GAME_LATEST)])
     tell_it(mut s, .BrowseFor(.Local))
     let list = page_id().child("body").child("room").child("results").child("list")
-    let w = plain_scene(s)
-    let after = [w.rect_of(list.index(i).child("made").index(i).child("what").child("words").child("line").child("after")) for i in 0u64..2]
-    // Both are as long as `0.1.0 in ` and their folder.
-    assert after[0] is .Some(a) && after[1] is .Some(b) && a.h == b.h && a.w > 80.0 && b.w > 80.0
+    for small in [false, true] {
+        if small { small_window(mut s); s.refit() }
+        let w = plain_scene(s)
+        let words = [list.index(i).child("made").index(i).child("what").child("words") for i in 0u64..2]
+        let after = [w.rect_of(id.child("line").child("after")) for id in words]
+        // Both are as long as `0.1.0 in ` and their folder.
+        assert after[0] is .Some(a) && after[1] is .Some(b) && a.h == b.h && a.w > 80.0 && b.w > 80.0
+        assert says(w, words[1].child("about")) == "No description yet" && says(w, words[1].child("line").child("after")) == "0.1.0 in /me/dev/Probe"
+    }
 }
 
 test "where one's own mods are looked for is said as it is on each system" {

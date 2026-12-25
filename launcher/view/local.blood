@@ -101,6 +101,7 @@ priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let broken = s.broken.lookup(m.dir) is .Some(_)
     let quiet = kit_for(k, !runs)
     let folder = folder_words(m.dir, s.user)
+    let room = words_w(s.win, made_end(s.win))
     // Its own words come first, then what the registry says of it.
     let about = if !m.about.is_empty() { m.about.clone() } else { match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => "" } }
     v.row_at("made", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
@@ -112,19 +113,19 @@ priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
                 else { letter(mut v, "block", m.name, ICON, k) }
             }
             v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
-                titled(mut v, s, m.name, "${m.version} in ${folder}", quiet)
+                // Its folder stands after its name in every window, whatever is under that.
+                titled(mut v, s, m.name, "${m.version} in ${folder}", quiet, false, room)
                 match s.broken.lookup(m.dir) {
-                    .Some(why) => v.text_box("why", shorter(why, (words_w(s.win, made_end(s.win)) / CODE_LETTER).to_u64()), .Fill, .Fixed(20.0), k.code_danger)
-                    // Its folder has a place of its own where there is room for one.
-                    .None => if about.is_empty() { if wide(s.win) { v.text_box("about", "No description yet", .Fill, .Fixed(20.0), quiet.soft) } else { v.text_box("about", folder, .Fill, .Fixed(20.0), quiet.code) } } else { line_about(mut v, about, words_w(s.win, made_end(s.win)), quiet.soft) }
+                    .Some(why) => v.text_box("why", shorter(why, (room / CODE_LETTER).to_u64()), .Fill, .Fixed(20.0), k.code_danger)
+                    .None => line_about(mut v, if about.is_empty() { "No description yet" } else { about.clone() }, room, quiet.soft)
                 }
             }
         }
         // One for another Minecraft has no key, so what it says takes that place too.
         let roomy = wide(s.win)
-        let room = (if roomy { WHEN_W } else { ROOM_W }) + (if runs { 0.0 } else { 16.0 + WAY_W })
+        let end = (if roomy { WHEN_W } else { ROOM_W }) + (if runs { 0.0 } else { 16.0 + WAY_W })
         let at = if m.edited > 0 { (m.edited / 1_000_000_000).to_u64() } else { 0 }
-        away(mut v, "Hide", room, k, .HideMade(i), { mut v =>
+        away(mut v, "Hide", end, k, .HideMade(i), { mut v =>
             if broken { v.text("fix", "Needs a fix", k.small_danger) }
             if !runs { v.text("game", if m.games.is_empty() { "No MC version" } else { "For Minecraft ${m.games[m.games.len() - 1]}" }, k.small) }
             if m.edited > 0 && !broken { v.text("edited", if roomy || !runs { "Edited ${ago(s.now, at)}" } else { ago_alone(s.now, at) }, k.small) }
