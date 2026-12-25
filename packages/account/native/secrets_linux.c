@@ -53,7 +53,7 @@ static int64_t status_of(Error *e) {
 
 static int text_of(char *out, size_t cap, const uint8_t *from, size_t len) {
     if (!from || len == 0 || len >= cap || memchr(from, 0, len)) return 0;
-    memcpy(out, from, len);
+    if (len) memcpy(out, from, len);
     out[len] = 0;
     return 1;
 }
@@ -67,7 +67,7 @@ int64_t marrow_secret_read(const uint8_t *name, size_t name_len, uint8_t *out, s
     if (e) return status_of(e);
     if (!found) return NOT_THERE;
     size_t len = strlen(found);
-    if (len <= cap) memcpy(out, found, len);
+    if (len && len <= cap) memcpy(out, found, len);
     // libsecret wipes it as it frees it.
     free_password(found);
     return len <= cap ? (int64_t)len : TOO_LARGE;

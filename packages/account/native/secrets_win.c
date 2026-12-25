@@ -55,8 +55,8 @@ static int64_t get(const wchar_t *target, uint8_t *out, size_t cap) {
     if (!CredReadW(target, CRED_TYPE_GENERIC, 0, &c)) return status_of(GetLastError());
     int64_t len = c->CredentialBlobSize;
     if ((size_t)len > cap) len = TOO_LARGE;
-    else memcpy(out, c->CredentialBlob, (size_t)len);
-    SecureZeroMemory(c->CredentialBlob, c->CredentialBlobSize);
+    else if (len) memcpy(out, c->CredentialBlob, (size_t)len);
+    if (c->CredentialBlob && c->CredentialBlobSize) SecureZeroMemory(c->CredentialBlob, c->CredentialBlobSize);
     CredFree(c);
     return len;
 }

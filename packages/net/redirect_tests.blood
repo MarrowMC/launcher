@@ -109,3 +109,48 @@ test "a header is found whatever its case" {
     assert header(headers, "retry-after") == .Some("5")
     assert header(headers, "retry") is .None
 }
+
+/// Advances the test clock before each hop opens, so hop-0 latency is visible to `Net.Redirects`.
+priv layer Slow(ms: i64): Net needs { Net, std.sys.Clock } {
+    fn open(req: Request) -> Reply fails { Fault } {
+        std.sys.Clock.sleep(std.time.millis(ms))
+        Net.open(req)?
+    }
+    ..
+}
+
+test "a redirect to another host keeps only Accept-Encoding: identity" {
+    provide { std.sys.Clock.Fixed } {
+        let req = Request {
+            url: A
+            headers: [
+                Header { name: "Authorization", value: "Bearer t" },
+                Header { name: "Range", value: "bytes=10-" },
+                Header { name: "accept-encoding", value: "identity" },
+                Header { name: "X-Other", value: "1" },
+            ]
+        }
+        let (got, asked) = sent([moved(A, "https://b.example/next"), Act { url: "https://b.example/next", body: "ok" }], req)
+        assert got.is_ok()
+        assert asked[1].headers.len() == 1
+        assert asked[1].headers[0].name == "Accept-Encoding" && asked[1].headers[0].value == "identity"
+        let packed = Request { url: A, headers: [Header { name: "Accept-Encoding", value: "gzip" }] }
+        let (_, asked_packed) = sent([moved(A, "https://b.example/next"), Act { url: "https://b.example/next", body: "ok" }], packed)
+        assert asked_packed[1].headers.is_empty()
+    }
+}
+
+test "time spent on the first hop counts against the redirect deadline" {
+    provide { std.sys.Clock.Test } {
+        let stage = scene([moved(A, "https://b.example/next"), Act { url: "https://b.example/next", body: "ok" }])
+        let got: Result<Response, Fault> = provide { Script(stage.share()) } { provide { Slow(40) } { provide { Net.Redirects } { try send(Request { url: A, timeout_ms: 100 }) } } }
+        let (asked, left) = curtain(move stage)
+        assert left == 0 && got.is_ok() && asked.len() == 2 && asked[1].timeout_ms == 60
+    }
+    provide { std.sys.Clock.Test } {
+        let stage = scene([moved(A, "https://b.example/next"), Act { url: "https://b.example/next", body: "ok" }])
+        let got: Result<Response, Fault> = provide { Script(stage.share()) } { provide { Slow(100) } { provide { Net.Redirects } { try send(Request { url: A, timeout_ms: 100 }) } } }
+        let (asked, left) = curtain(move stage)
+        assert left == 0 && got.err() == .Some(.Timeout) && asked.len() == 1
+    }
+}

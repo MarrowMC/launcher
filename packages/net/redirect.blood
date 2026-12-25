@@ -17,7 +17,18 @@ priv fn location(head: Reply) -> Option<str> {
     }
 }
 
-/// The request that follows `req` to `to`. Another host gets a bare question: no headers, no body.
+/// Only a request for raw, unpacked bytes may follow a redirect to another host.
+priv fn cross_headers(headers: Vec<Header>) -> Vec<Header> {
+    for h in headers {
+        if h.name.eq_ignore_ascii_case("accept-encoding") && h.value == "identity" {
+            return [Header { name: "Accept-Encoding", value: "identity" }]
+        }
+    }
+    []
+}
+
+/// The request that follows `req` to `to`. Another host gets no body and no headers except
+/// `Accept-Encoding: identity`.
 priv fn follow(req: Request, status: u64, to: str) -> Request fails { Fault } {
     let from = std.url.parse(req.url) catch { std.Malformed { .. } => fail .Invalid }
     let next = from.resolve(to) catch { std.Malformed { .. } => fail .Invalid }
@@ -27,7 +38,7 @@ priv fn follow(req: Request, status: u64, to: str) -> Request fails { Fault } {
     Request {
         url: next.text.clone()
         method: if keeps || req.method == "HEAD" { req.method.clone() } else { "GET" }
-        headers: if same { req.headers.clone() } else { [] }
+        headers: if same { req.headers.clone() } else { cross_headers(req.headers) }
         body: if keeps { req.body.clone() } else { [] }
         timeout_ms: req.timeout_ms
     }
@@ -36,15 +47,16 @@ priv fn follow(req: Request, status: u64, to: str) -> Request fails { Fault } {
 /// Follows up to five redirects within the time the request allows, from `https` to `https` only.
 pub layer Net.Redirects: Net needs { Net, std.sys.Clock } {
     fn open(req: Request) -> Reply fails { Fault } {
+        let began = std.sys.Clock.now()
         let head = Net.open(req)?
         if location(head) is .None { return head }
-        let began = std.sys.Clock.now()
         let now = req.clone()
         for _ in 0..HOPS_MAX {
             let .Some(to) = location(head) else { return head }
             Net.close(head.id)
             now = follow(now, head.status, to)?
-            let spent = (std.sys.Clock.now() - began) / 1_000_000
+            let at = std.sys.Clock.now()
+            let spent = (if at > began { at - began } else { 0 }) / 1_000_000
             if spent >= req.timeout_ms { fail .Timeout }
             now.timeout_ms = req.timeout_ms - spent
             head = Net.open(now)?

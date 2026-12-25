@@ -46,9 +46,10 @@ int64_t marrow_secret_read(const uint8_t *name, size_t name_len, uint8_t *out, s
     if (s < 0) return s;
     if (!found) return FAILED;
     CFIndex len = CFDataGetLength((CFDataRef)found);
-    if ((size_t)len > cap) s = TOO_LARGE;
+    if (len < 0) s = FAILED;
+    else if ((size_t)len > cap) s = TOO_LARGE;
     else {
-        memcpy(out, CFDataGetBytePtr((CFDataRef)found), (size_t)len);
+        if (len) memcpy(out, CFDataGetBytePtr((CFDataRef)found), (size_t)len);
         s = len;
     }
     CFRelease(found);

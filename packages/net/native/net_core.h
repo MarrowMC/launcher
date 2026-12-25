@@ -92,6 +92,25 @@ static void wipe(void *p, size_t n) {
 
 static Exchange *table[NetSlots];
 static uint64_t next_id = 1;
+static char net_agent[128] = NET_AGENT;
+static bool agent_locked = false;
+
+uint32_t marrow_net_set_agent(const uint8_t *agent, size_t len) {
+    if (!agent || len == 0 || len >= sizeof net_agent) return 0;
+    for (size_t i = 0; i < len; i++) {
+        if (agent[i] < 0x20 || agent[i] > 0x7e) return 0;
+    }
+    lock();
+    if (agent_locked) {
+        unlock();
+        return 0;
+    }
+    memcpy(net_agent, agent, len);
+    net_agent[len] = '\0';
+    agent_locked = true;
+    unlock();
+    return 1;
+}
 
 static void wipe_free(void *p, size_t n) {
     if (!p) return;
@@ -175,6 +194,7 @@ uint64_t marrow_net_start(const uint8_t *url, size_t url_len, const uint8_t *met
     // reference and the table gets its own.
     uint64_t id = 0;
     lock();
+    agent_locked = true;
     for (int i = 0; i < NetSlots && !id; i++) {
         uint64_t at = next_id++;
         if (table[at % NetSlots]) continue;
@@ -261,7 +281,8 @@ uint64_t marrow_net_head(uint64_t id, uint8_t *out, size_t cap, uint32_t *status
     if (x && x->headed) {
         n = x->head_len;
         *status = x->status;
-        memcpy(out, x->head, n < cap ? (size_t)n : cap);
+        size_t take = n < cap ? (size_t)n : cap;
+        if (take) memcpy(out, x->head, take);
     }
     unlock();
     return n;
