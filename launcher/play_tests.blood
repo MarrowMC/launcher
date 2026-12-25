@@ -282,6 +282,20 @@ test "one press on the first page makes the pack, with its shader, and goes on t
     }
 }
 
+test "the first page offers no pack that this computer cannot play yet" {
+    let s = State.open(sample(), [], 1_000_000)
+    let at = s.catalogue.find("starter", true) ?? 99
+    let keys = page_id().child("home").child("words").child("keys")
+    assert plain_scene(s).rect_of(keys.child("start")) is .Some(_)
+    for e in s.catalogue.ready() { s.catalogue.entries[e].ready = .Some(false) }
+    assert s.starter() is .None
+    let w = plain_scene(s)
+    assert w.rect_of(keys.child("start")) is .None && w.rect_of(keys.child("new")) is .Some(_) && w.rect_of(keys.child("browse")) is .Some(_)
+    // It is back as soon as there is something to play.
+    s.catalogue.entries[at].ready = .Some(true)
+    assert s.starter() == .Some(at)
+}
+
 test "the first pack does not start behind the back of whoever went elsewhere or called it off" {
     let s = State.open(sample(), [], 1_000_000)
     s.know(me_book())
