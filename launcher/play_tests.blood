@@ -52,6 +52,18 @@ test "a log is copied without the player's own folder and without what lets them
     tell_it(mut s, .CopyLog)
     assert s.errands.len() == 1 && s.errands[0] is .CopyLog(p) && p == "/a/b.log"
 }
+
+test "a copied log names the player nowhere, however the system writes their folder" {
+    let user = "C:/Play/Ann Marie"
+    assert sendable("c:\\play\\ann marie\\x", user) == "~\\x"
+    assert sendable("TMP=C:\\Play\\ANNMAR~1\\AppData\\Local\\Temp and C:/Play/ANNMAR~2/y", user) == "TMP=~\\AppData\\Local\\Temp and ~/y"
+    assert sendable("OS=x\nUSERNAME=Ann Marie\r\nLANG=y", user) == "OS=x\nUSERNAME=<name>\r\nLANG=y"
+    assert sendable("C:\\Play\\Other\\x", user) == "C:\\Play\\Other\\x"
+    assert sendable("C:\\Play\\ANNMA~10\\x and MY_USERNAME=keep\nUsername=Ann", user) == "~\\x and MY_USERNAME=keep\nUsername=<name>"
+    assert sendable("C:\\PROGRA~1\\Java\\bin\\java.exe and c:\\ann\\x", "C:/Ann") == "C:\\PROGRA~1\\Java\\bin\\java.exe and ~\\x"
+    assert sendable("/tmp/foo~1 and /root/y", "/root") == "/tmp/foo~1 and ~/y"
+    assert sendable("/play/foo~1/x and /play/ANN/y", "/play/Ann") == "/play/foo~1/x and ~/y"
+}
 test "what mods ask for can be allowed for one game, and is asked about before the next" {
     let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")], trusted: ["vein"] })
     s.playing = .Some(Playing { id: "p1" })
@@ -82,6 +94,20 @@ test "what mods ask for can be allowed for one game, and is asked about before t
     s.packs[0].lent = ["vein:Fs", "ember:Net"]
     s.packs[0].remove("vein")
     assert s.packs[0].lent == ["ember:Net"]
+}
+
+test "Stop is said again to a game that goes on all the same" {
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST })
+    tell_it(mut s, .Play)
+    s.hasty = false
+    tell_it(mut s, .Stop)
+    // The worker was still busy with what it got ahead of signing in, and never heard it.
+    s.stop_game = false
+    s.hear(.Getting(game.Progress { step: .Looking }))
+    assert s.stop_game && s.playing is .Some(p) && p.stopping
+    s.stop_game = false
+    s.hear(.Starting)
+    assert s.stop_game
 }
 
 test "what was allowed for one game is new again for the next" {
@@ -254,6 +280,27 @@ test "whoever does not own the game stops getting it" {
     tell_it(mut s, .SignIn(.Browser))
     s.hear(.Turned(.NotOwned))
     assert s.ahead is .None && s.stop_game && s.starts.is_empty() && s.page is .Account
+}
+
+test "going back from signing in keeps what another pack has come to wait for" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "1.0.0")] }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    s.stocked = true
+    tell_it(mut s, .PlayAt(0))
+    assert s.page is .Account && s.coming.len() == 1
+    let sent = s.coming[0].n
+    // Meanwhile the other pack gets the same mod, which is on its way already.
+    s.packs[1].items.push(item("ember", "1.0.0"))
+    s.fetch_missing(1)
+    assert s.coming.len() == 1
+    tell_it(mut s, .Back)
+    assert s.ahead is .None && s.stop_game && s.coming.len() == 1 && s.coming[0].n == sent && s.ungets.is_empty()
+    // One that already has its own version is not waiting for another pack's download.
+    let t = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "2.0.0")] }, Pack { id: "p2", name: "B", game: GAME_LATEST, items: [item("ember", "1.0.0")] }], 1_000_000)
+    t.hear(.Stocked([in_stock("ember")]))
+    tell_it(mut t, .PlayAt(0))
+    let other = t.coming[0].n
+    tell_it(mut t, .Back)
+    assert t.coming.is_empty() && t.ungets == [other]
 }
 
 test "one press on the first page makes the pack, with its shader, and goes on to playing" {

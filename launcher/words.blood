@@ -728,6 +728,9 @@ pub fn State.catch_up(mut s: State, reached: bool) {
 
 priv fn State.advance(mut s: State, at: Stage, got: game.Progress) {
     let .Some(p) = s.playing else { return }
+    // A worker that was still busy with something else throws away what it was told before it began,
+    // so a game that goes on after Stop is told again.
+    if p.stopping { s.stop_game = true }
     s.playing = .Some(Playing { id: p.id.clone(), at, got, since: if p.at == at { p.since } else { s.now }, stopping: p.stopping })
 }
 
@@ -769,7 +772,10 @@ priv fn State.stop_ahead(mut s: State, plays: bool) {
     let .Some(a) = std.mem.take(mut s.ahead) else { return }
     s.aheads.clear()
     if s.playing is .None { s.stop_game = true }
-    if plays || !s.coming.any({ c => c.n == a.gets }) { return }
+    let .Some(i) = s.coming.find_index({ c => c.n == a.gets }) else { return }
+    // Another pack can have come to wait for it too, and nobody would send for that again.
+    let c = s.coming[i].clone()
+    if plays || s.packs.any({ p => p.id != c.pack && p.items.any({ it => it.on && it.dir.is_empty() && !s.here_at(it.id, it.version) && c.ids.contains(it.id) }) }) { return }
     s.ungets.push(a.gets)
     s.coming.retain { c => c.n != a.gets }
 }
