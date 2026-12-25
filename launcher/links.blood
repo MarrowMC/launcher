@@ -75,8 +75,12 @@ priv fn shared_link(query: str) -> Option<Link> {
     .Some(Link.Shared(Shared { name: if tidy(name, NAME_MAX) { name } else { "Shared pack" }, game: GAME_LATEST.clone(), mods, shaders }))
 }
 
-/// Whether that page would open as a pack again. One without mods from the catalogue does not.
-pub fn Pack.has_link(p: Pack) -> bool { read_link(p.link()) is .Some(.Shared(_)) }
+/// Whether that page would open as the same pack again. One without mods from the catalogue does
+/// not, and neither does one with more than a link can hold.
+pub fn Pack.has_link(p: Pack) -> bool {
+    let all = p.shared()
+    read_link(p.link()) is .Some(.Shared(q)) && q.mods.len() == all.mods.len() && q.shaders.len() == once_each(all.shaders).len()
+}
 
 /// The pack as a page on Marrow's site. It names the mods and shaders that are on, and nothing else
 /// about it. The site reads one shader, so that one stands alone in `shader`, and `shaders` has all
