@@ -165,8 +165,11 @@ pub fn Pack.save_version(mut p: Pack, now: u64, note: str = "") -> bool {
 
 /// Puts the pack back to version `n`. Anything unsaved becomes a version first.
 pub fn Pack.go_back(mut p: Pack, n: u64, now: u64) -> bool {
-    if p.version(n) is .None { return false }
+    let .Some(old) = p.version(n) else { return false }
+    let to = p.versions[old].clone()
     let _ = p.save_version(now)
+    // Saving may have made room by dropping the very one that is wanted. The next oldest goes then.
+    if p.version(n) is .None { p.versions[0] = to }
     let .Some(i) = p.version(n) else { return false }
     p.items = p.versions[i].items.clone()
     p.from_at = p.versions[i].from_at.clone()

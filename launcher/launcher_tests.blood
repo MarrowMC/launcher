@@ -624,6 +624,11 @@ test "old versions make room for new ones, and numbers are never used twice" {
         assert p.save_version(i)
     }
     assert p.versions.len() == VERSIONS_MAX && p.base == 70 && p.versions[0].n == 7
+    // Going back to the oldest saves what is unsaved, and does not push out what it goes back to.
+    p.items.push(item("late"))
+    assert p.go_back(7, 71) && p.base == 7 && p.items.len() == 7 && !p.has("late")
+    assert p.versions.len() == VERSIONS_MAX && p.versions[0].n == 7 && p.versions[1].n == 9 && p.versions[VERSIONS_MAX - 1].n == 71
+    assert p.versions[VERSIONS_MAX - 1].items.any({ i => i.id == "late" }) && p.draft().is_empty()
 }
 
 test "deleting a pack can be undone, and the last one leaves the welcome page" {
