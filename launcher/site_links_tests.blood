@@ -62,6 +62,38 @@ test "on Linux too the links of another launcher are seen, and stay with it" {
     }
 }
 
+test "a launcher in a home of its own does not take the links by itself" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("MARROW_HOME", "/tmp/trial")
+        assert !in_usual_home()
+        std.sys.Env.Test.set("MARROW_HOME", "")
+        assert in_usual_home()
+        std.sys.Env.Test.unset("MARROW_HOME")
+        assert in_usual_home()
+    }
+}
+
+test "links that the system does not give at a start are asked for again at the next one" {
+    // Once after a move, and once where they were.
+    for had in ["/old/marrow", "/new/marrow"] {
+        let s = State.open(sample(), [], 1_000_000)
+        s.program = "/new/marrow"
+        s.settings.links = had.clone()
+        s.meet_links(false)
+        s.errands.clear()
+        s.take_links(.Nowhere, "")
+        assert !s.linked() && s.settings.links == had && s.errands.is_empty()
+        s.meet_links(false)
+        assert s.errands.len() == 1
+        s.take_links(.Here, "")
+        assert s.linked()
+        // Turning them off is no such failure.
+        tell_it(mut s, .Links(false))
+        s.take_links(.Nowhere, "")
+        assert !s.linked() && s.settings.links.is_empty() && !s.links_away
+    }
+}
+
 test "links that another launcher opens are left to it until the player asks" {
     if !can_open_links() { return }
     provide { std.sys.MemFs, std.sys.Env.Test, LinkPc } {

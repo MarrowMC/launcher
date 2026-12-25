@@ -11,6 +11,10 @@ pub fn can_open_links() -> bool { std.os.target() is .Windows | .Linux }
 /// Who opens them now. `Unsure` is when the system did not say, and then nothing is changed.
 @derive(Copy, Eq, Show) priv enum Holder { Nobody, Me, Other, Unsure }
 
+/// Whether this launcher may take the links without being asked. The system starts it without
+/// `MARROW_HOME`, so from a home set by that, as in a trial, links would open in the usual one.
+priv fn in_usual_home() -> bool needs { std.sys.Env } { (std.sys.Env.var_non_empty("MARROW_HOME") ?? "").is_empty() }
+
 /// Takes the links on the first start, or again after this launcher has moved. Whoever turned them
 /// off is not asked about them again, and those of another launcher are left alone.
 priv fn meet_links(had: str) -> News needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -183,6 +187,8 @@ pub fn State.linked(s: State) -> bool { !s.settings.links.is_empty() && s.settin
 pub fn State.take_links(mut s: State, to: LinksGo, why: str) {
     s.links_away = to is .Elsewhere
     let links = if to is .Here { s.program.clone() } else { "" }
+    // Those that the system did not give as the launcher started stay wished for too.
+    if to is .Nowhere && why.is_empty() && !s.settings.links.is_empty() { s.links_away = true }
     if !s.links_away && links != s.settings.links {
         s.settings.links = links
         s.errands.push(.Settle(s.settings.clone()))

@@ -124,7 +124,7 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = fals
         for i in 0..s.packs.len() { if s.packs[i].from == e.id { s.trail.clear(); s.play_pack(i); return } }
         if !e.runs_on(GAME_LATEST) { say(mut s, mut cmds, "${e.name} runs on Minecraft ${e.games[0]}, and new packs are on ${GAME_LATEST}."); return }
         if s.waits(entry) { say(mut s, mut cmds, "${e.name} is not ready to play yet."); return }
-        if !asked { s.pressed(entry); s.seek(entry); return }
+        if !asked { s.begins = ""; s.pressed(entry); s.seek(entry); return }
         let pack = s.with_suggested(entry, s.published(entry))
         let shared = pack.shared()
         if s.twin(shared) is .None { take_published(mut s, entry, move pack, mut cmds); return }
@@ -182,11 +182,15 @@ pub fn State.found_out(mut s: State, id: str, pack: bool, more: bool) {
     if more { return }
     let known = s.catalogue.entries[entry].known()
     s.coming.retain { c => !(c.seeks && c.ids.contains(name)) }
-    if known { add(mut s, entry, mut ui.Cmds.new<Msg>(), true) }
-    else {
+    if known {
+        add(mut s, entry, mut ui.Cmds.new<Msg>(), true)
         if pack && s.begins == id { s.begins = "" }
+    }
+    else {
+        let plays = pack && s.begins == id
+        if plays { s.begins = "" }
         let name = s.catalogue.entries[entry].name.clone()
-        s.post(Notice { text: "Could not find out what is in ${name}. Check your connection and try again.", sticky: true, retry: .Some(Retry { name, also: id.clone() }) })
+        s.post(Notice { text: "Could not find out what is in ${name}. Check your connection and try again.", sticky: true, retry: .Some(Retry { name, also: id.clone(), plays }) })
     }
 }
 
@@ -279,15 +283,21 @@ priv fn play_ready(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     if entry >= s.catalogue.entries.len() || !s.catalogue.entries[entry].pack { return }
     let id = s.catalogue.entries[entry].id.clone()
     if s.packs.find_index({ p => p.from == id }) is .Some(ix) { if s.playing is .None { s.once.clear() }; s.play_pack(ix); play(mut s, mut cmds); return }
-    s.begins = id.clone()
     add(mut s, entry, mut cmds)
     let name = id_of(id, true)
-    if !s.coming.any({ c => c.seeks && c.ids.contains(name) }) { s.begins = "" }
+    if !s.coming.any({ c => c.seeks && c.ids.contains(name) }) { return }
+    // The switch on the first page is what counts here, not what was chosen on the pack's own page.
+    s.along.retain { p => p != id }
+    s.begins = id
+    // The answer can be there before the second half of a double click, which is not meant for what
+    // stands in the key's place by then.
+    s.hasty = true
+    cmds.after(std.time.millis(HASTE_MS), .Steady)
 }
 
 /// Puts the shader that goes with a published pack into it.
 priv fn State.dress_pack(s: State, mut p: Pack, entry: u64) {
-    let .Some(at) = s.catalogue.find(s.catalogue.entries[entry].suggests) else { return }
+    let .Some(at) = s.suggested(entry) else { return }
     if !s.catalogue.entries[at].runs_on(p.game) { return }
     let _ = p.add(s.catalogue, at)
     if is_built_in(s.catalogue.entries[at].id) { let _ = p.raise_bloodstream(s.catalogue, s.catalogue.entries[at].version()) }
@@ -473,7 +483,7 @@ priv fn answer_notice(mut s: State, serial: u64, how: NoticeKey, mut cmds: ui.Cm
     if how is .Dismiss { return }
     let .Some(r) = n.retry else { return }
     if !r.mods.is_empty() { s.fetch_again(r) }
-    else if !r.also.is_empty() && s.catalogue.find(r.also, true) is .Some(entry) { add(mut s, entry, mut cmds) }
+    else if !r.also.is_empty() && s.catalogue.find(r.also, true) is .Some(entry) { if r.plays { play_ready(mut s, entry, mut cmds) } else { add(mut s, entry, mut cmds) } }
 }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
