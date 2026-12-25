@@ -567,6 +567,16 @@ test "a report leaves out what a player's own world writes about who was in it" 
     ], "\n")
 
     assert redact_report("Main --quickPlaySingleplayer Our Home\r\nnext", "", "") == "Main --quickPlaySingleplayer <world>\r\nnext"
+    // Two ServerLevel markers on one line do not swallow a player named between them, and quoted
+    // unbalanced brackets, UTF-8 names, unclosed CRLF lines, and JSON args all stay intact.
+    assert redact_report("ServerLevel[First] err Player['Dana'/3, l='ServerLevel[a]b]']\nDana left", "", "") == "ServerLevel[<world>] err Player['<name>'/3, l='ServerLevel[<world>]']\n<name> left"
+    assert redact_report("'ServerLevel[Café [1]]'\r\nServerLevel[Unclosed\r\nnext", "", "") == "'ServerLevel[<world>]'\r\nServerLevel[<world>\r\nnext"
+    assert redact_report("[\"--quickPlaySingleplayer\", \"Our Home\", \"--username\", \"Erin\"]\nErin ok", "", "") == "[\"--quickPlaySingleplayer\", \"<world>\", \"--username\", \"<name>\"]\n<name> ok"
+    assert redact_report("[\"--quickPlaySingleplayer\"] --quickPlaySingleplayer --userType msa", "", "") == "[\"--quickPlaySingleplayer\"] --quickPlaySingleplayer --userType msa"
+    // Many markers on a single line without newlines stay linear.
+    let one_line_worlds = std.text.repeat("ServerLevel[Home] ", 20_000)
+    let one_line_clean = redact_report(one_line_worlds, "", "")
+    assert !one_line_clean.contains("Home") && one_line_clean.starts_with("ServerLevel[<world>] ")
 
     // A long log of only such lines goes through in one pass.
     let many = std.text.repeat("ServerLevel[Our Home] UUID of player Alice is x Player['Bob'/1 a[b] logged in with entity id 1\n", 20_000)
@@ -599,4 +609,35 @@ test "a report's log names neither the player's own mods nor their folders" {
         let logs = std.url.query_param(built.url[ISSUE_NEW.len()..].clone(), "logs")?
         assert logs == "```\nloaded <local folder>/lib.blood\n[Marrow/a local mod INFO] hi\na local mod and a local mod stopped, Mekanism did not\n```"
     }
+}
+
+test "local mod names cannot disarm token, chat, server, world, or player redaction" {
+    let who: Vec<account.Account> = [account.Account { uuid: "0123456789abcdef0123456789abcdef", name: "Alice" }]
+    let own: Vec<Item> = [
+        Item { id: "bearer", name: "Bearer", version: "0.1.0", dir: "C:/work/Alice/bearer-mod" }
+        Item { id: "chat", name: "CHAT", version: "0.1.0", dir: "c:/play/ann/Work/ChatMod" }
+        Item { id: "server", name: "ServerLevel", version: "0.1.0", dir: "D:/mods/srv" }
+        Item { id: "alicecraft", name: "Alice Craft", version: "0.1.0", dir: "D:/mods/ac" }
+    ]
+    for i in 0..40 { own.push(Item { id: "extra-${i}", name: "Extra Mod ${i}", version: "0.1.0", dir: "D:/absent/extra-${i}" }) }
+    let raw = std.text.join([
+        "Authorization: Bearer eyJ.top.secret"
+        "[12:00:00] [Render thread/INFO]: [CHAT] private message"
+        "cmd: --server 203.0.113.77"
+        "level: ServerLevel[Secret World]"
+        "[Server thread/INFO]: C:/work/Alice/bearer-mod failed to load"
+        "under home: C:\\Play\\Ann\\work\\chatmod\\lib.blood"
+        "crash in Alice Craft"
+    ], "\n")
+    let out = redact_report(raw, "C:/Play/Ann", "D:/vault/marrow", who, own)
+    for leaked in ["eyJ.top.secret", "private message", "203.0.113.77", "Secret World", "bearer-mod", "chatmod", "ChatMod", "Alice", "Craft", "C:/work"] {
+        assert !out.contains(leaked)
+    }
+    assert out.contains("<token>") && out.contains("<world>")
+    assert out.contains("[Server thread/INFO]: <local folder> failed to load")
+    assert out.contains("under home: <local folder>\\lib.blood")
+    assert out.contains("crash in a local mod")
+    // Many lines with many absent local mods stay fast.
+    let big = std.text.repeat("[12:00:00] [Render thread/INFO]: tick ok in Mekanism\n", 10_000)
+    assert redact_report(big, "C:/Play/Ann", "D:/vault/marrow", who, own).len() == big.len()
 }

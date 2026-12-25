@@ -34,7 +34,7 @@ priv const MESSAGE_AFTER: [str; 2] = ["[Server thread/INFO]: ", "<![CDATA["]
 priv const SPEAKER_MAX: u64 = 64
 priv const PLAYER_IN: str = "Player['"
 priv const WORLD_IN: str = "ServerLevel["
-priv const WORLD_FLAG: str = "--quickPlaySingleplayer"
+priv const WORLD_FLAG: str = "--quickplaysingleplayer"
 priv const CONNECTING_TO: str = "Connecting to "
 priv const LOGGED_IN_AT: str = "] logged in with entity id "
 priv const TRIMMED_NOTE: str = "Last lines (full redacted log copied to clipboard):\n"
@@ -145,60 +145,154 @@ priv fn push_local_term(mut terms: Vec<(str, str)>, needle: str, with: str) {
     terms.push((clean.clone(), with.clone()))
 }
 
-/// Replaces local mod folders, names and ids (and a player's own shader `.zip` names and ids) in a
-/// failure message or a log with generic placeholders, in one longest-first pass so placeholders are
-/// never rewritten again.
-priv fn without_local_items(said: str, items: Vec<Item>, user: str) -> str {
-    if said.is_empty() || items.is_empty() { return said.clone() }
+priv fn is_win_path(dir: str) -> bool { dir.len() >= 2 && dir.byte(1) == ':' }
+
+/// `dir` relative to `user` as `~/...`, ignoring ASCII case on Windows drive paths.
+priv fn short_dir(dir: str, user: str) -> str {
+    let p = plain_dir(dir)
+    if is_win_path(p) {
+        let u = plain_dir(user)
+        if !u.is_empty() && !u.ends_with("/") && p.len() > u.len() && p.byte(u.len()) == '/' && p[0..u.len()].eq_ignore_ascii_case(u) {
+            return "~${p[u.len()..]}"
+        }
+    }
+    folder_words(p, user)
+}
+
+/// Replaces local mod folders (full and `~/...` forms, longest first) with `<local folder>`.
+/// Skips folders whose final path segment does not appear in `text` to avoid extra full-log copies.
+priv fn without_local_dirs(text: str, items: Vec<Item>, user: str) -> str {
+    if text.is_empty() || items.is_empty() { return text.clone() }
+    let seen: Set<str> = Set.new()
     let dirs: Vec<str> = []
+    for it in items {
+        if it.dir.is_empty() { continue }
+        let key = smith.folder_key(it.dir)
+        if seen.insert(key) { dirs.push(it.dir.clone()) }
+    }
+    if dirs.is_empty() { return text.clone() }
+    dirs.sort_by { (a: str, b: str) -> std.Ordering => b.len().cmp(a.len()) }
+    let out = text.clone()
+    let low = std.text.ascii_lower_str(out)
+    for d in dirs {
+        let clean = plain_dir(d)
+        let leaf_at = match try clean.rfind("/") { .Ok(k) => k + 1, _ => 0u64 }
+        let leaf = clean[leaf_at..].clone()
+        if !leaf.is_empty() {
+            let leaf_low = std.text.ascii_lower_str(leaf)
+            let leaf_enc = ""
+            std.url.encode_component(mut leaf_enc, leaf)
+            let leaf_enc_low = std.text.ascii_lower_str(leaf_enc)
+            if !low.contains(leaf_low) && (leaf_enc_low == leaf_low || !low.contains(leaf_enc_low)) { continue }
+        }
+        let win = is_win_path(clean)
+        let next = without_dir(out, d, "<local folder>", win)
+        let short = short_dir(d, user)
+        if short.starts_with("~/") { next = without_dir(next, short, "<local folder>", win) }
+        if next != out {
+            out = move next
+            low = std.text.ascii_lower_str(out)
+        }
+    }
+    move out
+}
+
+priv fn push_local_label(mut terms: Vec<(str, str)>, label: str, with: str, is_mod: bool, who: Vec<account.Account>) {
+    let clean = label.trim().clone()
+    if clean.is_empty() { return }
+    if is_mod { push_local_term(mut terms, "The mod ${clean}", "A local mod") }
+    push_local_term(mut terms, clean, with)
+    if who.is_empty() { return }
+    // Also match a multi-word local name after `without_accounts` replaced a player name inside it.
+    let scrubbed = without_accounts(clean, who)
+    if scrubbed != clean && scrubbed != "<name>" && scrubbed != "<id>" {
+        if is_mod { push_local_term(mut terms, "The mod ${scrubbed}", "A local mod") }
+        push_local_term(mut terms, scrubbed, with)
+    }
+}
+
+/// Replaces local mod names and ids (and a player's own shader `.zip` names and ids) with generic
+/// placeholders in one longest-first pass, using a map for single words and first-byte buckets for
+/// phrases so large logs stay fast with many local items.
+priv fn without_local_names(text: str, items: Vec<Item>, who: Vec<account.Account> = []) -> str {
+    if text.is_empty() || items.is_empty() { return text.clone() }
     let terms: Vec<(str, str)> = []
     for it in items {
         if !it.dir.is_empty() {
-            if !dirs.contains(it.dir) { dirs.push(it.dir.clone()) }
-            for label in [it.name.clone(), it.id.clone()] {
-                let clean = label.trim()
-                if clean.is_empty() { continue }
-                push_local_term(mut terms, "The mod ${clean}", "A local mod")
-                push_local_term(mut terms, clean, "a local mod")
-            }
+            for label in [it.name.clone(), it.id.clone()] { push_local_label(mut terms, label, "a local mod", true, who) }
         } else if is_packed(it.id) {
             let stem = stem_of(it.id)
             let labels: Vec<str> = [it.name.clone(), packed_name(it.id), it.id.clone(), bare_id(it.id), stem.clone()]
             if !stem.is_empty() { labels.push("${stem}.zip") }
-            for label in labels { push_local_term(mut terms, label, "a local shader") }
+            for label in labels { push_local_label(mut terms, label, "a local shader", false, who) }
         }
     }
-    let out = said.clone()
-    dirs.sort_by { (a: str, b: str) -> std.Ordering => b.len().cmp(a.len()) }
-    for d in dirs {
-        out = without_dir(out, d, "<local folder>")
-        let short = folder_words(plain_dir(d), user)
-        if short.starts_with("~/") { out = without_dir(out, short, "<local folder>") }
-    }
-    if terms.is_empty() { return out }
+    if terms.is_empty() { return text.clone() }
     terms.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => b.0.len().cmp(a.0.len()) }
+    let words: Map<str, str> = Map.new()
+    let min_w: u64 = std.u64.MAX
+    let max_w: u64 = 0
+    let buckets: Vec<Vec<u64>> = []
+    for _ in 0..256 { let empty: Vec<u64> = []; buckets.push(move empty) }
+    for idx in 0..terms.len() {
+        let needle = terms[idx].0
+        if is_word_str(needle) {
+            min_w = std.num.min(min_w, needle.len())
+            max_w = std.num.max(max_w, needle.len())
+            words.insert(needle.clone(), terms[idx].1.clone())
+        } else {
+            buckets[needle.byte(0).to_u64()].push(idx)
+        }
+    }
     let kept = ""
     let done: u64 = 0
     let i: u64 = 0
-    while i < out.len() {
-        if i == 0 || !is_word_byte(out.byte(i - 1)) {
-            let matched = for (needle, with) in terms {
-                let end = i + needle.len()
-                if end <= out.len() && (end == out.len() || !is_word_byte(out.byte(end))) && out[i..].starts_with(needle) {
-                    kept.push(out[done..i])
+    let len = text.len()
+    while i < len {
+        let b = text.byte(i)
+        if i == 0 || !is_word_byte(text.byte(i - 1)) {
+            // Any matching phrase contains a non-word byte, so it is always longer than a word at `i`.
+            let slot = b.to_u64()
+            if !buckets[slot].is_empty() {
+                let matched = for idx in buckets[slot] {
+                    let needle = terms[idx].0
+                    let end = i + needle.len()
+                    if end <= len && (end == len || !is_word_byte(text.byte(end))) && text[i..].starts_with(needle) {
+                        let with = terms[idx].1
+                        kept.push(text[done..i])
+                        if i == 0 && with.starts_with("a ") { kept.push("A${with[1..]}") } else { kept.push(with) }
+                        i = end
+                        done = end
+                        break true
+                    }
+                } else { false }
+                if matched { continue }
+            }
+            if is_word_byte(b) {
+                let end = i + 1
+                while end < len && is_word_byte(text.byte(end)) { end += 1 }
+                let n = end - i
+                if n >= min_w && n <= max_w && words.lookup(text[i..end].clone()) is .Some(with) {
+                    kept.push(text[done..i])
                     if i == 0 && with.starts_with("a ") { kept.push("A${with[1..]}") } else { kept.push(with) }
-                    i = end
                     done = end
-                    break true
                 }
-            } else { false }
-            if matched { continue }
+                i = end
+                continue
+            }
         }
-        i = next_char_end(out, i)
+        i = next_char_end(text, i)
     }
-    if done == 0 { return out }
-    kept.push(out[done..])
+    if done == 0 { return text.clone() }
+    kept.push(text[done..])
     move kept
+}
+
+/// Replaces local mod folders, names and ids (and a player's own shader `.zip` names and ids) in a
+/// failure message with generic placeholders, in one longest-first pass so placeholders are never
+/// rewritten again.
+priv fn without_local_items(said: str, items: Vec<Item>, user: str) -> str {
+    without_local_names(without_local_dirs(said, items, user), items)
 }
 
 /// Builds a `Report` from the current window state. Error text, mod list and log path are filled
@@ -222,12 +316,13 @@ pub fn State.report(s: State, kind: ReportKind, with_trouble: bool) -> Report {
                 if !it.dir.is_empty() || is_packed(it.id) { local_items.push(it.clone()) }
             }
             // A mod may have another name by now than the one the pack knows it by.
-            for i in 0..local_items.len() {
+            let count = local_items.len()
+            for i in 0..count {
                 let it = local_items[i].clone()
                 if it.dir.is_empty() { continue }
                 let dir_key = smith.folder_key(it.dir)
                 for m in s.made {
-                    if m.id == it.id && smith.folder_key(m.dir) == dir_key { local_items.push(Item { name: m.name.clone(), ..it.clone() }) }
+                    if m.id == it.id && m.name != it.name && smith.folder_key(m.dir) == dir_key { local_items.push(Item { name: m.name.clone(), ..it.clone() }) }
                 }
             }
             r.mods = public_mods(p)
@@ -461,10 +556,10 @@ pub fn build_issue_url(r: Report, clean_said: str, clean_log: str, limit: u64 = 
 
 /// Replaces a directory path (in slash, backslash, escaped-backslash and percent-encoded forms)
 /// with `with`, ignoring empty and filesystem-root paths.
-priv fn without_dir(text: str, dir: str, with: str) -> str {
+priv fn without_dir(text: str, dir: str, with: str, any_case: bool = false) -> str {
     let clean = dir.replace("\\", "/")
     while clean.len() > 1 && clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
-    let win = clean.len() >= 2 && clean.byte(1) == ':'
+    let win = is_win_path(clean)
     if clean.is_empty() || clean == "/" || (win && clean.len() == 2) { return text.clone() }
     let back = clean.replace("/", "\\")
     let coded_raw = ""
@@ -473,7 +568,7 @@ priv fn without_dir(text: str, dir: str, with: str) -> str {
     let coded = coded_colon.replace("%3A", ":")
     let out = text.clone()
     for form in [back.replace("\\", "\\\\"), back, clean] {
-        out = if win { replace_ascii_ci(out, form, with) } else { out.replace(form, with) }
+        out = if win || any_case { replace_ascii_ci(out, form, with) } else { out.replace(form, with) }
     }
     for form in [coded_colon, coded] { out = replace_ascii_ci(out, form, with) }
     move out
@@ -689,7 +784,8 @@ priv fn scrub_login_addr(line: str) -> str {
 }
 
 /// Whether somebody says something in this line of a log.
-priv fn is_chat(line: str) -> bool {
+priv fn is_chat(text: str, start: u64, line_end: u64) -> bool {
+    let line = text[start..line_end]
     for mark in CHAT_MARKS { if line.contains(mark) { return true } }
     // A world writes signed chat without any mark: `<name> words`.
     for before in MESSAGE_AFTER {
@@ -715,7 +811,7 @@ priv fn without_chat_and_servers(text: str) -> str {
         let line_end = if nl > start && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
         let next = if nl < n { nl + 1 } else { n }
         let line = text[start..line_end]
-        if is_chat(line.clone()) {
+        if is_chat(text, start, line_end) {
             out.push(text[done..start])
             done = next
             changed = true
@@ -757,7 +853,7 @@ priv fn players_in(text: str) -> Vec<account.Account> {
             at = from
             if end == from || end - from > PLAYER_NAME_MAX || !text[end..].starts_with(after) { continue }
             let name = text[from..end].clone()
-            if seen.insert(name.clone()) { out.push(account.Account { uuid: "", name }) }
+            if seen.insert(std.text.ascii_lower_str(name)) { out.push(account.Account { uuid: "", name }) }
         }
     }
     let at: u64 = 0
@@ -771,55 +867,115 @@ priv fn players_in(text: str) -> Vec<account.Account> {
         while from > 0 && end - from <= PLAYER_NAME_MAX && is_word_byte(text.byte(from - 1)) { from -= 1 }
         if from == end || end - from > PLAYER_NAME_MAX { continue }
         let name = text[from..end].clone()
-        if seen.insert(name.clone()) { out.push(account.Account { uuid: "", name }) }
+        if seen.insert(std.text.ascii_lower_str(name)) { out.push(account.Account { uuid: "", name }) }
     }
     move out
+}
+
+/// Replaces `ServerLevel[name]` world names in one linear pass using balanced brackets, caching the
+/// current line end so many matches on one line never rescan it.
+priv fn without_server_levels(text: str) -> str {
+    let kept = ""
+    let done: u64 = 0
+    let at: u64 = 0
+    let nl: u64 = 0
+    let line_end: u64 = 0
+    let has_line = false
+    loop {
+        let hit = text.find_from(WORLD_IN, at) ?? break
+        let from = hit + WORLD_IN.len()
+        if !has_line || from > nl {
+            nl = text.find_from("\n", from) ?? text.len()
+            line_end = if nl > 0 && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+            has_line = true
+        }
+        if from >= line_end { at = nl; continue }
+        let quoted = hit > 0 && text.byte(hit - 1) == '\''
+        let i = from
+        let depth: u64 = 1
+        let end = line_end
+        while i < line_end {
+            let b = text.byte(i)
+            if b == '[' { depth += 1 }
+            else if b == ']' {
+                depth -= 1
+                if depth == 0 {
+                    if !quoted || (i + 1 < line_end && text.byte(i + 1) == '\'') { end = i; break }
+                    // An unbalanced `]` inside `'ServerLevel[...]'` stays part of the world name.
+                    depth = 1
+                }
+            }
+            i += 1
+        }
+        if end == from { at = from + 1; continue }
+        kept.push(text[done..from])
+        kept.push("<world>")
+        done = end
+        at = end
+    }
+    if done == 0 { return text.clone() }
+    kept.push(text[done..])
+    move kept
+}
+
+/// Replaces the world name after `--quickPlaySingleplayer` in one linear pass, handling both quoted
+/// or JSON-array arguments and unquoted spaces in `java_command:` lines.
+priv fn without_world_flag(text: str) -> str {
+    let low = std.text.ascii_lower_str(text)
+    let kept = ""
+    let done: u64 = 0
+    let at: u64 = 0
+    let nl: u64 = 0
+    let line_end: u64 = 0
+    let has_line = false
+    loop {
+        let hit = low.find_from(WORLD_FLAG, at) ?? break
+        let after = hit + WORLD_FLAG.len()
+        if !has_line || after > nl {
+            nl = text.find_from("\n", after) ?? text.len()
+            line_end = if nl > 0 && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+            has_line = true
+        }
+        let before_ok = hit == 0 || (!is_word_byte(text.byte(hit - 1)) && text.byte(hit - 1) != '-')
+        let after_ok = after < line_end && !is_word_byte(text.byte(after)) && text.byte(after) != '-'
+        if !before_ok || !after_ok { at = after; continue }
+        let start = after
+        while start < line_end && is_token_sep(text.byte(start)) { start += 1 }
+        if start >= line_end || text[start..line_end].starts_with("--") { at = start; continue }
+        let quote: u8 = if start > after + 1 && (text.byte(start - 1) == '"' || text.byte(start - 1) == '\'') { text.byte(start - 1) } else { 0u8 }
+        if quote == 0u8 && is_token_end(text.byte(start)) { at = start; continue }
+        let end = if quote != 0u8 && quoted_end(text, start, quote) is .Some(q) { q }
+            else { match try text[start..line_end].find(" --") { .Ok(i) => start + i, _ => line_end } }
+        if end == start { at = start; continue }
+        kept.push(text[done..start])
+        kept.push("<world>")
+        done = end
+        at = end
+    }
+    if done == 0 { return text.clone() }
+    kept.push(text[done..])
+    move kept
 }
 
 /// The text without the names that worlds have: in `ServerLevel[name]`, and where the game was told
 /// which world to open.
-priv fn without_worlds(text: str) -> str {
-    let out = text.clone()
-    for (mark, stops) in [(WORLD_IN, ["]'", "]"]), (WORLD_FLAG, [" --", "\r"])] {
-        let kept = ""
-        let done: u64 = 0
-        let at: u64 = 0
-        loop {
-            let from = (out.find_from(mark, at) ?? break) + mark.len()
-            at = from
-            let line_end = out.find_from("\n", from) ?? out.len()
-            let end = line_end
-            for stop in stops {
-                if (try out[from..line_end].find(stop)) is .Ok(i) { end = from + i; break }
-            }
-            if end == from { continue }
-            kept.push(out[done..from])
-            kept.push(if mark == WORLD_FLAG { " <world>" } else { "<world>" })
-            done = end
-            at = end
-        }
-        if done > 0 {
-            kept.push(out[done..])
-            out = move kept
-        }
-    }
-    move out
-}
+priv fn without_worlds(text: str) -> str { without_world_flag(without_server_levels(text)) }
 
 /// Redacts text for a public bug report: drops chat and server addresses, takes out the names of
 /// worlds and of everybody the game says was in them, applies
-/// `sendable_from` (tokens, auth schemes, home folder, and `username=` lines), scrubs a custom
-/// `home` folder, server flags, and inline `username=`/`user.name=`/`-Duser.name=`, removes account
-/// names and ids via `without_accounts` in one linear pass, then scrubs any remaining
-/// `--username`/`--uuid` flag values and standalone hyphenated UUIDs.
-pub fn redact_report(text: str, user: str, home: str, who: Vec<account.Account> = []) -> str {
+/// `sendable_from` (tokens, auth schemes, home folder, and `username=` lines), scrubs local mod
+/// folders, a custom `home` folder, server flags, and inline `username=`/`user.name=`/`-Duser.name=`,
+/// removes account names and ids via `without_accounts` in one linear pass, then scrubs any remaining
+/// `--username`/`--uuid` flag values, standalone hyphenated UUIDs, and local mod/shader names.
+pub fn redact_report(text: str, user: str, home: str, who: Vec<account.Account> = [], own: Vec<Item> = []) -> str {
     // Drop chat before scanning for `Setting user:` so chat cannot spoof the active player name.
     let out = without_worlds(without_chat_and_servers(text))
     let all: Vec<account.Account> = who.clone()
     for a in players_in(out) { all.push(a.clone()) }
-    // Scrub tokens and folders before account names so a custom `home` containing a player name is
-    // still replaced as a whole path.
+    // Scrub tokens and folders before account names so a folder containing a player name is still
+    // replaced as a whole path. Local mod folders run before `home` so one inside `home` is hidden.
     out = sendable_from(out, user)
+    out = without_local_dirs(out, own, user)
     out = without_dir(out, home, "<marrow>")
     out = scrub_report_flag(out, "--quickplaymultiplayer", "<server>")
     out = scrub_report_flag(out, "--server", "<server>")
@@ -832,7 +988,10 @@ pub fn redact_report(text: str, user: str, home: str, who: Vec<account.Account> 
     out = without_accounts(out, all)
     out = scrub_report_flag(out, "--username", "<name>")
     out = scrub_report_flag(out, "--uuid", "<id>")
-    without_uuids(out)
+    out = without_uuids(out)
+    // Scrub local mod and shader names last so a mod named like `Bearer`, `CHAT`, or `server`
+    // cannot break earlier redactors.
+    without_local_names(out, own, all)
 }
 
 /// Reads (via `read_log`, without following symlinks) and redacts any attached log, then builds the
@@ -843,7 +1002,7 @@ pub fn prepare_report(home: str, user: str, r: Report, limit: u64 = issue_url_li
     let unread_log = false
     if r.kind is .Bug && !r.log.is_empty() {
         match read_log(home, r.log) {
-            .Some(raw) => clean_log = redact_report(without_local_items(raw, r.own, user), user, home, r.who)
+            .Some(raw) => clean_log = redact_report(raw, user, home, r.who, r.own)
             .None => unread_log = true
         }
     }
