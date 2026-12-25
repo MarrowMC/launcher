@@ -47,6 +47,24 @@ test "a pack counts what is on, on Play as where it is shared" {
     assert count_on(with_shaders) == "1 mod and 1 shader"
 }
 
+test "a pack without a mod from the catalogue offers no link, and one with does" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "own", name: "Own", version: "1", dir: "/dev/own" }] }], 1_000_000)
+    s.play_pack(0)
+    assert !s.packs[0].has_link()
+    s.go(.Share)
+    let row = page_id().child("share").child("all").child("keys")
+    let w = plain_scene(s)
+    assert w.rect_of(row.child("link")) is .None && w.rect_of(row.child("none")) is .Some(_)
+    tell_it(mut s, .CopyLink)
+    assert s.to_copy is .None
+    s.packs[0].items.push(Item { id: "ember", name: "Ember", version: "1.0.0" })
+    assert s.packs[0].has_link()
+    let with = plain_scene(s)
+    assert with.rect_of(row.child("link")) is .Some(_) && with.rect_of(row.child("none")) is .None
+    tell_it(mut s, .CopyLink)
+    assert s.to_copy is .Some(_)
+}
+
 test "a question names what each mod could do, and those alike share a sentence" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: i.clone(), name: i.clone(), version: "1" } for i in ["one", "two", "three", "ember"]] }], 1_000_000)
     s.hear(.Could([("one", ["Fs", "NetRaw"]), ("two", ["Fs", "NetRaw"]), ("three", ["Process"])]))
@@ -168,4 +186,74 @@ test "Undo takes back its own deed, and what else was said stays" {
     assert undo.y >= deed.y && undo.y + undo.h <= deed.y + deed.h && rest.y >= deed.y + deed.h
     tell_it(mut s, .Undo)
     assert s.packs[0].has("ember") && s.notice is .Some(n) && n.text == "The download was cut off." && !n.undoes()
+}
+
+test "a row that opens nothing shows its way out, whatever the pointer is on" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.hear(.Stocked([in_stock("ember"), in_stock("shader/+BSL_v10")]))
+    s.enter(.Library)
+    let w = plain_scene(s)
+    let list = page_id().child("library").child("list")
+    let own = s.stock.find_index({ o => o.id == "shader/+BSL_v10" }) ?? 99
+    let at = s.pile.find_index({ p => p == .Stock(own) }) ?? 99
+    let row = w.rect_of(list.index(at).child("stock").index(own)) ?? assert false
+    let key = list.index(at).child("stock").index(own).child("room").child("away")
+    let r = w.rect_of(key) ?? assert false
+    // Pointing at the row next to it changes nothing about this one.
+    w.input_with(mut s, .Move { x: row.x + 20.0, y: row.y - 20.0 }, paint, react)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    assert w.rect_of(key) == .Some(r) && s.catalogue.find(s.stock[own].id) is .None
+}
+
+test "a mod that needs a fix says so in a small window too" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.made = [in_making("Lantern", GAME_LATEST)]
+    s.broken.insert(s.made[0].dir.clone(), "lib.blood, line 41: no")
+    s.keep = .Yours
+    s.enter(.Library)
+    small_window(mut s)
+    s.refit()
+    let at = s.pile.find_index({ p => p == .Made(0) }) ?? 99
+    let w = plain_scene(s)
+    let words = page_id().child("library").child("list").index(at).child("made").index(0).child("what").child("words")
+    assert w.rect_of(words.child("line").child("fix")) is .Some(r) && r.w > 60.0
+}
+
+test "where one's own mods are looked for is said as it is on each system" {
+    assert yours_words(false).contains("Documents or dev") && !yours_words(true).contains("Documents")
+}
+
+test "a world elsewhere has the picture of its pack to stand for it" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, art: "dusk" }, Pack { id: "p2", name: "B", game: GAME_LATEST, art: "noon" }], 1_000_000)
+    s.show_pack(0)
+    s.wanted.clear()
+    s.take_saves("p1", [World { folder: "a", name: "A" }], [Elsewhere { pack: "p2", world: World { folder: "b", name: "B" } }])
+    assert s.wanted.contains("dusk@icon") && s.wanted.contains("noon@icon")
+    assert s.pack_art("p2") == "noon" && s.pack_art(ORDINARY).is_empty()
+}
+
+test "a shared pack names what it brings and which of it reaches out or listens" {
+    let s = State.open(sample(), [], 1_000_000)
+    let (a, b) = (s.catalogue.find("ember") ?? 99, s.catalogue.find("rift") ?? 99)
+    for i in [a, b] { s.catalogue.entries[i].reaches_out = false; s.catalogue.entries[i].asks = ["Play sound"] }
+    assert dangers(s, ["ember", "rift", "nobody"]).is_empty()
+    s.catalogue.entries[a].asks = [ASKS_MIC.clone(), "Play sound"]
+    s.catalogue.entries[b].reaches_out = true
+    s.catalogue.entries[b].asks = [cap_label("Fs"), cap_label("NetRaw")]
+    assert dangers(s, ["ember", "rift"]) == ["Rift can reach outside Minecraft.", "Ember can hear your microphone."]
+    assert danger_of(s.catalogue.entries[b]) == "Read & write PC files, Direct internet access" && danger_of(s.catalogue.entries[a]) == ASKS_MIC
+    s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: "ember", v: "1" }, SharedMod { i: "rift", v: "1" }] })
+    s.go(.Open)
+    for small in [false, true] {
+        if small { small_window(mut s) }
+        let w = plain_scene(s)
+        let all = page_id().child("open").child("all")
+        let said = w.rect_of(all.child("dangers").child("line").index(1)) ?? assert false
+        let take = w.rect_of(all.child("keys").child("take")) ?? assert false
+        assert said.y + said.h <= take.y && take.y + take.h <= s.win.h
+    }
+    // On its own page it shows without scrolling, however small the window.
+    s.go(.Mod(a))
+    let w = plain_scene(s)
+    assert w.rect_of(page_id().child("who").child("line").child("words").child("warn").index(0)) is .Some(r) && r.y + r.h < s.win.h
 }

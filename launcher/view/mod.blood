@@ -221,10 +221,45 @@ priv fn story(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
 priv fn powers(mut v: ui.View<Msg>, e: Entry, k: Kit) {
     v.col("powers", ui.Box { gap: 9.0 }) { mut v =>
         v.text("label", "Permissions", k.small)
-        if e.reaches_out { v.text("where", "Can reach outside Minecraft", k.strong) }
-        if e.hears() { v.text("hears", "Can hear your microphone", k.strong) }
+        if e.reaches_out { v.text("where", REACHES_OUT, k.strong) }
+        if e.hears() { v.text("hears", HEARS_YOU, k.strong) }
         if !e.reaches_out && !e.hears() { v.text("where", "Asks for nothing outside Minecraft", k.strong) }
         for i in 0..e.asks.len() { if e.asks[i] != ASKS_MIC { v.row_at("ask", i, ui.Box {}) { mut v => v.text("words", e.asks[i], k.soft) } } }
+    }
+}
+
+/// Which of these mods can do what matters most, each named: `Earshot can hear your microphone.` Says
+/// so when none can.
+priv fn dangers(s: State, ids: Vec<str>) -> Vec<str> {
+    let (out, ears): (Vec<str>, Vec<str>) = ([], [])
+    for id in ids {
+        let .Some(at) = s.catalogue.find(id) else { continue }
+        let e = s.catalogue.entries[at]
+        if e.reaches_out { out.push(e.name.clone()) }
+        if e.hears() { ears.push(e.name.clone()) }
+    }
+    let lines: Vec<str> = []
+    if !out.is_empty() { lines.push("${either(out)} can reach outside Minecraft.") }
+    if !ears.is_empty() { lines.push("${either(ears)} can hear your microphone.") }
+    move lines
+}
+
+/// What of that one mod asks for, in the words of its own page, or nothing.
+priv fn danger_of(e: Entry) -> str {
+    let all = [cap_label(c) for c in e.reach()]
+    if e.reaches_out && all.is_empty() { all.push(REACHES_OUT.clone()) }
+    if e.hears() { all.push(ASKS_MIC.clone()) }
+    std.text.join(all, ", ")
+}
+
+/// The same for all that a published pack brings.
+priv fn pack_powers(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    if !e.known() { return }
+    let all = dangers(s, [m.id.clone() for m in e.mods])
+    v.col("powers", ui.Box { gap: 9.0 }) { mut v =>
+        v.text("label", "Permissions", k.small)
+        if all.is_empty() { v.text("none", "Asks for nothing outside Minecraft", k.strong) }
+        for i in 0..all.len() { v.row_at("line", i, ui.Box {}) { mut v => v.text("words", all[i], k.strong) } }
     }
 }
 
@@ -239,6 +274,8 @@ priv fn contents(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
                     v.on_click(.OpenMod(at))
                     icon(mut v, "block", s, s.catalogue.entries[at], 32.0, k)
                     v.text("name", s.catalogue.entries[at].name, k.link)
+                    let danger = danger_of(s.catalogue.entries[at])
+                    if !danger.is_empty() { v.text_box("danger", danger, .Fill, .Fixed(18.0), k.small_lit) }
                 }
                 heed(mut v, k.focus, v.id_at("mod", i))
             }
@@ -249,7 +286,7 @@ priv fn contents(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
 /// The page's narrow column: what it may do, facts, what comes along, and which packs hold it.
 priv fn side(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
     v.col("side", ui.Box { w: .Fixed(SIDE_W), gap: 28.0 }) { mut v =>
-        if !e.pack { powers(mut v, e, k) }
+        if e.pack { pack_powers(mut v, s, e, k) } else { powers(mut v, e, k) }
         v.col("facts", ui.Box { gap: 11.0 }) { mut v =>
             fact(mut v, "game", "Minecraft", e.games[0], k)
             if !e.pack { fact(mut v, "side", "Needed by", match e.side { .Yours => "Only you", .Server => "The server", .Everyone => "Everyone playing" }, k) }
@@ -311,6 +348,11 @@ priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k:
                     v.text_box("version", version_words(s, e), .Fill, .Fixed(18.0), k.small)
                 }
                 if keyed && e.upstream is .Some(_) { v.text("port", "Unofficial port", k.small) }
+                // The column that says this is far down the page here, and this has to be seen first.
+                if keyed {
+                    let first = if e.pack { dangers(s, [m.id.clone() for m in e.mods]) } else { e.warns() }
+                    for i in 0..first.len() { v.row_at("warn", i, ui.Box {}) { mut v => v.text("words", first[i], k.strong) } }
+                }
             }
             if keyed { way_beside(mut v, s, entry, k) } else { v.spacer("room", .Fixed(SIDE_W + COLUMN_GAP - 24.0), .Fixed(1.0)) }
         }
@@ -338,7 +380,7 @@ priv const BESIDE_TOP: f32 = HEAD_TOP
 /// About how tall the narrow column is, never less than it turns out.
 priv fn side_h(s: State, e: Entry) -> f32 {
     let holding = [i for i in 0..s.packs.len() if s.packs[i].has(e.id)].len()
-    let lines = 8 + e.asks.len() + e.needs.len() + holding + (if e.suggests.is_empty() { 0u64 } else { 2u64 })
+    let lines = 8 + e.mods.len() / 2 + e.asks.len() + e.needs.len() + holding + (if e.suggests.is_empty() { 0u64 } else { 2u64 })
     WAYS_H + 8.0 + ASIDE_H + 6.0 * 28.0 + 34.0 * lines.to_f32()
 }
 

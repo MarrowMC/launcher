@@ -25,10 +25,11 @@ priv fn pack_way(mut v: ui.View<Msg>, k: Kit) {
 
 /// The way out of the library for a row, in the words of what it does. It shows while the pointer
 /// or the keyboard is on the row, and its place is always there.
-priv fn away(mut v: ui.View<Msg>, words: str, room: f32, k: Kit, move msg: Msg) {
+/// `still` is for a row that opens nothing: that has no pointer to follow, so there it always shows.
+priv fn away(mut v: ui.View<Msg>, words: str, room: f32, k: Kit, move msg: Msg, still: bool = false) {
     v.row("room", ui.Box { w: .Fixed(room), justify: .End }) { mut v =>
         let lit = v.scope_id().child("away") == k.focus
-        let near = v.style(ui.Style { radius: R_KEY, opacity: if lit { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true, hover_bg: .Some(k.look.key) })
+        let near = v.style(ui.Style { radius: R_KEY, opacity: if lit || still { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: !still, hover_bg: .Some(k.look.key) })
         v.row("away", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: near }) { mut v =>
             v.on_click(move msg)
             v.text("words", words, k.link_small)
@@ -53,8 +54,8 @@ priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
         let roomy = wide(s.win)
         // What a pack has cannot be taken away from under it. Under the pointer it says which.
         if packs > 0 {
-            let there = v.style(ui.Style { hover_opacity: .Some(0.0), inherit_hover: true })
-            let then = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+            let there = v.style(ui.Style { hover_opacity: if known is .None { .None } else { .Some(0.0) }, inherit_hover: true })
+            let then = v.style(ui.Style { opacity: 0.0, hover_opacity: if known is .None { .None } else { .Some(1.0) }, inherit_hover: true })
             v.stack("packs", ui.Box { w: .Fixed(if roomy { SIZE_W + 16.0 + ROOM_W } else { ROOM_W }), h: .Fixed(18.0) }) { mut v =>
                 v.row("sum", ui.Box { justify: .End, gap: 16.0, style: there }) { mut v =>
                     if roomy { v.text("size", size_small(o.bytes), k.small) }
@@ -64,7 +65,7 @@ priv fn stock_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             }
         } else {
             if roomy { v.row("size", ui.Box { w: .Fixed(SIZE_W), h: .Fixed(18.0), justify: .End }) { mut v => v.text("words", size_small(o.bytes), k.small) } }
-            away(mut v, "Remove", ROOM_W, k, .LetGo(o.id.clone()))
+            away(mut v, "Remove", ROOM_W, k, .LetGo(o.id.clone()), known is .None)
         }
         v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center }) { mut v =>
             if known is .Some(at) { way_key(mut v, s, at, false, false, WAY_W, KEY_H, k) }
@@ -113,7 +114,12 @@ priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             else if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) }
             else { letter(mut v, "block", m.name, ICON, k) }
             v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
-                titled(mut v, s, m.name, if about.is_empty() { m.version.clone() } else { "${m.version} in ${folder}" }, k)
+                if broken && !wide(s.win) {
+                    v.row("line", ui.Box { h: .Fixed(20.0), gap: 8.0, align: .End }) { mut v =>
+                        v.text("name", m.name, k.strong)
+                        v.text_box("fix", "Needs a fix", .Fill, .Fixed(18.0), k.small_lit)
+                    }
+                } else { titled(mut v, s, m.name, if about.is_empty() { m.version.clone() } else { "${m.version} in ${folder}" }, k) }
                 match s.broken.lookup(m.dir) {
                     .Some(why) => v.text_box("why", why, .Fill, .Fixed(20.0), k.body)
                     .None => v.text_box("about", if about.is_empty() { folder.clone() } else { about.clone() }, .Fill, .Fixed(20.0), k.soft)
@@ -167,10 +173,13 @@ priv fn heading(mut v: ui.View<Msg>, words: str, sum: str, k: Kit, way: str = ""
     }
 }
 
+/// Where one's own mods are looked for. On macOS nobody may look into Documents without asking.
+priv fn yours_words(macos: bool) -> str { "Mods you make in ${if macos { "dev or Developer" } else { "Documents or dev" }} show up here, and Play builds them. Is yours somewhere else?" }
+
 /// What a part of the library is for, while it has nothing.
 priv fn bare_row(mut v: ui.View<Msg>, part: Part, k: Kit) {
     let (words, key, msg): (str, str, Msg) = match part {
-        .Yours => ("Mods you make in Documents or dev show up here, and Play builds them. Is yours somewhere else?", "Add a folder", .AddFolder)
+        .Yours => (yours_words(std.os.macos()), "Add a folder", .AddFolder)
         .Shaders => ("Shaders you download are kept here, and so are shader packs you bring.", "Browse shaders", .BrowseFor(.Shaders))
         .All | .Mods => ("Mods and shaders you download are kept here, ready for any pack.", "Browse mods", .BrowseFor(.Mods))
     }
