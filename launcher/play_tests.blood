@@ -313,7 +313,8 @@ test "one press on the first page makes the pack, with its shader, and goes on t
             let was = (w.rect_of(keys.child("start")), w.rect_of(keys.child("new")))
             w.input_with(mut s, .Activate { id: keys.child("start") }, paint, react)
             // It is looked up first, and the key says so in its own place.
-            assert s.packs.is_empty() && s.coming.len() == 1
+            assert s.packs.is_empty() && s.coming.len() == 1 && s.hasty
+            tell_it(mut s, .Steady)
             let on = plain_scene(s)
             assert was.0 is .Some(_) && on.rect_of(keys.child("busy")) == was.0 && on.rect_of(keys.child("new")) == was.1
             s.found_out("starter", true, false)
@@ -434,6 +435,41 @@ test "the switch on the first page decides about the shader, whatever was chosen
         s.found_out("starter", true, false)
         assert s.packs.len() == 1 && s.packs[0].has("chandelier") == look && s.starts.len() == 1 && s.along.is_empty()
     }
+}
+
+test "a second press on the first page's key stops nothing, and opens no browser" {
+    let c = sample()
+    let at = c.find("starter", true) ?? 99
+    c.entries[at].suggests = "chandelier"
+    let s = State.open(c.clone(), [], 1_000_000)
+    s.know(me_book())
+    let w = plain_scene(s)
+    let start = w.rect_of(page_id().child("home").child("words").child("keys").child("start")) ?? assert false
+    let (x, y) = (start.x + 40.0, start.y + 20.0)
+    w.input_with(mut s, .Down { x, y }, paint, react)
+    w.input_with(mut s, .Up { x, y }, paint, react)
+    assert s.coming.len() == 1
+    // The second half finds the key still looking, or a game that has just begun.
+    w.input_with(mut s, .Down { x, y }, paint, react)
+    w.input_with(mut s, .Up { x, y }, paint, react)
+    assert s.coming.len() == 1
+    s.found_out("starter", true, false)
+    tell_it(mut s, .Stop)
+    assert s.starts.len() == 1 && !s.stop_game && s.playing is .Some(p) && !p.stopping
+    tell_it(mut s, .Steady)
+    tell_it(mut s, .Stop)
+    assert s.stop_game
+    // Signed out, that half lands on Sign in, and opens no browser.
+    let out = State.open(c.clone(), [], 1_000_000)
+    tell_it(mut out, .PlayReady(at))
+    out.found_out("starter", true, false)
+    let sign = page_id().child("account").child("words").child("keys").child("sign")
+    let door = plain_scene(out)
+    door.input_with(mut out, .Activate { id: sign }, paint, react)
+    assert out.page is .Account && out.entering is .None && out.knocks.is_empty()
+    tell_it(mut out, .Steady)
+    door.input_with(mut out, .Activate { id: sign }, paint, react)
+    assert out.entering is .Some(_) && out.knocks.len() == 1
 }
 
 test "a press on a pack's row opens that pack, and what is newer in it can be pressed" {
