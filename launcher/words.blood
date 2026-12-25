@@ -109,10 +109,13 @@ pub fn State.lands(mut s: State, ns: u64) -> bool {
     // A link can bring another pack under the pointer that was about to add the one before.
     let offer = s.landed_offer != s.offer_turn && s.offered is .Some(_)
     s.landed_offer = s.offer_turn
-    if offer || s.landed_turn != s.trouble_turn {
-        s.landed_turn = s.trouble_turn
-        s.landed = offer || (s.trouble is .Some(t) && t.waits())
+    let trouble = s.landed_turn != s.trouble_turn
+    s.landed_turn = s.trouble_turn
+    if offer || (trouble && s.trouble is .Some(t) && t.waits()) {
+        s.landed = true
         s.landed_ns = ns
+    } else if trouble && s.offered is .None {
+        s.landed = false
     }
     if s.landed && ns >= s.landed_ns && ns - s.landed_ns >= LANDED_NS { s.landed = false }
     s.landed
