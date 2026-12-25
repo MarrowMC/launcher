@@ -248,3 +248,33 @@ test "a pack with nothing in it to share makes no picture, and one somebody else
     let read: Option<Shared> = try Shared.read(old)
     assert read is .None
 }
+
+test "a pack too large for a link or a picture says that, and never shares only a part of itself" {
+    let long: Vec<Item> = [one_item("mod-with-a-rather-long-name-${i}") for i in 0..1_200]
+    let many: Vec<Item> = [one_item("m${i}") for i in 0..2_001]
+    assert offers_of(long) == (false, true, true) && offers_of(many) == (false, false, true)
+    let p = Pack { id: "p1", name: "A", game: GAME_LATEST, items: move long }
+    assert Shared.read(p.shared().bytes() ?? [])? == p.shared()
+    assert no_link_words(p, false) == "This pack is too large for a link."
+    p.items = move many
+    assert no_link_words(p, true) == "This pack is too large to share."
+    p.items = [one_item("shader/amber")]
+    assert no_link_words(p, false) == "A link needs a mod from the catalogue."
+    p.items = [one_item("ember", false)]
+    assert no_link_words(p, true) == "There is nothing in this pack to share yet."
+}
+
+test "the page of sharing says what the link leaves out that the picture keeps" {
+    let said = page_id().child("share").child("all").child("head")
+    for (version, art, versions, own) in [("0.2.0", "dusk", true, false), ("", "dusk", false, false), ("", "own/p1/2026-12-24_00.30.11", false, true)] {
+        let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, art: art.clone(), items: [Item { id: "ember", name: "Ember", version: version.clone() }] }], 1_000_000)
+        small_window(mut s)
+        s.play_pack(0)
+        s.go(.Share)
+        let w = plain_scene(s)
+        assert (w.rect_of(said.child("versions")) is .Some(_)) == versions && (w.rect_of(said.child("own")) is .Some(_)) == own
+        assert w.rect_of(page_id().child("share").child("all").child("keys")) is .Some(r) && r.y + r.h <= s.win.h
+        let .Some(Link.Shared(l)) = read_link(s.packs[0].link()) else { assert false; return }
+        assert l.mods[0].v.is_empty() && s.packs[0].shared().mods[0].v == version && s.packs[0].shared().art == "dusk"
+    }
+}
