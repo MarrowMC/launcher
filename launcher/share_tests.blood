@@ -117,3 +117,51 @@ test "the keys to add as new and to update stand in the same places, whoever mad
     }
     assert seen[0].x == seen[2].x && seen[1].x == seen[3].x && seen[1].w == seen[3].w
 }
+
+test "a double click on Paste adds and plays nothing" {
+    for small in [false, true] {
+        let s = State.open(sample(), [], 1_000_000)
+        if small { small_window(mut s) }
+        let (a, b) = (s.catalogue.find("ember") ?? 99, s.catalogue.find("rift") ?? 99)
+        s.catalogue.entries[a].asks = [ASKS_MIC.clone()]
+        s.catalogue.entries[b].asks = [cap_label("Fs")]
+        s.catalogue.entries[b].reaches_out = true
+        tell_it(mut s, .OpenShared)
+        let paste = plain_scene(s).rect_of(open_keys().child("paste")) ?? assert false
+        tell_it(mut s, .PasteCode)
+        s.pasted_text("https://marrowmc.com/packs/shared/?name=Winter&mods=ember,rift", ui.Id.none())
+        // The one lies over the other.
+        let play = plain_scene(s).rect_of(offer_keys(s).child("play")) ?? assert false
+        assert play.x < paste.x + paste.w && play.y < paste.y + paste.h && paste.y < play.y + play.h
+        for msg in [Msg.TakeAndPlay, Msg.TakeCode, Msg.RenewCode] { tell_it(mut s, msg.clone()) }
+        assert s.packs.is_empty() && s.offered is .Some(_) && s.page is .Open
+        tell_it(mut s, .Steady)
+        tell_it(mut s, .TakeCode)
+        assert s.packs.len() == 1
+    }
+}
+
+test "an empty field is not called wrong after coming back from a pack" {
+    let s = State.open(sample(), [], 1_000_000)
+    tell_it(mut s, .OpenShared)
+    s.pasted_text("no link", ui.Id.none())
+    assert s.misread
+    s.follow("https://marrowmc.com/packs/shared/?name=Winter&mods=ember")
+    tell_it(mut s, .Back)
+    assert s.page is .Open && s.offered is .None && s.pasted.value.is_empty()
+    assert plain_scene(s).rect_of(open_keys().child("not")) is .None
+}
+
+test "a picture on a share, a device or behind a link is not opened" {
+    let root = if std.os.windows() { "C:" } else { "" }
+    provide { std.sys.MemFs } {
+        let shared = Shared { name: "Winter", game: GAME_LATEST, mods: [SharedMod { i: "ember", v: "" }] }
+        let png = image.png.encode(band(shared.bytes() ?? assert false)) ?? assert false
+        std.sys.Fs.make_dir_all("${root}/pics")?
+        std.sys.Fs.write("${root}/pics/a.png", png)?
+        std.sys.Fs.symlink("${root}/pics/a.png", "${root}/pics/link.png")?
+        assert handed_file("${root}/pics/a.png") is .Handed { pack, chosen: false } && pack == shared
+        assert handed_file("${root}/pics/link.png") is .Say(_)
+        assert handed_file("//host/share/a.png") is .Say(said) && said == NOT_LOCAL
+    }
+}

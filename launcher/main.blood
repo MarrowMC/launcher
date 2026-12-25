@@ -327,6 +327,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         for errand in move errands {
             let is_refresh = errand is .Refresh
             let is_choose = errand is .Choose | .ChoosePack | .ChoosePicture
+            let is_link = errand is .Link(_) | .MeetLinks { .. }
             let is_bring = errand is .BringWorld { .. }
             let is_tidy = errand is .Tidy(_)
             if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek { .. } || is_refresh) {
@@ -334,7 +335,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 continue
             }
             // A picture of the window changes nothing on the computer it is taken on.
-            if !a.shot.is_empty() && (errand is .Link(_) || errand is .MeetLinks { .. }) { continue }
+            if !a.shot.is_empty() && is_link { s.linking = false; s.link_next = .None; continue }
             if errand is .Seek { .. } {
                 if s.seeking { s.reseek = true; continue }
                 if chores.send(Sent { host, errand }) is .Ok(_) { s.seeking = true; s.away += 1 }
@@ -345,6 +346,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 if is_refresh { s.refreshing = false }
                 if is_choose { s.choosing = false }
                 if is_tidy { s.clearing = false }
+                if is_link { s.linking = false; s.link_next = .None }
                 if is_bring { s.copying = ""; s.copying_into = "" }
             }
         }

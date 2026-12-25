@@ -421,7 +421,7 @@ priv fn copy_card(home: str, code: str, art: str) -> bool needs { std.sys.Clock,
 /// copied at all, only who `asked` hears of it.
 priv fn copied(home: str, asked: bool) -> News needs { std.sys.Clock, std.sys.Fs, Clip } {
     if copied_file() is .Some(path) {
-        if path.ends_with(".png") { return handed(read_file(path)) }
+        if path.ends_with(".png") { return handed_file(path) }
         if game.has_zip_ext(path) { return keep(home, path, false) }
     }
     match copied_png(CARD_MAX) { .Some(bytes) => handed(read_picture(bytes)), .None => .Say(if asked { "There is nothing to paste. Copy the link or the picture first." } else { "" }) }
@@ -438,6 +438,16 @@ priv fn keep(home: str, path: str, chosen: bool) -> News needs { std.sys.Fs } {
 priv fn handed(found: Option<Shared>, chosen: bool = false) -> News {
     let none = "There is no Marrow pack in that picture. Ask for the original, or for the link."
     match found { .Some(s) => .Handed { pack: s.clone(), chosen }, .None => if chosen { .ChoseNone(none) } else { .Say(none) } }
+}
+
+/// The same for a picture at a path from outside, which has to pass what a chosen one does. One on a
+/// share is not even looked at, since asking for it already tells the other side who asks.
+priv fn handed_file(path: str) -> News needs { std.sys.Fs } {
+    match read_chosen_picture(path) {
+        .Handed { pack, .. } => .Handed { pack: pack.clone(), chosen: false }
+        .ChoseNone(why) => .Say(why.clone())
+        other => other.clone()
+    }
 }
 
 /// Why no window to choose a file in came up.
@@ -597,7 +607,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Shots(id) => .Took { id: id.clone(), shots: find_shots(home, id) }
             .Copy { code, art } => .Say(if copy_card(home, code, art) { "Picture copied. Paste it into a chat." } else { "Could not copy the picture. Save it instead." })
             .Held { asked } => copied(home, asked)
-            .Picture(path) => handed(read_file(path))
+            .Picture(path) => handed_file(path)
             .Find => .Found(find_cards(dir))
             .Visit(url) => {
                 visit(url)

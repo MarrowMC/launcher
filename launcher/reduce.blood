@@ -416,6 +416,7 @@ priv fn go_back(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.page is .Open && s.offered is .Some(_) && !s.pasted.value.is_empty() {
         s.offered = .None
         s.pasted.set("")
+        s.misread = false
         s.attend(mut cmds, .Code)
         return
     }
@@ -648,12 +649,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.settings.memory_mb = 0
             s.errands.push(.Settle(s.settings.clone()))
         }
-        .Links(on) => if can_open_links() {
-            s.settings.links = if on { s.program.clone() } else { "" }
-            s.links_away = false
-            s.errands.push(.Link(on))
-            s.errands.push(.Settle(s.settings.clone()))
-        }
+        .Links(on) => if can_open_links() { s.turn_links(on) }
         .Note(change) => {
             let was = s.note.value.clone()
             let _ = s.note.apply_change(change)
@@ -936,17 +932,25 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let _ = s.pasted.apply_change(change)
             s.typed(.Code, was)
         }
-        .PasteCode => s.to_paste = true
+        .PasteCode => {
+            s.to_paste = true
+            // The keys of the pack that comes stand where Paste is, and the second half of a double
+            // click on that is no answer to them.
+            s.hasty = true
+            cmds.after(std.time.millis(HASTE_MS), .Steady)
+        }
         .ChoosePicture => s.choose_by(.ChoosePicture)
         .TryCode => {
             let text = s.pasted.value.trim().clone()
             if read_link(text) is .Some(_) { s.follow(text) } else { s.misread = !text.is_empty() && s.offered is .None }
         }
         .TakeCode => {
+            if s.hasty { return }
             let .Some(shared) = std.mem.take(mut s.offered) else { return }
             take(mut s, shared, mut cmds)
         }
         .TakeAndPlay => {
+            if s.hasty { return }
             let .Some(peek) = s.offered else { return }
             if s.twin(peek) is .Some(_) || peek.items(s.catalogue).any({ i => s.catalogue.find(i.id) is .None }) { return }
             let .Some(shared) = std.mem.take(mut s.offered) else { return }
@@ -954,6 +958,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             play_seen(mut s, mut cmds)
         }
         .RenewCode => {
+            if s.hasty { return }
             let .Some(shared) = std.mem.take(mut s.offered) else { return }
             if s.twin(shared) is .Some(ix) { renew(mut s, ix, shared, mut cmds) }
         }
