@@ -39,7 +39,7 @@ priv fn State.slides(mut s: State, mut cmds: ui.Cmds<Msg>) {
 /// do to whatever came under the pointer.
 priv fn Msg.lands(m: Msg) -> bool {
     match m {
-        .OpenMod(_) | .OpenItem(_) | .OpenMade(_) | .OpenPack(_) => true
+        .OpenMod(_) | .OpenItem(_) | .OpenMade(_) | .OpenPack(_) | .PlayAt(_) => true
         .AddEntry(_) | .AddLook(_) | .AddMade(_) | .AddPacked(_) | .UseRelease { .. } | .GetPack(_) => true
         .LeaveOut(_) | .DropMade(_) | .DropPacked(_) | .Remove(_) | .Toggle(_) | .CallOff(_) => true
         .LetGo(_) | .DropFolder(_) | .HideMade(_) | .Unhide(_) => true
@@ -573,6 +573,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.reshelve(false)
             s.enter(.Packs)
         }
+        .AllPacks => {
+            // The packs come up where the pointer is.
+            s.hasty = true
+            s.slides(mut cmds)
+            update(mut s, .Packs, mut cmds)
+        }
         .Account => {
             s.trail.clear()
             s.enter(.Account)
@@ -797,7 +803,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Renew => s.renew_now()
         .Channel(to) => s.follow_channel(to)
         .EditPack => if s.at is .Some(_) { s.go(.Pack) }
-        .EditAt(ix) => if ix < s.packs.len() {
+        .EditAt(ix) => if ix < s.packs.len() && !s.hasty {
             s.slides(mut cmds)
             s.at = .Some(ix)
             s.tab = .Mods
