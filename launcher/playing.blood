@@ -298,34 +298,38 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
             }
             .Stuck { said: "No world could open with ${together(whole.names(bad))}.", todo: "Play without ${if bad.len() == 1 { "it" } else { "them" }}, or go back to a version of the pack that worked.", log: game.output_path(c.dir), fix: .Without(bad) }
         }
-        .Crashed { .. } => {
-            let t = game.explain(c.dir, began, loaded)
-            // Whatever broke may be a file that only looked whole.
-            if !t.known { game.doubt(games_dir(home), s.game)? }
-            if !t.known || t.cure is .Without { .. } {
-                if spoiled(home, whole, [f.mod.clone() for f in mods.mods], c.dir) is .Some(w) { return w.clone() }
+        .Crashed { .. } => after_crash(home, whole, s.game, [f.mod.clone() for f in mods.mods], c.dir, began, loaded)?
+    }
+}
+
+/// Explains a crash and doubts the game's install when the next Play must check every file.
+priv fn after_crash(home: str, whole: Start, game_id: str, mods: Vec<store.Mod>, dir: str, began: u64, loaded: Vec<game.Loaded>) -> Word
+    needs { std.sys.Fs } fails { game.Error } {
+    let t = game.explain(dir, began, loaded)
+    // Whatever broke may be a file that only looked whole.
+    if !t.known || t.check { game.doubt(games_dir(home), game_id)? }
+    if !t.known || t.cure is .Without { .. } {
+        if spoiled(home, whole, mods, dir) is .Some(w) { return w.clone() }
+    }
+    let fix: Fix = match t.cure {
+        .Unknown => .Nothing
+        .Elsewhere => .Elsewhere
+        .MoreMemory => .MoreMemory
+        .LessMemory => .LessMemory
+        .Without { id } => .Without([id.clone()])
+    }
+    let (said, todo) = (t.advice.said.clone(), t.advice.todo.clone())
+    // The game knows the mod by its id, and the player by its name.
+    if t.cure is .Without { id } {
+        for i in whole.mods {
+            if i.id == id {
+                said = "The mod ${i.name} crashed the game."
+                todo = "Play without ${i.name}, or go back to a version of the pack that worked."
+                break
             }
-            let fix: Fix = match t.cure {
-                .Unknown => .Nothing
-                .Elsewhere => .Elsewhere
-                .MoreMemory => .MoreMemory
-                .LessMemory => .LessMemory
-                .Without { id } => .Without([id.clone()])
-            }
-            let (said, todo) = (t.advice.said.clone(), t.advice.todo.clone())
-            // The game knows the mod by its id, and the player by its name.
-            if t.cure is .Without { id } {
-                for i in whole.mods {
-                    if i.id == id {
-                        said = "The mod ${i.name} crashed the game."
-                        todo = "Play without ${i.name}, or go back to a version of the pack that worked."
-                        break
-                    }
-                }
-            }
-            .Stuck { said, todo, log: t.log.clone(), fix }
         }
     }
+    .Stuck { said, todo, log: t.log.clone(), fix }
 }
 
 /// What the player calls the mods `ids`.

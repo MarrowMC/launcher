@@ -171,3 +171,72 @@ test "microphone trust stays separate from host access and tracks last-played ve
         assert look_up_own(start_both) is .All(_)
     }
 }
+
+priv struct FakeSite { priv files: Map<str, Vec<u8>> = Map.new(), priv open: Vec<Vec<u8>> = [] }
+
+priv shareable service FakeFiles {
+    fn put(url: str, bytes: Vec<u8>)
+}
+
+priv layer FakeSite.Live: net.Net, FakeFiles {
+    let site: std.sync.Shared<std.sync.Mutex<FakeSite>> = std.sync.Shared.new_mutex<FakeSite>(FakeSite {})
+    fn open(req: net.Request) -> net.Reply fails { net.Fault } {
+        site.with_mutex { mut s =>
+            let body: Vec<u8> = s.files.lookup(req.url) ?? []
+            let status: u64 = if s.files.contains(req.url) { 200 } else { 404 }
+            s.open.push(move body)
+            net.Reply { id: s.open.len(), status, headers: [] }
+        }
+    }
+    fn read(id: u64, _max: u64) -> Vec<u8> fails { net.Fault } { site.with_mutex { mut s => std.mem.take(mut s.open[id - 1]) } }
+    fn close(_id: u64) {}
+    fn put(url: str, bytes: Vec<u8>) { site.with_mutex { mut s => s.files.insert(url.clone(), bytes.clone()) } }
+}
+
+priv fn serve_file(name: str, text: str) -> str needs { FakeFiles } {
+    let url = "https://t/${name}"
+    FakeFiles.put(url, std.bytes.of_str(text))
+    "\"sha1\":\"${std.enc.hex_str(std.crypto.sha1(text))}\",\"size\":${text.len()},\"url\":\"${url}\""
+}
+
+priv fn prepare_one(store_dir: str, on: game.Platform) -> bool needs { net.Net, std.sys.Fs, std.sys.Clock, game.Machine, std.tasks.Tasks } {
+    let steps = std.sync.Channel.new<game.Progress>(64)
+    defer std.sync.Channel.release(move steps)
+    let tell = steps.sink()
+    defer std.sync.Sink.release(move tell)
+    (try game.prepare(store_dir, "one", on, [], tell)) is .Ok(_)
+}
+
+test "a crash over a missing or damaged game file has the next Play replace it" {
+    provide { FakeSite.Live, std.sys.MemFs, game.Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let on = game.Platform { os: .Windows, cpu: .X64, release: "10.0.19045" }
+        let index = serve_file("index-one", "{\"objects\":{}}")
+        let client = serve_file("client-one", "client one")
+        let version = "{\"id\":\"one\",\"type\":\"release\",\"mainClass\":\"Main\",\"minecraftArguments\":\"--username $${auth_player_name}\",\"javaVersion\":{\"component\":\"j\",\"majorVersion\":25},\"downloads\":{\"client\":{${client}}},\"assetIndex\":{\"id\":\"one\",${index}},\"libraries\":[]}"
+        FakeFiles.put("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", std.bytes.of_str("{\"latest\":{\"release\":\"one\"},\"versions\":[{\"id\":\"one\",${serve_file("version-one", version)}}]}"))
+        let files = "{\"files\":{\"bin\":{\"type\":\"directory\"},\"bin/javaw.exe\":{\"type\":\"file\",\"executable\":true,\"downloads\":{\"raw\":{${serve_file("javaw", "java itself")}}}}}}"
+        FakeFiles.put("https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json", std.bytes.of_str("{\"windows-x64\":{\"j\":[{\"manifest\":{${serve_file("java-files", files)}},\"version\":{\"name\":\"25\"}}]}}"))
+
+        let store_dir = games_dir("/m")
+        let jar = "${store_dir}/versions/one/one.jar"
+        assert prepare_one(store_dir, on) && std.sys.Fs.read_text(jar)? == "client one"
+        // Damage that keeps the file's size and time stays hidden behind the receipt.
+        std.sys.Fs.write(jar, std.bytes.of_str("client 0ne"))?
+        assert game.is_ready(store_dir, "one", on) is .Some(_)
+
+        let dir = pack_dir("/m", "p1")
+        std.sys.Fs.make_dir_all("${dir}/logs")?
+        let whole = Start { host: 0, id: "p1", game: "one", uuid: "u", memory_mb: 2_048 }
+        // Another known crash keeps the receipt.
+        std.sys.Fs.write(game.output_path(dir), std.bytes.of_str("java.lang.OutOfMemoryError: Java heap space"))?
+        assert after_crash("/m", whole, "one", [], dir, 0, [])? is .Stuck { fix: .MoreMemory, .. }
+        assert game.is_ready(store_dir, "one", on) is .Some(_) && prepare_one(store_dir, on) && std.sys.Fs.read_text(jar)? == "client 0ne"
+
+        // A missing or damaged game file drops the receipt so the next Play checks and replaces it.
+        std.sys.Fs.write(game.output_path(dir), std.bytes.of_str("Error: Could not find or load main class net.minecraft.client.main.Main"))?
+        let word = after_crash("/m", whole, "one", [], dir, 0, [])?
+        assert word is .Stuck { said, todo, fix: .Nothing, .. } && said == "A file of the game is missing or damaged." && todo == "Press Play again. The launcher will check every file."
+        assert game.is_ready(store_dir, "one", on) is .None
+        assert prepare_one(store_dir, on) && std.sys.Fs.read_text(jar)? == "client one"
+    }
+}
