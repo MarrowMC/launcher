@@ -382,3 +382,41 @@ test "a mod nobody can download yet says so once, and why, where the pack stands
     let two = plain_scene(s)
     assert s.at_choice() is .Some(_) && two.rect_of(into) is .None && two.rect_of(why) is .Some(_)
 }
+
+/// A shop read from `list`, as the registry would send it.
+priv fn told_shop(list: str, small: bool) -> State {
+    let feed = read_feed("{\"schema\":1,\"mc\":\"26.4.1\",${list}}") ?? Feed { schema: 1 }
+    let s = State.open(Catalogue.from(feed.entries()), [], 1_000_000)
+    if small { small_window(mut s) }
+    move s
+}
+
+test "a mod that does not say what it asks for is never called harmless, alone or in a pack" {
+    let mods = "\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"latest\":\"0.0.1\"},{\"id\":\"moss\",\"name\":\"Moss\",\"latest\":\"0.0.1\",\"permissions\":[]}]"
+    let s = told_shop(mods, false)
+    let (glow, moss) = (s.catalogue.find("glow") ?? 99, s.catalogue.find("moss") ?? 99)
+    assert s.catalogue.entries[glow].unknown() == [UNTOLD] && s.catalogue.entries[moss].unknown().is_empty()
+    assert noted_of(s.catalogue.entries[glow]) == UNTOLD && noted_of(s.catalogue.entries[moss]).is_empty()
+    let got = pack_asks(s, [PartOf { id: "glow" }, PartOf { id: "moss" }])
+    assert !got.known && got.warns.is_empty() && got.notes == ["Glow does not say what it asks for."]
+    assert pack_asks(s, [PartOf { id: "moss" }]).known
+    // Its own page has said it by then, and a shorter answer after that takes nothing back.
+    let page = read_entry("{\"schema\":1,\"id\":\"glow\",\"name\":\"Glow\",\"versions\":[{\"version\":\"0.0.1\",\"caps\":[]}]}", false) ?? assert false
+    let whole = page.over(s.catalogue.entries[glow])
+    assert whole.told && whole.unknown().is_empty() && s.catalogue.entries[glow].over(whole).told
+}
+
+test "in a small window what nobody can say for sure stands at the top of the page too" {
+    let mods = "\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"latest\":\"0.0.1\"},{\"id\":\"odd\",\"name\":\"Odd\",\"latest\":\"0.0.1\",\"permissions\":[\"Something new\"]},{\"id\":\"moss\",\"name\":\"Moss\",\"latest\":\"0.0.1\",\"permissions\":[]}]"
+    let packs = "\"packs\":[{\"id\":\"far\",\"name\":\"Far\",\"mod_count\":3},{\"id\":\"duo\",\"name\":\"Duo\",\"versions\":[{\"version\":\"1.0.0\",\"mods\":[{\"id\":\"odd\",\"version\":\"0.0.1\"}]}]}]"
+    for (id, pack, says) in [("glow", false, UNTOLD.clone()), ("odd", false, "Something new"), ("far", true, UNREAD.clone()), ("duo", true, "Odd asks for a permission Marrow does not know.")] {
+        let s = told_shop("${mods},${packs}", true)
+        let at = s.catalogue.find(id, pack) ?? 99
+        assert unsure_of(s, s.catalogue.entries[at]) == [says.clone()]
+        s.go(.Mod(at))
+        let line = page_id().child("who").child(turn_key("warns", s.turn)).child("unsure").index(0)
+        assert plain_scene(s).rect_of(line) is .Some(r) && r.h > 0.0 && r.y + r.h < s.win.h
+    }
+    let s = told_shop("${mods},${packs}", true)
+    assert unsure_of(s, s.catalogue.entries[s.catalogue.find("moss") ?? 99]).is_empty()
+}
