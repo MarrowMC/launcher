@@ -106,7 +106,10 @@ priv fn is_long(win: ui.WindowInfo, name: str) -> bool { name.len().to_f32() * N
 priv fn about(s: State, p: Pack) -> str {
     if s.coming_to(p.id) is .Some(i) {
         let c = s.coming[i]
-        return if c.total == 0 { "Downloading ${c.name}." } else { "Downloading ${c.name}. ${size_small(c.done)} of ${size_small(c.total)}." }
+        let far = so_far(game.Progress { step: .Downloading, done: c.done, total: c.total })
+        let whole = "Downloading ${c.name}.${far}"
+        // The line has no room for a long name, and how far it is comes last.
+        return if whole.len() > SAID_LETTERS { "Downloading.${far}" } else { whole }
     }
     let wait = s.unready(p).len()
     let on = [i.id.clone() for i in p.items if i.on].len()
@@ -138,13 +141,17 @@ priv fn doing(s: State, p: Playing) -> str {
 priv const MB: u64 = 1_048_576
 
 /// ` 12.3 of 412 MB.` after what is being downloaded, or nothing before its size is known. Both are
-/// in the unit of the whole, which keeps the line short.
+/// in the unit of the whole, which keeps the line short, and never more than the whole.
 pub fn so_far(got: game.Progress) -> str {
     if got.total == 0 { return "" }
-    let unit = if got.total < MB { 1_024 } else if got.total < 1_024 * MB { MB } else { 1_024 * MB }
+    let whole = size_small(got.total)
+    let space = whole.find(" ") ?? whole.len()
+    let unit = if whole.ends_with("KB") { 1_024 } else if whole.ends_with("MB") { MB } else { 1_024 * MB }
     let n = got.done / unit
-    let done = if unit < MB || n >= 100 { "${n}" } else { "${n}.${got.done % unit * 10 / unit}" }
-    " ${done} of ${size_small(got.total)}."
+    // `size_of` rounds GB totals to whole MB before taking tenths, so truncate `done` to MB too.
+    let tenth = if unit > MB { got.done / MB % 1_024 * 10 / 1_024 } else { got.done % unit * 10 / unit }
+    let done = if got.done >= got.total { whole[0..space].clone() } else if unit < MB || n >= 100 { "${n}" } else { "${n}.${tenth}" }
+    " ${done} of ${whole}."
 }
 
 priv const CHANNEL_W: f32 = 320.0
@@ -257,6 +264,8 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let crowded = !long && trouble is .Some(t) && now is .None && went_h(t) > room - NAME_H
     let title_h = if long { NAME_LONG_H } else if crowded { NAME_SMALL_H } else { NAME_H }
     let say_max = std.num.max(room - title_h, 20.0)
+    // Nobody should allow what they did not see was there.
+    let more = now is .None && trouble is .Some(t) && went_h(t) > say_max
     v.col("words", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: 0.0 } }) { mut v =>
         v.col("top", ui.Box { gap: 12.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
             // A long name and what went wrong grow upward, so the keys stand where they always do.
@@ -277,6 +286,10 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                     if now is .Some(q) && (q.at is .Getting || q.at is .Bringing || q.at is .Tools) && q.got.step is .Downloading { channel(mut v, q.got.share(), k) }
                     else if now is .None && trouble is .None && s.coming_to(p.id) is .Some(i) { channel(mut v, s.coming[i].share(), k) }
                     else if now is .Some(q) && q.at is .Running && !s.latest.is_empty() { v.text_box("latest", s.latest, .Fixed(ASIDE_W), .Fixed(18.0), k.small_lit) }
+                    else if more && trouble is .Some(t) {
+                        let n = s.asked_of(p, t.fix).len()
+                        v.text("more", if asks && n > 1 { "${n} mods ask. Scroll to read about all of them." } else { "Scroll to read all of it." }, k.small_lit)
+                    }
                     else { made_with(mut v, s, ix, now is .None && trouble is .None, k) }
                 }
             }

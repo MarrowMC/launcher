@@ -123,6 +123,7 @@ test "Enter leaves what went wrong and what is asked alone" {
         s.trouble = .Some(Trouble { id: "p1", said: "x", todo: "y", log: "", fix: fix.clone() })
         let w = plain_scene(s)
         w.input_with(mut s, .Key { key: .Enter }, paint, react)
+        w.input_with(mut s, .Key { key: .Space }, paint, react)
         assert s.starts.is_empty() && s.trouble is .Some(_) && s.packs[0].trusted.is_empty() && s.approved.lookup("p1") is .None
     }
     // Another pack has nothing to do with it.
@@ -197,6 +198,12 @@ test "a long permission question stays below the top edge and scrolls without mo
         w.input_with(mut s, .Wheel { x: say.x + 20.0, y: say.y + 20.0, dy: 120.0, precise: true }, paint, react)
         let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
         assert w.scroll_of(say_id) > 0.0
+        // It says that there is more than shows, and only then. A name on two lines leaves less room.
+        let more = top.child("said").child("room").child("more")
+        assert w.rect_of(more) is .Some(_)
+        s.playing = .Some(Playing { id: "p1" })
+        s.hear(.Wary(["m0"]))
+        if h == WINDOW_MIN_H { assert plain_scene(s).rect_of(more) is .None }
         // A new question on the same pack starts back at its first line.
         s.playing = .Some(Playing { id: "p1" })
         s.hear(.Wary(ids.clone()))
@@ -846,8 +853,30 @@ test "a small download never says 0 of 0 MB, whatever it is" {
     assert so_far(game.Progress { step: .Downloading, done: 524_288, total: 432_013_312 }) == " 0.5 of 412 MB."
     assert so_far(game.Progress { step: .Downloading, done: 178_257_920, total: 432_013_312 }) == " 170 of 412 MB."
     assert so_far(game.Progress { step: .Downloading, done: 524_288_000, total: 1_610_612_736 }) == " 0.4 of 1.5 GB."
+    // Close to the next unit both are in that one, and at the end both are the same.
+    assert so_far(game.Progress { step: .Downloading, done: 1_048_576_000, total: 1_073_426_432 }) == " 0.9 of 1.0 GB."
+    assert so_far(game.Progress { step: .Downloading, done: 1_073_217_535, total: 1_073_217_536 }) == " 0.9 of 1.0 GB."
+    assert so_far(game.Progress { step: .Downloading, done: 1_073_217_536, total: 1_073_217_536 }) == " 1.0 of 1.0 GB."
+    assert so_far(game.Progress { step: .Downloading, done: 1_073_217_534, total: 1_073_217_535 }) == " 1023 of 1023 MB."
+    // A GB total rounded down to whole MB never shows `done` past `whole`, and huge totals do not overflow.
+    assert so_far(game.Progress { step: .Downloading, done: 1_181_136_977, total: 1_181_168_435 }) == " 1.0 of 1.0 GB."
+    assert !so_far(game.Progress { step: .Downloading, done: std.u64.MAX - 1, total: std.u64.MAX }).is_empty()
+    for (total, words) in [(1u64, " 1 of 1 KB."), (358_400, " 350 of 350 KB."), (1_047_552, " 1023 of 1023 KB."), (104_752_742, " 99.8 of 99.8 MB."), (432_800_000, " 413 of 413 MB."), (1_610_612_736, " 1.5 of 1.5 GB.")] {
+        assert so_far(game.Progress { step: .Downloading, done: total, total }) == words
+        // A server that sends more than it said fills neither the line nor the bar any further.
+        let more = game.Progress { step: .Downloading, done: total * 3, total }
+        assert so_far(more) == words && more.share() == 1.0
+    }
     // Before its size is known there is nothing to say about it.
     for at in [Stage.Getting, Stage.Tools, Stage.Bringing] { assert !doing(s, Playing { id: "p1", at, got: game.Progress { step: .Downloading } }).contains("0") }
     s.ahead = .Some(Ahead { n: 1, got: small })
     assert s.ahead_words() == "Downloading Minecraft meanwhile. 12 of 600 KB."
+    // A download for the pack says it the same way, and leaves out a name there is no room for.
+    s.coming = [Coming { n: 1, name: "Ember", pack: "p1", ids: ["ember"], done: 12_288, total: 614_400 }]
+    assert about(s, s.packs[0]) == "Downloading Ember. 12 of 600 KB."
+    s.coming[0].name = "A mod with a very long name indeed"
+    assert about(s, s.packs[0]) == "Downloading. 12 of 600 KB."
+    for (done, total, words) in [(0u64, 0u64, "Downloading 0.2.0."), (0, 31_000_000, "Downloading 0.2.0. 0.0 of 29.5 MB."), (12_000_000, 31_000_000, "Downloading 0.2.0. 11.4 of 29.5 MB.")] {
+        assert fetching_words("0.2.0", done, total) == words
+    }
 }

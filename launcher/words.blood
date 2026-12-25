@@ -33,6 +33,8 @@ pub enum Word {
     /// What mods that need a yes could do outside Minecraft, by what a yes to them is kept under. It
     /// comes right before the question.
     Could(Vec<(str, Vec<str>)>)
+    /// What the question that follows is about. A yes is for that and no more.
+    About(Vec<Asked>)
     /// These mods may reach outside Minecraft, and the player has not said they may.
     Wary(Vec<str>)
     /// These worlds were last played with mods that this game would not have, and would lose what
@@ -95,6 +97,27 @@ pub fn Trouble.asks(t: Trouble) -> bool { t.fix is .Allow(_) | .AllowCaps { .. }
 /// A mod a world was made with. One the player builds has its folder and its name with it.
 @derive(Eq, Show) pub struct Absent { pub id: str, pub name: str = "", pub dir: str = "" }
 
+/// Whether it waits for an answer, about mods or about worlds. Nothing has gone wrong then.
+pub fn Trouble.waits(t: Trouble) -> bool { t.asks() || t.fix is .Back { .. } }
+
+/// How long a press on a question that just came up may still be for what stood there, as `HASTE_MS`.
+priv const LANDED_NS: u64 = 600_000_000
+
+/// Notes when a question comes up. It stands where Play and Stop do, so for a moment a press there was
+/// meant for those. Returns whether that moment is still going on at `ns`.
+pub fn State.lands(mut s: State, ns: u64) -> bool {
+    if s.landed_turn != s.trouble_turn {
+        s.landed_turn = s.trouble_turn
+        s.landed = s.trouble is .Some(t) && t.waits()
+        s.landed_ns = ns
+    }
+    if s.landed && ns >= s.landed_ns && ns - s.landed_ns >= LANDED_NS { s.landed = false }
+    s.landed
+}
+
+/// Whether a press on the keys of a question may still have been meant for what stood there before.
+pub fn State.too_soon(s: State) -> bool { s.hasty || s.landed }
+
 /// What would let the pack be played, when one press can do it. The lists of words are ids of mods.
 pub enum Fix {
     Nothing
@@ -154,13 +177,24 @@ pub fn State.short_cure(s: State, p: Pack, f: Fix) -> str {
     }
 }
 
+/// Trusts what `keys` name from now on, for what the player was asked about. An update that comes
+/// before the first game is held against that too.
+priv fn State.trust(mut s: State, ix: u64, keys: Vec<str>) {
+    for key in keys { if !s.packs[ix].trusted.contains(key) { s.packs[ix].trusted.push(key.clone()) } }
+    for a in s.asks_for { if tracks_trust(keys, a.id) { put_yes(mut s.packs[ix].trusted_at, mut s.packs[ix].agreed, a) } }
+}
+
 /// Does what stands in the way of the pack at `ix`, and says what that was, or nothing for a yes.
 pub fn State.mend(mut s: State, ix: u64, f: Fix) -> str {
     match f {
         .Nothing | .Elsewhere => {}
-        .Allow(ids) => for id in ids { if !s.packs[ix].trusted.contains(id) { s.packs[ix].trusted.push(id.clone()) } }
+        .Allow(ids) => s.trust(ix, ids)
         .AllowCaps { trust, caps } => {
-            for id in trust { if !s.packs[ix].trusted.contains(id) { s.packs[ix].trusted.push(id.clone()) } }
+            s.trust(ix, trust)
+            for key in caps {
+                let id = trusted_at_id(key)
+                if s.packs[ix].agreed.any({ t => trusted_at_id(t) == id }) && !s.packs[ix].agreed.contains(key) { s.packs[ix].agreed.push(key.clone()) }
+            }
             let pack = s.packs[ix].id.clone()
             let had = s.approved.lookup(pack) ?? []
             for key in caps { if !had.contains(key) { had.push(key.clone()) } }
@@ -225,7 +259,7 @@ priv fn lent_token(key: str) -> str {
 /// Lets what is asked about happen in the next game of the pack at `ix`, and in no other.
 pub fn State.allow_once(mut s: State, ix: u64, f: Fix) {
     let id = s.packs[ix].id.clone()
-    if s.once_for != id { s.once.clear(); s.once_for = id }
+    if s.once_for != id { s.spend_once(); s.once_for = id }
     let keys: Vec<str> = match f {
         .Allow(ids) => ids.clone()
         .AllowCaps { trust, caps } => {
@@ -238,6 +272,13 @@ pub fn State.allow_once(mut s: State, ix: u64, f: Fix) {
         _ => return
     }
     for key in keys { if !s.once.contains(key) { s.once.push(key.clone()) } }
+    for a in s.asks_for { if tracks_trust(keys, a.id) { s.once_asked.push(a.clone()) } }
+}
+
+/// What was allowed for one game is over.
+pub fn State.spend_once(mut s: State) {
+    s.once.clear()
+    s.once_asked.clear()
 }
 
 /// The mods of the pack that a question is about, and those that do nothing without them.
@@ -251,7 +292,7 @@ pub fn State.asked_of(s: State, p: Pack, f: Fix) -> Vec<str> {
         }
         _ => return []
     }
-    let out = [i.id.clone() for i in p.items if i.on && (keys.contains(i.id) || (!i.dir.is_empty() && keys.contains(local_trust_key(i.dir))))]
+    let out = [i.id.clone() for i in p.items if i.on && (keys.contains(i.id) || keys.any({ k => p.item_of_trust(k) is .Some(at) && p.items[at].id == i.id }))]
     let at: u64 = 0
     while at < out.len() {
         let id = out[at].clone()
@@ -278,7 +319,7 @@ pub fn State.called(s: State, pack: str, id: str) -> str {
     for p in s.packs {
         if p.id != pack { continue }
         if id.starts_with(TRUST_DIR) {
-            for it in p.items { if !it.dir.is_empty() && local_trust_key(it.dir) == id { return it.name.clone() } }
+            if p.item_of_trust(id) is .Some(i) { return p.items[i].name.clone() }
         } else if p.index(id) is .Some(i) { return p.items[i].name.clone() }
     }
     if id.starts_with(TRUST_DIR) { id[TRUST_DIR.len()..].clone() } else { s.name_of(id) }
@@ -337,10 +378,10 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Turned(e) => {
             // The page already moved on when the player called it off, perhaps to the next try.
             if e is .Cancelled && s.playing is .None { return }
+            s.spend_once()
             // Nothing is wrong with the account, so there is nobody to sign in again.
             if s.me() is .Some(_) && s.entering is .None && (e is .Offline | .Busy) && s.playing is .Some(p) {
                 let id = p.id.clone()
-                s.once.clear()
                 s.playing = .None
                 s.fail(Trouble { id, said: account.words(e), todo: "You are still signed in.", log: "", fix: .Elsewhere }, "could not be started.")
                 s.want_print()
@@ -348,7 +389,6 @@ pub fn State.hear(mut s: State, move w: Word) {
             }
             s.entering = .None
             let wanted: Option<u64> = match s.playing { .Some(p) => s.packs.find_index({ q => q.id == p.id }), .None => .None }
-            if s.playing is .Some(_) { s.once.clear() }
             s.playing = .None
             s.turned = if e is .Cancelled { .None } else { .Some(e) }
             // Whoever does not have the game has no use for its files either.
@@ -414,6 +454,7 @@ pub fn State.hear(mut s: State, move w: Word) {
                 }
                 let kept_trust = s.packs[i].trusted.clone()
                 s.packs[i].trusted_at.retain { t => { let k = trusted_at_id(t); is_id(k) && tracks_trust(kept_trust, k) } }
+                s.packs[i].agreed.retain { t => { let k = trusted_at_id(t); is_id(k) && tracks_trust(kept_trust, k) } }
                 s.touch(i)
             }
         }
@@ -426,6 +467,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.could = Map.new()
             for (key, caps) in all { s.could.insert(key.clone(), caps.clone()) }
         }
+        .About(all) => s.asks_for = all.clone()
         .Wary(ids) => {
             if s.playing is .Some(p) {
                 s.fail(Trouble { id: p.id.clone(), said: s.wary_words(p.id, ids), todo: "Allow that only for mods you trust. Marrow asks once for each.", log: "", fix: .Allow(ids.clone()) }, ASKS)
@@ -458,7 +500,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.want_print()
         }
         .Starting => {
-            s.once.clear()
+            s.spend_once()
             s.advance(.Starting, game.Progress { step: .Ready })
         }
         .Started => {
@@ -475,7 +517,7 @@ pub fn State.hear(mut s: State, move w: Word) {
         }
         .Dark(name) => s.note("${name} isn't supported yet and was skipped.", true)
         .Closed => {
-            s.once.clear()
+            s.spend_once()
             if s.playing is .Some(p) && p.at is .Running && s.packs.find_index({ q => q.id == p.id }) is .Some(ix) && s.packs[ix].worked != s.tried {
                 s.packs[ix].worked = s.tried.clone()
                 s.touch(ix)
@@ -492,7 +534,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.want_print()
         }
         .Stuck { said, todo, log, fix } => {
-            s.once.clear()
+            s.spend_once()
             s.latest = ""
             s.again = ""
             s.old_code = false
@@ -747,6 +789,7 @@ pub fn State.wander(mut s: State) {
     if s.bound.is_empty() { return }
     s.stop_ahead(false)
     s.unbind()
+    if s.playing is .None { s.spend_once() }
 }
 
 /// Calls a sign-in off, and the game it was for.
@@ -755,6 +798,7 @@ pub fn State.stay_out(mut s: State) {
     s.entering = .None
     s.stop_ahead(false)
     s.unbind()
+    if s.playing is .None { s.spend_once() }
 }
 
 /// Sends for what anybody may download of the pack at `ix` while its player signs in.
@@ -802,8 +846,10 @@ pub fn State.start(mut s: State, move into: Into = .Menu) {
 /// Sends the pack at `ix` off to be played, by way of the account page when nobody has signed in.
 pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     if ix >= s.packs.len() { return }
+    s.aim = into.clone()
     s.trouble = .None
     s.could = Map.new()
+    s.asks_for.clear()
     s.unseen = false
     s.unsay { n => n.leads }
     let .Some(who) = s.me() else {
@@ -816,13 +862,16 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     let id = s.packs[ix].id.clone()
     let approved = s.approved.lookup(id) ?? []
     let trusted = s.packs[ix].trusted.clone()
+    let trusted_at = s.packs[ix].trusted_at.clone()
+    let agreed = s.packs[ix].agreed.clone()
     if s.once_for == id {
         for key in s.once {
             if !key.starts_with(TRUST_DIR) && !key.starts_with(HEARS) && key.contains("@") {
                 if !approved.contains(key) { approved.push(key.clone()) }
             } else if !trusted.contains(key) { trusted.push(key.clone()) }
         }
-    } else { s.once.clear() }
+        for a in s.once_asked { put_yes(mut trusted_at, mut agreed, a) }
+    } else { s.spend_once() }
     // What it is played with now, the player's own mods too, may be missed again some day.
     let on: Set<str> = Set.new()
     for i in s.packs[ix].items { if i.on { let _ = on.insert(i.id.clone()) } }
@@ -832,7 +881,7 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     }
     s.playing = .Some(Playing { id: id.clone(), since: s.now })
     s.tried = s.packs[ix].items.clone()
-    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted, trusted_at: s.packs[ix].trusted_at.clone(), approved, lent: s.packs[ix].lent.clone(), waived: s.packs[ix].waived.clone(), into })
+    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted, trusted_at, agreed, approved, lent: s.packs[ix].lent.clone(), waived: s.packs[ix].waived.clone(), into })
 }
 
 /// Takes in who has signed in, and asks for their faces.

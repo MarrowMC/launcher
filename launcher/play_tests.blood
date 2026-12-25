@@ -115,8 +115,8 @@ test "what was allowed for one game is new again for the next" {
         let plan = store.Plan { game: GAME_LATEST, mods: [store.Found { mod: store.Mod { id: "vein", version: "2.0.0", layers: [] }, here: [] }], lost: [], left: 0, offline: false }
         let s = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "", memory_mb: 0, trusted: ["vein"], lent: ["vein:Fs", "gone:Fs"] }
         let lock = store.Lock { mods: [plan.mods[0].mod.clone()] }
-        // Nobody can say any more whether it still asks for that, so nothing is made up.
-        assert pack_gains("/m", s, plan, .Some(lock.clone())).is_empty()
+        // Nobody can say any more whether it still asks for that, so the player is asked.
+        assert pack_gains("/m", s, plan, .Some(lock.clone())) == [store.Gain { id: "vein", version: "2.0.0", caps: ["Fs"] }]
         std.sys.Fs.make_dir_all("/m/registry/v1/mods")?
         let sum = std.text.repeat("a", 64)
         std.sys.Fs.write("/m/registry/v1/mods/vein.json", std.bytes.of_str("{\"schema\":1,\"id\":\"vein\",\"versions\":[{\"version\":\"2.0.0\",\"mc\":\"26.4.1\",\"caps\":[\"Fs\"],\"layers\":[{\"kind\":\"code\",\"blake3\":\"${sum}\",\"size\":9,\"urls\":[\"https://github.com/a/b/releases/download/v1/vein.zip\"]}]}]}"))?
@@ -125,6 +125,136 @@ test "what was allowed for one game is new again for the next" {
         s.approved = ["vein@2.0.0:Fs"]
         assert pack_gains("/m", s, plan, .Some(lock)).is_empty()
     }
+}
+
+test "what was allowed for one game is over when nobody was let in to play it" {
+    for e in [account.Error.Offline, .SignInAgain] {
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+        s.start()
+        s.hear(.Wary(["ember"]))
+        tell_it(mut s, .AllowOnce)
+        assert s.starts[1].trusted == ["ember"]
+        s.hear(.Turned(e))
+        s.start()
+        assert s.starts.len() == 3 && s.starts[2].trusted.is_empty()
+    }
+}
+
+test "whoever answers a question goes on to the world they pressed" {
+    for how in 0..3 {
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+        s.worlds = [World { folder: "a", name: "A" }]
+        tell_it(mut s, .Enter(0))
+        s.hear(.Wary(["ember"]))
+        s.hasty = false
+        tell_it(mut s, match how { 0 => Msg.Mend, 1 => Msg.AllowOnce, _ => Msg.PlayWithout })
+        assert s.starts.len() == 2 && s.starts[1].into == .World("a")
+        // The next press on Play is for the pack again.
+        s.hear(.Closed)
+        s.hasty = false
+        tell_it(mut s, .Play)
+        assert s.starts[2].into == .Menu
+    }
+}
+
+test "Undo does not bring back what a mod of the player's own was no longer allowed" {
+    let key = local_trust_key("/dev/own")
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "own", name: "Own", version: "1", dir: "/dev/own" }, item("vein")], trusted: [key.clone(), hears(key)] }], 1_000_000)
+    s.show_pack(0)
+    tell_it(mut s, .Show(.Setup))
+    tell_it(mut s, .Remove(1))
+    tell_it(mut s, .Grant(0))
+    tell_it(mut s, .Grant(1))
+    assert s.packs[0].trusted.is_empty()
+    tell_it(mut s, .Undo)
+    assert s.packs[0].has("vein") && s.packs[0].trusted.is_empty()
+    // What was allowed when it was taken out itself comes back with it.
+    s.packs[0].trusted = [key.clone()]
+    tell_it(mut s, .Remove(0))
+    assert s.packs[0].trusted.is_empty()
+    tell_it(mut s, .Undo)
+    assert s.packs[0].has("own") && s.packs[0].trusted == [key]
+}
+
+test "a mod that leaves a pack in any way leaves its yes behind, and Undo brings both back" {
+    // Back to what last worked.
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")], worked: [item("vein")], trusted: ["ember", "vein"], trusted_at: ["ember@1.0.0", "vein@1.0.0"], lent: ["ember:Fs"] })
+    s.trouble = .Some(Trouble { id: "p1", said: "x", todo: "y", log: "x", fix: .AsBefore })
+    tell_it(mut s, .Mend)
+    assert !s.packs[0].has("ember") && s.packs[0].trusted == ["vein"] && s.packs[0].trusted_at == ["vein@1.0.0"] && s.packs[0].lent.is_empty()
+    tell_it(mut s, .Undo)
+    assert s.packs[0].has("ember") && s.packs[0].trusted.contains("ember") && s.packs[0].trusted_at.contains("ember@1.0.0") && s.packs[0].lent == ["ember:Fs"]
+    // Undoing the press that added it also drops pending and one-game approvals for it.
+    let t = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("vein")] })
+    tell_it(mut t, .AddEntry(t.catalogue.find("ember") ?? 99))
+    t.packs[0].trusted = ["ember", hears("ember")]
+    t.approved.insert("p1", ["ember@1.0.0:Net", "vein@1.0.0:Net"])
+    t.once_for = "p1"
+    t.once = ["ember", "ember@1.0.0:Fs", "vein"]
+    t.once_asked = [Asked { id: "ember", version: "1.0.0", caps: ["Fs"] }, Asked { id: "vein", version: "1.0.0" }]
+    tell_it(mut t, .Undo)
+    assert !t.packs[0].has("ember") && t.packs[0].trusted.is_empty() && t.approved.lookup("p1") == .Some(["vein@1.0.0:Net"]) && t.once == ["vein"] && t.once_asked.len() == 1
+    // Calling off a sign-in while idle clears one-game approvals too.
+    t.stay_out()
+    assert t.once.is_empty() && t.once_asked.is_empty()
+    // A pack that an older launcher saved with one left over.
+    let old = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("vein")], trusted: ["ember"] }], 1_000_000)
+    old.play_pack(0)
+    tell_it(mut old, .AddEntry(old.catalogue.find("ember") ?? 99))
+    assert old.packs[0].has("ember") && old.packs[0].trusted.is_empty()
+}
+
+test "a question that has only just come up is not answered by a press meant for Stop" {
+    let keys = play_top().child("keys")
+    for worlds in [false, true] {
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+        s.playing = .Some(Playing { id: "p1" })
+        assert !s.lands(0)
+        if worlds { s.hear(.Missed { worlds: ["Home"], mods: [Absent { id: "vein" }], keys: ["vein@Home"], into: .Menu }) } else { s.hear(.Wary(["ember"])) }
+        assert s.lands(1_000_000_000)
+        for m in [Msg.Mend, Msg.AllowOnce, Msg.PlayWithout, Msg.PlayAnyway] { tell_it(mut s, m.clone()) }
+        // Neither does the keyboard, whether the key was reached with it or not.
+        let w = plain_scene(s)
+        w.input_with(mut s, .Key { key: .Enter }, paint, react)
+        w.input_with(mut s, .Key { key: .Space }, paint, react)
+        for key in ["mend", "once", "without", "anyway"] { if w.rect_of(keys.child(key)) is .Some(_) { w.input_with(mut s, .Activate { id: keys.child(key) }, paint, react) } }
+        assert s.starts.is_empty() && s.packs[0].trusted.is_empty() && s.packs[0].waived.is_empty() && s.packs[0].items.len() == 1 && s.packs[0].items[0].on
+        assert s.lands(500_000_000) && s.lands(1_500_000_000) && !s.lands(1_600_000_000)
+        tell_it(mut s, if worlds { Msg.PlayAnyway } else { Msg.Mend })
+        assert s.starts.len() == 1
+        // What went wrong is no question, and can be answered at once.
+        s.playing = .Some(Playing { id: "p1" })
+        s.hear(.Stuck { said: "x", todo: "y", log: "", fix: .MoreMemory })
+        assert !s.lands(2_000_000_000)
+    }
+}
+
+test "the keyboard reaches each answer to a question in turn, and Space gives the one it is on" {
+    let keys = play_top().child("keys")
+    let all = ["mend", "once", "without"]
+    for at in 0..all.len() {
+        let key = all[at].clone()
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+        s.playing = .Some(Playing { id: "p1" })
+        s.hear(.Wary(["ember"]))
+        let w = plain_scene(s)
+        w.input_with(mut s, .Focus { id: keys.child("mend") }, paint, react)
+        for _ in 0..at { w.input_with(mut s, .Key { key: .Tab }, paint, react) }
+        assert w.focused() == keys.child(key)
+        w.input_with(mut s, .Key { key: .Space }, paint, react)
+        assert s.starts.len() == 1 && s.packs[0].trusted.contains("ember") == (key == "mend") && s.starts[0].trusted.contains("ember") == (key != "without") && s.packs[0].items[0].on == (key != "without")
+    }
+}
+
+test "a question about one pack is not answered from the page of another" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] }, Pack { id: "p2", name: "B", game: GAME_LATEST, items: [item("ember")] }], 1_000_000)
+    s.book = me_book()
+    s.play_pack(0)
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary(["ember"]))
+    s.play_pack(1)
+    for m in [Msg.Mend, Msg.AllowOnce, Msg.PlayWithout] { tell_it(mut s, m.clone()) }
+    assert s.starts.is_empty() && s.once.is_empty() && !s.packs.any({ p => !p.trusted.is_empty() || !p.items[0].on })
 }
 
 test "a pack can be played without the mods that ask, and without what leans on them" {
@@ -677,7 +807,7 @@ test "what a mod was allowed can be taken back in the pack's settings, and given
     let was = w.rect_of(lines.child("delete"))
     assert was is .Some(_)
     w.input_with(mut s, .Activate { id: lines.child("access0").child("keys").child("on") }, paint, react)
-    assert s.packs[0].trusted == ["mic:vein", "gone"] && s.approved.lookup("p1") == .Some(["vein@1.0.0:Net"])
+    assert s.packs[0].trusted == ["mic:vein"] && s.approved.lookup("p1") == .Some(["vein@1.0.0:Net"])
     assert s.granted.len() == 2 && plain_scene(s).rect_of(lines.child("delete")) == was
     tell_it(mut s, .Grant(0))
     assert s.packs[0].trusted.contains("ember")

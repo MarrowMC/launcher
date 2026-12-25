@@ -282,7 +282,7 @@ pub fn State.starter(s: State) -> Option<u64> {
 priv fn play_ready(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     if entry >= s.catalogue.entries.len() || !s.catalogue.entries[entry].pack { return }
     let id = s.catalogue.entries[entry].id.clone()
-    if s.packs.find_index({ p => p.from == id }) is .Some(ix) { if s.playing is .None { s.once.clear() }; s.play_pack(ix); play(mut s, mut cmds); return }
+    if s.packs.find_index({ p => p.from == id }) is .Some(ix) { if s.playing is .None { s.spend_once() }; s.play_pack(ix); play(mut s, mut cmds); return }
     add(mut s, entry, mut cmds)
     let name = id_of(id, true)
     if !s.coming.any({ c => c.seeks && c.ids.contains(name) }) { return }
@@ -367,7 +367,7 @@ priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.trouble is .Some(t) && t.id == gone.id { s.unseen = false; s.unsay { n => n.leads } }
     s.unsay { n => n.retry is .Some(r) && r.pack == gone.id }
     if s.bound == gone.id { s.wander() }
-    if s.once_for == gone.id { s.once.clear() }
+    if s.once_for == gone.id { s.spend_once() }
     s.trail.clear()
     s.tab = .Mods
     s.at = .None
@@ -633,7 +633,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     let id = s.packs[ix].items[at].id.clone()
                     let left = [t.clone() for t in s.approved.lookup(s.packs[ix].id) ?? [] if trusted_at_id(t) != id]
                     s.approved.insert(s.packs[ix].id.clone(), move left)
-                    if s.once_for == s.packs[ix].id { s.once.retain { t => !(t.contains("@") && trusted_at_id(t) == id) } }
+                    if s.once_for == s.packs[ix].id {
+                        s.once.retain { t => !(t.contains("@") && trusted_at_id(t) == id) }
+                        s.once_asked.retain { a => a.id != id }
+                    }
                 }
                 s.touch(ix)
             } else if s.packs[ix].item_of_trust(key) is .Some(_) {
@@ -676,34 +679,34 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(t) = s.trouble else { return }
             if s.packs[ix].id != t.id { return }
             // Keys stay put when a question appears, so the second half of a double click on Play must not grant access.
-            if s.hasty && t.fix is .Allow(_) | .AllowCaps { .. } { return }
+            if s.too_soon() && t.waits() { return }
             let fix = t.fix.clone()
             let before = s.packs[ix].clone()
             let said = s.mend(ix, fix)
-            if fix is .Back { into, .. } && s.playing is .None { begin(mut s, into.clone(), mut cmds) } else { play(mut s, mut cmds) }
+            if fix is .Back { into, .. } && s.playing is .None { begin(mut s, into.clone(), mut cmds) } else { play(mut s, mut cmds, if t.asks() { s.aim.clone() } else { .Menu }) }
             if !said.is_empty() { say(mut s, mut cmds, said, .Some(move before)) }
         }
         .AllowOnce => {
             let .Some(ix) = s.at else { return }
             let .Some(t) = s.trouble else { return }
-            if s.packs[ix].id != t.id || !t.asks() || s.hasty || s.playing is .Some(_) { return }
+            if s.packs[ix].id != t.id || !t.asks() || s.too_soon() || s.playing is .Some(_) { return }
             let fix = t.fix.clone()
             s.allow_once(ix, fix)
-            begin(mut s, .Menu, mut cmds)
+            begin(mut s, s.aim.clone(), mut cmds)
         }
         .PlayWithout => {
             let .Some(ix) = s.at else { return }
             let .Some(t) = s.trouble else { return }
-            if s.packs[ix].id != t.id || !t.asks() || s.hasty || s.playing is .Some(_) { return }
+            if s.packs[ix].id != t.id || !t.asks() || s.too_soon() || s.playing is .Some(_) { return }
             let before = s.packs[ix].clone()
             let said = s.mend(ix, .Without(s.asked_of(before, t.fix)))
-            begin(mut s, .Menu, mut cmds)
+            begin(mut s, s.aim.clone(), mut cmds)
             say(mut s, mut cmds, said, .Some(move before))
         }
         .PlayAnyway => {
             let .Some(ix) = s.at else { return }
             let .Some(t) = s.trouble else { return }
-            if s.packs[ix].id != t.id || s.playing is .Some(_) { return }
+            if s.packs[ix].id != t.id || s.too_soon() || s.playing is .Some(_) { return }
             if !(t.fix is .Back { .. }) { return }
             let fix = t.fix.clone()
             if fix is .Back { keys, into, .. } {
@@ -730,7 +733,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayReady(entry) => play_ready(mut s, entry, mut cmds)
         .WithLook(on) => s.with_look = on
         .PlayAt(ix) => if ix < s.packs.len() {
-            if s.playing is .None { s.once.clear() }
+            if s.playing is .None { s.spend_once() }
             s.trail.clear()
             s.play_pack(ix)
             play(mut s, mut cmds)
@@ -1051,10 +1054,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Undo => if s.undoable() is .Some(serial) { undo(mut s, serial) }
         .Answer(serial, how) => answer_notice(mut s, serial, how, mut cmds)
         .Expire(serial) => if s.fading().contains(serial) { s.unsay { o => o.serial == serial } }
-        .Play => { if s.playing is .None { s.once.clear() }; play_seen(mut s, mut cmds) }
-        .EnterWorld(folder) => if is_save(folder) { if s.playing is .None { s.once.clear() }; play_seen(mut s, mut cmds, .World(folder)) }
+        .Play => { if s.playing is .None { s.spend_once() }; play_seen(mut s, mut cmds) }
+        .EnterWorld(folder) => if is_save(folder) { if s.playing is .None { s.spend_once() }; play_seen(mut s, mut cmds, .World(folder)) }
         .CopyWorld(i) => s.copy_world(i)
         .UseRelease { entry, i } => s.choose(entry, i)
-        .Enter(i) => if i < s.worlds.len() && s.playing is .None { s.once.clear(); begin(mut s, s.worlds[i].way(), mut cmds) }
+        .Enter(i) => if i < s.worlds.len() && s.playing is .None { s.spend_once(); begin(mut s, s.worlds[i].way(), mut cmds) }
     }
 }
