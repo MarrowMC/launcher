@@ -129,7 +129,7 @@ test "the pack a mod goes to is chosen on the mod's own page, right under its ke
         let w = ui.Scene.open<Msg>(1024, s.win.w, s.win.h)
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
-        let beside = if shader { page_id().child("top").child("who").child("beside") } else if narrow { page_id().child("who").child("line").child("beside") } else { page_id().child("about").child("stays").child("column").child("key") }
+        let beside = if narrow { page_id().child("who").child("line").child("beside") } else { page_id().child("about").child("stays").child("column").child("key") }
         let key = beside.child("into").child("open")
         let at = w.rect_of(key) ?? assert false
         w.input_with(mut s, .Activate { id: key }, paint, react)
@@ -255,7 +255,9 @@ test "ten thousand mods scroll and search within a frame" {
             std.sys.Stdio.eprintln("search \"${text}\" ${took / 1_000} us, ${s.found.len()} found")
         }
         std.sys.Stdio.eprintln("scroll p50 ${frames[100] / 1_000} us, p99 ${frames[198] / 1_000} us, search ${find / 1_000} us")
-        assert frames[100] < 8_000_000 && find < 16_000_000
+        // A shared computer that builds releases is slower than one that plays.
+        let slack: u64 = if std.sys.Env.var_non_empty("MARROW_SHARED") is .Some(_) { 5 } else { 1 }
+        assert frames[100] < 8_000_000 * slack && find < 16_000_000 * slack
     }
 }
 

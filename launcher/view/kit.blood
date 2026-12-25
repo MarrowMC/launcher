@@ -350,15 +350,17 @@ priv fn ways(mut v: ui.View<Msg>, s: State, entry: u64, w: f32, k: Kit) {
             if s.at_choice() is .Some(ix) { into_key(mut v, s, ix, k) } else { v.text_box("quiet", adding_words(s), .Hug, .Fixed(18.0), k.small) }
         }
     }
-    way_why(mut v, s, entry, k)
+    way_why(mut v, s, entry, w, k)
 }
 
-/// Under those, why nobody can play it yet. Its place is always there.
-priv fn way_why(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
+/// Under those, why nobody can play it yet, or the key to a newer version than the pack has. Its
+/// place is always there.
+priv fn way_why(mut v: ui.View<Msg>, s: State, entry: u64, w: f32, k: Kit) {
     let e = s.catalogue.entries[entry]
     v.row("aside", ui.Box { h: .Fixed(ASIDE_H), align: .Center, justify: .Center }) { mut v =>
         let why = if !s.fits(entry) { "" } else if !e.pack { s.waits_for(e.id) } else if s.waits(entry) { later_words(.NoBuild) } else { "" }
-        if !why.is_empty() { v.text("why", why, k.small) }
+        if !why.is_empty() { v.text("why", why, k.small); return }
+        if !e.pack && s.fits(entry) && s.newer_here(e.id) is .Some(to) { press(mut v, "newer", "Update to ${to}", .Fixed(w), KEY_H, k.quiet, .UpdateOne(entry), .Some(.Up)) }
     }
 }
 
@@ -384,10 +386,15 @@ priv fn held(mut v: ui.View<Msg>, s: State, entry: u64, words: str, good: bool, 
     held_key(mut v, s.just == s.catalogue.entries[entry].id, .LeaveOut(entry), words, good, w, h, k)
 }
 
+/// The ground of that key. A thin edge says that this can be pressed too.
+priv fn held_st(l: Look, just: bool) -> ui.Style {
+    ui.Style { radius: R_KEY, fade_enter: true, border_w: 1.0, border: .Some(l.raised_edge), hover_bg: if just { .None } else { .Some(l.key) } }
+}
+
 /// The same for anything that can be taken out again. `just` while the pointer that put it there
 /// has not left yet.
 priv fn held_key(mut v: ui.View<Msg>, just: bool, move out: Msg, words: str, good: bool, w: ui.Sizing, h: f32, k: Kit) {
-    let ground = focal(mut v, v.scope_id().child("held"), ui.Style { radius: R_KEY, fade_enter: true, hover_bg: if just { .None } else { .Some(k.look.key) } })
+    let ground = focal(mut v, v.scope_id().child("held"), held_st(k.look, just))
     let there = v.style(ui.Style { hover_opacity: if just { .None } else { .Some(0.0) }, inherit_hover: true })
     let gone = v.style(ui.Style { opacity: 0.0, hover_opacity: if just { .None } else { .Some(1.0) }, inherit_hover: true })
     let across = if w is .Hug { ui.Sizing.Hug } else { ui.Sizing.Fill }

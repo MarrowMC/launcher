@@ -20,6 +20,55 @@ pub fn State.published(s: State, entry: u64) -> Pack {
     move pack
 }
 
+/// The pack the player made from a published one.
+pub fn State.made_from(s: State, entry: u64) -> Option<u64> {
+    let id = s.catalogue.entries[entry].id.clone()
+    s.packs.find_index({ p => p.from == id })
+}
+
+/// The shader a published pack's maker suggests, when that pack could play it now.
+pub fn State.suggested(s: State, entry: u64) -> Option<u64> {
+    let e = s.catalogue.entries[entry]
+    if !e.pack || !is_shader(e.suggests) { return .None }
+    let at = s.catalogue.find(e.suggests)?
+    let game = match s.made_from(entry) { .Some(ix) => s.packs[ix].game.clone(), .None => e.games.get_cloned(0)? }
+    if !s.catalogue.entries[at].runs_on(game) || !s.waits_for(e.suggests).is_empty() { return .None }
+    .Some(at)
+}
+
+/// Whether the player has the suggested shader in the pack made from this one, or wants it to come
+/// along when they download it.
+pub fn State.takes_suggested(s: State, entry: u64) -> bool {
+    let e = s.catalogue.entries[entry]
+    match s.made_from(entry) { .Some(ix) => s.packs[ix].has(e.suggests), .None => s.along.contains(e.id) }
+}
+
+/// Adds the suggested shader, or takes it out again. It belongs to the pack on the page, whatever
+/// pack the player adds other things to.
+priv fn suggest(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(at) = s.suggested(entry) else { return }
+    let (id, pack) = (s.catalogue.entries[at].id.clone(), s.catalogue.entries[entry].id.clone())
+    if s.left == id { return }
+    let had = s.takes_suggested(entry)
+    if had { s.leaves(id, mut cmds) } else { s.pressed(at) }
+    let .Some(ix) = s.made_from(entry) else {
+        if had { s.along.retain { p => p != pack } } else { s.along.push(pack) }
+        return
+    }
+    add_to(mut s, ix, mut cmds)
+    if !had { add(mut s, at, mut cmds) } else if s.packs[ix].index(id) is .Some(item) { remove(mut s, item, mut cmds) }
+}
+
+/// A published pack about to be made, with the suggested shader if the player wants that along.
+pub fn State.with_suggested(mut s: State, entry: u64, move p: Pack) -> Pack {
+    if !s.along.contains(p.from) { return move p }
+    s.along.retain { id => id != p.from }
+    let .Some(at) = s.suggested(entry) else { return move p }
+    let _ = p.add(s.catalogue, at)
+    if is_built_in(s.catalogue.entries[at].id) { let _ = p.raise_bloodstream(s.catalogue, s.catalogue.entries[at].version()) }
+    move p
+}
+
 /// The mods `p` would have with a newer version of the pack it was made from, which holds `came`.
 /// What the player added stays, what they took out stays out, and nothing gets older. What its maker
 /// took out goes, unless they turned it off or something they added needs it.

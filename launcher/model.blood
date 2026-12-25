@@ -91,6 +91,8 @@ pub enum Msg {
     AddPointed
     /// Adds by catalogue index, from anywhere.
     AddEntry(u64)
+    /// Adds the shader that a published pack suggests to that pack, or takes it out again.
+    Suggest(u64)
     /// Downloads all that a pack still lacks.
     GetPack(u64)
     /// Calls the download with this number off.
@@ -161,8 +163,12 @@ pub enum Msg {
     Shot(u64)
     /// Goes some captures on, and shows the one there is over the whole window, or puts it away.
     TurnShot(i64)
+    /// Goes through the small captures under the large one, as many at a time as fit.
+    Strip(i64)
     Large
     Split { entry: u64, at: f32 }
+    /// Lists the permissions that stay inside the game, or folds them away again.
+    ListPowers
     Visit(str)
     /// Hides the notice with this serial, and no later one.
     Expire(u64)
@@ -183,8 +189,9 @@ pub enum Msg {
     Mend
     /// Play without what the worlds were made with.
     PlayAnyway
-    /// Takes the newer versions of the open pack's mods.
+    /// Takes the newer versions of the open pack's mods, or of one entry in the pack things go to.
     Update
+    UpdateOne(u64)
     /// Takes the newer version of the published pack that the open one was made from.
     Grow
     Tidy
@@ -446,6 +453,12 @@ pub struct State {
     /// The mod page: which capture. By entry, where the line between two pictures was left, from 0
     /// to 1.
     pub shot: u64 = 0
+    /// Published packs, by id, whose suggested shader comes along when they are downloaded.
+    pub along: Vec<str> = []
+    /// The first of its captures in the strip under the large one.
+    pub strip: u64 = 0
+    /// Whether the permissions that stay inside the game are listed, on the page that is open.
+    pub powers: bool = false
     /// Whether that capture is shown over the whole window.
     pub large: bool = false
     pub splits: Map<str, f32> = Map.new()
@@ -676,6 +689,8 @@ pub fn State.enter(mut s: State, to: Page) {
         .Pack => if s.at is .Some(ix) { s.show_pack(ix) }
         .Mod(entry) => {
             s.shot = 0
+            s.strip = 0
+            s.powers = false
             s.want_mod(entry)
         }
         .Share => if s.at is .Some(ix) {
@@ -687,10 +702,7 @@ pub fn State.enter(mut s: State, to: Page) {
             s.want_card(shared, s.code.clone())
         }
         .Open => s.errands.push(.Find)
-        .Maker(one) => for entry in s.catalogue.by(s.catalogue.entries[one].author) {
-            let art = s.catalogue.entries[entry].art.clone()
-            s.want("${art}@icon")
-        }
+        .Maker(one) => s.want_maker(one)
     }
 }
 
@@ -719,7 +731,7 @@ pub fn State.renew(mut s: State, fresh: Vec<Entry>) {
     if page is .Mod(entry) {
         if s.shot >= s.catalogue.entries[entry].shots.len() { s.shot = 0; s.large = false }
         s.want_mod(entry)
-    } else if page is .Maker(one) { for entry in s.catalogue.by(s.catalogue.entries[one].author) { s.want_row(entry) } }
+    } else if page is .Maker(one) { s.want_maker(one) }
 }
 
 priv fn moved_page(was: Catalogue, now: Catalogue, p: Page) -> Option<Page> {
@@ -772,6 +784,8 @@ pub fn State.ask_about(mut s: State, entry: u64) {
 pub fn State.want_mod(mut s: State, entry: u64) {
     let e = s.catalogue.entries[entry].clone()
     s.ask_about(entry)
+    // Its page says whether the pack on hand could have a newer one.
+    if s.at is .Some(ix) && s.packs[ix].has(e.id) { s.look_newer(ix) }
     if !e.art.is_empty() { s.want("${e.art}@icon") }
     if s.shot < e.shots.len() { s.want("${e.shots[s.shot].art}@stage") }
     if e.before is .Some(art) { s.want("${art}@stage") }
@@ -936,6 +950,16 @@ pub fn State.refind_there(mut s: State) {
 pub fn State.research(mut s: State) {
     s.repile(false)
     s.refind()
+}
+
+/// Asks for the pictures in the rows of a maker's page, which are small whatever Browse shows.
+priv fn State.want_maker(mut s: State, one: u64) {
+    for entry in s.catalogue.by(s.catalogue.entries[one].author) {
+        let art = s.catalogue.entries[entry].art.clone()
+        if !art.is_empty() { s.want("${art}@icon") }
+        let ids = [m.id.clone() for m in s.catalogue.entries[entry].mods]
+        for at in 0..std.num.min(ids.len(), BROUGHT + 1) { s.want_icon(ids[at]) }
+    }
 }
 
 /// Asks for the pictures in an entry's row.

@@ -387,7 +387,7 @@ test "a shared pack names what it brings and which of it reaches out or listens"
     s.catalogue.entries[a].asks = [ASKS_MIC.clone(), "Play sound"]
     s.catalogue.entries[b].reaches_out = true
     s.catalogue.entries[b].asks = [cap_label("Fs"), cap_label("NetRaw")]
-    assert dangers(s, ["ember", "rift"]) == ["Rift can reach outside Minecraft.", "Ember can hear your microphone."]
+    assert dangers(s, ["ember", "rift"]) == ["Ember can hear your microphone.", "Rift can read and write your files and use the internet."]
     assert danger_of(s.catalogue.entries[b]) == "Read & write PC files, Direct internet access" && danger_of(s.catalogue.entries[a]) == ASKS_MIC
     s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: "ember", v: "0.2.0" }, SharedMod { i: "rift", v: "0.2.0" }] })
     s.go(.Open)
@@ -402,7 +402,7 @@ test "a shared pack names what it brings and which of it reaches out or listens"
     // On its own page it shows without scrolling, however small the window.
     s.go(.Mod(a))
     let w = plain_scene(s)
-    assert w.rect_of(page_id().child("who").child("line").child("words").child(turn_key("warns", s.turn)).child("warn").index(0)) is .Some(r) && r.y + r.h < s.win.h
+    assert w.rect_of(page_id().child("who").child(turn_key("warns", s.turn)).child("warn").index(0)) is .Some(r) && r.y + r.h < s.win.h
 }
 
 test "a shared pack is only called harmless when all that it brings is known" {
@@ -445,10 +445,10 @@ test "a shared pack is only called harmless when all that it brings is known" {
     let was = Entry { id: "x", name: "X", kind: .Tech, author: "A", summary: "s", games: [GAME_LATEST.clone()], asks: [cap_label("Fs")], reaches_out: true, latest: "1.0.0" }
     let fresh = Entry { id: "x", name: "X", kind: .Tech, author: "A", summary: "s", games: [GAME_LATEST.clone()], asks: [], reaches_out: false, latest: "1.0.0" }
     let merged = fresh.over(was)
-    assert merged.outside() && merged.reaches_out && merged.warns() == [REACHES_OUT.clone()]
+    assert merged.outside() && merged.reaches_out && merged.warns() == [cap_label("Fs")]
     s.catalogue.entries[at].asks = [cap_label("Process")]
     s.catalogue.entries[at].reaches_out = false
-    assert s.catalogue.entries[at].outside() && dangers(s, ["ember"]) == ["Ember can reach outside Minecraft."]
+    assert s.catalogue.entries[at].outside() && dangers(s, ["ember"]) == ["Ember can start other programs."]
 }
 
 test "pinned mod versions use their own permissions and never hide a warning" {
@@ -464,18 +464,18 @@ test "pinned mod versions use their own permissions and never hide a warning" {
     let s = State.open(Catalogue.from(read_feed(raw)?.entries()), [], 1_000_000)
     // Older pinned version with Fs still warns even though 0.2.0 only plays sound.
     let old = pack_asks(s, [PartOf { id: "glow", version: "0.1.0" }])
-    assert old.warns == ["Glow can reach outside Minecraft."] && old.known
+    assert old.warns == ["Glow can read and write your files."] && old.known
     let cur = pack_asks(s, [PartOf { id: "glow", version: "0.2.0" }])
     assert cur.warns.is_empty() && cur.known
     // Duplicate ids with mixed versions keep the warning without repeating the name.
     let dup = pack_asks(s, [PartOf { id: "glow", version: "0.2.0" }, PartOf { id: "glow", version: "0.1.0" }, PartOf { id: "glow", version: "0.1.0" }])
-    assert dup.warns == ["Glow can reach outside Minecraft."]
+    assert dup.warns == ["Glow can read and write your files."]
     // Version-level needs_pc_access with empty caps, and index-level caps without permissions, both warn.
     assert pack_asks(s, [PartOf { id: "flag", version: "0.1.0" }]).warns == ["Flag can reach outside Minecraft."]
-    assert pack_asks(s, [PartOf { id: "idx", version: "1.0.0" }]).warns == ["Idx can reach outside Minecraft."]
+    assert pack_asks(s, [PartOf { id: "idx", version: "1.0.0" }]).warns == ["Idx can use the internet."]
     // Latest built version's permissions are shown when a newer release has no build yet.
     assert s.catalogue.entries[s.catalogue.find("lag") ?? 99].version() == "0.1.0"
-    assert pack_asks(s, [PartOf { id: "lag", version: "" }]).warns == ["Lag can reach outside Minecraft."]
+    assert pack_asks(s, [PartOf { id: "lag", version: "" }]).warns == ["Lag can read and write your files."]
     // Unknown pinned version keeps the latest warning, adds a note, and is not called harmless.
     let newer_pin = pack_asks(s, [PartOf { id: "ear", version: "0.3.0" }])
     assert newer_pin.warns == ["Ear can hear your microphone."] && !newer_pin.known && newer_pin.notes.len() == 1
@@ -485,10 +485,11 @@ test "pinned mod versions use their own permissions and never hide a warning" {
 test "large packs keep warnings and keys reachable in small and wide windows" {
     let entries: Vec<Entry> = []
     for i in 0..50u64 {
+        let asks: Vec<str> = if i == 0 { [cap_label("Fs")] } else { [cap_label("Fs"), ASKS_MIC.clone()] }
         entries.push(Entry {
             id: "m-${i}", name: "Extraordinary Machine ${i}", kind: .Tech, author: "A", summary: "A mod.",
-            games: [GAME_LATEST.clone()], asks: [cap_label("Fs"), ASKS_MIC.clone()], reaches_out: true,
-            releases: [Release { version: "1.0.0", notes: "x", asks: [cap_label("Fs"), ASKS_MIC.clone()], reaches_out: true, has_caps: true }]
+            games: [GAME_LATEST.clone()], asks: asks.clone(), reaches_out: true,
+            releases: [Release { version: "1.0.0", notes: "x", asks, reaches_out: true, has_caps: true }]
         })
     }
     entries.push(Entry {
@@ -524,8 +525,8 @@ test "large packs keep warnings and keys reachable in small and wide windows" {
     let pk = s.catalogue.find("big", true) ?? 99
     s.go(.Mod(pk))
     let pw = plain_scene(s)
-    let warns = pw.rect_of(page_id().child("who").child("line").child("words").child(turn_key("warns", s.turn))) ?? assert false
-    let body = pw.rect_of(page_id().child(turn_key("mod", s.turn))) ?? assert false
+    let warns = pw.rect_of(page_id().child("who").child(turn_key("warns", s.turn))) ?? assert false
+    let body = pw.rect_of(page_id().child("about").child(turn_key("mod", s.turn))) ?? assert false
     assert warns.h <= WARN_MAX_H && warns.y + warns.h < s.win.h && body.h >= 120.0
     // Even with 64-byte names in a wide window, the narrow column scrolls rather than clipping.
     s.catalogue.entries[0].name = std.text.repeat("W", 64)

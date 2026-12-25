@@ -32,7 +32,7 @@ priv fn State.may_slide(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
 }
 
 /// Notes what a key just took out. The same key puts it back in, and a double click means neither.
-priv fn State.leaves(mut s: State, what: str, mut cmds: ui.Cmds<Msg>) {
+pub fn State.leaves(mut s: State, what: str, mut cmds: ui.Cmds<Msg>) {
     s.left = what.clone()
     cmds.after(std.time.millis(HASTE_MS), .Steady)
 }
@@ -75,7 +75,7 @@ priv fn add_to(mut s: State, ix: u64, mut cmds: ui.Cmds<Msg>) {
     if ix >= s.packs.len() { return }
     let page = s.page
     s.show_pack(ix)
-    if page is .Mod(_) {
+    if page is .Mod(_) | .Maker(_) {
         s.page = page
         s.into = false
         return
@@ -99,7 +99,7 @@ priv fn State.with_needs(s: State, entry: u64) -> Vec<Item> {
 }
 
 /// Notes that the pointer that pressed is still on the key, which is about to say something else.
-priv fn State.pressed(mut s: State, entry: u64) { s.just = if s.focus.is_none() { s.catalogue.entries[entry].id.clone() } else { "" } }
+pub fn State.pressed(mut s: State, entry: u64) { s.just = if s.focus.is_none() { s.catalogue.entries[entry].id.clone() } else { "" } }
 
 /// Adds a catalogue entry to the pack that mods go to, making a pack first when there is none, and
 /// sends for what is not here. A published pack comes with all that is in it.
@@ -113,7 +113,7 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = fals
         if !e.runs_on(GAME_LATEST) { say(mut s, mut cmds, "${e.name} runs on Minecraft ${e.games[0]}, and new packs are on ${GAME_LATEST}."); return }
         if s.waits(entry) { say(mut s, mut cmds, "${e.name} is not ready to play yet."); return }
         if !asked { s.pressed(entry); s.seek(entry); return }
-        let pack = s.published(entry)
+        let pack = s.with_suggested(entry, s.published(entry))
         let shared = pack.shared()
         if s.twin(shared) is .None { take_published(mut s, entry, move pack, mut cmds); return }
         s.go(.Open)
@@ -275,6 +275,22 @@ priv fn renew(mut s: State, ix: u64, shared: Shared, mut cmds: ui.Cmds<Msg>) {
     s.play_pack(ix)
     s.fetch_missing(ix)
     say(mut s, mut cmds, "Updated ${before.name}. What you had is in its versions.", .Some(move before))
+}
+
+/// Takes the newer versions a pack can have, of all its mods or of `only` that one.
+priv fn update_mods(mut s: State, ix: u64, only: str, mut cmds: ui.Cmds<Msg>) {
+    let before = s.packs[ix].clone()
+    let names: Vec<str> = []
+    for i in 0..before.items.len() {
+        if !only.is_empty() && before.items[i].id != only { continue }
+        let .Some(version) = s.update_of(before, before.items[i]) else { continue }
+        s.packs[ix].items[i].version = version.clone()
+        names.push(before.items[i].name.clone())
+    }
+    if names.is_empty() { return }
+    s.touch(ix)
+    s.fetch(ix, if only.is_empty() { s.packs[ix].name.clone() } else { names[0].clone() }, [i.clone() for i in s.packs[ix].items if before.items.any({ b => b.id == i.id && b.version != i.version })])
+    say(mut s, mut cmds, "Updated ${together(names)}.", .Some(move before))
 }
 
 /// Undo writes the pack again, which brings its folder back.
@@ -561,19 +577,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 begin(mut s, into.clone(), mut cmds)
             }
         }
-        .Update => if s.at is .Some(ix) {
-            let before = s.packs[ix].clone()
-            let names: Vec<str> = []
-            for i in 0..before.items.len() {
-                let .Some(version) = s.update_of(before, before.items[i]) else { continue }
-                s.packs[ix].items[i].version = version.clone()
-                names.push(before.items[i].name.clone())
-            }
-            if names.is_empty() { return }
-            s.touch(ix)
-            s.fetch(ix, s.packs[ix].name.clone(), [i.clone() for i in s.packs[ix].items if before.items.any({ b => b.id == i.id && b.version != i.version })])
-            say(mut s, mut cmds, "Updated ${together(names)}.", .Some(move before))
-        }
+        .Update => if s.at is .Some(ix) { update_mods(mut s, ix, "", mut cmds) }
+        .UpdateOne(entry) => if entry < s.catalogue.entries.len() && !s.catalogue.entries[entry].pack && s.at is .Some(ix) { update_mods(mut s, ix, s.catalogue.entries[entry].id.clone(), mut cmds) }
         .Grow => grow(mut s, mut cmds)
         .Tidy => if !s.errands.any({ e => e is .Tidy(_) }) { s.errands.push(.Tidy(s.idle())) }
         .Renew => s.renew_now()
@@ -795,8 +800,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Shot(i) => s.show_shot(i)
         .TurnShot(by) => s.turn_shot(by)
+        .Strip(by) => s.turn_strip(by)
         .Large => s.large = !s.large && s.pictured() is .Some(_)
         .Split { entry, at } => if entry < s.catalogue.entries.len() { s.splits.insert(s.catalogue.entries[entry].id.clone(), ui.clamp01(at)) }
+        .ListPowers => s.powers = !s.powers
         .Visit(url) => s.errands.push(.Visit(move url))
         .Escape => {
             if s.large && s.pictured() is .Some(_) {
@@ -841,6 +848,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .AddPointed => if s.moved && s.cursor < s.found.len() { add(mut s, s.found[s.cursor], mut cmds) }
         .AddEntry(entry) => if entry < s.catalogue.entries.len() && s.catalogue.entries[entry].id != s.left { add(mut s, entry, mut cmds) }
+        .Suggest(entry) => if entry < s.catalogue.entries.len() { suggest(mut s, entry, mut cmds) }
         .LeaveOut(entry) => if entry < s.catalogue.entries.len() {
             let id = s.catalogue.entries[entry].id.clone()
             s.leaves(id, mut cmds)

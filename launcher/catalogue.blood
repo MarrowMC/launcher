@@ -84,16 +84,31 @@ pub fn Entry.reach(e: Entry) -> Vec<str> { [c.clone() for c in REACHES if e.asks
 /// Whether it can reach outside Minecraft, by its mark or by any permission it lists.
 pub fn Entry.outside(e: Entry) -> bool { e.reaches_out || !e.reach().is_empty() }
 
-/// What to know before anything else, in the words of its page. Empty for a mod that stays inside.
+/// Whether the only picture it has is on its page large, where a small copy beside its name would
+/// say nothing more.
+pub fn Entry.shows_once(e: Entry) -> bool { is_shader(e.id) || (e.shots.len() == 1 && e.shots[0].art == e.art) }
+
+/// What to know before anything else: that it listens, and each thing it can reach outside
+/// Minecraft. Empty for a mod that stays inside.
 pub fn Entry.warns(e: Entry) -> Vec<str> {
-    let out: Vec<str> = []
-    if e.outside() { out.push(REACHES_OUT.clone()) }
-    if e.hears() { out.push(HEARS_YOU.clone()) }
+    let out: Vec<str> = if e.hears() { [HEARS_YOU.clone()] } else { [] }
+    let far = e.reach()
+    for c in far { out.push(cap_label(c)) }
+    if e.outside() && far.is_empty() { out.push(REACHES_OUT.clone()) }
     move out
 }
 
+priv fn is_far_ask(ask: str) -> bool { ask == ASKS_MIC || REACHES.any({ c => cap_label(c) == ask }) }
+
+/// Known canonical permission lines that stay inside the game.
+priv fn inside_asks(asks: [str]) -> Vec<str> { [a.clone() for a in asks if CAP_ORDER.any({ c => cap_label(c) == a }) && !is_far_ask(a)] }
+
 /// Permission lines that do not match any canonical capability label known here.
 priv fn unknown_asks(asks: [str]) -> Vec<str> { [a.clone() for a in asks if !CAP_ORDER.any({ c => cap_label(c) == a })] }
+
+/// What it asks for that stays inside the game. A permission this launcher does not know is not
+/// among them, so it is never folded away.
+pub fn Entry.inside(e: Entry) -> Vec<str> { inside_asks(e.asks.view_of()) }
 
 /// The permissions that nobody here can say anything about.
 pub fn Entry.unknown(e: Entry) -> Vec<str> { unknown_asks(e.asks.view_of()) }
