@@ -2,21 +2,19 @@
 // room of its title back to the page, and keeps all that Windows does with a title: moving,
 // snapping, a double click, the system menu, and the choice of layouts over the middle key.
 //
-// The page draws the three keys. The strip and the keys are measured here as they are in
-// launcher/view/sill.blood.
+// The page draws the three keys, and says how large they are.
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
 #include <stdint.h>
 #include <wchar.h>
 
-#define STRIP_PT 36.0f
-#define KEY_PT 46.0f
-
 static HWND held;
 static WNDPROC under;
 static HHOOK birth;
 static float zoom = 1.0f;
+static float strip_pt;
+static float key_pt;
 static BOOL seen;
 static BOOL on_key;
 
@@ -56,7 +54,7 @@ static LRESULT part_at(HWND w, LPARAM at) {
     RECT c;
     if (!ScreenToClient(w, &p) || !GetClientRect(w, &c)) return HTCLIENT;
     float s = scale_of(w);
-    int strip = (int)(STRIP_PT * s + 0.5f), key = (int)(KEY_PT * s + 0.5f), edge = edge_of(w);
+    int strip = (int)(strip_pt * s + 0.5f), key = (int)(key_pt * s + 0.5f), edge = edge_of(w);
     if (p.y < 0 || p.y >= strip) return HTCLIENT;
     if (!IsZoomed(w) && p.y < edge / 2) return p.x < edge ? HTTOPLEFT : p.x >= c.right - edge ? HTTOPRIGHT : HTTOP;
     if (p.x >= c.right - key || (p.x >= c.right - 3 * key && p.x < c.right - 2 * key)) return HTCLIENT;
@@ -107,9 +105,26 @@ static LRESULT CALLBACK framed(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                 CallWindowProcW(under, w, WM_MOUSEMOVE, 0, inside(w, lp));
             }
             break;
+        // Blood says nothing to the page when the pointer leaves it, and a key would stay lit. So the
+        // pointer is said to be off the page: first, since Blood asks to hear of leaving once more at
+        // any move after it. While it is on the middle key, that is no part of the page to Windows,
+        // which says at once that it has left.
+        case WM_MOUSELEAVE:
+            if (!on_key) CallWindowProcW(under, w, WM_MOUSEMOVE, 0, MAKELPARAM(-1, -1));
+            break;
+        case WM_NCMOUSELEAVE:
+            if (on_key) {
+                on_key = FALSE;
+                CallWindowProcW(under, w, WM_MOUSEMOVE, 0, MAKELPARAM(-1, -1));
+            }
+            break;
+        case WM_MOUSEMOVE:
+            on_key = FALSE;
+            break;
         case WM_NCLBUTTONDOWN:
         case WM_NCLBUTTONDBLCLK:
             if (wp != HTMAXBUTTON) break;
+            on_key = FALSE;
             CallWindowProcW(under, w, WM_LBUTTONDOWN, MK_LBUTTON, inside(w, lp));
             return 0;
         case WM_NCLBUTTONUP:
@@ -159,8 +174,11 @@ static LRESULT CALLBACK born(int code, WPARAM wp, LPARAM lp) {
     return CallNextHookEx(birth, code, wp, lp);
 }
 
-// Before the window opens, on the thread that opens it.
-void marrow_frame_begin(void) {
+// Before the window opens, on the thread that opens it. The strip's height and a key's width are in
+// points.
+void marrow_frame_begin(float strip, float key) {
+    strip_pt = strip;
+    key_pt = key;
     if (!birth) birth = SetWindowsHookExW(WH_CBT, born, NULL, GetCurrentThreadId());
 }
 
