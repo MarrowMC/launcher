@@ -124,7 +124,7 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = fals
         for i in 0..s.packs.len() { if s.packs[i].from == e.id { s.trail.clear(); s.play_pack(i); return } }
         if !e.runs_on(GAME_LATEST) { say(mut s, mut cmds, "${e.name} runs on Minecraft ${e.games[0]}, and new packs are on ${GAME_LATEST}."); return }
         if s.waits(entry) { say(mut s, mut cmds, "${e.name} is not ready to play yet."); return }
-        if !asked { s.pressed(entry); s.seek(entry); return }
+        if !asked { s.begins = ""; s.pressed(entry); s.seek(entry); return }
         let pack = s.with_suggested(entry, s.published(entry))
         let shared = pack.shared()
         if s.twin(shared) is .None { take_published(mut s, entry, move pack, mut cmds); return }
@@ -184,9 +184,10 @@ pub fn State.found_out(mut s: State, id: str, pack: bool, more: bool) {
     s.coming.retain { c => !(c.seeks && c.ids.contains(name)) }
     if known { add(mut s, entry, mut ui.Cmds.new<Msg>(), true) }
     else {
-        if pack && s.begins == id { s.begins = "" }
+        let plays = pack && s.begins == id
+        if plays { s.begins = "" }
         let name = s.catalogue.entries[entry].name.clone()
-        s.post(Notice { text: "Could not find out what is in ${name}. Check your connection and try again.", sticky: true, retry: .Some(Retry { name, also: id.clone() }) })
+        s.post(Notice { text: "Could not find out what is in ${name}. Check your connection and try again.", sticky: true, retry: .Some(Retry { name, also: id.clone(), plays }) })
     }
 }
 
@@ -279,10 +280,9 @@ priv fn play_ready(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     if entry >= s.catalogue.entries.len() || !s.catalogue.entries[entry].pack { return }
     let id = s.catalogue.entries[entry].id.clone()
     if s.packs.find_index({ p => p.from == id }) is .Some(ix) { if s.playing is .None { s.once.clear() }; s.play_pack(ix); play(mut s, mut cmds); return }
-    s.begins = id.clone()
     add(mut s, entry, mut cmds)
     let name = id_of(id, true)
-    if !s.coming.any({ c => c.seeks && c.ids.contains(name) }) { s.begins = "" }
+    if s.coming.any({ c => c.seeks && c.ids.contains(name) }) { s.begins = id }
 }
 
 /// Puts the shader that goes with a published pack into it.
@@ -473,7 +473,7 @@ priv fn answer_notice(mut s: State, serial: u64, how: NoticeKey, mut cmds: ui.Cm
     if how is .Dismiss { return }
     let .Some(r) = n.retry else { return }
     if !r.mods.is_empty() { s.fetch_again(r) }
-    else if !r.also.is_empty() && s.catalogue.find(r.also, true) is .Some(entry) { add(mut s, entry, mut cmds) }
+    else if !r.also.is_empty() && s.catalogue.find(r.also, true) is .Some(entry) { if r.plays { play_ready(mut s, entry, mut cmds) } else { add(mut s, entry, mut cmds) } }
 }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
