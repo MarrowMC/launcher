@@ -368,6 +368,22 @@ test "a summary as long as the registry takes can be read to its end on its mod'
         if says(w, story) == long { below += 1 }
     }
     assert below > 0
+    // A shader's page does the same, without repeating a summary already in its about text.
+    let shaders = read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"shaders\":[{\"id\":\"glow\",\"name\":\"Glow\",\"kind\":\"look\",\"summary\":\"${long}\"},{\"id\":\"same\",\"name\":\"Same\",\"kind\":\"look\",\"summary\":\"${long}\",\"about\":[\"${long}\"]}]}")?.entries()
+    s.renew(shaders)
+    s.win = ui.WindowInfo { w: 980.0, h: 640.0, ..s.win }
+    let glow = s.catalogue.find("shader/glow") ?? assert false
+    let same = s.catalogue.find("shader/same") ?? assert false
+    s.go(.Mod(glow))
+    let sw = ui.Scene.open<Msg>(1024, 980.0, 640.0)
+    let _ = sw.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    let s_story = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story").child("about").child("summary")
+    assert says(sw, s_story) == long
+    s.go(.Mod(same))
+    let dw = ui.Scene.open<Msg>(1024, 980.0, 640.0)
+    let _ = dw.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    let d_story = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story").child("about").child("summary")
+    assert dw.rect_of(d_story) is .None
 }
 
 test "a picture opens over the whole window, turns with the arrows and goes away without leaving the page" {
