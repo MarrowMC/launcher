@@ -2,6 +2,9 @@
 
 What has been decided for the launcher. A change to one of these is a decision, not a cleanup.
 
+This is the one source for how the launcher looks and reads. Marrow's design bible is for the site and for what is
+drawn in the game. Colours and measures are in `launcher/tokens.blood`, and where the two differ, the code counts.
+
 ## What it is
 
 - It runs Marrow and nothing else. Making a pack never asks for a loader.
@@ -25,19 +28,20 @@ What has been decided for the launcher. A change to one of these is a decision, 
 - Big plain words in the dark on the left, one printed picture on the right, one main key, one quiet key.
 - Geist for everything the launcher says. Geist Mono is for what is typed, copied or looked up letter by letter: a
   sign-in code, a folder, what the compiler says. It is never decoration, and there is no pixel face.
+- On Windows the launcher draws its own title bar. On Linux the desktop does.
 - The ground is a warm black, `#0e0d0e`, and the main key is bone, `#ece2cd`. Every colour has a name in
   `launcher/tokens.blood`, and a view paints no other.
 - There is one crimson, `#b81d34`, and `#cf253e` under the pointer. It is for Play and for what is live. What is chosen
   is marked in bone. Thin crimson marks on the dark are `#ea4a60`, or nobody would see them.
 - `#f2cf76` asks for a careful look, `#f17471` says that something went wrong, and `#6bd586` that all is well. Words say
   the same, so colour is never the only sign.
-- Every word reads at 4.5 to 1 or better on what is behind it, and every mark at 3 to 1. `launcher/look_tests.blood`
+- Every word reads at 4.5 to 1 or better on what is behind it, and every mark that tells something at 3 to 1. `launcher/look_tests.blood`
   measures that. What is off gets a quieter ink. Only its picture fades.
 - One corner, 4 points, for keys, fields, rows, pictures and what floats. What lies inside another has corners that
   follow it.
 - The side has places with names: Play, Packs, Browse, then Settings and Account at the foot.
 - Browse has everything there is to add: Mods, Packs, Shaders and Local. A player's own shader packs stand with the other shaders. A row's key speaks only of the pack that things go to.
-- Mods and modpacks are lists: an icon, a name, who made it, a line about it, and filters beside the list.
+- Mods and packs are lists: an icon, a name, who made it, a line about it, and filters beside the list.
 - A pack's world is printed in bone at rest. Full colour is for when the game is running.
 - Keys are raised, with a darker lower edge. Fields are the same idea turned over, cut into the page.
 - A choice opens over the page. Nothing on a page moves because something was pressed.
@@ -51,7 +55,9 @@ What has been decided for the launcher. A change to one of these is a decision, 
 ## Sharing
 
 - A shared pack holds what is on. The picture and the link always agree.
-- A player's own screenshot leaves only in a picture they save themselves, never in a code or a link.
+- A player's own screenshot leaves only in a picture they save themselves, never in a link.
+- Links from Marrow's site open here from the first start, unless another launcher has them. Settings turns that off, and
+  nothing is added before the player says so.
 - What a player turned off is not sent. When a shared pack comes back, those mods stay, turned off.
 
 ## Releases
