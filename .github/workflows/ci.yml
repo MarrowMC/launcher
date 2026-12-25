@@ -1,0 +1,168 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD: "0.0.22"
+  # packages/art has no tests and is checked by `blood check --all-errors`.
+  PACKAGES: launcher packages/net packages/store packages/account packages/game packages/renew packages/smith
+  ALSOFT_DRIVERS: "null"
+  MARROW_DISABLE_UPDATES: "1"
+  MARROW_SHARED: "1"
+
+jobs:
+  check:
+    name: Check (${{ matrix.target }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            blood: blood-0.0.22-linux-x86_64.tar.gz
+            sha256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+          - target: windows-x86_64
+            os: windows-2025
+            blood: blood-0.0.22-windows-x86_64.zip
+            sha256: 52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get Blood
+        shell: pwsh
+        env:
+          ASSET: ${{ matrix.blood }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $env:RUNNER_TEMP $env:ASSET; $to = Join-Path $env:RUNNER_TEMP 'blood'
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD/$env:ASSET" -OutFile $file -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $env:SHA256) { throw "$env:ASSET is not the file it should be" }
+          New-Item $to -ItemType Directory | Out-Null
+          if ($IsWindows) { Expand-Archive $file $to } else { tar -xzf $file -C $to; if ($LASTEXITCODE) { throw 'tar failed' } }
+          $name = if ($IsWindows) { 'blood.exe' } else { 'blood' }
+          $exe = Get-ChildItem $to -Recurse -File -Filter $name | Select-Object -First 1
+          if (!$exe) { throw "no $name in $env:ASSET" }
+          $exe.DirectoryName | Add-Content $env:GITHUB_PATH
+          "BLOOD_DB=$(Join-Path $env:RUNNER_TEMP 'blood-db')" | Add-Content $env:GITHUB_ENV
+          & $exe.FullName --version
+          if ($LASTEXITCODE) { throw 'Blood does not start' }
+
+      - name: Get what the build needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang-20 lld-20 \
+            libcurl4-openssl-dev libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            dbus gnome-keyring libsecret-1-0 mesa-vulkan-drivers
+
+      - name: Check and test
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          . .\scripts\env.ps1
+          blood pkg fetch; if ($LASTEXITCODE) { exit 1 }
+          git diff --exit-code package.lock; if ($LASTEXITCODE) { exit 1 }
+          blood check --all-errors; if ($LASTEXITCODE) { exit 1 }
+          foreach ($package in $env:PACKAGES.Split(' ')) { "::group::$package"; blood test $package --timeout 240; if ($LASTEXITCODE) { exit 1 }; '::endgroup::' }
+
+      - name: Check and test
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          . scripts/env.sh
+          blood pkg fetch
+          git diff --exit-code package.lock
+          blood check --all-errors
+          dbus-run-session -- bash -euo pipefail -c '
+            echo | gnome-keyring-daemon --unlock --components=secrets > /dev/null
+            for package in $PACKAGES; do echo "::group::$package"; blood test "$package" --timeout 240; echo "::endgroup::"; done'
+
+  check-macos:
+    name: Check (macos-arm64)
+    # While private, run macOS on main pushes and manual dispatches only to conserve runner minutes.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && github.event.repository.private == false)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get Blood
+        shell: pwsh
+        env:
+          ASSET: blood-0.0.22-macos-arm64.tar.gz
+          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $env:RUNNER_TEMP $env:ASSET; $to = Join-Path $env:RUNNER_TEMP 'blood'
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD/$env:ASSET" -OutFile $file -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $env:SHA256) { throw "$env:ASSET is not the file it should be" }
+          New-Item $to -ItemType Directory | Out-Null
+          tar -xzf $file -C $to; if ($LASTEXITCODE) { throw 'tar failed' }
+          $exe = Get-ChildItem $to -Recurse -File -Filter 'blood' | Select-Object -First 1
+          if (!$exe) { throw "no blood in $env:ASSET" }
+          $exe.DirectoryName | Add-Content $env:GITHUB_PATH
+          "BLOOD_DB=$(Join-Path $env:RUNNER_TEMP 'blood-db')" | Add-Content $env:GITHUB_ENV
+          & $exe.FullName --version
+          if ($LASTEXITCODE) { throw 'Blood does not start' }
+
+      - name: Create temporary keychain
+        run: |
+          set -euo pipefail
+          kc="$RUNNER_TEMP/ci.keychain-db"
+          pw=$(openssl rand -base64 24)
+          security default-keychain -d user | sed 's/^[[:space:]]*"\(.*\)"$/\1/' > "$RUNNER_TEMP/prev-default-kc" || true
+          security list-keychains -d user | sed 's/^[[:space:]]*"\(.*\)"$/\1/' > "$RUNNER_TEMP/prev-list-kc" || true
+          security create-keychain -p "$pw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          prev=()
+          while IFS= read -r line; do [ -n "$line" ] && prev+=("$line"); done < "$RUNNER_TEMP/prev-list-kc"
+          security list-keychains -d user -s "$kc" ${prev[@]+"${prev[@]}"}
+          security default-keychain -d user -s "$kc"
+
+      - name: Check and test
+        run: |
+          set -euo pipefail
+          blood pkg fetch
+          git diff --exit-code package.lock
+          blood check --all-errors
+          for package in $PACKAGES; do echo "::group::$package"; blood test "$package" --timeout 240; echo "::endgroup::"; done
+
+      - name: Remove temporary keychain
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -s "$RUNNER_TEMP/prev-list-kc" ]; then
+            prev=()
+            while IFS= read -r line; do [ -n "$line" ] && prev+=("$line"); done < "$RUNNER_TEMP/prev-list-kc"
+            if [ "${#prev[@]}" -gt 0 ]; then security list-keychains -d user -s "${prev[@]}" || true; fi
+          fi
+          if [ -s "$RUNNER_TEMP/prev-default-kc" ]; then
+            security default-keychain -d user -s "$(cat "$RUNNER_TEMP/prev-default-kc")" || true
+          fi
+          security delete-keychain "$RUNNER_TEMP/ci.keychain-db" 2>/dev/null || true

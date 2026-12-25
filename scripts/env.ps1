@@ -20,6 +20,10 @@ $env:WindowsSDKVersion = $sdkVersion.Name + '\'
 if (-not $env:BLOOD_CC) {
     $env:BLOOD_CC = "$env:LOCALAPPDATA\Programs\Blood-LLVM\21.1.8\bin\clang.exe", "$env:ProgramFiles\LLVM\bin\clang.exe" |
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $env:BLOOD_CC) {
+        $found = Get-Command clang.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) { $env:BLOOD_CC = $found.Source }
+    }
     if (-not $env:BLOOD_CC) { throw 'Clang is required. Install LLVM, or name clang.exe in BLOOD_CC.' }
 }
 if (-not (Test-Path -LiteralPath $env:BLOOD_CC)) { throw "BLOOD_CC does not exist: $env:BLOOD_CC" }

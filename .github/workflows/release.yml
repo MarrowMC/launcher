@@ -12,11 +12,13 @@ on:
   push:
     tags: ["v*"]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/release.yml
       - scripts/env.*
-      - scripts/pack.*
+      - scripts/pack*
       - scripts/stamp.ps1
+      - scripts/sign-release.mjs
       - scripts/notes.sh
       - workspace.blood
 
@@ -28,7 +30,7 @@ defaults:
     shell: bash
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('release-pr-{0}', github.event.pull_request.number) || 'release-publish' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -37,10 +39,13 @@ env:
 jobs:
   version:
     name: Version
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.read.outputs.version }}
+      channel: ${{ steps.read.outputs.channel }}
+      build: ${{ steps.read.outputs.build }}
       wanted: ${{ steps.read.outputs.wanted }}
       sign_in: ${{ steps.read.outputs.sign_in }}
     steps:
@@ -52,21 +57,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CLIENT: ${{ secrets.MARROW_MSA_CLIENT_ID || vars.MARROW_MSA_CLIENT_ID }}
+          BUILD_OFFSET: ${{ vars.MARROW_BUILD_OFFSET }}
           STAND_IN: ${{ inputs.stand_in }}
           PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' launcher/build.blood)
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::no version in launcher/build.blood"; exit 1; }
+          if [ "${#version}" -gt 64 ] || ! [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-nightly\.(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))*)?$ ]]; then
+            echo "::error::invalid VERSION in launcher/build.blood (expected X.Y.Z or X.Y.Z-nightly.N, at most 64 chars)"; exit 1
+          fi
+          if [[ $version == *-nightly.* ]]; then channel=nightly; else channel=stable; fi
           grep -qx "    toolchain: \"$BLOOD\"" workspace.blood || { echo "::error::workspace.blood asks for another Blood than $BLOOD"; exit 1; }
           bash scripts/notes.sh "$version" > /dev/null
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::the tag is $GITHUB_REF_NAME and the launcher is $version"; exit 1
           fi
+          offset=${BUILD_OFFSET:-0}
+          [[ $offset =~ ^(0|[1-9][0-9]*)$ ]] || { echo "::error::MARROW_BUILD_OFFSET must be a non-negative integer"; exit 1; }
+          build=$(node -e '
+            const b = BigInt(process.argv[1]) + BigInt(process.argv[2]);
+            if (b < 1n || b > 9007199254740991n) process.exit(1);
+            console.log(b.toString());
+          ' "$GITHUB_RUN_NUMBER" "$offset") || { echo "::error::BUILD must be in 1..9007199254740991"; exit 1; }
           # Publishing the draft makes the tag, which starts this once more with nothing left to do.
           wanted=true
           if [ "$GITHUB_EVENT_NAME" != pull_request ] && gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>/dev/null; then
             echo "::notice::v$version is published already"; wanted=false
+          fi
+          # Fail closed unless BUILD exceeds every published (non-draft) release's update.json build.
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "$wanted" = true ]; then
+            max_build=0
+            asset_ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft == false) | .assets[] | select(.name == "update.json") | .id')
+            while IFS= read -r asset_id; do
+              [ -n "$asset_id" ] || continue
+              prev=$(gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" | node -e '
+                const fs = require("node:fs");
+                const j = JSON.parse(fs.readFileSync(0, "utf8"));
+                if (!Number.isSafeInteger(j.build) || j.build < 0) process.exit(1);
+                console.log(j.build);
+              ')
+              if [ "$prev" -gt "$max_build" ]; then max_build=$prev; fi
+            done <<< "$asset_ids"
+            if [ "$build" -le "$max_build" ]; then
+              echo "::error::BUILD $build must be greater than highest published build $max_build"; exit 1
+            fi
           fi
           # The same rule as in scripts/stamp.ps1: an ID of nothing but zeros is none.
           source=$(sed -nE 's/^priv const CLIENT: str = "([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"$/\1/p' launcher/door.blood)
@@ -75,14 +110,19 @@ jobs:
           elif [ "$PRIVATE" = true ]; then sign_in=stand_in
           else echo "::error::a public repository never offers a launcher with the ID of Minecraft itself"; exit 1
           fi
+          if [ "$sign_in" != own ] && { [ "$GITHUB_REF_TYPE" = tag ] || { [ "$PRIVATE" != true ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; }; }; then
+            echo "::error::MARROW_MSA_CLIENT_ID (own sign-in) is required for tagged and public releases"; exit 1
+          fi
           echo "sign_in=$sign_in" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "wanted=$wanted" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build (${{ matrix.target }})
     needs: version
-    if: needs.version.outputs.wanted == 'true'
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.version.outputs.wanted == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -97,14 +137,16 @@ jobs:
             os: ubuntu-24.04
             blood: blood-0.0.22-linux-x86_64.tar.gz
             sha256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
-          - target: linux-arm64
-            os: ubuntu-24.04-arm
-            blood: blood-0.0.22-linux-arm64.tar.gz
-            sha256: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
+          - target: macos-arm64
+            os: macos-15
+            blood: blood-0.0.22-macos-arm64.tar.gz
+            sha256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
     env:
       NAME: marrow-launcher-${{ needs.version.outputs.version }}-${{ matrix.target }}
+      # packages/art has no tests and is checked by `blood check --all-errors`.
       PACKAGES: launcher packages/net packages/store packages/account packages/game packages/renew packages/smith
       ALSOFT_DRIVERS: "null"
+      MARROW_DISABLE_UPDATES: "1"
       # Two tests time themselves, and get five times as long on a runner.
       MARROW_SHARED: "1"
     steps:
@@ -136,7 +178,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends clang-20 lld-20 \
+          sudo apt-get install -y -qq --no-install-recommends clang-20 lld-20 zip \
             libcurl4-openssl-dev libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
             libfreetype-dev libharfbuzz-dev libfontconfig-dev \
             dbus gnome-keyring libsecret-1-0 mesa-vulkan-drivers
@@ -164,13 +206,54 @@ jobs:
             echo | gnome-keyring-daemon --unlock --components=secrets > /dev/null
             for package in $PACKAGES; do echo "::group::$package"; blood test "$package" --timeout 240; echo "::endgroup::"; done'
 
+      - name: Create temporary keychain
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          kc="$RUNNER_TEMP/ci.keychain-db"
+          pw=$(openssl rand -base64 24)
+          security default-keychain -d user | sed 's/^[[:space:]]*"\(.*\)"$/\1/' > "$RUNNER_TEMP/prev-default-kc" || true
+          security list-keychains -d user | sed 's/^[[:space:]]*"\(.*\)"$/\1/' > "$RUNNER_TEMP/prev-list-kc" || true
+          security create-keychain -p "$pw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          prev=()
+          while IFS= read -r line; do [ -n "$line" ] && prev+=("$line"); done < "$RUNNER_TEMP/prev-list-kc"
+          security list-keychains -d user -s "$kc" ${prev[@]+"${prev[@]}"}
+          security default-keychain -d user -s "$kc"
+
+      - name: Check and test
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          blood pkg fetch
+          git diff --exit-code package.lock
+          blood check --all-errors
+          for package in $PACKAGES; do echo "::group::$package"; blood test "$package" --timeout 240; echo "::endgroup::"; done
+
+      - name: Remove temporary keychain
+        if: always() && runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          if [ -s "$RUNNER_TEMP/prev-list-kc" ]; then
+            prev=()
+            while IFS= read -r line; do [ -n "$line" ] && prev+=("$line"); done < "$RUNNER_TEMP/prev-list-kc"
+            if [ "${#prev[@]}" -gt 0 ]; then security list-keychains -d user -s "${prev[@]}" || true; fi
+          fi
+          if [ -s "$RUNNER_TEMP/prev-default-kc" ]; then
+            security default-keychain -d user -s "$(cat "$RUNNER_TEMP/prev-default-kc")" || true
+          fi
+          security delete-keychain "$RUNNER_TEMP/ci.keychain-db" 2>/dev/null || true
+
       # Only now: the tests hold the source to what it is without this.
       - name: Mark it as a release
         shell: pwsh
         env:
+          BUILD_NUM: ${{ needs.version.outputs.build }}
+          TARGET: ${{ matrix.target }}
           CLIENT: ${{ secrets.MARROW_MSA_CLIENT_ID || vars.MARROW_MSA_CLIENT_ID }}
           SIGN_IN: ${{ needs.version.outputs.sign_in }}
-        run: ./scripts/stamp.ps1 -Build $env:GITHUB_RUN_NUMBER -Client $env:CLIENT -StandIn:($env:SIGN_IN -eq 'stand_in')
+        run: ./scripts/stamp.ps1 -Build ([uint64]$env:BUILD_NUM) -Target $env:TARGET -Client $env:CLIENT -StandIn:($env:SIGN_IN -eq 'stand_in')
 
       - name: Pack
         if: runner.os == 'Windows'
@@ -186,26 +269,97 @@ jobs:
           set -euo pipefail
           bash scripts/pack.sh "out/$NAME"
           tar -czf "out/$NAME.tar.gz" -C out --owner=0 --group=0 "$NAME"
+          (cd "out/$NAME" && zip -q -r -9 -X "../$NAME.zip" .)
+          python3 -I - "out/$NAME.zip" <<'EOF'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              infos = {i.filename: i for i in z.infolist()}
+              for name in infos:
+                  assert not name.startswith("./") and not name.startswith("/"), name
+              for exe in ("marrow", "add-to-menu.sh"):
+                  assert exe in infos, f"missing {exe}"
+                  mode = (infos[exe].external_attr >> 16) & 0o777
+                  assert mode & 0o111, f"{exe} is not executable: {oct(mode)}"
+              assert "lib/libwgpu_native.so" in infos, "missing lib/libwgpu_native.so"
+          EOF
+
+      - name: Pack
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          bash scripts/pack-mac.sh "out/$NAME"
 
       - name: Start what was packed
+        if: runner.os != 'macOS'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $to = Join-Path $env:RUNNER_TEMP 'try'; $env:MARROW_HOME = Join-Path $env:RUNNER_TEMP 'home'
-          New-Item $to, $env:MARROW_HOME -ItemType Directory | Out-Null
+          $to = Join-Path $env:RUNNER_TEMP 'try'
+          $env:MARROW_HOME = Join-Path $env:RUNNER_TEMP 'home'
+          $env:MARROW_DOWNLOADS = Join-Path $env:RUNNER_TEMP 'downloads'
+          New-Item $to, $env:MARROW_HOME, $env:MARROW_DOWNLOADS -ItemType Directory | Out-Null
           if ($IsWindows) { Expand-Archive "out/$env:NAME.zip" $to } else { tar -xzf "out/$env:NAME.tar.gz" -C $to; if ($LASTEXITCODE) { throw 'tar failed' } }
           $exe = Join-Path $to ($IsWindows ? 'Marrow.exe' : "$env:NAME/marrow"); $picture = Join-Path $to 'browse.png'
+          $proof = Start-Process $exe '--proof', '--time' -PassThru
+          if (!$proof.WaitForExit(60000)) { $proof.Kill(); throw '--proof did not finish in a minute' }
+          if ($proof.ExitCode) { throw "--proof ended with $($proof.ExitCode)" }
           $run = Start-Process $exe '--shot', $picture, '--page', 'browse' -PassThru
           if (!$run.WaitForExit(60000)) { $run.Kill(); throw 'it did not finish in a minute' }
           if ($run.ExitCode) { throw "it ended with $($run.ExitCode)" }
           $bytes = (Get-Item $picture).Length; if (!$bytes) { throw 'the picture is empty' }
           "a first page of $bytes bytes"
 
+      - name: Start what was packed
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          python3 -I - "out/$NAME.zip" "out/$NAME.app.zip" <<'EOF'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              infos = {i.filename: i for i in z.infolist()}
+              assert infos, "empty updater zip"
+              for name in infos:
+                  assert name.startswith("Contents/") and "__MACOSX" not in name, name
+              mode = (infos["Contents/MacOS/Marrow"].external_attr >> 16) & 0o777
+              assert mode & 0o111, f"Marrow is not executable: {oct(mode)}"
+          with zipfile.ZipFile(sys.argv[2]) as z:
+              names = z.namelist()
+              assert names, "empty app zip"
+              for name in names:
+                  assert (name == "Marrow.app/" or name.startswith("Marrow.app/Contents/")) and "__MACOSX" not in name, name
+          EOF
+          to="$RUNNER_TEMP/try"
+          export MARROW_HOME="$RUNNER_TEMP/home"
+          export MARROW_DOWNLOADS="$RUNNER_TEMP/downloads"
+          mkdir -p "$to" "$MARROW_HOME" "$MARROW_DOWNLOADS"
+          ditto -x -k "out/$NAME.app.zip" "$to"
+          app="$to/Marrow.app"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --deep --strict "$app"
+          libs=$(otool -L "$app/Contents/MacOS/Marrow" | tail -n +2 | awk '{print $1}')
+          [ -n "$libs" ] || { echo "otool -L returned no libraries for Marrow" >&2; exit 1; }
+          bad_libs=$(printf '%s\n' "$libs" | grep -vE '^(/System/Library/|/usr/lib/)' || true)
+          [ -z "$bad_libs" ] || { echo "Unexpected libraries: $bad_libs" >&2; exit 1; }
+          probe="$RUNNER_TEMP/metal-probe"
+          printf '#import <Metal/Metal.h>\nint main(void){return MTLCreateSystemDefaultDevice() ? 0 : 1;}\n' | \
+            clang -x objective-c - -framework Metal -framework Foundation -o "$probe"
+          if "$probe"; then
+            python3 -I -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], timeout=60).returncode)' \
+              "$app/Contents/MacOS/Marrow" --proof --time
+            python3 -I -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], timeout=60).returncode)' \
+              "$app/Contents/MacOS/Marrow" --shot "$to/browse.png" --page browse
+            [ -s "$to/browse.png" ] || { echo "the picture is empty" >&2; exit 1; }
+            echo "a first page of $(wc -c < "$to/browse.png" | tr -d ' ') bytes"
+          else
+            echo "::warning::MTLCreateSystemDefaultDevice() returned nil on this macOS VM; verify --proof and --shot on Apple Silicon hardware."
+          fi
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.NAME }}
           path: |
             out/${{ env.NAME }}.zip
+            out/${{ env.NAME }}.app.zip
             out/${{ env.NAME }}.tar.gz
           if-no-files-found: error
           compression-level: 0
@@ -214,7 +368,8 @@ jobs:
   draft:
     name: Draft
     needs: [version, build]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && needs.version.outputs.wanted == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -222,7 +377,10 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.version.outputs.version }}
+      CHANNEL: ${{ needs.version.outputs.channel }}
+      BUILD_NUM: ${{ needs.version.outputs.build }}
       SIGN_IN: ${{ needs.version.outputs.sign_in }}
+      PRIVATE: ${{ github.event.repository.private }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -232,9 +390,30 @@ jobs:
           path: files
           pattern: marrow-launcher-*
           merge-multiple: true
-      - name: Write the checksums and make the draft
+      - name: Build statement, sign, write checksums, and make the draft
+        env:
+          MARROW_UPDATE_SIGNING_KEY: ${{ secrets.MARROW_UPDATE_SIGNING_KEY }}
         run: |
           set -euo pipefail
+          if [ "$SIGN_IN" = stand_in ]; then
+            echo "::notice::Stand-in builds are for internal testing only and are never given update.json or update.sig."
+          else
+            node scripts/sign-release.mjs build-statement \
+              --dir files \
+              --version "$VERSION" \
+              --build "$BUILD_NUM" \
+              --channel "$CHANNEL" \
+              --require-targets windows-x86_64,linux-x86_64,macos-arm64 \
+              --out files/update.json
+            if [ -n "${MARROW_UPDATE_SIGNING_KEY//[[:space:]]/}" ]; then
+              node scripts/sign-release.mjs sign --statement files/update.json --key-env MARROW_UPDATE_SIGNING_KEY --out files/update.sig
+              node scripts/sign-release.mjs verify --statement files/update.json --sig files/update.sig --dir files
+            elif [ "$PRIVATE" != true ]; then
+              echo "::error::MARROW_UPDATE_SIGNING_KEY is required to sign a public release"; exit 1
+            else
+              echo "::notice::Draft is unsigned. Sign locally with: node scripts/sign-release.mjs sign-draft --tag v$VERSION --repo $GITHUB_REPOSITORY --key <path-to-key>"
+            fi
+          fi
           (cd files && LC_ALL=C sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS")
           mv "$RUNNER_TEMP/SHA256SUMS" files/ && cat files/SHA256SUMS
           case $SIGN_IN in
@@ -246,5 +425,6 @@ jobs:
           if gh release view "v$VERSION" --json isDraft >/dev/null 2>&1; then
             echo "::error::there is a draft or release of v$VERSION already. Delete the draft to make it again."; exit 1
           fi
-          gh release create "v$VERSION" files/* --draft --prerelease --target "$GITHUB_SHA" \
-            --title "Marrow Launcher $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          flags=(--draft --target "$GITHUB_SHA" --title "Marrow Launcher $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
+          if [ "$CHANNEL" = nightly ]; then flags+=(--prerelease); fi
+          gh release create "v$VERSION" files/* "${flags[@]}"
