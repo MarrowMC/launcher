@@ -412,8 +412,8 @@ priv fn go_back(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.late = .None
     // Leaving the way to a game leaves the sign-in too.
     if s.page is .Account && !s.bound.is_empty() { s.stay_out() }
-    // A pasted pack goes back to where another can be pasted.
-    if s.page is .Open && s.offered is .Some(_) && !s.pasted.value.is_empty() {
+    // A pasted pack goes back to where another can be pasted, and one from the list there to the list.
+    if s.page is .Open && s.offered is .Some(_) && (s.picked || !s.pasted.value.is_empty()) {
         s.offered = .None
         s.pasted.set("")
         s.misread = false
@@ -963,9 +963,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.twin(shared) is .Some(ix) { renew(mut s, ix, shared, mut cmds) }
         }
         .TakeFound(i) => if i < s.cards.len() {
-            let shared = s.cards[i].clone()
-            // One the player has already is a choice, so it is shown first.
-            if s.twin(shared) is .Some(_) { s.show_offer(shared) } else { take(mut s, shared, mut cmds) }
+            // What is in it and what that can do is there to be read before anything is added.
+            s.show_offer(s.cards[i].clone())
+            s.picked = true
         }
         .Shot(i) => s.show_shot(i)
         .TurnShot(by) => s.turn_shot(by)
