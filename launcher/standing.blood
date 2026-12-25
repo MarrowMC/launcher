@@ -383,6 +383,15 @@ pub fn State.idle(s: State) -> Vec<str> {
         && !(s.playing is .Some(_) && s.tried.any({ it => it.id == o.id && it.dir.is_empty() }))]
 }
 
+/// Takes in how clearing the unused files went. What is left is counted anew when it broke off.
+pub fn State.tidied(mut s: State, bytes: u64, stock: Vec<store.Stock>, error: str) {
+    s.clearing = false
+    s.take_stock(stock)
+    if !error.is_empty() { s.errands.push(.Weigh); s.note(error.clone()); return }
+    s.spare = store.Spare { files: 0, bytes: 0 }
+    s.note("Deleted ${size_small(bytes)}.")
+}
+
 /// How much clearing the unused files would free.
 pub fn State.idle_bytes(s: State) -> u64 {
     let ids = s.idle()

@@ -73,7 +73,8 @@ pub enum News {
     Wore { id: str, look: game.Look, among: Vec<str> }
     /// Files no pack uses, and what deleting them freed.
     Weighed(store.Spare)
-    Tidied { bytes: u64, stock: Vec<store.Stock> }
+    /// `error` is empty when all of it went. Some can be gone also when not.
+    Tidied { bytes: u64, stock: Vec<store.Stock>, error: str }
     /// Outcome of taking away the shader pack `id`; `error` is empty when it succeeded.
     Dropped { id: str, stock: Vec<store.Stock>, error: str }
     /// Whether links open here now, or in another program, and what went wrong.
@@ -536,7 +537,11 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Link(on) => turn_links(on)
             .MeetLinks { had } => meet_links(had)
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
-            .Tidy(ids) => try { .Tidied { bytes: clear_cache(home, ids)?, stock: whole_stock(home) } } catch { e => { let _ = done.send(.Kept(whole_stock(home))); let a = e.advice(); .Say("${a.said} ${a.todo}") } }
+            .Tidy(ids) => {
+                let r: Result<u64, store.Error> = try { clear_cache(home, ids)? }
+                let (bytes, error) = match r { .Ok(n) => (n, ""), .Err(e) => { let a = e.advice(); (0u64, "${a.said} ${a.todo}") } }
+                .Tidied { bytes, stock: whole_stock(home), error }
+            }
             .Seek { own, known, without } => {
                 let user = user_dir()
                 let safe = [d.clone() for d in clean_folders(own, user) if check_chosen_dir(d, user) is .Some(_)]

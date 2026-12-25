@@ -327,6 +327,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             let is_refresh = errand is .Refresh
             let is_choose = errand is .Choose | .ChoosePack | .ChoosePicture
             let is_bring = errand is .BringWorld { .. }
+            let is_tidy = errand is .Tidy(_)
             if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek { .. } || is_refresh) {
                 if is_refresh { s.refreshing = false }
                 continue
@@ -340,6 +341,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             else {
                 if is_refresh { s.refreshing = false }
                 if is_choose { s.choosing = false }
+                if is_tidy { s.clearing = false }
                 if is_bring { s.copying = ""; s.copying_into = "" }
             }
         }
@@ -395,11 +397,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     else if found is .Some(all) { s.take_made(all) }
                 }
                 .Weighed(spare) => s.spare = spare
-                .Tidied { bytes, stock } => {
-                    s.spare = store.Spare { files: 0, bytes: 0 }
-                    s.take_stock(stock)
-                    s.note("Deleted ${size_small(bytes)}.")
-                }
+                .Tidied { bytes, stock, error } => s.tidied(bytes, stock, error)
                 .Handed { pack, chosen } => {
                     if chosen { s.choosing = false }
                     s.show_offer(pack)
