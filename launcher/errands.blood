@@ -288,19 +288,61 @@ priv fn sendable(text: str, user: str) -> str {
     let clean = user.replace("\\", "/")
     while clean.len() > 1 && clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
     let win = clean.len() >= 2 && clean.byte(1) == ':'
-    if clean.is_empty() || clean == "/" || (win && clean.len() == 2) { return move out }
+    if clean.is_empty() || clean == "/" || (win && clean.len() == 2) { return without_name(out) }
     let back = clean.replace("/", "\\")
     // As an address of a file, a space and any letter beyond plain ones is a code in it.
     let coded_raw = ""
     std.url.encode_component(mut coded_raw, clean)
     let coded_colon = coded_raw.replace("%2F", "/")
     let coded = coded_colon.replace("%3A", ":")
-    for dir in [back.replace("\\", "\\\\"), back, clean] {
+    for dir in [back.replace("\\", "\\\\"), back, clean.clone()] {
         out = if win { replace_ascii_ci(out, dir, "~") } else { out.replace(dir, "~") }
     }
     for dir in [coded_colon, coded] { out = replace_ascii_ci(out, dir, "~") }
+    without_name(without_home(out, clean))
+}
+
+/// The same without that folder as other programs write it: in other capitals, or as the short name
+/// that Windows gives a long one, like `ANNMAR~1`.
+priv fn without_home(text: str, user: str) -> str {
+    let cut = (user.rfind("/") ?? return text.clone()) + 1
+    let name = fold(user[cut..])
+    if name.is_empty() { return text.clone() }
+    let out = text.clone()
+    for sep in ["\\\\", "\\", "/"] {
+        let above = fold(user[0..cut].clone().replace("/", sep))
+        let low = fold(out)
+        let kept = ""
+        let done: u64 = 0
+        let at: u64 = 0
+        loop {
+            let from = low.find_from(above, at) ?? break
+            let start = from + above.len()
+            at = start
+            let end = start + name.len()
+            if !low[start..].starts_with(name) {
+                end = start
+                while end < low.len() && end < start + SHORT_NAME && low.byte(end) > ' ' && low.byte(end) != '/' && low.byte(end) != '\\' && low.byte(end) != '~' { end += 1 }
+                if end == start || end + 1 >= low.len() || low.byte(end) != '~' || low.byte(end + 1) < '0' || low.byte(end + 1) > '9' { continue }
+                end += 2
+            }
+            kept.push("${out[done..from]}~")
+            done = end
+            at = end
+        }
+        out = "${kept}${out[done..]}"
+    }
     move out
 }
+
+/// Java writes the name of who is signed in to the computer on a line of its own.
+priv fn without_name(text: str) -> str {
+    std.text.join([if l.starts_with(NAME_LINE) { "${NAME_LINE}<name>${if l.ends_with("\r") { "\r" } else { "" }}" } else { l.clone() } for l in text.split("\n")], "\n")
+}
+
+/// What comes before the tilde of a short name is no longer than this.
+priv const SHORT_NAME: u64 = 6
+priv const NAME_LINE: str = "USERNAME="
 
 /// Reads a regular log file inside `<home>/instances` without following symlinks on the file or any
 /// directory between it and `instances`.
