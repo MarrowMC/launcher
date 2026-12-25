@@ -106,7 +106,10 @@ priv fn is_long(win: ui.WindowInfo, name: str) -> bool { name.len().to_f32() * N
 priv fn about(s: State, p: Pack) -> str {
     if s.coming_to(p.id) is .Some(i) {
         let c = s.coming[i]
-        return if c.total == 0 { "Downloading ${c.name}." } else { "Downloading ${c.name}. ${size_small(c.done)} of ${size_small(c.total)}." }
+        let far = so_far(game.Progress { step: .Downloading, done: c.done, total: c.total })
+        let whole = "Downloading ${c.name}.${far}"
+        // The line has no room for a long name, and how far it is comes last.
+        return if whole.len() > SAID_LETTERS { "Downloading.${far}" } else { whole }
     }
     let wait = s.unready(p).len()
     let on = [i.id.clone() for i in p.items if i.on].len()
@@ -138,13 +141,15 @@ priv fn doing(s: State, p: Playing) -> str {
 priv const MB: u64 = 1_048_576
 
 /// ` 12.3 of 412 MB.` after what is being downloaded, or nothing before its size is known. Both are
-/// in the unit of the whole, which keeps the line short.
+/// in the unit of the whole, which keeps the line short, and never more than the whole.
 pub fn so_far(got: game.Progress) -> str {
     if got.total == 0 { return "" }
-    let unit = if got.total < MB { 1_024 } else if got.total < 1_024 * MB { MB } else { 1_024 * MB }
+    let whole = size_small(got.total)
+    let space = whole.find(" ") ?? whole.len()
+    let unit = if whole.ends_with("KB") { 1_024 } else if whole.ends_with("MB") { MB } else { 1_024 * MB }
     let n = got.done / unit
-    let done = if unit < MB || n >= 100 { "${n}" } else { "${n}.${got.done % unit * 10 / unit}" }
-    " ${done} of ${size_small(got.total)}."
+    let done = if got.done >= got.total { whole[0..space].clone() } else if unit < MB || n >= 100 { "${n}" } else { "${n}.${got.done % unit * 10 / unit}" }
+    " ${done} of ${whole}."
 }
 
 priv const CHANNEL_W: f32 = 320.0
