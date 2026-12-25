@@ -148,7 +148,9 @@ pub fn so_far(got: game.Progress) -> str {
     let space = whole.find(" ") ?? whole.len()
     let unit = if whole.ends_with("KB") { 1_024 } else if whole.ends_with("MB") { MB } else { 1_024 * MB }
     let n = got.done / unit
-    let done = if got.done >= got.total { whole[0..space].clone() } else if unit < MB || n >= 100 { "${n}" } else { "${n}.${got.done % unit * 10 / unit}" }
+    // `size_of` rounds GB totals to whole MB before taking tenths, so truncate `done` to MB too.
+    let tenth = if unit > MB { got.done / MB % 1_024 * 10 / 1_024 } else { got.done % unit * 10 / unit }
+    let done = if got.done >= got.total { whole[0..space].clone() } else if unit < MB || n >= 100 { "${n}" } else { "${n}.${tenth}" }
     " ${done} of ${whole}."
 }
 

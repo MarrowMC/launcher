@@ -205,13 +205,22 @@ priv fn mod_of(entry: str) -> str { if entry.starts_with(HEARS) { entry[HEARS.le
 priv fn Item.goes_by(i: Item, key: str) -> bool {
     if i.dir.is_empty() { return i.id == key }
     let own = local_trust_key(i.dir)
-    key == own || key.starts_with("${own}/")
+    key == own || (if own.ends_with("/") { key.starts_with(own) } else { key.starts_with("${own}/") })
 }
 
 /// The item that an entry of `Pack.trusted` is about, or nothing when it is no longer in the pack.
+/// Prefers the most specific folder when one local mod lies inside another's folder.
 pub fn Pack.item_of_trust(p: Pack, entry: str) -> Option<u64> {
     let about = mod_of(entry)
-    p.items.find_index({ i => i.goes_by(about) })
+    let best: Option<u64> = .None
+    let best_len: u64 = 0
+    for i in 0..p.items.len() {
+        if !p.items[i].goes_by(about) { continue }
+        if p.items[i].dir.is_empty() { return .Some(i) }
+        let len = local_trust_key(p.items[i].dir).len()
+        if best is .None || len > best_len { best = .Some(i); best_len = len }
+    }
+    best
 }
 
 /// Drops every yes to a mod that is not in the pack, however it left. One that comes back is asked
@@ -262,8 +271,9 @@ pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
         .Some(i) => {
             let old_dir = p.items[i].dir.clone()
             if old_dir.is_empty() || local_trust_key(old_dir) != key {
+                let owned = [t.clone() for t in p.trusted if p.item_of_trust(t) == .Some(i)]
                 let old_key = if old_dir.is_empty() { m.id.clone() } else { local_trust_key(old_dir) }
-                p.trusted.retain { t => { let about = mod_of(t); about != m.id && about != old_key && about != key } }
+                p.trusted.retain { t => { let about = mod_of(t); about != m.id && about != old_key && about != key && !owned.contains(t) } }
                 p.trusted_at.retain { t => trusted_at_id(t) != m.id }
                 p.lent.retain { t => lent_id(t) != m.id }
                 p.agreed.retain { t => trusted_at_id(t) != m.id }
@@ -284,9 +294,10 @@ pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
 pub fn Pack.made(p: Pack) -> Vec<Item> { [i.clone() for i in p.items if !i.dir.is_empty()] }
 
 pub fn Pack.remove(mut p: Pack, id: str) {
+    let owned = [t.clone() for t in p.trusted if p.item_of_trust(t) is .Some(at) && p.items[at].id == id]
     let keys = [local_trust_key(i.dir) for i in p.items if i.id == id && !i.dir.is_empty()]
     p.items = [i.clone() for i in p.items if i.id != id]
-    p.trusted.retain { t => { let about = mod_of(t); about != id && !keys.contains(about) } }
+    p.trusted.retain { t => { let about = mod_of(t); about != id && !keys.contains(about) && !owned.contains(t) } }
     p.trusted_at.retain { t => trusted_at_id(t) != id }
     p.agreed.retain { t => trusted_at_id(t) != id }
     p.lent.retain { t => lent_id(t) != id }
@@ -339,7 +350,7 @@ pub fn ago_alone(now: u64, then: u64) -> str { match ago(now, then) { "just now"
 
 /// `340 MB`, or `1.2 GB`.
 pub fn size_of(bytes: u64) -> str {
-    let mb = (bytes + 524_288) / 1_048_576
+    let mb = bytes / 1_048_576 + if bytes % 1_048_576 >= 524_288 { 1 } else { 0 }
     if mb < 1_024 { return "${std.num.max(mb, 1)} MB" }
     "${mb / 1_024}.${mb % 1_024 * 10 / 1_024} GB"
 }

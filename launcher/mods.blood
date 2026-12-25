@@ -85,7 +85,7 @@ priv fn pack_gains(home: str, s: Start, p: store.Plan, last: Option<store.Lock>)
         let id = f.mod.id.clone()
         if !tracks_trust(s.trusted, id) { continue }
         // The registry can say something else of the same version by now.
-        let had = [t[(t.find(":") ?? t.len() - 1) + 1..].clone() for t in s.agreed if trusted_at_id(t) == id]
+        let had = [t[std.num.min((t.find(":") ?? t.len()) + 1, t.len())..].clone() for t in s.agreed if trusted_at_id(t) == id]
         if !had.is_empty() { for c in store.caps_of(home, id, f.mod.version) { if !had.contains(c) { also_gains(mut found, id, f.mod.version, c) } } }
         if s.trusted_at.any({ t => trusted_at_id(t) == id }) || (last is .Some(lock) && lock.mods.any({ m => m.id == id })) { continue }
         before.push(store.Mod { id, version: "", layers: [] })
@@ -163,7 +163,7 @@ priv fn look_up_mods(home: str, s: Start, schema: store.Schema, marrow: str, ord
         let outside = f.mod.needs_pc_access || !reach.is_empty()
         // Asking for nothing and nobody knowing what it asks for are two things. The second needs a yes
         // to this very version.
-        let unsure = !store.knows(home, f.mod.id, f.mod.version) && !(tracks_trust(s.trusted, f.mod.id) && s.trusted_at.contains("${f.mod.id}@${f.mod.version}"))
+        let unsure = !store.knows(home, f.mod.id, f.mod.version) && !(s.trusted.contains(f.mod.id) && s.trusted_at.contains("${f.mod.id}@${f.mod.version}"))
         if (unsure || (outside && !s.trusted.contains(f.mod.id))) && !wary.contains(f.mod.id) {
             wary.push(f.mod.id.clone())
             could.push((f.mod.id.clone(), move reach))

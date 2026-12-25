@@ -855,6 +855,12 @@ test "a small download never says 0 of 0 MB, whatever it is" {
     assert so_far(game.Progress { step: .Downloading, done: 524_288_000, total: 1_610_612_736 }) == " 0.4 of 1.5 GB."
     // Close to the next unit both are in that one, and at the end both are the same.
     assert so_far(game.Progress { step: .Downloading, done: 1_048_576_000, total: 1_073_426_432 }) == " 0.9 of 1.0 GB."
+    assert so_far(game.Progress { step: .Downloading, done: 1_073_217_535, total: 1_073_217_536 }) == " 0.9 of 1.0 GB."
+    assert so_far(game.Progress { step: .Downloading, done: 1_073_217_536, total: 1_073_217_536 }) == " 1.0 of 1.0 GB."
+    assert so_far(game.Progress { step: .Downloading, done: 1_073_217_534, total: 1_073_217_535 }) == " 1023 of 1023 MB."
+    // A GB total rounded down to whole MB never shows `done` past `whole`, and huge totals do not overflow.
+    assert so_far(game.Progress { step: .Downloading, done: 1_181_136_977, total: 1_181_168_435 }) == " 1.0 of 1.0 GB."
+    assert !so_far(game.Progress { step: .Downloading, done: std.u64.MAX - 1, total: std.u64.MAX }).is_empty()
     for (total, words) in [(1u64, " 1 of 1 KB."), (358_400, " 350 of 350 KB."), (1_047_552, " 1023 of 1023 KB."), (104_752_742, " 99.8 of 99.8 MB."), (432_800_000, " 413 of 413 MB."), (1_610_612_736, " 1.5 of 1.5 GB.")] {
         assert so_far(game.Progress { step: .Downloading, done: total, total }) == words
         // A server that sends more than it said fills neither the line nor the bar any further.

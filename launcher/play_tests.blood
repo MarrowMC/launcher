@@ -184,12 +184,19 @@ test "a mod that leaves a pack in any way leaves its yes behind, and Undo brings
     assert !s.packs[0].has("ember") && s.packs[0].trusted == ["vein"] && s.packs[0].trusted_at == ["vein@1.0.0"] && s.packs[0].lent.is_empty()
     tell_it(mut s, .Undo)
     assert s.packs[0].has("ember") && s.packs[0].trusted.contains("ember") && s.packs[0].trusted_at.contains("ember@1.0.0") && s.packs[0].lent == ["ember:Fs"]
-    // Undoing the press that added it.
+    // Undoing the press that added it also drops pending and one-game approvals for it.
     let t = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("vein")] })
     tell_it(mut t, .AddEntry(t.catalogue.find("ember") ?? 99))
     t.packs[0].trusted = ["ember", hears("ember")]
+    t.approved.insert("p1", ["ember@1.0.0:Net", "vein@1.0.0:Net"])
+    t.once_for = "p1"
+    t.once = ["ember", "ember@1.0.0:Fs", "vein"]
+    t.once_asked = [Asked { id: "ember", version: "1.0.0", caps: ["Fs"] }, Asked { id: "vein", version: "1.0.0" }]
     tell_it(mut t, .Undo)
-    assert !t.packs[0].has("ember") && t.packs[0].trusted.is_empty()
+    assert !t.packs[0].has("ember") && t.packs[0].trusted.is_empty() && t.approved.lookup("p1") == .Some(["vein@1.0.0:Net"]) && t.once == ["vein"] && t.once_asked.len() == 1
+    // Calling off a sign-in while idle clears one-game approvals too.
+    t.stay_out()
+    assert t.once.is_empty() && t.once_asked.is_empty()
     // A pack that an older launcher saved with one left over.
     let old = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("vein")], trusted: ["ember"] }], 1_000_000)
     old.play_pack(0)
@@ -212,7 +219,7 @@ test "a question that has only just come up is not answered by a press meant for
         w.input_with(mut s, .Key { key: .Space }, paint, react)
         for key in ["mend", "once", "without", "anyway"] { if w.rect_of(keys.child(key)) is .Some(_) { w.input_with(mut s, .Activate { id: keys.child(key) }, paint, react) } }
         assert s.starts.is_empty() && s.packs[0].trusted.is_empty() && s.packs[0].waived.is_empty() && s.packs[0].items.len() == 1 && s.packs[0].items[0].on
-        assert s.lands(1_500_000_000) && !s.lands(1_600_000_000)
+        assert s.lands(500_000_000) && s.lands(1_500_000_000) && !s.lands(1_600_000_000)
         tell_it(mut s, if worlds { Msg.PlayAnyway } else { Msg.Mend })
         assert s.starts.len() == 1
         // What went wrong is no question, and can be answered at once.

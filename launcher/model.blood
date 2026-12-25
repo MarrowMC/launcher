@@ -1305,7 +1305,24 @@ pub fn State.reveal(mut s: State) {
 
 pub fn State.touch(mut s: State, ix: u64) {
     s.packs[ix].forget_gone()
-    if !s.unsaved.contains(s.packs[ix].id) { s.unsaved.push(s.packs[ix].id.clone()) }
+    let pack = s.packs[ix].id.clone()
+    let has_approved = s.approved.contains(pack)
+    let has_once = s.once_for == pack && (!s.once.is_empty() || !s.once_asked.is_empty())
+    if has_approved || has_once {
+        let ids = [i.id.clone() for i in s.packs[ix].items if i.dir.is_empty()]
+        if s.approved.lookup(pack) is .Some(had) {
+            let left = [t.clone() for t in had if ids.contains(trusted_at_id(t))]
+            if left.len() != had.len() {
+                if left.is_empty() { let _ = s.approved.remove(pack) } else { s.approved.insert(pack.clone(), move left) }
+            }
+        }
+        if has_once {
+            let held = s.packs[ix].clone()
+            s.once.retain { t => if !t.starts_with(TRUST_DIR) && !t.starts_with(HEARS) && t.contains("@") { ids.contains(trusted_at_id(t)) } else { held.item_of_trust(t) is .Some(_) } }
+            s.once_asked.retain { a => ids.contains(a.id) }
+        }
+    }
+    if !s.unsaved.contains(pack) { s.unsaved.push(pack) }
     if s.at == .Some(ix) { s.draft = s.packs[ix].draft(); if s.page is .Pack || s.page is .Home { s.look_newer(ix) } }
 }
 
