@@ -55,17 +55,20 @@ pub fn State.here_at(s: State, id: str, version: str) -> bool {
 }
 
 /// Whether nobody can have this mod or pack on this computer yet.
-pub fn State.waits(s: State, entry: u64) -> bool {
+pub fn State.waits(s: State, entry: u64) -> bool { s.waits_in(entry, s.at) }
+
+/// The same for that pack, or for one that is still to be made.
+pub fn State.waits_in(s: State, entry: u64, ix: Option<u64>) -> bool {
     let e = s.catalogue.entries[entry]
     if e.pack { return e.ready == .Some(false) }
     // What is inside Bloodstream comes with it, and any other shader plays through what it needs.
-    if is_built_in(e.id) { return s.unbuilt(BLOODSTREAM) }
-    s.unbuilt(e.id) || (is_shader(e.id) && e.needs.any({ n => s.unbuilt(n) }))
+    if is_built_in(e.id) { return s.unbuilt(BLOODSTREAM, ix) }
+    s.unbuilt(e.id, ix) || (is_shader(e.id) && e.needs.any({ n => s.unbuilt(n, ix) }))
 }
 
-/// Whether nobody can have `id` yet, and the pack that things go to has no copy of the player's own.
-priv fn State.unbuilt(s: State, id: str) -> bool {
-    !s.waits_for(id).is_empty() && !(s.at is .Some(at) && s.packs[at].items.any({ i => i.id == id && !i.dir.is_empty() }))
+/// Whether nobody can have `id` yet, and that pack has no copy of the player's own.
+priv fn State.unbuilt(s: State, id: str, ix: Option<u64>) -> bool {
+    !s.waits_for(id).is_empty() && !(ix is .Some(at) && s.packs[at].items.any({ i => i.id == id && !i.dir.is_empty() }))
 }
 
 /// Why not, in a few words.
