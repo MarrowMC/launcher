@@ -491,10 +491,11 @@ priv fn find_cards(dir: str) -> Vec<Shared> needs { std.sys.Fs } {
     let names: Vec<(i64, str)> = []
     let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
     for f in all {
-        if !f.name.contains(".marrow") || !f.name.ends_with(".png") { continue }
+        if f.kind is .Symlink || !f.name.contains(".marrow") || !f.name.ends_with(".png") { continue }
         let path = "${dir}/${f.name}"
-        let at: i64 = try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
-        names.push((at, path))
+        let st = std.sys.Fs.lstat(path) ?? continue
+        if !(st.kind is .File) || st.len > CARD_MAX { continue }
+        names.push((st.modified.ns, path))
     }
     names.sort_by { (a: (i64, str), b: (i64, str)) -> std.Ordering => b.0.cmp(a.0) }
     let out: Vec<Shared> = []

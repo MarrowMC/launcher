@@ -62,6 +62,15 @@ priv fn left_out(p: Pack) -> Vec<str> {
     move out
 }
 
+/// Why a pack has no link, and no picture either when it is `bare`.
+priv fn no_link_words(p: Pack, bare: bool) -> str {
+    let all = p.shared()
+    if all.mods.is_empty() && all.shaders.is_empty() { "There is nothing in this pack to share yet." }
+    else if bare { "This pack is too large to share." }
+    else if all.mods.is_empty() { "A link needs a mod from the catalogue." }
+    else { "This pack is too large for a link." }
+}
+
 priv fn share_page(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let linked = s.packs[ix].has_link()
     v.scroll("share", ui.Box { h: .Fill }) { mut v =>
@@ -73,11 +82,13 @@ priv fn share_page(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 if linked || !s.code.is_empty() { v.text("how", how, k.soft) }
                 let out = left_out(s.packs[ix])
                 for i in 0..out.len() { v.row_at("out", i, ui.Box {}) { mut v => v.text("words", out[i], k.soft) } }
+                if linked && !s.code.is_empty() && s.packs[ix].shared().mods.any({ m => !m.v.is_empty() }) { v.text("versions", "The link brings the newest version of each mod. The picture keeps yours.", k.soft) }
+                if !s.own_art.is_empty() && !s.code.is_empty() { v.text("own", "Your screenshot is only on the picture. The pack made from it gets one of Marrow's.", k.soft) }
                 let shaders = [i.clone() for i in s.packs[ix].items if i.on && is_shader(i.id) && !is_packed(i.id)]
                 if linked && shaders.len() > 1 { v.text("shaders", "Marrow opens the link with ${if shaders.len() == 2 { "both" } else { "all ${shaders.len()}" }} shaders. The page in a browser shows only ${shaders[0].name}.", k.soft) }
             }
             v.row("keys", ui.Box { h: .Fixed(PLAY_H), align: .Center, gap: 12.0 }) { mut v =>
-                if !linked { v.row("none", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v => v.text("words", "A link needs a mod from the catalogue.", k.soft) } }
+                if !linked { v.row("none", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v => v.text("words", no_link_words(s.packs[ix], s.code.is_empty()), k.soft) } }
                 else { press(mut v, "link", "Copy link", .Hug, PLAY_H, k.bone, .CopyLink, .Some(.Share)) }
                 if !s.code.is_empty() {
                     if can_copy_picture() { press(mut v, "copy", "Copy picture", .Hug, PLAY_H, k.quiet, .CopyCard) }
@@ -97,7 +108,7 @@ priv fn found_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             v.text("name", c.name, k.strong)
             v.text("facts", "Minecraft ${c.game} · ${mods_and_shaders(c.mods.len(), c.shaders.len())}", k.small)
         }
-        press(mut v, "take", "Add", .Fixed(64.0), KEY_H, k.quiet, .TakeFound(i))
+        press(mut v, "take", "Open", .Fixed(64.0), KEY_H, k.quiet, .TakeFound(i))
     }
 }
 
