@@ -1034,6 +1034,28 @@ test "revoked local trust stays revoked across Undo, once grants stay separate a
     assert p.is_still(page_id().child("versions").child("all").child("version").index(0))
 }
 
+test "a question goes with the mod it is about, and stays while that is still on" {
+    for how in 0..3 {
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")] })
+        s.playing = .Some(Playing { id: "p1" })
+        s.hear(.Wary(["ember"]))
+        tell_it(mut s, .EditPack)
+        let vein = s.packs[0].index("vein") ?? 99
+        tell_it(mut s, .Toggle(vein))
+        assert s.trouble is .Some(_)
+        let ember = s.packs[0].index("ember") ?? 99
+        match how { 0 => tell_it(mut s, .Toggle(ember)), 1 => tell_it(mut s, .Remove(ember)), _ => tell_it(mut s, .DeletePack) }
+        if how == 2 { continue }
+        assert s.trouble is .None && !s.unseen && s.packs[0].trusted.is_empty()
+        // Play is there again at once, with nothing to answer first.
+        tell_it(mut s, .Home)
+        let w = plain_scene(s)
+        assert w.rect_of(play_top().child("keys").child("play")) is .Some(_) && w.rect_of(play_top().child("keys").child("mend")) is .None
+        tell_it(mut s, .Play)
+        assert s.starts.len() == 1
+    }
+}
+
 test "only the mods that ask are counted as asking, not those that lean on them" {
     let c = sample()
     c.entries[c.find("vein") ?? 0].needs = ["ember"]
