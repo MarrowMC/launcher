@@ -793,6 +793,26 @@ priv fn detail(home: str, id: str, pack: bool, host: u64, done: std.sync.Sink<Ne
     }
 }
 
+/// Whether two names are of one file here. Windows and macOS do not tell capitals apart.
+priv fn is_same_file(a: str, b: str) -> bool {
+    if std.os.windows() || std.os.macos() { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
+/// Whether a game that an earlier launcher started was given this shader pack and still runs.
+priv fn in_running(home: str, id: str) -> bool needs { std.sys.Fs, game.Machine } {
+    let instances = "${home}/instances"
+    if !is_real_dir(instances) { return false }
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(instances) ?? []
+    for d in all {
+        if !(d.kind is .Dir) || !is_pack_id(d.name) { continue }
+        let dir = pack_dir(home, d.name)
+        if !is_real_dir(dir) { continue }
+        let placed = read_placed(dir) ?? continue
+        if (placed.on ?? []).any({ on => is_same_file(on, id) }) && game.still_runs(dir) { return true }
+    }
+    false
+}
+
 /// Carries out errands one at a time. Several of these share one queue, so a slow server holds up
 /// nothing else. `spares` names what one that clears must leave alone after all.
 pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: std.sync.Channel<(u64, str)>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, game.Machine, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Chooser, Clip } {
@@ -880,8 +900,9 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
                 .NoWindow => .ChoseNone("This desktop has no window to choose a folder in. Put your mod in dev, in your own folder.")
             }
             .LetGo(id) => {
-                let r: Result<(), store.Error> = try { drop_packed(home, id)? }
-                let error = match r { .Ok(_) => "", .Err(e) => { let a = e.advice(); "${a.said} ${a.todo}" } }
+                let runs = in_running(home, id)
+                let r: Result<(), store.Error> = if runs { .Ok(()) } else { try { drop_packed(home, id)? } }
+                let error = if runs { "${packed_name(id)} is in use. Close the game first." } else { match r { .Ok(_) => "", .Err(e) => { let a = e.advice(); "${a.said} ${a.todo}" } } }
                 .Dropped { id: id.clone(), stock: whole_stock(home), error }
             }
             .Regain(id) => try { regain_packed(home, id)?; .Kept(whole_stock(home)) } catch { e => .Say("Could not put it back. Import its .zip again.") }

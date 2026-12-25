@@ -490,8 +490,9 @@ priv fn go_back(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.page is .Open { s.attend(mut cmds, .Code) }
 }
 
-/// Puts back the pack `id`, whose folder would not go, and says why. The player stays where they are.
-pub fn State.undelete(mut s: State, id: str) {
+/// Puts back the pack `id`, whose folder would not go, and says why: its game still `runs`, or
+/// something else is in there. The player stays where they are.
+pub fn State.undelete(mut s: State, id: str, runs: bool = false) {
     let .Some(i) = s.buried.find_index({ p => p.id == id }) else { return }
     let p = s.buried[i].clone()
     s.unsay { n => n.before is .Some(b) && b.id == id }
@@ -505,7 +506,7 @@ pub fn State.undelete(mut s: State, id: str) {
             if page is .Home { s.play_pack(ix) } else { s.show_pack(ix); s.page = page }
         }
     }
-    s.note("Something else is using the folder of ${name}, so it is still here.")
+    s.note(if runs { running_words(name) } else { "Something else is using the folder of ${name}, so it is still here." })
 }
 
 /// Takes back what the notice with this serial speaks of.
