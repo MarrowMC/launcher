@@ -223,13 +223,16 @@ priv fn powers(mut v: ui.View<Msg>, e: Entry, k: Kit) {
         v.text("label", "Permissions", k.small)
         if e.reaches_out { v.text("where", REACHES_OUT, k.strong) }
         if e.hears() { v.text("hears", HEARS_YOU, k.strong) }
-        if !e.reaches_out && !e.hears() { v.text("where", "Asks for nothing outside Minecraft", k.strong) }
+        if !e.reaches_out && !e.hears() && e.unknown().is_empty() { v.text("where", "Asks for nothing outside Minecraft", k.strong) }
         for i in 0..e.asks.len() { if e.asks[i] != ASKS_MIC { v.row_at("ask", i, ui.Box {}) { mut v => v.text("words", e.asks[i], k.soft) } } }
     }
 }
 
-/// Which of these mods can do what matters most, each named: `Earshot can hear your microphone.` Says
-/// so when none can.
+/// Whether the catalogue has all of these, and all they ask for is known here. Nobody can say what
+/// anything else could do, so then nothing is said to be harmless.
+priv fn all_known(s: State, ids: Vec<str>) -> bool { ids.all({ id => s.catalogue.find(id) is .Some(at) && s.catalogue.entries[at].unknown().is_empty() }) }
+
+/// Which of these mods can do what matters most, each named: `Earshot can hear your microphone.`
 priv fn dangers(s: State, ids: Vec<str>) -> Vec<str> {
     let (out, ears): (Vec<str>, Vec<str>) = ([], [])
     for id in ids {
@@ -252,10 +255,20 @@ priv fn danger_of(e: Entry) -> str {
     std.text.join(all, ", ")
 }
 
+/// The same, and after it what the mod asks for that nobody here knows.
+priv fn noted_of(e: Entry) -> str {
+    let danger = danger_of(e)
+    let all: Vec<str> = if danger.is_empty() { [] } else { [danger] }
+    for a in e.unknown() { all.push(a.clone()) }
+    std.text.join(all, ", ")
+}
+
 /// The same for all that a published pack brings.
 priv fn pack_powers(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
     if !e.known() { return }
-    let all = dangers(s, [m.id.clone() for m in e.mods])
+    let ids = [m.id.clone() for m in e.mods]
+    let all = dangers(s, ids)
+    if all.is_empty() && !all_known(s, ids) { return }
     v.col("powers", ui.Box { gap: 9.0 }) { mut v =>
         v.text("label", "Permissions", k.small)
         if all.is_empty() { v.text("none", "Asks for nothing outside Minecraft", k.strong) }
@@ -274,7 +287,7 @@ priv fn contents(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
                     v.on_click(.OpenMod(at))
                     icon(mut v, "block", s, s.catalogue.entries[at], 32.0, k)
                     v.text("name", s.catalogue.entries[at].name, k.link)
-                    let danger = danger_of(s.catalogue.entries[at])
+                    let danger = noted_of(s.catalogue.entries[at])
                     if !danger.is_empty() { v.text_box("danger", danger, .Fill, .Fixed(18.0), k.small_lit) }
                 }
                 heed(mut v, k.focus, v.id_at("mod", i))

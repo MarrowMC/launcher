@@ -257,3 +257,22 @@ test "a shared pack names what it brings and which of it reaches out or listens"
     let w = plain_scene(s)
     assert w.rect_of(page_id().child("who").child("line").child("words").child("warn").index(0)) is .Some(r) && r.y + r.h < s.win.h
 }
+
+test "a shared pack is only called harmless when all that it brings is known" {
+    let s = State.open(sample(), [], 1_000_000)
+    let at = s.catalogue.find("ember") ?? 99
+    s.catalogue.entries[at].reaches_out = false
+    s.catalogue.entries[at].asks = ["Play sound"]
+    let none = page_id().child("open").child("all").child("dangers").child("none")
+    let all: Vec<(Vec<str>, bool)> = [(["ember"], true), (["ember", "nobody"], false)]
+    for (mods, harmless) in all {
+        s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: m.clone(), v: "1" } for m in mods] })
+        s.go(.Open)
+        assert (plain_scene(s).rect_of(none) is .Some(_)) == harmless
+    }
+    // A permission nobody here knows is shown beside the mod, and is not called harmless.
+    s.catalogue.entries[at].asks = ["Play sound", "FutureCap"]
+    s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: "ember", v: "1" }] })
+    s.go(.Open)
+    assert plain_scene(s).rect_of(none) is .None && noted_of(s.catalogue.entries[at]) == "FutureCap" && danger_of(s.catalogue.entries[at]).is_empty()
+}

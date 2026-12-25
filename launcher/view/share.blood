@@ -100,9 +100,10 @@ priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
         if lost > 0 { v.text("lost", "${count_of(lost, "of its mods is", "of its mods are")} not in the catalogue, and will not play yet.", k.soft) }
     }
     let items = shared.items(s.catalogue)
-    let all = dangers(s, [i.id.clone() for i in items])
+    let ids = [i.id.clone() for i in items]
+    let all = dangers(s, ids)
     v.col("dangers", ui.Box { gap: 4.0, max_w: CARD_W }) { mut v =>
-        if all.is_empty() { v.text("none", "Asks for nothing outside Minecraft.", k.soft) }
+        if all.is_empty() && all_known(s, ids) { v.text("none", "Asks for nothing outside Minecraft.", k.soft) }
         for i in 0..all.len() { v.row_at("line", i, ui.Box {}) { mut v => v.text("words", all[i], k.strong) } }
     }
     v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
@@ -137,7 +138,7 @@ priv fn brings_list(mut v: ui.View<Msg>, s: State, items: Vec<Item>, w: f32, k: 
         v.text("label", "What it brings", k.small)
         for i in 0..items.len() {
             let known = s.catalogue.find(items[i].id)
-            let about = match known { .Some(at) => danger_of(s.catalogue.entries[at]), .None => "Not in the catalogue" }
+            let about = match known { .Some(at) => noted_of(s.catalogue.entries[at]), .None => "Not in the catalogue" }
             v.row_at("item", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], CARD_ICON, k) } else { letter(mut v, "block", items[i].name, CARD_ICON, k) }
                 v.col("words", ui.Box { gap: 2.0 }) { mut v =>
