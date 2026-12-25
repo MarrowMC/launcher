@@ -61,8 +61,8 @@ priv const BONE_HEAD_AT: f32 = 229.0
 test "small mods on their way are counted in what they weigh" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
     let p = Playing { id: "p1", at: .Bringing, got: game.Progress { step: .Downloading, done: 12_288, total: 204_800 } }
-    assert doing(s, p) == "Getting mods. 12 KB of 200 KB."
-    assert doing(s, Playing { id: "p1", at: .Bringing, got: game.Progress { step: .Downloading } }) == "Getting mods."
+    assert doing(s, p) == "Downloading mods. 12 KB of 200 KB."
+    assert doing(s, Playing { id: "p1", at: .Bringing, got: game.Progress { step: .Downloading } }) == "Downloading mods."
 }
 
 test "a pack counts what is on, on Play as where it is shared" {
@@ -755,4 +755,11 @@ test "row ends fit without clipping, negative edit times stay safe, and is_still
     assert !s.is_still(page_id().child("mods").child("list").index(0).child("mod").index(99))
     s.at = .Some(99)
     assert !s.is_still(page_id().child("mods").child("list").index(0).child("mod").index(0))
+}
+
+test "what an update would do is said before it is done" {
+    let (a, b, c) = (Item { id: "a", name: "A", version: "1" }, Item { id: "b", name: "B", version: "1" }, Item { id: "c", name: "C", version: "1" })
+    assert would_change([a.clone(), b.clone()], [a.clone(), c.clone()]) == "adds C and removes B"
+    assert would_change([a.clone()], [a.clone()]) == ""
+    assert ago_alone(200_000, 100_000) == "Yesterday" && ago_alone(200_000, 190_000) == "2h ago"
 }

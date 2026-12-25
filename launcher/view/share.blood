@@ -105,7 +105,7 @@ priv fn found_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
 /// up to it instead of standing beside it.
 priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
     let mine = s.twin(shared)
-    let what = match mine { .Some(ix) => changes(s.packs[ix].items, s.packs[ix].after(shared, s.catalogue)), .None => "" }
+    let what = match mine { .Some(ix) => would_change(s.packs[ix].items, s.packs[ix].after(shared, s.catalogue)), .None => "" }
     // It is the same pack once more when the player's came from somebody too, or holds the same.
     let again = what.is_empty() || (mine is .Some(ix) && s.packs[ix].is_shared())
     let items = shared.items(s.catalogue)
@@ -114,14 +114,14 @@ priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
     let kinds = if unknown.any({ id => is_shader(id) }) { "mods and shaders" } else { "mods" }
     v.col("head", ui.Box { gap: 8.0, max_w: CARD_W }) { mut v =>
         v.text("title", shared.name, k.head)
-        let line = if mine is .None { "Somebody shared this pack with you." } else if what.is_empty() { "You have this pack, just as it is here." } else if again { "You have this pack, and this one is different. ${what}" } else { "You have another pack of this name. Bringing yours up to this one means: ${what}" }
+        let line = if mine is .None { "Somebody shared this pack with you." } else if what.is_empty() { "You have this pack, just as it is here." } else if again { "You have this pack, and this one is different. Updating ${what}." } else { "You have another pack of this name. Updating ${what}." }
         v.text("how", line, k.soft)
         if lost > 0 { v.text("lost", "${count_of(lost, "of its ${kinds} is", "of its ${kinds} are")} not in the catalogue, and will not play yet.", k.soft) }
     }
     let got = pack_asks(s, [PartOf { id: i.id.clone(), version: i.version.clone() } for i in items])
     if got.known || !got.warns.is_empty() || !got.notes.is_empty() {
         v.col("dangers", ui.Box { gap: 4.0, max_w: CARD_W }) { mut v =>
-            if got.warns.is_empty() && got.known { v.text("none", "Asks for nothing outside Minecraft.", k.soft) }
+            if got.warns.is_empty() && got.known { v.text("none", "Stays inside Minecraft.", k.soft) }
             for i in 0..got.warns.len() { v.row_at("line", i, ui.Box {}) { mut v => v.text("words", got.warns[i], k.warn) } }
             for i in 0..got.notes.len() { v.row_at("note", i, ui.Box {}) { mut v => v.text("words", got.notes[i], k.soft) } }
         }
@@ -180,7 +180,7 @@ priv fn brings_list(mut v: ui.View<Msg>, s: State, items: Vec<Item>, w: f32, k: 
 /// Somewhere to paste a link, and the pack pictures that were downloaded.
 priv fn ask(mut v: ui.View<Msg>, s: State, k: Kit) {
     v.col("head", ui.Box { gap: 8.0, max_w: PROSE_W }) { mut v =>
-        v.text("title", "Open a shared pack", k.head)
+        v.text("title", "Import a pack", k.head)
         v.text("how", "Paste the link or the picture someone sent you. A pack picture saved in Downloads shows up here by itself.", k.soft)
     }
     let bare = field(mut v, s.pasted, k, s.hushed)

@@ -136,8 +136,8 @@ priv fn State.renewal_words(s: State) -> str {
         .Idle => "Marrow looks for new versions by itself."
         .Looking => "Looking for a new version."
         .Newest => "This is the newest version."
-        .Fetching { version, done, total } => "Getting ${version}, ${size_of(done)} of ${size_of(total)}."
-        .Ready { version } => if s.playing is .None { "${version} is ready. It goes in when you close Marrow." } else { "${version} is ready. It goes in when you close Marrow after playing." }
+        .Fetching { version, done, total } => "Downloading ${version}, ${size_of(done)} of ${size_of(total)}."
+        .Ready { version } => if s.playing is .None { "${version} is ready. Installs on close." } else { "${version} is ready. Installs when you close Marrow after playing." }
         .Older { version, can } => if can { "Newer than the latest stable version, ${version}. Marrow waits for the next one." } else { "Newer than the latest stable version, ${version}, which cannot read your files." }
         .Locked => "Marrow may not change its own folder. Update it the way you installed it."
         .Elsewhere => "Another Marrow is looking after updates."
@@ -153,7 +153,7 @@ pub fn State.renewal_key(s: State) -> str {
         .Ready { .. } => if s.playing is .None { "Restart now" } else { "" }
         .Older { version, can } => if can { "Go back to ${version}" } else { "" }
         .Looking | .Fetching { .. } | .Locked => ""
-        _ => "Look now"
+        _ => "Check"
     }
 }
 
@@ -186,5 +186,5 @@ priv fn renewal_rows(mut v: ui.View<Msg>, s: State, k: Kit) {
     let key = s.renewal_key()
     setting(mut v, "self", "Marrow Launcher ${s.version()}", s.renewal_words(), k) { mut v => if !key.is_empty() { press(mut v, "next", key, .Hug, KEY_H, if s.update_ready() is .Some(_) { k.bone } else { k.quiet }, .Renew) } }
     if s.renewal.can != .Yes { return }
-    setting(mut v, "channel", "Versions to get", "Nightly has the newest work every day, and breaks more often.", k) { mut v => channel_keys(mut v, s.channel(), k) }
+    setting(mut v, "channel", "Update channel", "Nightly has the newest work every day, and breaks more often.", k) { mut v => channel_keys(mut v, s.channel(), k) }
 }
