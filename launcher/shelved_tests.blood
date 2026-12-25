@@ -182,7 +182,7 @@ test "what no pack uses can be cleared in Settings, and nothing a pack, a game o
     s.errands.clear()
     tell(mut s, .Tidy)
     tell(mut s, .Tidy)
-    assert s.errands.len() == 1 && s.errands[0] is .Tidy(ids) && ids == s.idle()
+    assert s.errands.len() == 1 && s.errands[0] is .Tidy { ids, .. } && ids == s.idle()
     // A pack that was deleted just now may come back.
     s.notice = .Some(Notice { serial: 9, text: "Deleted B.", before: .Some(Pack { id: "p2", name: "B", game: GAME_LATEST, items: [Item { id: "jei", name: "JEI", version: "1.0.0" }] }) })
     assert s.idle() == ["${SHADER}amber"]
@@ -221,7 +221,7 @@ test "Clear is one thing at a time, also once it is on its way" {
     assert !s.here("jei") && s.notice is .Some(n) && n.text == "The disk is full." && s.errands.any({ e => e is .Weigh })
     s.hear(.Stocked([in_stock("jei")]))
     tell(mut s, .Tidy)
-    assert s.errands.any({ e => e is .Tidy(_) })
+    assert s.errands.any({ e => e is .Tidy { .. } })
 }
 
 test "a mod added while the cache is being cleared is fetched again for its pack" {
@@ -229,8 +229,11 @@ test "a mod added while the cache is being cleared is fetched again for its pack
     s.hear(.Stocked([in_stock("ember"), in_stock("jei"), in_stock("vein")]))
     s.packs[0].items = [Item { id: "vein", name: "Vein", version: "1.0.0" }]
     tell(mut s, .Tidy)
-    assert s.errands.any({ e => e is .Tidy(ids) && ids == ["ember", "jei"] })
+    assert s.errands.any({ e => e is .Tidy { n: 1, ids } && ids == ["ember", "jei"] }) && s.spared().is_empty()
     s.packs[0].items.push(Item { id: "ember", name: "Ember", version: "1.0.0" })
+    // Whoever clears hears of it, once.
+    assert s.spared() == ["ember"] && s.spared().is_empty()
+    // When it had gone by then, it comes again.
     let n = s.gets.len()
     s.tidied(6_700_416, [in_stock("vein")], "")
     assert s.gets.len() == n + 1 && !s.gets[n].look && s.gets[n].pack == "p1" && [m.id.clone() for m in s.gets[n].mods] == ["ember"]
@@ -300,12 +303,15 @@ test "clearing deletes nothing at all while the lock of a pack cannot be read" {
         std.sys.write_text(own, "zip")?
         std.sys.write_text(lock, "{")?
         let ids: Vec<str> = ["${SHADER}amber", "shader/+BSL_v10"]
-        assert (try clear_cache("h", ids)) is .Err(store.Error.BadLock { .. }) && entry_stat(look)? is .Some(_)
+        assert (try clear_cache("h", ids, { _ => false })) is .Err(store.Error.BadLock { .. }) && entry_stat(look)? is .Some(_)
         std.sys.Fs.remove(lock)?
         // A built-in shader id never removes a look preset sharing its bare name.
-        let _ = clear_cache("h", ["shader/~amber"])?
+        let _ = clear_cache("h", ["shader/~amber"], { _ => false })?
         assert entry_stat(look)? is .Some(_)
-        let _ = clear_cache("h", ids)?
+        // One that a pack was given meanwhile stays.
+        let _ = clear_cache("h", ids, { id => id == "${SHADER}amber" })?
+        assert entry_stat(look)? is .Some(_)
+        let _ = clear_cache("h", ids, { _ => false })?
         assert entry_stat(look)? is .None && entry_stat(own)? is .Some(_)
     }
 }
