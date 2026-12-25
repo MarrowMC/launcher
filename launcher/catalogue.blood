@@ -51,6 +51,8 @@ pub struct Entry {
     pub reaches_out: bool = false
     /// Whether its latest version is built for this computer, or nothing when nobody has said.
     pub ready: Option<bool> = .None
+    /// A newer version of a pack that is out and not built for this computer yet, or empty.
+    pub unbuilt: str = ""
     /// SDK schema hashes advertised for its latest version's built layers.
     pub schemas: Vec<str> = []
     pub needs: Vec<str> = []
@@ -125,7 +127,13 @@ pub fn Entry.sort(e: Entry) -> Sort { if e.pack { .Packs } else if is_shader(e.i
 pub fn Entry.version(e: Entry) -> str { if e.releases.is_empty() || !e.latest.is_empty() { e.latest.clone() } else { e.releases[0].version.clone() } }
 
 /// Whether what a pack holds is known for its newest version, and not only for an older one.
-pub fn Entry.known(e: Entry) -> bool { !e.mods.is_empty() && (e.releases.is_empty() || e.latest.is_empty() || e.latest == e.releases[0].version) }
+pub fn Entry.known(e: Entry) -> bool { !e.mods.is_empty() && (e.releases.is_empty() || e.latest.is_empty() || e.latest == e.releases[0].version || e.held(e.latest) == e.mods) }
+
+/// What a pack held at `version`, or nothing when its page did not say.
+pub fn Entry.held(e: Entry, version: str) -> Vec<PartOf> {
+    for r in e.releases { if r.version == version { return r.mods.clone() } }
+    []
+}
 
 /// Entries, each with the lower-case line its search reads, so a keystroke allocates nothing per
 /// entry.

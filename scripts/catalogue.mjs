@@ -37,7 +37,16 @@ const mods = [...CATALOG_MODS].sort((a, b) => (a.id < b.id ? -1 : 1)).map((m) =>
   return { ...e, versions: versions.map((v) => ({ ...v, layers: v.layers.map((l) => ({ kind: l.kind })) })), about: m.overview, does: m.highlights, before: more.before ?? "", presses: more.presses ?? [],
     shots: [...m.gallery.slice(0, 1), ...(more.also ?? []), ...m.gallery.slice(1)].filter(ours).map((g) => ({ art: art(g), title: g.caption ?? "", same_spot: (more.same ?? []).includes(name(g.src)) })) }
 })
-const packs = CATALOG_PACKS.map((p) => { art(p.banner); const { schema, owners, ...e } = read(`${registry}/packs/${p.id}.json`); return { ...e, about: p.overview } })
+// The systems that every mod of a pack's newest version is built for, as the registry's index says it.
+const builds = (versions) => {
+  const each = versions.filter((v) => !v.yanked).at(-1).mods.map((m) => {
+    const at = read(`${registry}/mods/${m.id}.json`).versions.find((v) => v.version === m.version)
+    return (at?.layers ?? []).filter((l) => l.kind.startsWith("clot-")).map((l) => l.kind.slice(5))
+  })
+  // One mod can have several files for a system, each for another Marrow.
+  return each.length ? [...new Set(each.reduce((all, one) => all.filter((b) => one.includes(b))))].sort() : []
+}
+const packs = CATALOG_PACKS.map((p) => { art(p.banner); const { schema, owners, ...e } = read(`${registry}/packs/${p.id}.json`); return { ...e, builds: builds(e.versions), about: p.overview } })
 // Those inside Bloodstream come first, in its own order. Their pictures stay on the site, and the
 // launcher fetches them like those of any new shader.
 const listed = readdirSync(`${registry}/shaders`).filter((f) => f.endsWith(".json")).map((f) => read(`${registry}/shaders/${f}`))
