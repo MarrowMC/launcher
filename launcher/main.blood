@@ -342,6 +342,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             }
             // A picture of the window changes nothing on the computer it is taken on.
             if !a.shot.is_empty() && is_link { s.linking = false; s.link_next = .None; continue }
+            if !a.shot.is_empty() && (errand is .Visit(_) | .Report(_)) { continue }
             if errand is .Seek { .. } {
                 if s.seeking { s.reseek = true; continue }
                 if chores.send(Sent { host, errand }) is .Ok(_) { s.seeking = true; s.away += 1 }
@@ -362,6 +363,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             match n {
                 .Say(text) => s.note(text.clone())
                 .Log(text) => { s.to_copy = .Some(text.clone()); s.note("Log copied, without your sign-in. Paste it where you ask for help.") }
+                .Reported { copy, say } => { if !copy.is_empty() { s.to_copy = .Some(copy.clone()) }; s.note(say.clone()) }
                 .Fresh(all) => {
                     s.take_catalogue(all)
                     s.answered(true, s.now)

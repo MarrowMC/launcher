@@ -28,6 +28,8 @@ pub enum Errand {
     /// Read a log, to copy it.
     /// The log at `path`, without the names and ids of `who` has signed in here.
     CopyLog { path: str, who: Vec<account.Account> }
+    /// Open a pre-filled GitHub issue form, redacting any attached log first.
+    Report(Report)
     /// Keep the launcher's own settings.
     Settle(Settings)
     /// Have the system open `marrow://` links here, or no longer.
@@ -62,6 +64,8 @@ pub enum News {
     Say(str)
     /// A log, ready to be copied.
     Log(str)
+    /// Outcome of opening a GitHub issue form, with a redacted log to copy when it was trimmed.
+    Reported { copy: str, say: str }
     /// The pack in a picture somebody pasted, opened or chose.
     Handed { pack: Shared, chosen: bool }
     Found(Vec<Shared>)
@@ -827,6 +831,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
                 .Say("")
             }
             .CopyLog { path, who } => match read_log(home, path) { .Some(text) => .Log(sendable(text, user_dir(), who)), .None => .Say("Could not read the log. Open it instead.") }
+            .Report(r) => open_report(home, user_dir(), r)
             .Settle(s) => .Say(if write_settings(home, s) { "" } else { "Could not save your settings. Check free disk space." })
             .Link(on) => turn_links(on)
             .MeetLinks { had } => meet_links(had)

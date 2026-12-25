@@ -1,0 +1,817 @@
+/// Pre-filled GitHub issue links for bug reports and feature requests. Nothing is sent by the
+/// launcher itself: the link opens the repository's issue form in the player's browser, with only
+/// safe version and system facts (and, after a failure, a redacted error and log tail).
+namespace launcher
+
+/// The one address prefix a feedback or bug report link may open.
+pub const ISSUE_NEW: str = "https://github.com/MarrowMC/launcher/issues/new?"
+/// The bug report form inherited from `MarrowMC/.github`.
+pub const ISSUE_BUG_TEMPLATE: str = "01-bug-report.yml"
+/// The feature request form inherited from `MarrowMC/.github`.
+pub const ISSUE_FEATURE_TEMPLATE: str = "02-feature-request.yml"
+/// Hard upper bound on a pre-filled issue URL, in bytes, well below browser and GitHub limits.
+pub const ISSUE_URL_MAX: u64 = 6_000
+/// Upper bound on Windows, below the `ShellExecute` and `url.dll` URL length limit (2,048 bytes),
+/// so `FileProtocolHandler` does not silently drop a long link.
+pub const ISSUE_URL_MAX_WIN: u64 = 2_000
+
+priv const ISSUE_PATH: str = "/MarrowMC/launcher/issues/new"
+priv const REPORT_TITLE_MAX: u64 = 96
+priv const REPORT_TITLE_ENC_MAX: u64 = 180
+priv const REPORT_SUMMARY_MAX: u64 = 300
+priv const REPORT_SUMMARY_ENC_MAX: u64 = 420
+priv const FIELD_SHORT_MAX: u64 = 64
+priv const LAUNCHER_MAX: u64 = 96
+priv const MODS_LIST_MAX: u64 = 12
+priv const MODS_TEXT_MAX: u64 = 180
+priv const MIN_LOG_ENC: u64 = 80
+priv const LINE_SNAP_MAX: u64 = 120
+priv const CHAT_MARK: str = "[CHAT]"
+priv const CONNECTING_TO: str = "Connecting to "
+priv const LOGGED_IN_AT: str = "] logged in with entity id "
+priv const TRIMMED_NOTE: str = "Last lines (full redacted log copied to clipboard):\n"
+priv const COPIED_ONLY_NOTE: str = "Full redacted log copied to clipboard. Paste it here."
+
+/// Which GitHub issue form to open.
+@derive(Copy, Eq, Show)
+pub enum ReportKind {
+    /// A bug report (`01-bug-report.yml`).
+    Bug
+    /// A feature request (`02-feature-request.yml`).
+    Feature
+}
+
+/// Safe facts to fill into a GitHub issue form, plus an optional log path inside `<home>/instances`
+/// to read and redact on the errand worker.
+pub struct Report {
+    /// Which issue form to open.
+    pub kind: ReportKind
+    /// Launcher version, and build number/channel for release builds.
+    pub launcher: str
+    /// Host OS and CPU architecture (and build target when different).
+    pub target: str
+    /// Selected pack's Minecraft version, or empty when no pack is selected.
+    pub game: str = ""
+    /// Selected pack's pinned Marrow runtime version, or empty when unknown.
+    pub marrow: str = ""
+    /// Enabled public registry mods and shaders on a failed pack, or empty.
+    pub mods: str = ""
+    /// Total system memory in MiB, or 0 when unknown.
+    pub ram_mb: u64 = 0
+    /// Configured JVM `-Xmx` in MiB, or 0 when unknown.
+    pub xmx_mb: u64 = 0
+    /// What went wrong, only when opened from a failed launch or crash.
+    pub said: str = ""
+    /// Log path inside `<home>/instances` to read and redact, or empty for none.
+    pub log: str = ""
+    /// Signed-in accounts whose names and ids must be scrubbed from `said` and the log.
+    pub who: Vec<account.Account> = []
+}
+
+/// A built issue URL, and the full redacted log when it had to be trimmed to fit.
+pub struct BuiltReport {
+    /// The RFC 3986 percent-encoded `https://github.com/MarrowMC/launcher/issues/new?...` URL.
+    pub url: str
+    /// The full redacted log to copy to the clipboard when `trimmed` is true, else empty.
+    pub copy_log: str = ""
+    /// Whether a non-empty log was read for this report.
+    pub has_log: bool = false
+    /// Whether the log exceeded the URL budget and was trimmed or left out of `url`.
+    pub trimmed: bool = false
+    /// Whether a log path was given and could not be read safely.
+    pub unread_log: bool = false
+}
+
+/// The URL byte limit for the system this launcher is running on.
+pub fn issue_url_limit() -> u64 { if std.os.windows() { ISSUE_URL_MAX_WIN } else { ISSUE_URL_MAX } }
+
+/// How this launcher build names itself in an issue form.
+pub fn launcher_label(version: str, build: u64, release: str) -> str {
+    if build == 0 || release.is_empty() { "Marrow Launcher ${version} (dev build)" }
+    else { "Marrow Launcher ${version} (build ${build}, ${release})" }
+}
+
+priv fn host_target() -> str {
+    let os = match std.os.target() {
+        .Windows => "Windows"
+        .MacOs => "macOS"
+        .Linux => "Linux"
+        .Wasm => "Wasm"
+    }
+    let arch = match std.os.host_cpu() { .X86_64 => "x86_64", .Aarch64 => "arm64" }
+    "${os} ${arch}"
+}
+
+priv fn report_target(stamped: str) -> str {
+    let host = host_target()
+    if !stamped.is_empty() && stamped != renew.target_name() { "${host} (built for ${stamped})" } else { host }
+}
+
+/// Enabled public registry mods and shaders in `p`. Local mods and a player's own shader `.zip`
+/// files are counted without naming them or their folders.
+priv fn public_mods(p: Pack) -> str {
+    let parts: Vec<str> = []
+    let used: u64 = 0
+    let more: u64 = 0
+    let local: u64 = 0
+    for it in p.items {
+        if !it.on { continue }
+        if !it.dir.is_empty() || is_packed(it.id) { local += 1; continue }
+        let id = bare_id(it.id)
+        let label = if it.version.is_empty() { id } else { "${id} ${it.version}" }
+        let add = label.len() + (if parts.is_empty() { 0 } else { 2 })
+        if parts.len() >= MODS_LIST_MAX || used + add > MODS_TEXT_MAX { more += 1; continue }
+        used += add
+        parts.push(move label)
+    }
+    if more > 0 { parts.push("+${more} more") }
+    if local > 0 { parts.push(count_of(local, "local item", "local items")) }
+    std.text.join(parts, ", ")
+}
+
+priv fn push_local_term(mut terms: Vec<(str, str)>, needle: str, with: str) {
+    let clean = needle.trim()
+    if clean.is_empty() || terms.any({ t => t.0 == clean }) { return }
+    terms.push((clean.clone(), with.clone()))
+}
+
+/// Replaces local mod folders, names and ids (and a player's own shader `.zip` names and ids) in a
+/// failure message with generic placeholders, in one longest-first pass so placeholders are never
+/// rewritten again.
+priv fn without_local_items(said: str, items: Vec<Item>, made: Vec<smith.Made>, user: str) -> str {
+    if said.is_empty() || items.is_empty() { return said.clone() }
+    let dirs: Vec<str> = []
+    let terms: Vec<(str, str)> = []
+    for it in items {
+        if !it.dir.is_empty() {
+            if !dirs.contains(it.dir) { dirs.push(it.dir.clone()) }
+            let labels: Vec<str> = [it.name.clone(), it.id.clone()]
+            let dir_key = smith.folder_key(it.dir)
+            for m in made {
+                if smith.folder_key(m.dir) == dir_key && m.id == it.id { labels.push(m.name.clone()) }
+            }
+            for label in labels {
+                let clean = label.trim()
+                if clean.is_empty() { continue }
+                push_local_term(mut terms, "The mod ${clean}", "A local mod")
+                push_local_term(mut terms, clean, "a local mod")
+            }
+        } else if is_packed(it.id) {
+            let stem = stem_of(it.id)
+            let labels: Vec<str> = [it.name.clone(), packed_name(it.id), it.id.clone(), bare_id(it.id), stem.clone()]
+            if !stem.is_empty() { labels.push("${stem}.zip") }
+            for label in labels { push_local_term(mut terms, label, "a local shader") }
+        }
+    }
+    let out = said.clone()
+    dirs.sort_by { (a: str, b: str) -> std.Ordering => b.len().cmp(a.len()) }
+    for d in dirs {
+        out = without_dir(out, d, "<local folder>")
+        let short = folder_words(plain_dir(d), user)
+        if short.starts_with("~/") { out = without_dir(out, short, "<local folder>") }
+    }
+    if terms.is_empty() { return out }
+    terms.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => b.0.len().cmp(a.0.len()) }
+    let kept = ""
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < out.len() {
+        if i == 0 || !is_word_byte(out.byte(i - 1)) {
+            let matched = for (needle, with) in terms {
+                let end = i + needle.len()
+                if end <= out.len() && (end == out.len() || !is_word_byte(out.byte(end))) && out[i..].starts_with(needle) {
+                    kept.push(out[done..i])
+                    if i == 0 && with.starts_with("a ") { kept.push("A${with[1..]}") } else { kept.push(with) }
+                    i = end
+                    done = end
+                    break true
+                }
+            } else { false }
+            if matched { continue }
+        }
+        i = next_char_end(out, i)
+    }
+    if done == 0 { return out }
+    kept.push(out[done..])
+    move kept
+}
+
+/// Builds a `Report` from the current window state. Error text, mod list and log path are filled
+/// only when `with_trouble` is true and the open pack has a real failure.
+pub fn State.report(s: State, kind: ReportKind, with_trouble: bool) -> Report {
+    let r = Report {
+        kind
+        launcher: launcher_label(VERSION, BUILD, RELEASE)
+        target: report_target(TARGET)
+        ram_mb: s.ram_mb
+        xmx_mb: if s.settings.memory_mb > 0 { s.settings.memory_mb } else if s.ram_mb > 0 { game.usual_memory(s.ram_mb * 1_048_576) } else { 0 }
+    }
+    if s.at is .Some(ix) && ix < s.packs.len() {
+        let p = s.packs[ix]
+        r.game = p.game.clone()
+        r.marrow = p.marrow.clone()
+        if s.ram_mb > 0 || p.memory_mb > 0 || s.settings.memory_mb > 0 { r.xmx_mb = s.memory_of(p) }
+        if with_trouble && kind is .Bug && s.trouble is .Some(t) && t.id == p.id && !t.waits() {
+            let local_items: Vec<Item> = [it.clone() for it in p.items if !it.dir.is_empty() || is_packed(it.id)]
+            for it in s.tried {
+                if !it.dir.is_empty() || is_packed(it.id) { local_items.push(it.clone()) }
+            }
+            r.mods = public_mods(p)
+            r.said = without_local_items(t.said, local_items, s.made, s.user)
+            r.log = t.log.clone()
+            r.who = s.book.accounts.clone()
+        }
+    }
+    move r
+}
+
+priv fn is_unreserved(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~'
+}
+
+priv fn encoded_byte_len(b: u8) -> u64 { if is_unreserved(b) { 1 } else { 3 } }
+
+priv fn encoded_len(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { n += encoded_byte_len(s.byte(i)) }
+    n
+}
+
+priv fn encoded_fits(s: str, budget: u64) -> bool {
+    if s.len() > budget { return false }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        n += encoded_byte_len(s.byte(i))
+        if n > budget { return false }
+    }
+    true
+}
+
+priv fn next_char_end(s: str, from: u64) -> u64 {
+    let i = from + 1
+    while i < s.len() && !s.is_char_boundary(i) { i += 1 }
+    i
+}
+
+priv fn clip_bytes(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    s[0..s.floor_char_boundary(max)].clone()
+}
+
+priv fn one_line(s: str, max: u64) -> str {
+    let flat = s.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    clip_bytes(flat.trim(), max)
+}
+
+/// The longest prefix of `s` (on a UTF-8 boundary) whose RFC 3986 encoding fits in `budget` bytes.
+priv fn fit_head(s: str, budget: u64) -> str {
+    let i: u64 = 0
+    let used: u64 = 0
+    while i < s.len() {
+        let next = next_char_end(s, i)
+        let cost: u64 = 0
+        for k in i..next { cost += encoded_byte_len(s.byte(k)) }
+        if used + cost > budget { break }
+        used += cost
+        i = next
+    }
+    s[0..i].clone()
+}
+
+/// The longest suffix of `s` (on a UTF-8 boundary) whose RFC 3986 encoding fits in `budget` bytes,
+/// starting on a whole line when a newline lies near the cut.
+priv fn fit_tail(s: str, budget: u64) -> str {
+    let i = s.len()
+    let used: u64 = 0
+    while i > 0 {
+        let prev = s.floor_char_boundary(i - 1)
+        let cost: u64 = 0
+        for k in prev..i { cost += encoded_byte_len(s.byte(k)) }
+        if used + cost > budget { break }
+        used += cost
+        i = prev
+    }
+    if i > 0 && s.byte(i - 1) != '\n' {
+        let stop = std.num.min(s.len(), i + LINE_SNAP_MAX)
+        let j = i
+        while j < stop {
+            if s.byte(j) == '\n' && j + 1 < s.len() { i = j + 1; break }
+            j += 1
+        }
+    }
+    s[i..].clone()
+}
+
+priv fn push_param(mut url: str, key: str, value: str, cap: u64, value_enc_max: u64 = ISSUE_URL_MAX) {
+    let overhead = 2 + key.len()
+    if url.len() + overhead >= cap { return }
+    let room = std.num.min(cap - url.len() - overhead, value_enc_max)
+    let part = fit_head(value, room)
+    if part.is_empty() { return }
+    url.push("&")
+    url.push(key)
+    url.push("=")
+    std.url.encode_component(mut url, part)
+}
+
+priv fn bullet(label: str, value: str) -> str {
+    if value.is_empty() { label.clone() } else { "${label} ${value}" }
+}
+
+priv fn versions_block(r: Report) -> str {
+    let lines: Vec<str> = [
+        bullet("- This repo / mod version or commit SHA:", one_line(r.launcher, LAUNCHER_MAX))
+        bullet("- Marrow version (`marrow --version`) & channel (`stable` / `nightly` / source):", one_line(r.marrow, FIELD_SHORT_MAX))
+        bullet("- Minecraft version:", one_line(r.game, FIELD_SHORT_MAX))
+        "- JDK vendor & version (`java -version`):"
+        "- Blood version (`blood --version`, if applicable):"
+        bullet("- Other installed Marrow mods / shaderpack:", one_line(r.mods, MODS_TEXT_MAX + 40))
+    ]
+    std.text.join(lines, "\n")
+}
+
+priv fn ram_words(ram_mb: u64, xmx_mb: u64) -> str {
+    let total = if ram_mb > 0 { gigabytes((ram_mb + 512) / 1_024 * 1_024) } else { "" }
+    let xmx = if xmx_mb > 0 { gigabytes(xmx_mb) } else { "" }
+    if !total.is_empty() && !xmx.is_empty() { "${total} / ${xmx}" }
+    else if !total.is_empty() { total }
+    else if !xmx.is_empty() { "unknown / ${xmx}" }
+    else { "" }
+}
+
+priv fn hardware_block(r: Report) -> str {
+    let lines: Vec<str> = [
+        bullet("- OS, version, and arch:", one_line(r.target, FIELD_SHORT_MAX))
+        "- CPU:"
+        "- GPU and driver version:"
+        bullet("- RAM (total / JVM `-Xmx`):", ram_words(r.ram_mb, r.xmx_mb))
+        "- Graphics backend (Vulkan / Metal / unknown) & run mode (windowed / headless / server):"
+    ]
+    std.text.join(lines, "\n")
+}
+
+priv fn feature_version_line(r: Report) -> str {
+    let parts: Vec<str> = []
+    let launcher = one_line(r.launcher, LAUNCHER_MAX)
+    if !launcher.is_empty() { parts.push(move launcher) }
+    let target = one_line(r.target, FIELD_SHORT_MAX)
+    if !target.is_empty() { parts.push(move target) }
+    let marrow = one_line(r.marrow, FIELD_SHORT_MAX)
+    if !marrow.is_empty() { parts.push("Marrow ${marrow}") }
+    let mc = one_line(r.game, FIELD_SHORT_MAX)
+    if !mc.is_empty() { parts.push("MC ${mc}") }
+    std.text.join(parts, ", ")
+}
+
+priv fn bug_title(clean_said: str) -> str {
+    let first = ""
+    for line in clean_said.lines() {
+        let t = line.trim()
+        if !t.is_empty() { first = t.clone(); break }
+    }
+    if first.is_empty() { return "" }
+    if first.len() > 1 && first.ends_with(".") { first = first[0..first.len() - 1].clone() }
+    "[bug] ${clip_bytes(first, REPORT_TITLE_MAX)}"
+}
+
+priv fn fence_for(text: str) -> str { if text.contains("```") { "~~~~" } else { "```" } }
+
+/// Appends `&logs=...` within `cap`, returning whether `clean_log` had to be trimmed or omitted.
+priv fn push_log(mut url: str, clean_log: str, cap: u64) -> bool {
+    let body = clean_log.trim()
+    if body.is_empty() { return false }
+    let prefix = "&logs="
+    if url.len() + prefix.len() >= cap { return true }
+    let room = cap - url.len() - prefix.len()
+    // Only normalize line endings across the whole log when it could still fit after dropping CR.
+    if body.len() <= room * 2 {
+        let norm = body.replace("\r\n", "\n").replace("\r", "\n")
+        let fence = fence_for(norm)
+        let whole = "${fence}\n${norm}\n${fence}"
+        if encoded_fits(whole, room) {
+            url.push(prefix)
+            std.url.encode_component(mut url, whole)
+            return false
+        }
+    }
+    // Reserve the wider of the two fences (`%60%60%60` is 9 bytes, `~~~~` is 4 bytes).
+    let wrap_enc = encoded_len(TRIMMED_NOTE) + encoded_len("```\n\n```")
+    if room > wrap_enc + MIN_LOG_ENC {
+        let take = std.num.min(body.len(), (room - wrap_enc) * 2)
+        let start = body.floor_char_boundary(body.len() - take)
+        let norm = body[start..].clone().replace("\r\n", "\n").replace("\r", "\n")
+        let tail = fit_tail(norm, room - wrap_enc)
+        if !tail.is_empty() {
+            let fence = fence_for(tail)
+            let piece = "${TRIMMED_NOTE}${fence}\n${tail}\n${fence}"
+            if encoded_fits(piece, room) {
+                url.push(prefix)
+                std.url.encode_component(mut url, piece)
+                return true
+            }
+        }
+    }
+    if encoded_fits(COPIED_ONLY_NOTE, room) {
+        url.push(prefix)
+        std.url.encode_component(mut url, COPIED_ONLY_NOTE)
+    }
+    true
+}
+
+/// Builds a pre-filled GitHub issue URL capped at `min(limit, ISSUE_URL_MAX)` bytes, and returns
+/// whether `clean_log` was trimmed (or omitted) to fit. Callers must pass already-redacted text.
+pub fn build_issue_url(r: Report, clean_said: str, clean_log: str, limit: u64 = ISSUE_URL_MAX) -> (str, bool) {
+    let cap = std.num.min(limit, ISSUE_URL_MAX)
+    match r.kind {
+        .Feature => {
+            let url = "${ISSUE_NEW}template=${ISSUE_FEATURE_TEMPLATE}"
+            push_param(mut url, "version", feature_version_line(r), cap)
+            (move url, false)
+        }
+        .Bug => {
+            let url = "${ISSUE_NEW}template=${ISSUE_BUG_TEMPLATE}"
+            let said = clean_said.trim()
+            if !said.is_empty() {
+                let title = bug_title(said)
+                if !title.is_empty() { push_param(mut url, "title", title, cap, REPORT_TITLE_ENC_MAX) }
+                push_param(mut url, "summary", clip_bytes(said.replace("\r\n", "\n"), REPORT_SUMMARY_MAX), cap, REPORT_SUMMARY_ENC_MAX)
+            }
+            push_param(mut url, "versions", versions_block(r), cap)
+            push_param(mut url, "hardware", hardware_block(r), cap)
+            let trimmed = push_log(mut url, clean_log, cap)
+            (move url, trimmed)
+        }
+    }
+}
+
+/// Replaces a directory path (in slash, backslash, escaped-backslash and percent-encoded forms)
+/// with `with`, ignoring empty and filesystem-root paths.
+priv fn without_dir(text: str, dir: str, with: str) -> str {
+    let clean = dir.replace("\\", "/")
+    while clean.len() > 1 && clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
+    let win = clean.len() >= 2 && clean.byte(1) == ':'
+    if clean.is_empty() || clean == "/" || (win && clean.len() == 2) { return text.clone() }
+    let back = clean.replace("/", "\\")
+    let coded_raw = ""
+    std.url.encode_component(mut coded_raw, clean)
+    let coded_colon = coded_raw.replace("%2F", "/")
+    let coded = coded_colon.replace("%3A", ":")
+    let out = text.clone()
+    for form in [back.replace("\\", "\\\\"), back, clean] {
+        out = if win { replace_ascii_ci(out, form, with) } else { out.replace(form, with) }
+    }
+    for form in [coded_colon, coded] { out = replace_ascii_ci(out, form, with) }
+    move out
+}
+
+priv fn quoted_end(text: str, start: u64, quote: u8) -> Option<u64> {
+    let i = start
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == quote { return .Some(i) }
+        if b == '\n' || b == '\r' { return .None }
+        i += 1
+    }
+    .None
+}
+
+/// Replaces the value after a CLI flag such as `--username` or `--uuid` with `with`.
+priv fn scrub_report_flag(text: str, flag: str, with: str) -> str {
+    let low = std.text.ascii_lower_str(text)
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let hit = low.find_from(flag, at) ?? break
+        let after = hit + flag.len()
+        let before_ok = hit == 0 || (!is_word_byte(text.byte(hit - 1)) && text.byte(hit - 1) != '-')
+        let after_ok = after < text.len() && !is_word_byte(text.byte(after)) && text.byte(after) != '-'
+        if !before_ok || !after_ok {
+            out.push(text[at..after])
+            at = after
+            continue
+        }
+        let start = after
+        while start < text.len() && is_token_sep(text.byte(start)) { start += 1 }
+        let quote: u8 = if start > after + 1 && (text.byte(start - 1) == '"' || text.byte(start - 1) == '\'') { text.byte(start - 1) } else { 0u8 }
+        let end = start
+        if quote != 0u8 && quoted_end(text, start, quote) is .Some(q) { end = q }
+        else {
+            if end < text.len() && text.byte(end) == '[' {
+                let c = end + 1
+                while c < text.len() && text.byte(c) > ' ' && text.byte(c) != ']' { c += 1 }
+                if c < text.len() && text.byte(c) == ']' { end = c + 1 }
+            }
+            while end < text.len() && !is_token_end(text.byte(end)) { end += 1 }
+        }
+        if end == start || text[start..end].starts_with("--") {
+            out.push(text[at..after])
+            at = after
+            continue
+        }
+        out.push(text[at..start])
+        out.push(with)
+        at = end
+    }
+    if at == 0 { return text.clone() }
+    out.push(text[at..])
+    move out
+}
+
+/// Replaces the value after an inline `key=` (at a word boundary, ASCII case-insensitive) with `with`.
+priv fn scrub_report_eq(text: str, key_eq: str, with: str) -> str {
+    let low = std.text.ascii_lower_str(text)
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let hit = low.find_from(key_eq, at) ?? break
+        let after = hit + key_eq.len()
+        let before_ok = hit == 0 || !is_word_byte(text.byte(hit - 1))
+        if !before_ok || after >= text.len() {
+            out.push(text[at..after])
+            at = after
+            continue
+        }
+        let start = after
+        let end = start
+        let first = text.byte(start)
+        if (first == '"' || first == '\'') && quoted_end(text, start + 1, first) is .Some(q) {
+            start += 1
+            end = q
+        } else {
+            while end < text.len() && !is_token_end(text.byte(end)) { end += 1 }
+        }
+        if end == start {
+            out.push(text[at..after])
+            at = after
+            continue
+        }
+        out.push(text[at..start])
+        out.push(with)
+        at = end
+    }
+    if at == 0 { return text.clone() }
+    out.push(text[at..])
+    move out
+}
+
+priv fn without_uuids(text: str) -> str {
+    if text.len() < 36 { return text.clone() }
+    let out = ""
+    let done: u64 = 0
+    let i: u64 = 0
+    let len = text.len()
+    while i + 36 <= len {
+        if is_dashed_uuid_at(text, i) && (i == 0 || !is_hex_byte(text.byte(i - 1))) && (i + 36 == len || !is_hex_byte(text.byte(i + 36))) {
+            out.push(text[done..i])
+            out.push("<id>")
+            i += 36
+            done = i
+            continue
+        }
+        i += 1
+    }
+    if done == 0 { return text.clone() }
+    out.push(text[done..])
+    move out
+}
+
+priv fn is_digit_byte(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_trailing_punct(b: u8) -> bool {
+    b == '.' || b == ')' || b == ';' || b == '"' || b == '\''
+}
+
+/// End offset of the server address (and optional port) right after `Connecting to ` at `from`,
+/// or `from` when what follows is plain prose (such as `Connecting to session server`).
+priv fn server_span_end(line: str, from: u64) -> u64 {
+    let n = line.len()
+    let end = from
+    while end < n && line.byte(end) > ' ' && line.byte(end) != ',' { end += 1 }
+    if end == from { return from }
+    // Minecraft's `ConnectScreen` writes `Connecting to <address>, <port>`.
+    if end < n && line.byte(end) == ',' {
+        let p = end + 1
+        while p < n && (line.byte(p) == ' ' || line.byte(p) == '\t') { p += 1 }
+        let d = p
+        while d < n && is_digit_byte(line.byte(d)) { d += 1 }
+        if d > p && d - p <= 5 && (d == n || !is_word_byte(line.byte(d))) { return d }
+    }
+    // Bracketed IPv6, with or without `:port`.
+    if line.byte(from) == '[' {
+        let close = from + 1
+        while close < end && line.byte(close) != ']' { close += 1 }
+        if close < end && close > from + 1 {
+            if close + 1 < end && line.byte(close + 1) == ':' {
+                let d = close + 2
+                while d < n && is_digit_byte(line.byte(d)) { d += 1 }
+                if d > close + 2 && d - (close + 2) <= 5 && (d == n || !is_word_byte(line.byte(d))) { return d }
+            }
+            if line[from + 1..close].contains(":") { return close + 1 }
+        }
+        return from
+    }
+    // `host:port`, `ip:port`, bare IPv6, or a dotted hostname/IPv4.
+    let tok_end = end
+    while tok_end > from && is_trailing_punct(line.byte(tok_end - 1)) { tok_end -= 1 }
+    if tok_end > from && line.byte(tok_end - 1) == ':' && !(tok_end >= from + 2 && line.byte(tok_end - 2) == ':') {
+        tok_end -= 1
+    }
+    if tok_end > from && (line[from..tok_end].contains(".") || line[from..tok_end].contains(":")) { tok_end } else { from }
+}
+
+priv fn scrub_connecting(line: str) -> str {
+    let out = ""
+    let done: u64 = 0
+    let at: u64 = 0
+    loop {
+        let hit = line.find_from(CONNECTING_TO, at) ?? break
+        let from = hit + CONNECTING_TO.len()
+        if hit > 0 && is_word_byte(line.byte(hit - 1)) { at = from; continue }
+        let end = server_span_end(line, from)
+        if end == from { at = from; continue }
+        out.push(line[done..from])
+        out.push("<server>")
+        done = end
+        at = end
+    }
+    if done == 0 { return line.clone() }
+    out.push(line[done..])
+    move out
+}
+
+/// Replaces the socket address in Minecraft's `<player>[/<addr>] logged in with entity id ...`
+/// line, leaving singleplayer `[local:...]` entries alone.
+priv fn scrub_login_addr(line: str) -> str {
+    let out = ""
+    let done: u64 = 0
+    let at: u64 = 0
+    loop {
+        let hit = line.find_from(LOGGED_IN_AT, at) ?? break
+        let after = hit + LOGGED_IN_AT.len()
+        let j = hit
+        let depth: u64 = 0
+        let open: Option<u64> = .None
+        while j > at {
+            j -= 1
+            let b = line.byte(j)
+            if b <= ' ' { break }
+            if b == ']' { depth += 1 }
+            else if b == '[' {
+                if depth == 0 { open = .Some(j); break }
+                depth -= 1
+            }
+        }
+        if open is .Some(o) && line[o + 1..hit].contains("/") {
+            out.push(line[done..o + 1])
+            out.push("<server>")
+            done = hit
+        }
+        at = after
+    }
+    if done == 0 { return line.clone() }
+    out.push(line[done..])
+    move out
+}
+
+/// Drops `[CHAT]` lines and replaces server addresses in one linear pass, keeping line endings on
+/// every line that stays.
+priv fn without_chat_and_servers(text: str) -> str {
+    if !text.contains(CHAT_MARK) && !text.contains(CONNECTING_TO) && !text.contains(LOGGED_IN_AT) {
+        return text.clone()
+    }
+    let n = text.len()
+    let out = ""
+    let done: u64 = 0
+    let changed = false
+    let start: u64 = 0
+    while start < n {
+        let nl = text.find_from("\n", start) ?? n
+        let line_end = if nl > start && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+        let next = if nl < n { nl + 1 } else { n }
+        let line = text[start..line_end]
+        if line.contains(CHAT_MARK) {
+            out.push(text[done..start])
+            done = next
+            changed = true
+            start = next
+            continue
+        }
+        let has_conn = line.contains(CONNECTING_TO)
+        let has_login = line.contains(LOGGED_IN_AT)
+        if has_conn || has_login {
+            let orig = line.clone()
+            let clean = if has_conn { scrub_connecting(orig) } else { orig.clone() }
+            if has_login { clean = scrub_login_addr(clean) }
+            if clean != orig {
+                out.push(text[done..start])
+                out.push(clean)
+                out.push(text[line_end..next])
+                done = next
+                changed = true
+            }
+        }
+        start = next
+    }
+    if !changed { return text.clone() }
+    out.push(text[done..])
+    move out
+}
+
+/// Redacts text for a public bug report: drops `[CHAT]` lines and server addresses, applies
+/// `sendable_from` (tokens, auth schemes, home folder, and `username=` lines), scrubs a custom
+/// `home` folder, server flags, and inline `username=`/`user.name=`/`-Duser.name=`, removes account
+/// names and ids via `without_accounts` in one linear pass, then scrubs any remaining
+/// `--username`/`--uuid` flag values and standalone hyphenated UUIDs.
+pub fn redact_report(text: str, user: str, home: str, who: Vec<account.Account> = []) -> str {
+    // Drop chat before scanning for `Setting user:` so chat cannot spoof the active player name.
+    let out = without_chat_and_servers(text)
+    // Scrub tokens and folders before account names so a custom `home` containing a player name is
+    // still replaced as a whole path.
+    out = sendable_from(out, user)
+    out = without_dir(out, home, "<marrow>")
+    out = scrub_report_flag(out, "--quickplaymultiplayer", "<server>")
+    out = scrub_report_flag(out, "--server", "<server>")
+    out = scrub_report_eq(out, "username=", "<name>")
+    out = scrub_report_eq(out, "user.name=", "<name>")
+    out = scrub_report_eq(out, "-duser.name=", "<name>")
+    // Run `without_accounts` before scrubbing `--username`/`--uuid` so it can learn a signed-out
+    // player's identity from launch flags and remove it everywhere; the flag scrubs after it still
+    // catch quoted, oversized, non-word, or repeated values.
+    out = without_accounts(out, who)
+    out = scrub_report_flag(out, "--username", "<name>")
+    out = scrub_report_flag(out, "--uuid", "<id>")
+    without_uuids(out)
+}
+
+/// Reads (via `read_log`, without following symlinks) and redacts any attached log, then builds the
+/// pre-filled issue URL within `limit` bytes.
+pub fn prepare_report(home: str, user: str, r: Report, limit: u64 = issue_url_limit()) -> BuiltReport needs { std.sys.Fs } {
+    let clean_said = if r.said.is_empty() { "" } else { redact_report(r.said, user, home, r.who) }
+    let clean_log = ""
+    let unread_log = false
+    if r.kind is .Bug && !r.log.is_empty() {
+        match read_log(home, r.log) {
+            .Some(raw) => clean_log = redact_report(raw, user, home, r.who)
+            .None => unread_log = true
+        }
+    }
+    let has_log = !clean_log.trim().is_empty()
+    let (url, trimmed) = build_issue_url(r, clean_said, clean_log, limit)
+    BuiltReport { url, copy_log: if trimmed { move clean_log } else { "" }, has_log, trimmed, unread_log }
+}
+
+priv fn is_safe_query(q: str) -> bool {
+    if q.is_empty() { return false }
+    let i: u64 = 0
+    while i < q.len() {
+        let b = q.byte(i)
+        if b == '%' {
+            if i + 2 >= q.len() || !is_hex_byte(q.byte(i + 1)) || !is_hex_byte(q.byte(i + 2)) { return false }
+            i += 3
+            continue
+        }
+        if !is_unreserved(b) && b != '=' && b != '&' { return false }
+        i += 1
+    }
+    true
+}
+
+/// Whether `url` is a canonical, strictly percent-encoded `MarrowMC/launcher` new-issue URL within
+/// `min(limit, ISSUE_URL_MAX)` bytes, with no userinfo, port, fragment, or unsafe query bytes.
+pub fn is_issue_url(url: str, limit: u64 = ISSUE_URL_MAX) -> bool {
+    let cap = std.num.min(limit, ISSUE_URL_MAX)
+    if url.len() > cap || !url.starts_with(ISSUE_NEW) { return false }
+    if !is_safe_query(url[ISSUE_NEW.len()..]) { return false }
+    let u = std.url.parse(url) ?? return false
+    u.scheme == "https" && u.host == "github.com" && u.port is .None && u.userinfo.is_empty()
+        && u.path == ISSUE_PATH && u.fragment is .None && u.query is .Some(q) && !q.is_empty()
+        && u.text == url
+}
+
+/// The browser command for a pre-filled issue URL, or `.None` unless it passes `is_issue_url` for
+/// this platform's limit and `browser_for`.
+priv fn issue_browser_for(url: str) -> Option<std.sys.Command> needs { std.sys.Env } {
+    if !is_issue_url(url, issue_url_limit()) { return .None }
+    browser_for(url)
+}
+
+/// Prepares a report, opens its GitHub issue form in the default browser, and returns any full
+/// redacted log to copy plus a short notice for the player.
+priv fn open_report(home: str, user: str, r: Report) -> News needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let built = prepare_report(home, user, r)
+    let .Some(cmd) = issue_browser_for(built.url) else {
+        let say = if built.copy_log.is_empty() { "Could not open GitHub in your browser." } else { "Could not open GitHub. Log copied, without your sign-in." }
+        return .Reported { copy: built.copy_log, say }
+    }
+    hand_on(cmd)
+    let say = if built.trimmed {
+        "Full log copied, without your sign-in. Paste it into the GitHub form."
+    } else if built.unread_log {
+        "Could not read the log. The GitHub form opened without it."
+    } else if built.has_log {
+        "Opened GitHub with the log, without your sign-in."
+    } else {
+        ""
+    }
+    .Reported { copy: built.copy_log, say }
+}
