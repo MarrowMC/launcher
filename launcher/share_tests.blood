@@ -187,3 +187,14 @@ test "a pack found in Downloads is looked at before it is added, and Back return
     tell_it(mut s, .Back)
     assert s.page is .Browse
 }
+
+test "a pack with a long name opens again under the start of it, by picture and by link" {
+    let japanese = "\u{51ac}\u{306e}\u{9577}\u{3044}\u{591c}\u{306b}\u{307f}\u{3093}\u{306a}\u{3067}\u{904a}\u{3076}\u{305f}\u{3081}\u{306e}\u{30d1}\u{30c3}\u{30af}\u{3001}\u{305d}\u{306e}\u{4e8c}\u{756a}\u{76ee}"
+    for name in [japanese, std.text.repeat("Winter caf\u{e9} ", 12), "Tab\there", "Short"] {
+        let p = Pack { id: "p1", name: name.clone(), game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.2.0" }] }
+        let back = Shared.read(p.shared().bytes() ?? [])?
+        assert back == p.shared() && back.name.len() <= NAME_MAX && back.name.starts_with(name[0..3])
+        let .Some(Link.Shared(l)) = read_link(p.link()) else { assert false; return }
+        assert l.name == back.name && l.mods.len() == 1
+    }
+}
