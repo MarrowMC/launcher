@@ -280,11 +280,11 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 std.sys.Stdio.eprintln("Marrow Launcher could not open a window.")
                 return 2
             }
-            if a.proof { return 0 }
             if a.time {
                 std.sys.Stdio.eprintln("read ${(opening - began) / 1_000} us, window ${(opened - opening) / 1_000} us, first frame ${(std.sys.Clock.now() - opened) / 1_000} us")
                 return 0
             }
+            if a.proof { return 0 }
         }
         rolled = roll(mut r, mut s, rolled)
         let on = focus_of(mut r)
@@ -427,8 +427,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         for n in std.mem.take(mut s.ungets) { let _ = long.ungets.send(n) }
         for get in std.mem.take(mut s.gets) { if (a.shot.is_empty() || a.live) && long.gets.send(Get { host, ..get.clone() }) is .Ok(_) { s.out_getting += 1 } }
         for wish in std.mem.take(mut s.renewal.wishes) { let _ = long.wishes.send(wish.clone()) }
-        if s.renewal.left { return 0 }
         while words.try_recv() is .Ok(w) { s.hear(w); r.invalidate(.Main) }
+        if s.renewal.left { return 0 }
         if std.mem.take(mut s.to_copy) is .Some(text) { let _ = r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
         if s.to_paste {
             s.to_paste = false
@@ -461,20 +461,22 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             return if ok { 0 } else { 3 }
         }
     }
-    0
+    if a.proof { 2 } else { 0 }
 }
 
 pub fn main() -> u8 {
     // The system's own environment is for one thread. This copy of it is for them all.
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, Bell, Front, Frame, Clip, account.Secrets.Live, account.Keychain, account.Turns.Live, game.Machine.Live, game.Kernel, store.Host } {
         if kept_house() { return 0 }
+        let _ = net.set_agent(user_agent())
         let began = std.sys.Clock.now()
         let a = read_args()
         let root = home()
         let live = a.shot.is_empty() && a.card.is_empty() && !a.time && !a.proof
         if live && hand_over(root, a.link) { return 0 }
-        let here = place_of(std.sys.Process.self_path() ?? "")
-        if live && !renew.begin(here, myself(), if a.link.is_empty() { [] } else { [a.link.clone()] }) { return 0 }
+        let self_exe = std.sys.Process.self_path() ?? ""
+        let here = place_of(self_exe)
+        if live && !self_exe.is_empty() && !renew.begin(here, myself(), if a.link.is_empty() { [] } else { [a.link.clone()] }) { return 0 }
         if live { move_home(root); move_runtimes(root) }
         let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
         // A process that only draws a card has no business with the player's packs.
@@ -485,18 +487,21 @@ pub fn main() -> u8 {
         s.settings = read_settings(root)
         s.way = way_in()
         s.newest = game.read_newest(last_answer(root, "runtime.json") ?? "")
-        s.renewal.can = can_renew()
+        s.renewal.can = if self_exe.is_empty() { .Nowhere } else { can_renew() }
         s.ram_mb = game.Machine.memory() / 1_048_576
         s.folder = root.clone()
         s.user = user_dir()
         s.settings.folders = clean_folders(s.settings.folders, s.user)
-        s.program = std.sys.Process.self_path() ?? ""
+        s.program = self_exe.clone()
         if live && in_usual_home() { s.meet_links(is_unsettled(root)) }
-        if a.card.is_empty() && !a.proof { forget_packed(root); s.take_stock(whole_stock(root)) }
-        let book: Option<account.Book> = try account.read_book(root)
-        if book is .Some(b) { s.know(b) }
+        if a.card.is_empty() && !a.proof {
+            forget_packed(root)
+            s.take_stock(whole_stock(root))
+            let book: Option<account.Book> = try account.read_book(root)
+            if book is .Some(b) { s.know(b) }
+        }
         // Pictures of the window are taken of what is here, so they come out the same every time.
-        if a.shot.is_empty() || a.live { s.queue_refresh(); s.seek_made() }
+        if (a.shot.is_empty() || a.live) && !a.proof { s.queue_refresh(); s.seek_made() }
         s.win.w = a.size.w
         s.win.h = a.size.h
         s.refind()
@@ -582,13 +587,15 @@ pub fn main() -> u8 {
             let games = fork { run_games(root, starts, orders, words_tx) }
             let loads = fork { run_downloads(root, gets, ungets, words_tx) }
             // A launcher that only takes a picture meets nobody.
+            let fetch_pics = (a.shot.is_empty() || a.live) && a.card.is_empty() && !a.proof
             if !live { long.hosts.close(); long.drawn.close() }
+            if !fetch_pics { far_tx.close() }
             let one_only = fork { if live { keep_one(root, hosts, words_tx) } }
-            let renewer = fork { if live { run_renewal(here, can, follows, drawn, wishes, words_tx) } }
+            let renewer = fork { if live && !self_exe.is_empty() { run_renewal(here, can, follows, drawn, wishes, words_tx) } }
             // Only the errand workers hold `Chooser` (whose Windows COM vtable calls need `std.Unsafe` to wire).
             let runner = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, news_tx) } } }
             let second = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, news_tx) } } }
-            let fetcher = fork { paint_pictures(dirs, far, far_tx, true, ready_tx) }
+            let fetcher = fork { if fetch_pics { paint_pictures(dirs, far, far_tx, true, ready_tx) } }
             let keeper = fork { keep_packs(root, jobs, failed_tx) }
             let one = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }
             let two = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }

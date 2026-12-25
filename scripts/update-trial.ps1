@@ -10,11 +10,17 @@ $from = (Resolve-Path "$PSScriptRoot\..").Path
 $tool = "$PSScriptRoot\update-trial.mjs"
 if (-not $KeepBuilds) { Remove-Item $In -Recurse -Force -EA SilentlyContinue }
 New-Item "$In\made" -ItemType Directory -Force | Out-Null
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type 'using System;using System.Runtime.InteropServices;public class T{[DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr h,IntPtr a,int x,int y,int w,int t,uint f);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);}' -EA SilentlyContinue
 
 function swap($file, $a, $b) {
     $t = [IO.File]::ReadAllText($file); if (-not $t.Contains($a)) { throw "$file has changed: $a" }
     [IO.File]::WriteAllText($file, $t.Replace($a, $b))
+}
+function swapRe($file, $pattern, $replacement) {
+    $t = [IO.File]::ReadAllText($file)
+    if ([regex]::Matches($t, $pattern, [Text.RegularExpressions.RegexOptions]::Multiline).Count -ne 1) { throw "$file has changed: $pattern" }
+    [IO.File]::WriteAllText($file, [regex]::Replace($t, $pattern, $replacement, [Text.RegularExpressions.RegexOptions]::Multiline))
 }
 # A launcher stamped as a release would be, with everything it is packed with.
 function make($name, $version, $build, $channel, [switch]$Crashes) {
@@ -22,22 +28,26 @@ function make($name, $version, $build, $channel, [switch]$Crashes) {
     $src = "$In\src"; Remove-Item $src -Recurse -Force -EA SilentlyContinue
     robocopy $from $src /E /XD out research later .git /NFL /NDL /NJH /NJS /NP | Out-Null
     $b = "$src\launcher\build.blood"
-    swap $b 'VERSION: str = "0.0.1"' "VERSION: str = `"$version`""
-    swap $b 'BUILD: u64 = 0' "BUILD: u64 = $build"
-    swap $b 'RELEASE: str = ""' "RELEASE: str = `"$channel`""
-    swap $b 'ORIGIN: str = ""' "ORIGIN: str = `"http://127.0.0.1:$Port`""
-    swap $b 'PUBLIC_KEY: str = ""' "PUBLIC_KEY: str = `"$key`""
+    swapRe $b '^pub const VERSION: str = "[^"]*"' "pub const VERSION: str = `"$version`""
+    swapRe $b '^pub const BUILD: u64 = \d+' "pub const BUILD: u64 = $build"
+    swapRe $b '^pub const RELEASE: str = "[^"]*"' "pub const RELEASE: str = `"$channel`""
+    swapRe $b '^pub const TARGET: str = "[^"]*"' 'pub const TARGET: str = "windows-x86_64"'
+    swapRe $b '^pub const ORIGIN: str = "[^"]*"' "pub const ORIGIN: str = `"http://127.0.0.1:$Port`""
+    swapRe $b '^pub const PUBLIC_KEY: str = "[^"]*"' "pub const PUBLIC_KEY: str = `"$key`""
+    swapRe $b '^pub const BACKUP_PUBLIC_KEY: str = "[^"]*"' 'pub const BACKUP_PUBLIC_KEY: str = ""'
     swap "$src\packages\net\system.blood" 'open_native(bells, req, false)?' 'open_native(bells, req, true)?'
     if ($Crashes) { swap "$src\launcher\main.blood" '        if turns == 1 {
             if r.has_open_error(.Main) {'.Replace("`r", '') '        if turns == 1 {
             if !a.proof { return 9 }
             if r.has_open_error(.Main) {'.Replace("`r", '') }
-    & "$src\scripts\pack.ps1" -To "$In\made\$name" | Out-Host
+    $prevDb = $env:BLOOD_DB
+    $env:BLOOD_DB = "$In\db"
+    try { & "$src\scripts\pack.ps1" -To "$In\made\$name" | Out-Host }
+    finally { $env:BLOOD_DB = $prevDb }
     # Entry names have to have forward slashes, which .NET sees to.
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory("$In\made\$name", "$In\made\$name.zip")
 }
-function offer($channel, $version, $build, $zip) { node $tool offer "$In\service" $Port $channel $version $build $zip; if ($LASTEXITCODE) { throw 'offer' } }
+function offer($channel, $version, $build, $zip) { node $tool offer "$In\service" $Port $channel $version $build $zip windows-x86_64; if ($LASTEXITCODE) { throw 'offer' } }
 function until($what, [scriptblock]$is, [int]$s = 60) {
     $w = [Diagnostics.Stopwatch]::StartNew()
     while (-not (& $is)) { if ($w.Elapsed.TotalSeconds -gt $s) { throw "FAILED: $what" }; Start-Sleep -Milliseconds 50 }
@@ -56,12 +66,19 @@ function whole($name) {
     $true
 }
 
+$prevDisable = $env:MARROW_DISABLE_UPDATES
+$prevHome = $env:MARROW_HOME
+$prevDl = $env:MARROW_DOWNLOADS
+$prevAlsoft = $env:ALSOFT_DRIVERS
 $app = "$In\app"; $env:MARROW_HOME = "$In\home"; $env:MARROW_DOWNLOADS = "$In\downloads"
+$env:ALSOFT_DRIVERS = 'null'
+Remove-Item Env:MARROW_DISABLE_UPDATES -EA SilentlyContinue
+if (-not $env:BLOOD_CC) { . "$from\scripts\env.ps1" }
 if (-not (Test-Path "$In\service\key.pem")) { node $tool key "$In\service" | Set-Content "$In\service.pub" }
 $key = (Get-Content "$In\service.pub").Trim()
 make 'one' '0.1.0' 1 'stable'
-make 'two' '0.2.0-nightly.20261224.1' 2 'nightly'
-make 'bad' '0.2.0-nightly.20261225.1' 3 'nightly' -Crashes
+make 'two' '0.2.0' 2 'stable'
+make 'bad' '0.2.1' 3 'stable' -Crashes
 # Something else entirely: it answers the proof and then ends at once, as a crash does.
 if (-not (Test-Path "$In\made\odd.zip")) {
     Copy-Item "$In\made\two" "$In\made\odd" -Recurse
@@ -76,27 +93,40 @@ if (-not (Test-Path "$In\made\dead.zip")) {
     & $env:BLOOD_CC "$In\made\dead.c" -o "$In\made\dead\Marrow.exe"; if ($LASTEXITCODE) { throw 'dead' }
     [IO.Compression.ZipFile]::CreateFromDirectory("$In\made\dead", "$In\made\dead.zip")
 }
-function fresh($name) {
+function fresh($name, $channel = 'stable') {
     Remove-Item $app, $env:MARROW_HOME -Recurse -Force -EA SilentlyContinue
     Copy-Item "$In\made\$name" $app -Recurse
     New-Item $env:MARROW_HOME, $env:MARROW_DOWNLOADS -ItemType Directory -Force | Out-Null
-    Set-Content "$env:MARROW_HOME\launcher.json" '{"memory_mb":0,"links":"","channel":"nightly"}'
+    Set-Content "$env:MARROW_HOME\launcher.json" "{`"memory_mb`":4096,`"links`":`"`",`"channel`":`"$channel`"}"
 }
 $ready = "$app\.update\ready.json"; $note = "$app\.update\swap.json"
-$service = Start-Process node -ArgumentList "`"$tool`" serve `"$In\service`" $Port" -PassThru -WindowStyle Hidden
+$service = Start-Process node -ArgumentList "`"$tool`" serve `"$In\service`" $Port --redirect" -PassThru -WindowStyle Hidden
 try {
-    'An update that goes in when the window closes'
-    fresh 'one'; offer 'nightly' '0.2.0-nightly.20261224.1' 2 "$In\made\two.zip"
+    'A stable 0.1.0 -> 0.2.0 update that goes in when the window closes (via 302)'
+    fresh 'one'; offer 'stable' '0.2.0' 2 "$In\made\two.zip"
+    # Confirm the trial server serves strong ETag and 304 Not Modified.
+    $feedUrl = "http://127.0.0.1:$Port/release/marrow/desktop/stable.json"
+    until 'the trial service answers' { try { (Invoke-WebRequest $feedUrl -TimeoutSec 2).StatusCode -eq 200 } catch { $false } }
+    $r1 = Invoke-WebRequest $feedUrl
+    $etag = [string]$r1.Headers['ETag']
+    if (-not $etag) { throw 'FAILED: missing ETag' }
+    $r2 = Invoke-WebRequest $feedUrl -Headers @{ 'If-None-Match' = $etag } -SkipHttpErrorCheck
+    if ($r2.StatusCode -ne 304) { throw "FAILED: expected 304, got $($r2.StatusCode)" }
+    'ok   ETag and 304 Not Modified'
+
     [void](open); until 'the new one lies ready' { aside; Test-Path $ready }
     if (-not (is 'one')) { throw 'FAILED: the installed one was touched' }
     shut; if (-not (whole 'two')) { throw 'FAILED: not all of it went in' }
     'ok   every file is the new one''s'
     if (-not (Test-Path "$app\.update\old\Marrow.exe")) { throw 'FAILED: the old one was not kept' }
     [void](open); until 'the old one goes once the new one has drawn' { aside; -not (Test-Path $note) }
-    shut; if ((Get-Content "$env:MARROW_HOME\launcher.json" -Raw) -notmatch 'nightly') { throw 'FAILED: the choice was lost' }
+    shut; if ((Get-Content "$env:MARROW_HOME\launcher.json" -Raw) -notmatch '4096') { throw 'FAILED: settings were lost' }
+    $log = Get-Content "$In\service\asked.log" -Raw
+    if ($log -notmatch 'ua=MarrowLauncher/0\.1\.0 \(windows; x86_64\)') { throw 'FAILED: missing launcher User-Agent' }
+    if ($log -notmatch 'GET /release/marrow/files/.* status=302' -or $log -notmatch 'GET /cdn/.* status=200') { throw 'FAILED: 302 redirect was not followed' }
+    'ok   User-Agent and 302 redirect verified'
 
     'An update that goes in with a restart'
-    fresh 'one'; [void](open); until 'the new one lies ready' { aside; Test-Path $ready }; shut
     fresh 'one'; [void](open); until 'the new one lies ready' { aside; Test-Path $ready }
     Copy-Item "$app\Marrow.exe" "$app\.update\keeper.exe" -Force
     Start-Process "$app\.update\keeper.exe" -ArgumentList '--swap', "`"$app\Marrow.exe`"", '0.1.0', '--open' | Out-Null
@@ -105,24 +135,24 @@ try {
     shut; if (-not (whole 'two')) { throw 'FAILED: not all of it went in' }
 
     'A restart into something that ends at once'
-    fresh 'one'; offer 'nightly' '0.3.0-nightly.20261226.1' 4 "$In\made\odd.zip"
+    fresh 'one'; offer 'stable' '0.3.0' 4 "$In\made\odd.zip"
     [void](open); until 'it lies ready' { aside; Test-Path $ready }
     Copy-Item "$app\Marrow.exe" "$app\.update\keeper.exe" -Force
     Start-Process "$app\.update\keeper.exe" -ArgumentList '--swap', "`"$app\Marrow.exe`"", '0.1.0', '--open' | Out-Null
     foreach ($p in Get-Process Marrow -EA SilentlyContinue | ? { $_.Path -eq "$app\Marrow.exe" }) { [void][T]::PostMessage($p.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
     until 'the old one is back and open' { aside; (Test-Path "$app\.update\spoiled.json") -and (Test-Path "$app\Marrow.exe") -and (is 'one') -and (Get-Process Marrow -EA SilentlyContinue | ? { $_.Path -eq "$app\Marrow.exe" -and $_.MainWindowHandle -ne 0 }) }
-    Start-Sleep 13; aside; if (Test-Path $ready) { throw 'FAILED: it was fetched again' }
+    Start-Sleep 17; aside; if (Test-Path $ready) { throw 'FAILED: it was fetched again' }
     'ok   it is not fetched again'
     shut; if (-not (whole 'one')) { throw 'FAILED: not all of the old one is back' }
 
     'Something that cannot prove itself never goes in'
-    fresh 'one'; offer 'nightly' '0.3.0-nightly.20261226.2' 5 "$In\made\dead.zip"
+    fresh 'one'; offer 'stable' '0.3.1' 5 "$In\made\dead.zip"
     [void](open); until 'it lies ready' { aside; Test-Path $ready }; shut
     if (-not (whole 'one') -or -not (Test-Path "$app\.update\spoiled.json")) { throw 'FAILED: it was not turned away' }
     'ok   nothing was moved'
 
     'A launcher that goes in at closing and then never draws'
-    fresh 'one'; offer 'nightly' '0.2.0-nightly.20261225.1' 6 "$In\made\bad.zip"
+    fresh 'one'; offer 'stable' '0.2.1' 3 "$In\made\bad.zip"
     [void](open); until 'it lies ready' { aside; Test-Path $ready }; shut
     if (-not (is 'bad')) { throw 'FAILED: it did not go in' }
     foreach ($n in 1, 2) { $p = Start-Process "$app\Marrow.exe" -PassThru; until "start $n comes to nothing" { $p.HasExited } }
@@ -131,7 +161,7 @@ try {
     shut; if (-not (whole 'one')) { throw 'FAILED: not all of the old one is back' }
 
     'Another window of the same copy keeps it from going in'
-    fresh 'one'; offer 'nightly' '0.2.0-nightly.20261224.1' 7 "$In\made\two.zip"
+    fresh 'one'; offer 'stable' '0.2.0' 2 "$In\made\two.zip"
     $a = open; until 'the new one lies ready' { aside; Test-Path $ready }
     $env:MARROW_HOME = "$In\home2"; New-Item $env:MARROW_HOME -ItemType Directory -Force | Out-Null; $b = open; $env:MARROW_HOME = "$In\home"
     [void][T]::PostMessage($a.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -143,4 +173,8 @@ try {
 } finally {
     foreach ($p in mine) { Stop-Process $p -Force -EA SilentlyContinue }
     Stop-Process $service -Force -EA SilentlyContinue
+    $env:MARROW_DISABLE_UPDATES = $prevDisable
+    $env:MARROW_HOME = $prevHome
+    $env:MARROW_DOWNLOADS = $prevDl
+    $env:ALSOFT_DRIVERS = $prevAlsoft
 }

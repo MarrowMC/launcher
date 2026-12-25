@@ -1,26 +1,33 @@
 /// What the release service says, and whether to believe it.
 ///
-/// Beside the program for each system it names two more files: `update-json`, a statement of what
-/// the release is, and `update-sig`, the Ed25519 signature over its exact bytes. The manifest itself is not signed, so nothing is taken from it
-/// that the statement does not say too, apart from where to fetch, how many should have it, and
-/// which versions were taken back. A forged manifest can only hold an update up.
+/// Each channel feed embeds `statement` (unpadded base64url of the exact `update.json` bytes) and
+/// `signature` (128 lowercase hex digits of the Ed25519 signature over `marrow-update-v1\0` plus
+/// those exact bytes), so one request checks a release atomically. The outer feed is not signed, so
+/// nothing is taken from it that the statement does not say too, apart from where to fetch, how
+/// many should have it, and which versions were taken back. A forged feed can only hold an update
+/// up.
 namespace renew
 
 priv const FEED_MAX: u64 = 131_072
 priv const STATEMENT_MAX: u64 = 65_536
+priv const STATEMENT_B64_MAX: u64 = 87_384
 priv const SIGNATURE_LEN: u64 = 64
+priv const ETAG_MAX: u64 = 128
 pub const ARCHIVE_MAX: u64 = 268_435_456
 priv const ASK_MS: u64 = 15_000
-priv const STATEMENT: str = "update-json"
-priv const SIGNATURE: str = "update-sig"
+priv const DOMAIN: str = "marrow-update-v1\0"
 priv const VERSION_MAX: u64 = 64
 
 @derive(std.Json) pub struct Target { pub url: str, pub size: u64, pub sha256: str }
+
+@derive(std.Json) priv struct SignedTarget { priv sha256: str, priv size: u64 }
 
 @derive(std.Json) priv struct Release {
     priv version: str
     priv rollout_percent: u64 = 100
     priv revoked_versions: Vec<str> = []
+    priv statement: str
+    priv signature: str
     priv targets: Map<str, Target>
 }
 
@@ -34,7 +41,7 @@ priv const VERSION_MAX: u64 = 64
     priv version: str
     priv build: u64
     priv files: u64 = 0
-    priv targets: Map<str, str>
+    priv targets: Map<str, SignedTarget>
 }
 
 /// A release that is what it says it is.
@@ -50,13 +57,19 @@ pub struct Offer {
     pub revoked: Vec<str> = []
 }
 
+/// A verified offer paired with its `ETag`, held in memory only for conditional `304` checks.
+pub struct Cached {
+    pub etag: str
+    pub offer: Offer
+}
+
 /// Why an answer is not used. Only tests tell these apart; the player hears that nobody answered.
 @derive(Copy, Eq, Show) pub enum Doubt { Silent, TooLarge, Shape, WrongApp, WrongChannel, Forged, Moved, NotHere }
 
-/// `windows-x64`, `macos-arm64` and so on, as the service names them.
+/// `windows-x86_64`, `linux-x86_64`, `macos-arm64` and so on, as the service names them.
 pub fn target_name() -> str {
     let os = match std.os.target() { .Windows => "windows", .MacOs => "macos", _ => "linux" }
-    let arch = match std.os.host_cpu() { .Aarch64 => "arm64", .X86_64 => "x64" }
+    let arch = match std.os.host_cpu() { .Aarch64 => "arm64", .X86_64 => "x86_64" }
     "${os}-${arch}"
 }
 
@@ -76,6 +89,18 @@ priv fn is_hex(s: str, len: u64) -> bool {
     true
 }
 
+/// Accepts a strong `"..."` or weak `W/"..."` RFC 9110 entity-tag, never `*` or unquoted text.
+priv fn is_etag(s: str) -> bool {
+    if s.len() > ETAG_MAX { return false }
+    let start: u64 = if s.starts_with("W/\"") { 2 } else if s.starts_with("\"") { 0 } else { return false }
+    if s.len() < start + 2 || !s.ends_with("\"") { return false }
+    for i in start + 1..s.len() - 1 {
+        let c = s.byte(i)
+        if c < 0x21u8 || c > 0x7eu8 || c == '"' { return false }
+    }
+    true
+}
+
 /// The key, or nothing while it is the empty one that stands there until there is a real one.
 pub fn read_key(hex: str) -> Option<[u8; 32]> {
     if !is_hex(hex, 64) { return .None }
@@ -89,8 +114,11 @@ pub fn read_key(hex: str) -> Option<[u8; 32]> {
     if any { .Some(key) } else { .None }
 }
 
-/// Whether there is anybody to ask, and a way to know them.
-pub fn Trust.is_live(t: Trust) -> bool { is_origin(t.origin) && read_key(t.key) is .Some(_) }
+/// Whether there is anybody to ask, and valid keys to know them by. A non-empty malformed backup
+/// key fails closed.
+pub fn Trust.is_live(t: Trust) -> bool {
+    is_origin(t.origin) && read_key(t.key) is .Some(_) && (t.backup_key.is_empty() || read_key(t.backup_key) is .Some(_))
+}
 
 /// Whether `a` is the newer version. A nightly of 0.2.0 comes after 0.1.0 and before 0.2.0.
 pub fn is_newer(a: str, than: str) -> bool {
@@ -99,11 +127,41 @@ pub fn is_newer(a: str, than: str) -> bool {
     x.cmp_precedence(y) is .Greater
 }
 
+/// Whether `version` is a valid semantic version with a prerelease tag.
+pub fn is_prerelease(version: str) -> bool {
+    let v = semver.Version.parse(version) ?? return false
+    v.is_prerelease()
+}
+
+priv fn is_canonical_uint(s: str) -> bool {
+    if s.is_empty() { return false }
+    if s == "0" { return true }
+    if s.byte(0) < '1' || s.byte(0) > '9' { return false }
+    for i in 1..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
 /// A version that is one, and that its channel could have made.
 priv fn suits(version: str, c: Channel) -> bool {
-    if version.len() > VERSION_MAX { return false }
+    if version.len() > VERSION_MAX || version.contains("+") { return false }
     let v = semver.Version.parse(version) ?? return false
-    match c { .Stable => !v.is_prerelease(), .Nightly => version.contains("-nightly.") }
+    match c {
+        .Stable => !v.is_prerelease()
+        .Nightly => {
+            if !v.is_prerelease() { return false }
+            let dash = version.find("-") ?? return false
+            let pre = version[dash..].clone()
+            if !pre.starts_with("-nightly.") { return false }
+            let tail = pre[9..].clone()
+            let parts = tail.split(".")
+            if parts.is_empty() { return false }
+            for part in parts { if !is_canonical_uint(part) { return false } }
+            true
+        }
+    }
 }
 
 /// The service keeps files under their own hash. Any other address is not the service's.
@@ -111,7 +169,7 @@ priv fn at_home(t: Trust, one: Target) -> bool {
     let start = "${t.origin}/release/${t.app}/files/${one.sha256}/"
     if !is_hex(one.sha256, 64) || !one.url.starts_with(start) { return false }
     let name = one.url[start.len()..]
-    if name.is_empty() || name.len() > 128 { return false }
+    if name.is_empty() || name.len() > 128 || name == "." || name == ".." { return false }
     for i in 0..name.len() {
         let c = name.byte(i)
         if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { return false }
@@ -119,52 +177,69 @@ priv fn at_home(t: Trust, one: Target) -> bool {
     true
 }
 
-priv fn get(url: str, most: u64) -> Vec<u8> needs { net.Net } fails { Doubt } {
-    let plain = net.Header { name: "Accept-Encoding", value: "identity" }
-    let r = try { net.send(net.Request { url: url.clone(), headers: [plain], timeout_ms: ASK_MS }, most)? } catch {
+priv fn signed_by(key: [u8; 32], backup: Option<[u8; 32]>, statement: [u8], sig: [u8]) -> bool {
+    let msg = std.bytes.Bytes.with_capacity(DOMAIN.len() + statement.len())
+    msg.push_str(DOMAIN)
+    msg.push_bytes(statement)
+    if std.crypto.ed25519_verify_bytes(key, msg.view_of(), sig) is .Valid { return true }
+    if backup is .Some(other) { return std.crypto.ed25519_verify_bytes(other, msg.view_of(), sig) is .Valid }
+    false
+}
+
+/// Asks for the channel's newest release in one request, sending `If-None-Match` when `cached` has
+/// a valid in-memory `ETag`, and verifies the embedded statement and signature on `200`.
+pub fn ask_cached(t: Trust, c: Channel, cached: Option<Cached>, target: str = "") -> Cached needs { net.Net } fails { Doubt } {
+    let key = read_key(t.key) ?? fail Doubt.Forged
+    let backup: Option<[u8; 32]> = if t.backup_key.is_empty() { .None } else { .Some(read_key(t.backup_key) ?? fail Doubt.Forged) }
+    if !is_origin(t.origin) { fail Doubt.Moved }
+    let headers: Vec<net.Header> = [net.Header { name: "Accept-Encoding", value: "identity" }]
+    if cached is .Some(prev) && is_etag(prev.etag) {
+        headers.push(net.Header { name: "If-None-Match", value: prev.etag.clone() })
+    }
+    let url = "${t.origin}/release/${t.app}/desktop/${c.name()}.json"
+    let r = try { net.send(net.Request { url, headers, timeout_ms: ASK_MS }, FEED_MAX)? } catch {
         net.Fault.TooLarge => fail Doubt.TooLarge
         _ => fail Doubt.Silent
     }
+    if r.status == 304 {
+        if cached is .Some(prev) && is_etag(prev.etag) { return prev.clone() }
+        fail Doubt.Silent
+    }
     // An answer that points somewhere else is no answer.
     if r.status != 200 { fail Doubt.Silent }
-    r.body.clone()
-}
-
-priv fn get_target(t: Trust, one: Target, most: u64) -> Vec<u8> needs { net.Net } fails { Doubt } {
-    if !at_home(t, one) { fail Doubt.Moved }
-    if one.size == 0 || one.size > most { fail Doubt.TooLarge }
-    let b = get(one.url, most)?
-    if b.len() != one.size || std.enc.hex_str(std.crypto.sha256(b.view_of())) != one.sha256 { fail Doubt.Forged }
-    move b
-}
-
-/// Asks for the channel's newest release and checks everything about it that can be checked before
-/// the archive itself is here.
-pub fn ask(t: Trust, c: Channel) -> Offer needs { net.Net } fails { Doubt } {
-    let key = read_key(t.key) ?? fail Doubt.Forged
-    if !is_origin(t.origin) { fail Doubt.Moved }
-    let text = get("${t.origin}/release/${t.app}/desktop/${c.name()}.json", FEED_MAX)?
-    let feed = std.json.decode_bytes<Feed>(text.view_of()) ?? fail Doubt.Shape
+    let feed = std.json.decode_bytes<Feed>(r.body.view_of()) ?? fail Doubt.Shape
     if feed.schema != 1 || feed.release.rollout_percent > 100 { fail Doubt.Shape }
     if feed.app != t.app || feed.artifact != "desktop" { fail Doubt.WrongApp }
     if feed.channel != c.name() { fail Doubt.WrongChannel }
-    let said = feed.release.targets.lookup(STATEMENT) ?? fail Doubt.Forged
-    let mark = feed.release.targets.lookup(SIGNATURE) ?? fail Doubt.Forged
-    let bytes = get_target(t, said, STATEMENT_MAX)?
-    let sig = get_target(t, mark, SIGNATURE_LEN)?
-    if sig.len() != SIGNATURE_LEN || !(std.crypto.ed25519_verify_bytes(key, bytes.view_of(), sig.view_of()) is .Valid) { fail Doubt.Forged }
+    if feed.release.statement.is_empty() { fail Doubt.Forged }
+    if feed.release.statement.len() > STATEMENT_B64_MAX { fail Doubt.TooLarge }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(feed.release.statement).view_of(), .UrlNoPad) ?? fail Doubt.Forged
+    if bytes.is_empty() { fail Doubt.Forged }
+    if bytes.len() > STATEMENT_MAX { fail Doubt.TooLarge }
+    if !is_hex(feed.release.signature, SIGNATURE_LEN * 2) { fail Doubt.Forged }
+    let sig = std.enc.hex_decode_vec(feed.release.signature) ?? fail Doubt.Forged
+    if sig.len() != SIGNATURE_LEN || !signed_by(key, backup, bytes.view_of(), sig.view_of()) { fail Doubt.Forged }
     // From here on the words are the signer's own.
     let s = std.json.decode_bytes<Statement>(bytes.view_of()) ?? fail Doubt.Shape
     if s.app != t.app || s.artifact != "desktop" { fail Doubt.WrongApp }
     if s.channel != c.name() || !suits(s.version, c) { fail Doubt.WrongChannel }
     if s.version != feed.release.version || s.build == 0 { fail Doubt.Forged }
-    let here = target_name()
-    let sum = s.targets.lookup(here) ?? fail Doubt.NotHere
+    let here = if target.is_empty() { target_name() } else { target.clone() }
+    let signed = s.targets.lookup(here) ?? fail Doubt.NotHere
     let file = feed.release.targets.lookup(here) ?? fail Doubt.NotHere
-    if sum != file.sha256 { fail Doubt.Forged }
+    if signed.sha256 != file.sha256 || signed.size != file.size { fail Doubt.Forged }
     if !at_home(t, file) { fail Doubt.Moved }
     if file.size == 0 || file.size > ARCHIVE_MAX { fail Doubt.TooLarge }
-    Offer { version: s.version.clone(), build: s.build, files: s.files, url: file.url.clone(), size: file.size, sha256: file.sha256.clone(), share: feed.release.rollout_percent, revoked: feed.release.revoked_versions.clone() }
+    let raw_etag = net.header(r.headers, "etag") ?? ""
+    let etag = if is_etag(raw_etag) { raw_etag } else { "" }
+    let offer = Offer { version: s.version.clone(), build: s.build, files: s.files, url: file.url.clone(), size: file.size, sha256: file.sha256.clone(), share: feed.release.rollout_percent, revoked: feed.release.revoked_versions.clone() }
+    Cached { etag, offer }
+}
+
+/// Asks for the channel's newest release and checks everything about it that can be checked before
+/// the archive itself is here.
+pub fn ask(t: Trust, c: Channel, target: str = "") -> Offer needs { net.Net } fails { Doubt } {
+    ask_cached(t, c, .None, target)?.offer
 }
 
 /// What to do about an offer.
@@ -177,8 +252,8 @@ pub fn ask(t: Trust, c: Channel) -> Offer needs { net.Net } fails { Doubt } {
 
 /// `floor` is the highest build this copy has seen on the channel, so an old answer that somebody
 /// kept is not taken for a new one. `bucket` is this copy's place among a hundred.
-pub fn choose(me: Me, o: Offer, floor: u64, bucket: u64) -> Choice {
+pub fn choose(me: Me, o: Offer, c: Channel, floor: u64, bucket: u64) -> Choice {
     if o.build < floor || o.revoked.contains(o.version) { return .Stay }
     if is_newer(o.version, me.version) { return if bucket < o.share && o.files >= me.files { .Take } else { .Stay } }
-    if is_newer(me.version, o.version) { .Older { can: o.files >= me.files } } else { .Stay }
+    if is_newer(me.version, o.version) && c is .Stable && is_prerelease(me.version) { .Older { can: o.files >= me.files } } else { .Stay }
 }

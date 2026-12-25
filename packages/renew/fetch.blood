@@ -5,6 +5,9 @@ namespace renew
 
 priv const CHUNK: u64 = 65_536
 priv const STALL_MS: u64 = 15_000
+priv const HOPS_MAX: u64 = 5
+priv const RELEASES: str = "https://github.com/MarrowMC/launcher/releases/download/"
+priv const DEPOTS: [str; 2] = ["release-assets.githubusercontent.com", "objects.githubusercontent.com"]
 
 @derive(Copy, Eq, Show) pub enum Miss {
     /// Worth another try later. What arrived is kept.
@@ -15,23 +18,138 @@ priv const STALL_MS: u64 = 15_000
     Stopped
 }
 
+priv fn is_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
 /// Where a part that was granted starts, out of `bytes 100-199/200`, when it runs to the end of
 /// `size` bytes.
 priv fn starts_at(range: str, size: u64) -> Option<u64> {
-    if !range.starts_with("bytes ") || !range.ends_with("-${size - 1}/${size}") { return .None }
+    if size == 0 { return .None }
+    let suffix = "-${size - 1}/${size}"
+    if !range.starts_with("bytes ") || !range.ends_with(suffix) { return .None }
+    if range.len() <= 6 + suffix.len() { return .None }
     let dash = range.find("-") ?? return .None
-    let at = std.num.parse_u64(range[6..dash]) ?? return .None
+    if dash != range.len() - suffix.len() { return .None }
+    let num = range[6..dash].clone()
+    if !is_digits(num) { return .None }
+    let at = std.num.parse_u64(num) ?? return .None
+    if at >= size { return .None }
     .Some(at)
 }
 
-priv fn length(path: str) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 } }
+priv fn part_length(path: str) -> u64 needs { std.sys.Fs } fails { Miss } {
+    let st = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { return 0 } else { fail Miss.Disk }
+    }
+    if !(st.kind is .File) { fail Miss.Disk }
+    st.len
+}
+
+priv fn is_segment(part: str) -> bool {
+    if part.is_empty() || part.len() > 128 || part == "." || part == ".." { return false }
+    for i in 0..part.len() {
+        let c = part.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { return false }
+    }
+    true
+}
+
+priv fn plain_authority(rest: str) -> bool {
+    let slash = rest.find("/") ?? rest.len()
+    let q = rest.find("?") ?? rest.len()
+    let end = std.num.min(slash, q)
+    if end == 0 { return false }
+    for i in 0..end {
+        let c = rest.byte(i)
+        if c == '@' || c == ':' || c == '%' { return false }
+    }
+    true
+}
+
+/// Rejects control bytes, whitespace, backslashes, fragments, and ambiguous HTTPS authorities
+/// before WHATWG URL resolution can strip or rewrite them.
+priv fn raw_location_ok(to: str) -> bool {
+    if to.is_empty() { return false }
+    for i in 0..to.len() {
+        let c = to.byte(i)
+        if c <= 0x20u8 || c >= 0x7fu8 || c == '\\' || c == '#' { return false }
+    }
+    if to.len() >= 8 {
+        let head = to[..8].clone()
+        if head.eq_ignore_ascii_case("https://") { return plain_authority(to[8..].clone()) }
+    }
+    if to.starts_with("//") { return plain_authority(to[2..].clone()) }
+    true
+}
+
+priv fn is_release_asset(url: str, u: std.url.Url) -> bool {
+    if u.host != "github.com" || u.query is .Some(_) || u.fragment is .Some(_) { return false }
+    if !url.starts_with(RELEASES) { return false }
+    let rest = url[RELEASES.len()..].clone()
+    let parts = rest.split("/")
+    parts.len() == 2 && is_segment(parts[0]) && is_segment(parts[1])
+}
+
+/// Redirects may only go to this launcher's GitHub Releases, GitHub's release asset hosts, or the
+/// same loopback origin that hop 0 used in a local test.
+priv fn may_follow(first: str, next: str) -> bool {
+    let u = std.url.parse(next) ?? return false
+    if !u.userinfo.is_empty() || u.fragment is .Some(_) { return false }
+    if u.scheme == "https" {
+        if u.port is .Some(_) { return false }
+        if is_release_asset(next, u) { return true }
+        for d in DEPOTS { if u.host == d { return true } }
+        return false
+    }
+    if u.scheme == "http" && u.host == "127.0.0.1" {
+        let f = std.url.parse(first) ?? return false
+        return f.scheme == "http" && f.host == "127.0.0.1" && f.port == u.port
+    }
+    false
+}
+
+priv fn sent_to(head: net.Reply, from: str) -> Option<str> {
+    match head.status {
+        301 | 302 | 303 | 307 | 308 => {
+            let to = net.header(head.headers, "location") ?? return .None
+            if !raw_location_ok(to) { return .None }
+            let here = std.url.parse(from) ?? return .None
+            let there = here.resolve(to) ?? return .None
+            .Some(there.text.clone())
+        }
+        _ => .None
+    }
+}
+
+/// Opens `url` from byte `have`, following up to `HOPS_MAX` allowlisted redirects and keeping only
+/// `Accept-Encoding: identity` and `Range`.
+priv fn reach(url: str, have: u64) -> net.Reply needs { net.Net } fails { Miss } {
+    let now = url.clone()
+    for hop in 0..=HOPS_MAX {
+        if hop > 0 && !may_follow(url, now) { fail Miss.Cut }
+        let headers: Vec<net.Header> = [net.Header { name: "Accept-Encoding", value: "identity" }]
+        if have > 0 { headers.push(net.Header { name: "Range", value: "bytes=${have}-" }) }
+        let head = net.Net.open(net.Request { url: now.clone(), headers, timeout_ms: STALL_MS }) catch { _ => fail Miss.Cut }
+        let .Some(to) = sent_to(head, now) else { return head }
+        net.Net.close(head.id)
+        now = to.clone()
+    }
+    fail Miss.Cut
+}
 
 /// Brings `o` to `to`. `tell` hears how much has arrived and stops it by answering `false`.
 pub fn fetch(o: Offer, to: str, tell: u64 -> bool from { tell }) needs { net.Net, std.sys.Fs } fails { Miss } {
+    if o.size == 0 || o.size > ARCHIVE_MAX { fail Miss.Wrong }
     let whole = net.File { url: o.url.clone(), to: to.clone(), size: .Some(o.size), digest: .Some(.Sha256(o.sha256.clone())) }
     if net.present(whole) { return }
     let part = "${to}.part"
-    let have = length(part)
+    let have = part_length(part)?
     if have > o.size {
         sweep(part)
         have = 0
@@ -47,9 +165,7 @@ pub fn fetch(o: Offer, to: str, tell: u64 -> bool from { tell }) needs { net.Net
 
 /// Adds what is missing after the first `have` bytes, and says how many there are then.
 priv fn pour(o: Offer, part: str, have: u64, tell: u64 -> bool from { tell }) -> u64 needs { net.Net, std.sys.Fs } fails { Miss } {
-    let headers: Vec<net.Header> = [net.Header { name: "Accept-Encoding", value: "identity" }]
-    if have > 0 { headers.push(net.Header { name: "Range", value: "bytes=${have}-" }) }
-    let head = net.Net.open(net.Request { url: o.url.clone(), headers, timeout_ms: STALL_MS }) catch { _ => fail Miss.Cut }
+    let head = reach(o.url, have)?
     defer net.Net.close(head.id)
     let at = have
     let fits = starts_at(net.header(head.headers, "content-range") ?? "", o.size) == .Some(have)
@@ -68,8 +184,9 @@ priv fn pour(o: Offer, part: str, have: u64, tell: u64 -> bool from { tell }) ->
     loop {
         if !tell(at) { fail Miss.Stopped }
         let bytes = net.Net.read(head.id, CHUNK) catch { _ => fail Miss.Cut }
-        if bytes.is_empty() || at > o.size { return at }
-        at += bytes.len()
+        if bytes.is_empty() { return at }
+        if bytes.len() > o.size - at { return o.size + 1 }
         std.sys.Fs.write_all(fd, bytes) catch { std.sys.IoError { .. } => fail Miss.Disk }
+        at += bytes.len()
     }
 }

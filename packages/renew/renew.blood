@@ -10,8 +10,10 @@ namespace renew
 pub struct Trust {
     /// `https://` and a host, with nothing behind it.
     pub origin: str
-    /// 32 bytes of Ed25519 public key, as hex.
+    /// 32 bytes of Ed25519 public key, as lowercase hex.
     pub key: str
+    /// Optional backup 32-byte Ed25519 public key, as lowercase hex.
+    pub backup_key: str = ""
     pub app: str
 }
 
@@ -23,6 +25,8 @@ pub struct Me {
     /// The shape of the files it writes in the player's folder. Going back to a launcher that knows
     /// only an older shape is refused.
     pub files: u64
+    /// The target this binary was built for, such as `windows-x86_64`. Empty uses the host.
+    pub target: str = ""
 }
 
 /// Where a copy of the program lives.
@@ -52,8 +56,9 @@ pub fn Channel.of(name: str) -> Channel { if name == "nightly" { .Nightly } else
     Ready { version: str }
     /// The channel's newest is older than this one. `can` says whether this one's files allow it.
     Older { version: str, can: bool }
-    /// The folder belongs to somebody else: Program Files, or a package manager.
-    Locked
+    /// The folder belongs to somebody else: Program Files, or a package manager. `newer` names a
+    /// newer release when one is available to download.
+    Locked { newer: Option<str> }
     /// Another launcher has it in hand.
     Elsewhere
     NoRoom
@@ -77,16 +82,17 @@ pub enum Said {
     Go
 }
 
-/// The first look waits this long after the first page. After that it looks once an hour, or every
-/// ten minutes for builds that come more often.
+/// The first look waits this long after the first page. After that both channels look every fifteen
+/// minutes, backing off up to an hour after repeated failures.
 pub const FIRST_NS: u64 = 10_000_000_000
-priv const STABLE_NS: u64 = 3_600_000_000_000
-priv const NIGHTLY_NS: u64 = 600_000_000_000
+priv const STABLE_NS: u64 = 900_000_000_000
+priv const NIGHTLY_NS: u64 = 900_000_000_000
+priv const BACKOFF_MAX_NS: u64 = 3_600_000_000_000
 
 /// How long to wait after `failed` looks in a row came to nothing.
 pub fn pause_ns(c: Channel, failed: u64) -> u64 {
     let ns = match c { .Stable => STABLE_NS, .Nightly => NIGHTLY_NS }
-    for _ in 0..std.num.min(failed, 8) { ns = std.num.min(ns * 2, STABLE_NS) }
+    for _ in 0..std.num.min(failed, 8) { ns = std.num.min(ns * 2, BACKOFF_MAX_NS) }
     ns
 }
 
@@ -116,11 +122,20 @@ pub fn Place.core(p: Place) -> str {
 
 priv fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
 
+/// Whether the work folder is absent or a real directory, never a symlink or a file.
+priv fn is_safe_work(p: Place) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.lstat(p.work())?.kind is .Dir
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .NotFound
+    }
+}
+
 /// Removes a file or a folder, or leaves what cannot be removed for the next time.
 priv fn sweep(path: str) needs { std.sys.Fs } { if exists(path) { std.sys.Fs.remove_tree(path) ?? () } }
 
 priv fn read_note(path: str) -> str needs { std.sys.Fs } {
-    let b = std.sys.Fs.read_regular_bounded(path, NOTE_MAX) ?? return ""
+    let b = std.sys.Fs.read_regular_bounded_nofollow(path, NOTE_MAX) ?? return ""
     let t = b.to_str() ?? return ""
     "${t}"
 }

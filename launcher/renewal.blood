@@ -28,10 +28,18 @@ pub struct Renewal {
 /// Turns updates off for whoever looks after many computers.
 priv const TURN_OFF: str = "MARROW_DISABLE_UPDATES"
 
-priv fn whom() -> renew.Trust { renew.Trust { origin: ORIGIN, key: PUBLIC_KEY, app: APP } }
-priv fn myself() -> renew.Me { renew.Me { version: VERSION, build: if RELEASE.is_empty() { 0 } else { BUILD }, files: FILES_SHAPE } }
+/// The shared network below `net.Net.Redirects`, so `renew` checks every redirect itself without
+/// starting a second `net.Net.System` waiter table.
+priv layer Bare: net.Net needs { store.Direct } {
+    fn open(req: net.Request) -> net.Reply fails { net.Fault } { store.Direct.ask(req)? }
+    fn read(id: u64, max: u64) -> Vec<u8> fails { net.Fault } { store.Direct.take(id, max)? }
+    fn close(id: u64) { store.Direct.hang_up(id) }
+}
 
-/// Everything `scripts/pack.ps1` puts beside the program.
+priv fn whom() -> renew.Trust { renew.Trust { origin: ORIGIN, key: PUBLIC_KEY, backup_key: BACKUP_PUBLIC_KEY, app: APP } }
+priv fn myself() -> renew.Me { renew.Me { version: VERSION, build: if RELEASE.is_empty() { 0 } else { BUILD }, files: FILES_SHAPE, target: TARGET } }
+
+/// Everything the pack scripts put beside the program (or under `Contents/Resources` on macOS).
 priv const PARTS: [str; 5] = ["art/marrow.ico", "fonts/Geist-Regular.ttf", "fonts/Geist-Medium.ttf", "fonts/GeistMono-Regular.ttf", "catalogue.json"]
 
 /// The copy of the launcher that `exe` is. In a Mac app the program is two folders down.
@@ -41,27 +49,51 @@ priv fn place_of(exe: str) -> renew.Place {
     let name = std.path.file_name(path) ?? ""
     if dir.ends_with(".app/Contents/MacOS") {
         let program = "Contents/MacOS/${name}"
-        return renew.Place { root: dir[..dir.len() - 15].clone(), needs: [program.clone()], program }
+        let needs: Vec<str> = [program.clone(), "Contents/Info.plist", "Contents/Resources/Marrow.icns", "Contents/Resources/LICENSE", "Contents/Resources/THIRD_PARTY_NOTICES.md"]
+        for p in PARTS { needs.push("Contents/Resources/${p}") }
+        return renew.Place { root: dir[..dir.len() - 15].clone(), needs, program }
     }
     let needs = [p.clone() for p in PARTS]
+    if std.os.target() is .Linux { needs.push("lib/libwgpu_native.so") }
     needs.push(name.clone())
     renew.Place { root: dir, program: name, needs }
 }
 
-priv fn can_renew() -> Can needs { std.sys.Env } {
-    if myself().build == 0 { return .HomeMade }
-    if std.sys.Env.var_non_empty(TURN_OFF) is .Some(_) { return .Off }
-    if whom().is_live() { .Yes } else { .Nowhere }
+priv fn is_turned_off(raw: str) -> bool {
+    let v = std.text.ascii_lower_str(raw.trim())
+    !v.is_empty() && v != "0" && v != "false" && v != "no" && v != "off"
 }
+
+priv fn can_renew_for(me: renew.Me, trust: renew.Trust) -> Can needs { std.sys.Env } {
+    if me.build == 0 { return .HomeMade }
+    if std.sys.Env.var_non_empty(TURN_OFF) is .Some(v) && is_turned_off(v) { return .Off }
+    if trust.is_live() { .Yes } else { .Nowhere }
+}
+
+priv fn can_renew() -> Can needs { std.sys.Env } { can_renew_for(myself(), whom()) }
 
 /// The channel the player follows. Until they choose, it is the one their launcher came from.
 pub fn Settings.follows(s: Settings) -> renew.Channel { renew.Channel.of(if s.channel.is_empty() { RELEASE } else { s.channel }) }
+
+priv fn norm_path(path: str) -> str {
+    let clean = std.path.normalize(path.replace("\\", "/"))
+    if std.os.windows() { std.text.ascii_lower_str(clean) } else { clean }
+}
+
+priv fn is_keeper_for(self_exe: str, target_exe: str) -> bool {
+    if self_exe.is_empty() || target_exe.is_empty() { return false }
+    let parts = target_exe.replace("\\", "/").split("/")
+    for part in parts { if part == ".." { return false } }
+    norm_path(self_exe) == norm_path(place_of(target_exe).keeper())
+}
 
 /// The keeper's work, when that is what this process was started for.
 priv fn kept_house() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     // Without the name of the program itself.
     let args = std.os.args()
     if args.len() < 4 || args[0] != renew.SWAP { return false }
+    let self_exe = std.sys.Process.self_path() ?? ""
+    if !is_keeper_for(self_exe, args[1]) { return true }
     // The keeper stands in `.update` in the folder it is to change, and is a copy of the program.
     renew.keep(place_of(args[1]), args[2], args[3] == renew.OPEN)
     true
@@ -69,10 +101,10 @@ priv fn kept_house() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std
 
 /// Waits for the first frame, then looks after the launcher until the window is closed.
 priv fn run_renewal(p: renew.Place, can: Can, follows: renew.Channel, drawn: std.sync.Channel<u64>, wishes: std.sync.Channel<renew.Order>, tell: std.sync.Sink<Word>)
-    needs { net.Native, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, Bell } {
+    needs { store.Direct, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, Bell } {
     let host = try { drawn.recv()? } catch { std.sync.ChannelClosed {} => return }
-    // An answer that sends the launcher to another address is refused, so nothing follows it here.
-    provide { net.Net.System } {
+    // `renew` validates redirects itself, so it sits directly on `store.Direct`.
+    provide { Bare } {
         let trust = if can is .Yes { whom() } else { renew.Trust { origin: "", key: "", app: APP } }
         renew.watch(renew.Watch { trust, me: myself(), place: p.clone(), channel: follows }, wishes) { said =>
             let _ = tell.send(.Renewed(said.clone()))
@@ -100,7 +132,7 @@ pub fn State.renew_now(mut s: State) {
             s.renewal.wishes.push(.Install)
         }
         .Older { can, .. } => if can { s.renewal.wishes.push(.GoBack) }
-        .Looking | .Fetching { .. } | .Locked => {}
+        .Looking | .Fetching { .. } | .Locked { .. } => {}
         _ => {
             s.renewal.status = .Looking
             s.renewal.wishes.push(.Look)
@@ -113,7 +145,7 @@ pub fn State.follow_channel(mut s: State, to: renew.Channel) {
     if s.settings.follows() == to { return }
     s.settings.channel = to.name()
     s.errands.push(.Settle(s.settings.clone()))
-    s.renewal.status = .Looking
+    if s.renewal.can is .Yes && !(s.renewal.status is .Locked { .. }) { s.renewal.status = .Looking }
     s.renewal.wishes.push(.Follow(to))
 }
 
@@ -127,7 +159,7 @@ pub fn State.update_ready(s: State) -> Option<str> { match s.renewal.status { .R
 priv fn fetching_words(version: str, done: u64, total: u64) -> str { "Downloading ${version}.${so_far(game.Progress { step: .Downloading, done, total })}" }
 
 /// What the launcher is doing about itself, in a line.
-priv fn State.renewal_words(s: State) -> str {
+pub fn State.renewal_words(s: State) -> str {
     match s.renewal.can {
         .HomeMade => return "A test build. It does not update itself."
         .Nowhere => return "It cannot update itself yet. New versions are on marrowmc.com."
@@ -142,7 +174,10 @@ priv fn State.renewal_words(s: State) -> str {
         .Fetching { version, done, total } => fetching_words(version, done, total)
         .Ready { version } => if s.playing is .None { "${version} is ready. Installs on close." } else { "${version} is ready. Installs when you close Marrow after playing." }
         .Older { version, can } => if can { "Newer than the latest stable version, ${version}. Marrow waits for the next one." } else { "Newer than the latest stable version, ${version}, which cannot read your files." }
-        .Locked => "Marrow may not change its own folder. Update it the way you installed it."
+        .Locked { newer } => match newer {
+            .Some(v) => "${v} is out. Download it from marrowmc.com/download."
+            .None => "Marrow may not change its own folder. Update it the way you installed it."
+        }
         .Elsewhere => "Another Marrow is looking after updates."
         .NoRoom => "The new version could not be saved. Check free disk space."
         .Silent => "Could not get new versions. Marrow tries again by itself."
@@ -155,7 +190,7 @@ pub fn State.renewal_key(s: State) -> str {
     match s.renewal.status {
         .Ready { .. } => if s.playing is .None { "Restart now" } else { "" }
         .Older { version, can } => if can { "Go back to ${version}" } else { "" }
-        .Looking | .Fetching { .. } | .Locked => ""
+        .Looking | .Fetching { .. } | .Locked { .. } => ""
         _ => "Check"
     }
 }

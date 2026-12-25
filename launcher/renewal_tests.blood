@@ -12,7 +12,7 @@ priv fn at_rest(status: renew.Status) -> State {
 
 priv fn every() -> Vec<renew.Status> {
     let v = "0.2.0"
-    [.Idle, .Looking, .Newest, .Fetching { version: v.clone(), done: 12_000_000, total: 31_000_000 }, .Ready { version: v.clone() }, .Older { version: v.clone(), can: true }, .Older { version: v.clone(), can: false }, .Locked, .Elsewhere, .NoRoom, .Silent]
+    [.Idle, .Looking, .Newest, .Fetching { version: v.clone(), done: 12_000_000, total: 31_000_000 }, .Ready { version: v.clone() }, .Older { version: v.clone(), can: true }, .Older { version: v.clone(), can: false }, .Locked { newer: .None }, .Locked { newer: .Some(v.clone()) }, .Locked { newer: .Some("0.2.0-nightly.20261224.1") }, .Elsewhere, .NoRoom, .Silent]
 }
 
 test "this source is a development build that never looks for anything" {
@@ -48,7 +48,7 @@ test "any page can say which launcher this is and what waits" {
 }
 
 test "the one key does what it says" {
-    for (status, wants) in [(renew.Status.Newest, "Look"), (renew.Status.Ready { version: "0.2.0" }, "Install"), (renew.Status.Older { version: "0.1.0", can: true }, "GoBack"), (renew.Status.Older { version: "0.1.0", can: false }, ""), (renew.Status.Locked, ""), (renew.Status.Looking, "")] {
+    for (status, wants) in [(renew.Status.Newest, "Look"), (renew.Status.Ready { version: "0.2.0" }, "Install"), (renew.Status.Older { version: "0.1.0", can: true }, "GoBack"), (renew.Status.Older { version: "0.1.0", can: false }, ""), (renew.Status.Locked { newer: .None }, ""), (renew.Status.Locked { newer: .Some("0.2.0") }, ""), (renew.Status.Looking, "")] {
         let s = at_rest(status)
         let cmds = ui.Cmds.new<Msg>()
         update(mut s, .Renew, mut cmds)
@@ -94,6 +94,65 @@ test "the choice of channel is kept, and an unreadable one is stable" {
 test "a copy is found by its program, and in a Mac app two folders up" {
     let p = place_of("C:\\Games\\Marrow\\Marrow.exe")
     assert p.root == "C:/Games/Marrow" && p.program == "Marrow.exe" && p.needs.contains("catalogue.json") && p.needs.contains("Marrow.exe")
+    assert p.needs.contains("lib/libwgpu_native.so") == (std.os.target() is .Linux)
     let m = place_of("/Applications/Marrow.app/Contents/MacOS/Marrow")
     assert m.root == "/Applications/Marrow.app" && m.program == "Contents/MacOS/Marrow" && m.work() == "/Applications/.Marrow.app.update"
+    for want in ["Contents/MacOS/Marrow", "Contents/Info.plist", "Contents/Resources/Marrow.icns", "Contents/Resources/LICENSE", "Contents/Resources/THIRD_PARTY_NOTICES.md", "Contents/Resources/catalogue.json", "Contents/Resources/art/marrow.ico", "Contents/Resources/fonts/Geist-Regular.ttf"] {
+        assert m.needs.contains(want)
+    }
+}
+
+test "a locked folder shows a newer version and does not stick on Looking when toggling channel" {
+    let none = at_rest(.Locked { newer: .None })
+    assert none.renewal_words() == "Marrow may not change its own folder. Update it the way you installed it."
+    let some = at_rest(.Locked { newer: .Some("0.2.0") })
+    assert some.renewal_words() == "0.2.0 is out. Download it from marrowmc.com/download."
+    assert some.renewal_key().is_empty()
+    some.follow_channel(.Nightly)
+    assert some.renewal.status == .Locked { newer: .Some("0.2.0") }
+    assert some.renewal.wishes.len() == 1
+    let home_made = State.open(sample(), [], 1_000_000)
+    home_made.follow_channel(.Nightly)
+    assert home_made.renewal.status is .Idle
+}
+
+test "MARROW_DISABLE_UPDATES treats falsy values as enabled" {
+    let me = renew.Me { version: "0.1.0", build: 1, files: 1 }
+    let t = renew.Trust { origin: "https://update.marrowmc.com", key: "01".repeat(32), app: APP }
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.unset(TURN_OFF)
+        assert can_renew_for(me, t) is .Yes
+        for off in ["", "0", "false", "FALSE", " no ", "off"] {
+            std.sys.Env.Test.set(TURN_OFF, off)
+            assert can_renew_for(me, t) is .Yes
+        }
+        for on in ["1", "true", "yes", "on"] {
+            std.sys.Env.Test.set(TURN_OFF, on)
+            assert can_renew_for(me, t) is .Off
+        }
+    }
+}
+
+test "the keeper only acts on its own install, and user_agent follows RFC 9110" {
+    let (exe, keeper, other) = if std.os.windows() {
+        ("C:\\Games\\Marrow\\Marrow.exe", "c:/games/marrow/.update/keeper.exe", "C:\\Other\\Marrow.exe")
+    } else {
+        ("/Applications/Marrow.app/Contents/MacOS/Marrow", "/Applications/.Marrow.app.update/keeper", "/Other/Marrow.app/Contents/MacOS/Marrow")
+    }
+    assert is_keeper_for(keeper, exe)
+    assert !is_keeper_for("", exe)
+    assert !is_keeper_for(keeper, "")
+    assert !is_keeper_for(keeper, other)
+    assert !is_keeper_for(exe, exe)
+    assert !is_keeper_for(keeper, "/Applications/x/../Marrow.app/Contents/MacOS/Marrow")
+    let (dot_exe, dot_keeper) = if std.os.windows() {
+        ("C:\\Games\\Marrow..1\\Marrow.exe", "C:\\Games\\Marrow..1\\.update\\keeper.exe")
+    } else {
+        ("/opt/Marrow..1/marrow", "/opt/Marrow..1/.update/keeper")
+    }
+    assert is_keeper_for(dot_keeper, dot_exe)
+    assert user_agent_for("0.1.0", "windows-x86_64") == "MarrowLauncher/0.1.0 (windows; x86_64)"
+    assert user_agent_for("0.1.0", "linux-x86_64") == "MarrowLauncher/0.1.0 (linux; x86_64)"
+    assert user_agent_for("0.1.0-nightly.1", "macos-arm64") == "MarrowLauncher/0.1.0-nightly.1 (macos; arm64)"
+    assert user_agent().starts_with("MarrowLauncher/${VERSION} (") && user_agent().ends_with(")")
 }
