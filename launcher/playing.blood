@@ -377,11 +377,21 @@ priv fn get_ahead(home: str, s: Start, orders: std.sync.Channel<game.Order>, tel
     .AheadOver { n: s.ahead, here }
 }
 
+/// Crosses the token out of what Java left when it crashed, in every pack and in the deleted ones,
+/// since a game can crash long after the launcher that started it was closed.
+priv fn scrub_packs(home: str) needs { std.sys.Fs } {
+    for place in ["${home}/instances", "${home}/removed"] {
+        let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(place) ?? []
+        for d in all { if d.kind is .Dir && is_pack_id(d.name) { game.scrub_crashes("${place}/${d.name}") } }
+    }
+}
+
 pub fn run_games(home: str, starts: std.sync.Channel<Start>, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>)
     needs { store.Direct, account.Secrets, account.Turns, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
     loop {
         let s = try { starts.recv()? } catch { std.sync.ChannelClosed {} => return }
         while orders.try_recv() is .Ok(_) {}
+        if s.ahead == 0 { scrub_packs(home) }
         let word: Word = if s.ahead > 0 { get_ahead(home, s, orders, tell) } else { try { play_one(home, s, orders, tell)? } catch {
             game.Error.Stopped => .Closed
             e => {

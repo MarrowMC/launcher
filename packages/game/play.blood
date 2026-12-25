@@ -184,6 +184,66 @@ priv fn scrub_reports(dir: str, since_ns: i64, secret: str) needs { std.sys.Fs }
     }
 }
 
+/// What stands before the token on the game's command line.
+priv const TOKEN_FLAG: str = "--accessToken"
+
+priv fn is_token_gap(b: u8) -> bool { b == ' ' || b == '\t' || b == '=' || b == ':' || b == ',' || b == '"' || b == '\'' || b == '\\' }
+
+priv fn ends_token(b: u8) -> bool { b <= ' ' || b == ',' || b == '"' || b == '\'' || b == '\\' || b == ']' || b == '}' }
+
+/// Crosses out whatever follows `TOKEN_FLAG` on its line, and says how many of `bytes` are done with.
+/// When the file goes on after them, a token that touches their end is left for the next read.
+priv fn cross_out_flagged(fd: std.os.Fd, from: u64, bytes: [u8], goes_on: bool) -> u64 needs { std.sys.Fs } {
+    let flag = std.bytes.of_str(TOKEN_FLAG)
+    let at: u64 = 0
+    while at + flag.len() <= bytes.len() {
+        if bytes[at] != '-' || bytes[at..at + flag.len()] != flag.view_of() { at += 1; continue }
+        let start = at + flag.len()
+        while start < bytes.len() && is_token_gap(bytes[start]) { start += 1 }
+        let end = start
+        let bare = false
+        while end < bytes.len() && !ends_token(bytes[end]) {
+            if bytes[end] != '*' { bare = true }
+            end += 1
+        }
+        if goes_on && end == bytes.len() && at > 0 { return at }
+        // With nothing between, it is another word that only begins like the flag, and what begins with
+        // two lines is the next flag.
+        let next = end - start >= 2 && bytes[start] == '-' && bytes[start + 1] == '-'
+        if bare && !next && start > at + flag.len() { star(fd, from + start, end - start) }
+        at = std.num.max(end, at + flag.len())
+    }
+    if goes_on && bytes.len() > flag.len() { std.num.max(at, bytes.len() - (flag.len() - 1)) } else { bytes.len() }
+}
+
+/// Crosses the token out of every crash file of Java's in the pack's folder `dir`, however old it is
+/// and whoever's token it was. A game that crashed after the launcher was closed left it there, and
+/// that file is what players post when they ask for help.
+pub fn scrub_crashes(dir: str) needs { std.sys.Fs } {
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for e in all {
+        if e.kind is .File && e.name.starts_with("hs_err_pid") && e.name.ends_with(".log") { scrub_crash("${dir}/${e.name}") }
+    }
+}
+
+/// The same for one regular file, in its place and without following a link. It keeps its time, which
+/// says what game it is from.
+priv fn scrub_crash(path: str) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadWriteNoFollow) ?? return
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) ?? return
+    if !(st.kind is .File) || st.len > 2 * LOG_MAX { return }
+    let at: u64 = 0
+    while at < st.len {
+        let read = std.bytes.Bytes.new()
+        let got = std.sys.Fs.read_at(fd, at, READ_MAX, mut read) ?? break
+        if got == 0 { break }
+        at += cross_out_flagged(fd, at, read.view_of(), at + got < st.len)
+    }
+    let now = std.sys.Fs.stat_fd(fd) ?? return
+    if now.modified != st.modified { std.sys.Fs.set_times_fd(fd, .Omit, .At { value: st.modified }) ?? return }
+}
+
 /// Asks nicely: a window is told to close on Windows, and Java is told to finish elsewhere. Both
 /// let the game save.
 priv fn ask_to_close(pid: u32) needs { std.sys.Env, std.sys.Process } {

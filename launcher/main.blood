@@ -599,6 +599,7 @@ pub fn main() -> u8 {
         let code: u8 = scope(max_concurrency = 18) {
             let door = fork { keep_door(root, knocks, stops, words_tx) }
             let games = fork { run_games(root, starts, orders, words_tx) }
+            let scrubber = fork { if live { scrub_packs(root) } }
             let loads = fork { run_downloads(root, gets, ungets, words_tx) }
             // A launcher that only takes a picture meets nobody.
             let fetch_pics = (a.shot.is_empty() || a.live) && a.card.is_empty() && !a.proof
@@ -627,6 +628,8 @@ pub fn main() -> u8 {
             // Once every pack is written and the port file is gone, another window may have the home.
             let _ = keeper.join()
             let _ = one_only.join()
+            // It writes in the packs too.
+            let _ = scrubber.join()
             leave_home(key)
             long.knocks.close()
             long.starts.close()

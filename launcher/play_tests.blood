@@ -639,6 +639,18 @@ priv fn lit_shop() -> Catalogue {
     Catalogue.from(all.entries.clone())
 }
 
+test "crash files of every pack lose the token, also those of a deleted one" {
+    provide { std.sys.MemFs } {
+        for dir in ["h/instances/p1", "h/instances/p2", "h/removed/p3", "h/other/p4"] {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("${dir}/hs_err_pid5.log", "Main --accessToken abc --userType msa\n")?
+        }
+        scrub_packs("h")
+        for dir in ["h/instances/p1", "h/instances/p2", "h/removed/p3"] { assert std.sys.Fs.read_text("${dir}/hs_err_pid5.log")? == "Main --accessToken *** --userType msa\n" }
+        assert std.sys.Fs.read_text("h/other/p4/hs_err_pid5.log")?.contains("abc")
+    }
+}
+
 test "one press on the first page makes the pack, with its shader, and goes on to playing" {
     let c = lit_shop()
     let at = c.find("starter", true) ?? 99
