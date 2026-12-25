@@ -14,8 +14,8 @@ In development. The first version, `0.0.1`, is being prepared. `CHANGELOG.md` sa
   build for Linux on arm64. On Windows and Linux the processor needs AVX2.
 - **Mods:** a mod from the registry can be played once the registry has a build of it for your kind of computer.
   Not every mod has one yet. The launcher builds only the mods you are making yourself.
-- **Sign-in:** for testing only. `packages/account/stand_in.blood` uses Minecraft's own client ID and has to be
-  replaced by one of Marrow's, approved by Microsoft, before anything here is public.
+- **Sign-in:** uses Marrow's own Microsoft client ID, stamped from `MARROW_MSA_CLIENT_ID` at release time
+  (set `MARROW_CLIENT` in development builds).
 - **Updating itself:** signed releases check for Ed25519-verified updates when stamped with a build number and channel, with an origin and public key set. Development builds never check, and `MARROW_DISABLE_UPDATES=1` turns checks off.
 
 ## Signing in
@@ -107,7 +107,7 @@ file describes. Other live tests say in their comments what they need.
 1. Put the version in `launcher/build.blood` and write its part of `CHANGELOG.md` for players.
 2. Run the `Release` workflow on `main`. For each system it checks, tests, packs, and starts what it packed. Then it makes
    a draft with the files, their checksums and the notes. It takes Marrow's client ID from `MARROW_MSA_CLIENT_ID`, a
-   secret or variable of the repository. Without one nobody can sign in with what it builds, and the draft says so.
+   secret or variable of the repository. Without one, non-PR runs of the workflow fail.
 3. If the draft was made without the signing key, sign it on the computer that has it, with
    `node scripts/sign-release.mjs sign-draft --tag v0.0.1 --repo MarrowMC/launcher --key <file>`. Launchers only
    take a signed version as an update.

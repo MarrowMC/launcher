@@ -1,12 +1,10 @@
 # Marks the source as a release, after its tests and before it is packed: the number of the run, the
 # channel, the target, and who the launcher is to Microsoft. Without Marrow's own client ID nobody
-# can sign in with it, unless Minecraft's is asked for by name, which is for tests inside the team
-# only.
+# can sign in with it.
 param(
     [Parameter(Mandatory)][ValidateRange(1, 9007199254740991)][uint64]$Build,
     [Parameter(Mandatory)][ValidateSet('windows-x86_64', 'linux-x86_64', 'macos-arm64', IgnoreCase = $false)][string]$Target,
-    [string]$Client = '',
-    [switch]$StandIn
+    [string]$Client = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\.."
@@ -47,5 +45,5 @@ Stamp 'launcher/build.blood' '^pub const TARGET: str = ""' "pub const TARGET: st
 
 $door = [IO.File]::ReadAllText("$root/launcher/door.blood")
 $own = $door -match 'CLIENT: str = "([^"]+)"' -and $Matches[1] -match $guid
-if ($Client -or (!$own -and !$StandIn)) { Stamp 'launcher/door.blood' 'CLIENT: str = [^\r\n]+' "CLIENT: str = `"$Client`"" }
+if ($Client -or !$own) { Stamp 'launcher/door.blood' 'CLIENT: str = [^\r\n]+' "CLIENT: str = `"$Client`"" }
 "build $Build, $channel, $Target"

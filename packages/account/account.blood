@@ -20,16 +20,20 @@ pub struct Account {
 /// Bytes any answer here may have. Real ones are a few thousand.
 priv const ANSWER_MAX: u64 = 1_048_576
 
-/// A client ID is a GUID, so anything else is a mistake in the build.
+/// A client ID is a non-zero GUID, so anything else is a mistake in the build.
 pub fn Client.check(c: Client) fails { Error } {
-    if c.stands_in() { return }
     if c.id.len() != 36 { fail .NoClient }
+    let nonzero = false
     for i in 0..c.id.len() {
         let b = c.id.byte(i)
         let dash = i == 8 || i == 13 || i == 18 || i == 23
         if dash != (b == '-') { fail .NoClient }
-        if !dash && std.enc.hex_nibble(b) is .None { fail .NoClient }
+        if !dash {
+            if std.enc.hex_nibble(b) is .None { fail .NoClient }
+            if b != '0' { nonzero = true }
+        }
     }
+    if !nonzero { fail .NoClient }
 }
 
 priv fn wipe(mut bytes: Vec<u8>) { std.crypto.Wipe.wipe_in_place(mut bytes) }
