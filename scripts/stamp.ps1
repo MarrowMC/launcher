@@ -4,7 +4,7 @@
 param([Parameter(Mandatory)][ValidateRange(1, [uint64]::MaxValue)][uint64]$Build, [string]$Client = '', [switch]$StandIn)
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\.."
-$guid = '^(?!0{8}-0{4}-0{4}-0{4}-0{12}$)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+$guid = '^(?!0{8}-0{4}-0{4}-0{4}-0{12}$)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\z'
 
 function Stamp($file, $from, $to) {
     $text = [IO.File]::ReadAllText("$root/$file")
@@ -12,6 +12,7 @@ function Stamp($file, $from, $to) {
     [IO.File]::WriteAllText("$root/$file", [regex]::Replace($text, $from, $to))
 }
 
+$Client = $Client.Trim()
 if ($Client -and $Client -notmatch $guid) { throw 'the client ID is not one that Microsoft gives out' }
 $text = [IO.File]::ReadAllText("$root/launcher/build.blood")
 if ($text -notmatch 'VERSION: str = "([^"]+)"') { throw 'no version in launcher/build.blood' }
