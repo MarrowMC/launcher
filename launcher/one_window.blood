@@ -23,7 +23,7 @@ priv fn port_path(home: str) -> str { "${home}/launcher.port" }
 priv fn hear_all(fd: std.os.Fd, wait_ns: u64 = MEET_NS) -> str needs { std.sys.Net, std.sys.Clock } {
     std.sys.Net.set_nonblocking(fd, true) ?? return ""
     let said = std.bytes.Bytes.new()
-    let until = std.sys.Clock.now() + wait_ns
+    let until = std.sys.Clock.now().saturating_add(wait_ns)
     while std.sys.Clock.now() < until && said.len() <= LINK_MAX {
         let got = try { std.sys.Net.recv_upto(fd, mut said, 4_096)? } catch {
             std.sys.IoError { kind, .. } => {
@@ -42,10 +42,16 @@ priv fn hear_all(fd: std.os.Fd, wait_ns: u64 = MEET_NS) -> str needs { std.sys.N
 /// it if the launcher dies.
 pub fn key_of(home: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
     std.sys.Fs.make_dir_all(home) ?? return .None
-    let fd = std.sys.Fs.open("${home}/launcher.lock", .ReadWriteCreate) ?? return .None
+    let path = "${home}/launcher.lock"
+    let existing = try { entry_stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    if existing is .Some(st) {
+        if !(st.kind is .File) { return .None }
+    }
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) ?? return .None
     .Some(move fd)
 }
 
+/// Closes the home lock file, releasing any lock still held on it.
 pub fn put_down(move key: Option<std.os.Fd>) needs { std.sys.Fs } {
     match move key { .Some(fd) => std.sys.Fs.close_quiet(move fd), .None => {} }
 }
@@ -59,13 +65,14 @@ pub fn leave_home(key: Option<std.os.Fd>) needs { std.sys.Fs } {
 /// with yet, and two that read the packs at once would write over each other's. `tell` asks whether
 /// the other has a window by now and took over: then this one has nothing left to do, and it is
 /// `false`. Where files cannot be locked, or the other is stuck, it is as if there were no other.
-pub fn is_my_turn(key: Option<std.os.Fd>, wait_ns: u64, tell: () -> bool from { tell }) -> bool needs { std.sys.Fs, std.sys.Clock } {
+pub fn is_my_turn(key: Option<std.os.Fd>, wait_ns: u64, tell: (u64) -> bool from { tell }) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let .Some(fd) = key else { return true }
-    let until = std.sys.Clock.now() + wait_ns
+    let until = std.sys.Clock.now().saturating_add(wait_ns)
     loop {
         let got = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { kind, .. } => !(kind is .WouldBlock) }
         if got { return true }
-        if tell() { return false }
+        let left = until.saturating_sub(std.sys.Clock.now())
+        if tell(left) { return false }
         if std.sys.Clock.now() >= until { return true }
         std.sys.Clock.sleep(std.time.millis(TURN_NAP_MS))
     }
@@ -74,17 +81,20 @@ pub fn is_my_turn(key: Option<std.os.Fd>, wait_ns: u64, tell: () -> bool from { 
 /// Tells the window that is already open about `link`, and says whether there was one. One that is
 /// still starting answers when it has drawn, if that is within `wait_ns`.
 pub fn hand_over(home: str, link: str, wait_ns: u64 = MEET_NS) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Fs, Front } {
+    if wait_ns == 0 { return false }
+    let until = std.sys.Clock.now().saturating_add(wait_ns)
     let note = std.sys.Fs.read_text(port_path(home)) ?? return false
     let cut = note.find(" ") ?? return false
     let port = std.num.parse_u64(note[0..cut]) ?? return false
     if port == 0 || port > 65_535 { return false }
-    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .Some(std.os.Timespec { sec: 0, nsec: MEET_NS.to_i64() })) ?? return false
+    let conn_ns = std.num.min(wait_ns, MEET_NS)
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .Some(std.os.Timespec { sec: 0, nsec: conn_ns.to_i64() })) ?? return false
     defer std.sys.Net.close_quiet(move fd)
     // Windows only lets the program in front choose who comes next.
     if std.os.windows() { let _ = Front.allow(0xffff_ffffu32) }
     std.sys.Net.send(fd, std.bytes.of_str("${note[cut + 1..]} ${link}")) ?? return false
     std.sys.Net.shutdown_write(fd) ?? return false
-    hear_all(fd, wait_ns) == ANSWER
+    hear_all(fd, until.saturating_sub(std.sys.Clock.now())) == ANSWER
 }
 
 /// Opens the port and writes down where it is. Without one, a second launcher opens a window of
