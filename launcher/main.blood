@@ -333,6 +333,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 if is_refresh { s.refreshing = false }
                 continue
             }
+            // A picture of the window changes nothing on the computer it is taken on.
+            if !a.shot.is_empty() && (errand is .Link(_) || errand is .MeetLinks { .. }) { continue }
             if errand is .Seek { .. } {
                 if s.seeking { s.reseek = true; continue }
                 if chores.send(Sent { host, errand }) is .Ok(_) { s.seeking = true; s.away += 1 }
@@ -484,7 +486,7 @@ pub fn main() -> u8 {
         s.user = user_dir()
         s.settings.folders = clean_folders(s.settings.folders, s.user)
         s.program = std.sys.Process.self_path() ?? ""
-        if live { s.meet_links(is_unsettled(root)) }
+        if live && in_usual_home() { s.meet_links(is_unsettled(root)) }
         if a.card.is_empty() && !a.proof { forget_packed(root); s.take_stock(whole_stock(root)) }
         let book: Option<account.Book> = try account.read_book(root)
         if book is .Some(b) { s.know(b) }
