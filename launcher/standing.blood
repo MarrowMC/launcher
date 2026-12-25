@@ -8,6 +8,9 @@ pub struct Coming {
     pub name: str
     /// The pack it is for, or nothing when it only goes to the library.
     pub pack: str = ""
+    /// The Minecraft and Marrow it was asked for.
+    pub game: str = ""
+    pub marrow: str = ""
     /// Every entry in it. A published pack is among them too.
     pub ids: Vec<str>
     /// The versions of them that were sent for.
@@ -77,9 +80,10 @@ pub fn State.coming_with(s: State, id: str) -> Option<u64> {
     .None
 }
 
-/// Whether this very version of `id` is on its way, to whichever pack. Another one is another file.
-priv fn State.comes(s: State, id: str, version: str) -> bool {
-    s.coming.any({ c => c.ids.contains(id) && !c.mods.any({ w => w.id == id && !w.version.is_empty() && !version.is_empty() && w.version != version }) })
+/// Whether this very version of `id` is on its way, to whichever pack. Another one is another file,
+/// and one not chosen yet only matches the same Minecraft and Marrow.
+priv fn State.comes(s: State, id: str, version: str, game: str, marrow: str) -> bool {
+    s.coming.any({ c => c.ids.contains(id) && !c.mods.any({ w => w.id == id && (w.version != version || (version.is_empty() && (c.game != game || c.marrow != marrow))) }) })
 }
 
 /// What is on its way to a pack.
@@ -117,13 +121,13 @@ pub fn State.seek(mut s: State, entry: u64) {
 
 /// Sends for these. `also` is the published pack they make up.
 pub fn State.fetch(mut s: State, ix: Option<u64>, name: str, items: Vec<Item>, also: str = "") {
-    let new = [i.clone() for i in items if i.on && i.dir.is_empty() && !is_packed(i.id) && !s.comes(i.id, i.version)]
+    let (pack, game, marrow) = match ix { .Some(at) => (s.packs[at].id.clone(), s.packs[at].game.clone(), s.packs[at].marrow.clone()), .None => ("", GAME_LATEST.clone(), "") }
+    let new = [i.clone() for i in items if i.on && i.dir.is_empty() && !is_packed(i.id) && !s.comes(i.id, i.version, game, marrow)]
     if new.is_empty() { return }
     let ids = [i.id.clone() for i in new]
     if !also.is_empty() { ids.push(also.clone()) }
     s.tickets += 1
-    let (pack, game, marrow) = match ix { .Some(at) => (s.packs[at].id.clone(), s.packs[at].game.clone(), s.packs[at].marrow.clone()), .None => ("", GAME_LATEST.clone(), "") }
-    s.coming.push(Coming { n: s.tickets, name: name.clone(), pack: pack.clone(), ids, mods: [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in new] })
+    s.coming.push(Coming { n: s.tickets, name: name.clone(), pack: pack.clone(), game: game.clone(), marrow: marrow.clone(), ids, mods: [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in new] })
     s.gets.push(Get { n: s.tickets, pack, mods: wants(new), shaders: [i.clone() for i in new if is_shader(i.id)], game, marrow })
 }
 
@@ -278,7 +282,7 @@ pub fn State.look_over(mut s: State, ix: u64) {
     if new.is_empty() { return }
     for i in new { let _ = s.looked.insert(i.id.clone()) }
     s.tickets += 1
-    s.gets.push(Get { n: s.tickets, mods: wants(new), game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), look: true })
+    s.gets.push(Get { n: s.tickets, pack: s.packs[ix].id.clone(), mods: wants(new), game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), look: true })
 }
 
 /// Calls a download off. What has come of it is kept, and the pack stays as it is.

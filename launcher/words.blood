@@ -23,6 +23,8 @@ pub enum Word {
     Tried { dir: str, said: smith.Said }
     /// The versions a pack was put together from, by mod.
     Pinned { id: str, mods: Vec<(str, str)> }
+    /// The versions a plan chose for mods of a pack that had none yet, without marking them played.
+    Settled { id: str, game: str, marrow: str, mods: Vec<(str, str)> }
     /// The Marrow a pack turned out to be played with.
     With { id: str, marrow: str }
     /// These mods may reach outside Minecraft, and the player has not said they may.
@@ -287,6 +289,22 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Newer(all) => {
             s.out_getting = if s.out_getting > 0 { s.out_getting - 1 } else { 0 }
             for (key, to) in all { s.newer.insert(key.clone(), to.clone()) }
+        }
+        .Settled { id, game, marrow, mods } => {
+            let had: Map<str, str> = Map.new()
+            for (mod, version) in mods { if !version.is_empty() { had.insert(mod.clone(), version.clone()) } }
+            if had.is_empty() { return }
+            for i in 0..s.packs.len() {
+                if s.packs[i].id != id || s.packs[i].game != game || s.packs[i].marrow != marrow { continue }
+                let open = s.packs[i].items.any({ it => it.dir.is_empty() && it.version.is_empty() && had.contains(it.id) })
+                let saved = match s.packs[i].version(s.packs[i].base) {
+                    .Some(at) => s.packs[i].versions[at].items.any({ it => it.dir.is_empty() && it.version.is_empty() && had.contains(it.id) })
+                    .None => false
+                }
+                if !open && !saved { continue }
+                s.packs[i].pin(had)
+                s.touch(i)
+            }
         }
         .Pinned { id, mods } => {
             let _ = s.approved.remove(id)
