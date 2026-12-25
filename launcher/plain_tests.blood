@@ -265,6 +265,21 @@ test "a published pack that could not be looked up is asked for again" {
     assert s.coming.len() == 1 && s.coming[0].seeks && s.errands.any({ e => e is .Detail { .. } })
 }
 
+test "nothing is offered again for a pack that is gone" {
+    let s = failed_ember()
+    let n = s.serial
+    tell_it(mut s, .DeletePack)
+    assert s.said_as(n) is .None && s.notice is .Some(d) && d.text == "Deleted A."
+    // Neither when the download only ends afterwards.
+    let t = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    t.show_pack(0)
+    tell_it(mut t, .AddEntry(t.catalogue.find("ember") ?? 99))
+    let sent = t.coming[0].n
+    tell_it(mut t, .DeletePack)
+    t.hear(.Fetched { n: sent, ids: ["ember"], missed: [], said: "The download was cut off." })
+    assert !t.on_show().any({ o => o.retry is .Some(_) })
+}
+
 test "a later notice wipes neither an error nor an Undo, and two at most show" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: i.clone(), name: i.clone(), version: "1" } for i in ["ember", "rift"]] }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
     s.note("Something broke.", true)

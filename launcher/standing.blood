@@ -319,7 +319,8 @@ pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, s
         name = c.name.clone()
         if !c.mods.is_empty() {
             let also = [id.clone() for id in c.ids if !c.mods.any({ m => m.id == id })]
-            retry = .Some(Retry { name: c.name.clone(), pack: c.pack.clone(), mods: c.mods.clone(), also: also.get_cloned(0) ?? "" })
+            // A pack that was deleted meanwhile has no use for it any more.
+            if s.packs.any({ p => p.id == c.pack }) { retry = .Some(Retry { name: c.name.clone(), pack: c.pack.clone(), mods: c.mods.clone(), also: also.get_cloned(0) ?? "" }) }
         }
     }
     s.coming.retain { c => c.n != n }
