@@ -344,14 +344,16 @@ pub fn State.dropped(mut s: State, id: str, stock: Vec<store.Stock>, freed: u64,
     if back.is_empty() && s.notice is .Some(o) && o.sticky { s.note(said); return }
     let sticky = false
     let leads = false
-    let text = said.clone()
+    // Undo is about the file, so what was there before stands on lines of its own.
+    let more: Vec<str> = []
     if s.notice is .Some(o) && o.sticky {
         sticky = true
         leads = o.leads
-        text = if o.text.contains(said) { o.text.clone() } else { "${o.text} ${said}" }
+        for line in [o.text.clone()] { if line != said { more.push(line.clone()) } }
+        for line in o.more { if line != said { more.push(line.clone()) } }
     }
     s.serial += 1
-    s.notice = .Some(Notice { serial: s.serial, text, sticky, leads, back })
+    s.notice = .Some(Notice { serial: s.serial, text: said, more, sticky, leads, back })
 }
 
 /// Whether a mod of a pack still has to be downloaded, once it is known what is here. One the

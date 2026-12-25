@@ -207,6 +207,8 @@ pub enum Msg {
 pub struct Notice {
     pub serial: u64
     pub text: str
+    /// What else there is to say, a line each. Undo has nothing to do with these.
+    pub more: Vec<str> = []
     pub before: Option<Pack> = .None
     pub sticky: bool = false
     /// It is about the pack that could not be played, so its key leads there.
@@ -226,6 +228,12 @@ pub struct Notice {
 /// Whether this notice offers an Undo action.
 pub fn Notice.undoes(n: Notice) -> bool { n.before is .Some(_) || !n.hid.is_empty() || !n.back.is_empty() }
 
+/// What is left of a notice once the thing that Undo is about has been dealt with.
+pub fn Notice.rest(n: Notice, serial: u64) -> Option<Notice> {
+    if n.more.is_empty() { return .None }
+    .Some(Notice { serial, text: n.more[0].clone(), more: [m.clone() for m in n.more[1..]], sticky: n.sticky, leads: n.leads })
+}
+
 /// Whether the notice stays until it is answered. What is new stays for as long as the list on the
 /// page does not have it, or whoever looked away would never know.
 pub fn State.notice_stays(s: State) -> bool { s.notice is .Some(n) && (n.sticky || (n.news && s.news is .Some(_))) }
@@ -237,6 +245,7 @@ pub fn State.note(mut s: State, move text: str, sticky: bool = false) {
     let before: Option<Pack> = match s.notice { .Some(o) => o.before.clone(), .None => .None }
     let keep_sticky = sticky
     let shown = move text
+    let more: Vec<str> = []
     let leads = false
     let hid = ""
     let back = ""
@@ -245,12 +254,14 @@ pub fn State.note(mut s: State, move text: str, sticky: bool = false) {
         leads = o.leads
         hid = o.hid.clone()
         back = o.back.clone()
-        shown = if o.text.contains(shown) { o.text.clone() } else { "${o.text} ${shown}" }
+        more = o.more.clone()
+        if o.text != shown && !more.contains(shown) { more.push(shown) }
+        shown = o.text.clone()
     }
     s.serial += 1
     // What was typed after the one before was typed after what this one still speaks of.
     if s.notice is .Some(o) && s.wrote == o.serial { s.wrote = s.serial }
-    s.notice = .Some(Notice { serial: s.serial, text: move shown, before, sticky: keep_sticky, leads, hid, back })
+    s.notice = .Some(Notice { serial: s.serial, text: move shown, more, before, sticky: keep_sticky, leads, hid, back })
 }
 
 /// Writes down why a pack could not be played. Its own page says so, and from any other page this

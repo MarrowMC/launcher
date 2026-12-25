@@ -1,0 +1,46 @@
+/// What the window says and offers, where it once said something that was not so.
+namespace launcher
+
+priv fn plain_scene(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(1024, s.win.w, s.win.h)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    move w
+}
+
+priv fn small_window(mut s: State) { s.win = ui.WindowInfo { w: WINDOW_MIN_W, h: WINDOW_MIN_H, ..s.win } }
+
+priv fn me_book() -> account.Book { account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Me" }] } }
+
+test "Enter leaves what went wrong and what is asked alone" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    s.book = me_book()
+    s.play_pack(0)
+    for fix in [Fix.Allow(["ember"]), Fix.Nothing, Fix.MoreMemory] {
+        s.trouble = .Some(Trouble { id: "p1", said: "x", todo: "y", log: "", fix: fix.clone() })
+        let w = plain_scene(s)
+        w.input_with(mut s, .Key { key: .Enter }, paint, react)
+        assert s.starts.is_empty() && s.trouble is .Some(_) && s.packs[0].trusted.is_empty()
+    }
+    // Another pack has nothing to do with it.
+    s.play_pack(1)
+    let w = plain_scene(s)
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert s.starts.len() == 1
+}
+
+test "Undo takes back its own deed, and what else was said stays" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1" }] }], 1_000_000)
+    s.show_pack(0)
+    tell_it(mut s, .Remove(0))
+    s.note("The download was cut off.")
+    small_window(mut s)
+    let float = ui.key("root").child("notice").child("float")
+    let w = plain_scene(s)
+    let deed = w.rect_of(float.child("deed")) ?? assert false
+    let rest = w.rect_of(float.child("rest")) ?? assert false
+    let undo = w.rect_of(float.child("deed").child("undo")) ?? assert false
+    assert undo.y >= deed.y && undo.y + undo.h <= deed.y + deed.h && rest.y >= deed.y + deed.h
+    tell_it(mut s, .Undo)
+    assert s.packs[0].has("ember") && s.notice is .Some(n) && n.text == "The download was cut off." && !n.undoes()
+}

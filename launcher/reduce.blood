@@ -394,6 +394,7 @@ pub fn State.undelete(mut s: State, id: str) {
 priv fn undo(mut s: State) {
     s.slid = false
     let .Some(n) = std.mem.take(mut s.notice) else { return }
+    if !n.more.is_empty() { s.serial += 1; s.notice = n.rest(s.serial) }
     if !n.hid.is_empty() { s.unhide(n.hid); return }
     if !n.back.is_empty() { s.errands.push(.Regain(n.back.clone())); return }
     let .Some(before) = n.before else { return }
@@ -910,7 +911,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } else if !woken.is_empty() { say(mut s, mut cmds, "Turned ${it.name} on, and ${together(woken)} with it.", .Some(move before))
             } else if s.notice is .Some(n) && n.before is .Some(b) && b.id == before.id {
                 // What a mod can newly do is still to be read.
-                s.notice = if n.sticky { .Some(Notice { serial: n.serial, text: n.text.clone(), sticky: true, leads: n.leads }) } else { .None }
+                s.notice = if !n.sticky { .None } else if n.more.is_empty() { .Some(Notice { serial: n.serial, text: n.text.clone(), sticky: true, leads: n.leads }) } else { n.rest(n.serial) }
             }
         }
         .Trouble => {
