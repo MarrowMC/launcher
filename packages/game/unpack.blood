@@ -30,14 +30,14 @@ priv const UNIX_LINK: u32 = 0xa000u32
 /// what it wrote.
 priv fn unpack_zip(bytes: [u8], into: str, leave: Vec<str>, strip: u64) -> Vec<str> needs { std.sys.Fs } fails { Error } {
     let most = zip.Options { max_entries: ENTRIES_MAX, max_archive_bytes: UNPACKED_MAX, max_entry_bytes: UNPACKED_MAX, max_inflated_bytes: UNPACKED_MAX, max_inflate_bytes: UNPACKED_MAX }
-    let a = zip.Archive.from_bytes_with(bytes, most) ?? fail .Bad { what: "An archive" }
+    let a = zip.Archive.from_bytes_with(bytes, most) ?? fail .Bad { what: "A download" }
     let all = a.entries()
     let take: Vec<(u64, str)> = []
     for i in 0..all.len() {
         let path = all[i].path.clone()
         let folder = path.ends_with("/")
         let whole = if folder { path[0..path.len() - 1].clone() } else { path.clone() }
-        if !is_inside(whole) || (all[i].external_attrs >> 16u32) & UNIX_KIND == UNIX_LINK { fail .Bad { what: "An archive" } }
+        if !is_inside(whole) || (all[i].external_attrs >> 16u32) & UNIX_KIND == UNIX_LINK { fail .Bad { what: "A download" } }
         let left = false
         for start in leave { if path.starts_with(start) { left = true } }
         let name = stripped(path, strip)
@@ -47,8 +47,8 @@ priv fn unpack_zip(bytes: [u8], into: str, leave: Vec<str>, strip: u64) -> Vec<s
     // What an archive says of its sizes was held against the limit above. This counts what comes out.
     let left = UNPACKED_MAX
     for (i, name) in take {
-        let plain = a.bytes_at(i, zip.Options { max_entry_bytes: left, max_inflated_bytes: left, max_inflate_bytes: left, ..most }) ?? fail .Bad { what: "An archive" }
-        if plain.len() > left { fail .Bad { what: "An archive" } }
+        let plain = a.bytes_at(i, zip.Options { max_entry_bytes: left, max_inflated_bytes: left, max_inflate_bytes: left, ..most }) ?? fail .Bad { what: "A download" }
+        if plain.len() > left { fail .Bad { what: "A download" } }
         left -= plain.len()
         put(into, name, plain)?
         out.push(name.clone())
@@ -128,20 +128,20 @@ priv fn is_behind(name: str, entries: Set<str>) -> bool {
 /// may be put behind a link or file, duplicate case-folded names and non-ASCII paths are refused,
 /// and links come last, so no file is ever written through one.
 priv fn unpack_tar(bytes: [u8], into: str, strip: u64) needs { std.sys.Fs, Machine } fails { Error } {
-    let plain = std.compress.gzip.decompress(bytes, UNPACKED_MAX) ?? fail .Bad { what: "An archive" }
-    let all = read_tar(plain.view_of()) ?? fail .Bad { what: "An archive" }
+    let plain = std.compress.gzip.decompress(bytes, UNPACKED_MAX) ?? fail .Bad { what: "A download" }
+    let all = read_tar(plain.view_of()) ?? fail .Bad { what: "A download" }
     let seen: Set<str> = Set.new()
     for e in all {
-        if !is_ascii_path(e.name) || !is_inside(e.name) { fail .Bad { what: "An archive" } }
+        if !is_ascii_path(e.name) || !is_inside(e.name) { fail .Bad { what: "A download" } }
         let name = stripped(e.name, strip)
         if e.is_link && (name.is_empty() || e.link.is_empty() || !is_ascii_path(e.link) || link_target(name, e.link) is .None) {
-            fail .Bad { what: "An archive" }
+            fail .Bad { what: "A download" }
         }
-        if !name.is_empty() && !seen.insert(std.text.ascii_lower_str(name)) { fail .Bad { what: "An archive" } }
+        if !name.is_empty() && !seen.insert(std.text.ascii_lower_str(name)) { fail .Bad { what: "A download" } }
     }
     for e in all {
         let name = stripped(e.name, strip)
-        if !name.is_empty() && is_behind(name, seen) { fail .Bad { what: "An archive" } }
+        if !name.is_empty() && is_behind(name, seen) { fail .Bad { what: "A download" } }
     }
     for e in all {
         let name = stripped(e.name, strip)
@@ -156,7 +156,7 @@ priv fn unpack_tar(bytes: [u8], into: str, strip: u64) needs { std.sys.Fs, Machi
 }
 
 priv fn put_link(into: str, name: str, target: str) needs { std.sys.Fs } fails { Error } {
-    if name.is_empty() || target.is_empty() { fail .Bad { what: "An archive" } }
+    if name.is_empty() || target.is_empty() { fail .Bad { what: "A download" } }
     std.sys.Fs.make_dir_all(into) ?? fail .Disk { path: into.clone() }
     let parts = name.split("/")
     let cur = into.clone()
@@ -164,11 +164,11 @@ priv fn put_link(into: str, name: str, target: str) needs { std.sys.Fs } fails {
         cur = "${cur}/${parts[i]}"
         let st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.lstat(cur)
         match st {
-            .Ok(s) => if !(s.kind is .Dir) { fail .Bad { what: "An archive" } }
+            .Ok(s) => if !(s.kind is .Dir) { fail .Bad { what: "A download" } }
             .Err(std.sys.IoError { kind: .NotFound, .. }) => {
                 std.sys.Fs.make_dir_all(cur) ?? fail .Disk { path: cur.clone() }
                 let made = std.sys.Fs.lstat(cur) ?? fail .Disk { path: cur.clone() }
-                if !(made.kind is .Dir) { fail .Bad { what: "An archive" } }
+                if !(made.kind is .Dir) { fail .Bad { what: "A download" } }
             }
             .Err(_) => fail .Disk { path: cur.clone() }
         }
@@ -178,7 +178,7 @@ priv fn put_link(into: str, name: str, target: str) needs { std.sys.Fs } fails {
     match existing {
         .Ok(s) => {
             if s.kind is .Symlink && (std.sys.Fs.read_link(path) ?? "") == target { return }
-            fail .Bad { what: "An archive" }
+            fail .Bad { what: "A download" }
         }
         .Err(std.sys.IoError { kind: .NotFound, .. }) => {}
         .Err(_) => fail .Disk { path: path.clone() }
