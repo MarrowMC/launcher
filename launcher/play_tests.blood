@@ -1104,3 +1104,91 @@ test "revoked local trust stays revoked across Undo, once grants stay separate a
     tell_it(mut p, .Show(.Versions))
     assert p.is_still(page_id().child("versions").child("all").child("version").index(0))
 }
+
+test "a question goes with the mod it is about, and stays while that is still on" {
+    for how in 0..3 {
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")] })
+        s.playing = .Some(Playing { id: "p1" })
+        s.hear(.Wary(["ember"]))
+        tell_it(mut s, .EditPack)
+        let vein = s.packs[0].index("vein") ?? 99
+        tell_it(mut s, .Toggle(vein))
+        assert s.trouble is .Some(_)
+        let ember = s.packs[0].index("ember") ?? 99
+        match how { 0 => tell_it(mut s, .Toggle(ember)), 1 => tell_it(mut s, .Remove(ember)), _ => tell_it(mut s, .DeletePack) }
+        if how == 2 { assert !s.unseen; continue }
+        assert s.trouble is .None && !s.unseen && s.packs[0].trusted.is_empty()
+        // Play is there again at once, with nothing to answer first.
+        tell_it(mut s, .Home)
+        let w = plain_scene(s)
+        assert w.rect_of(play_top().child("keys").child("play")) is .Some(_) && w.rect_of(play_top().child("keys").child("mend")) is .None
+        tell_it(mut s, .Play)
+        assert s.starts.len() == 1
+    }
+    // Replacing a registry mod with a local mod of the same id, or switching local folders, drops the stale question.
+    let r = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+    r.playing = .Some(Playing { id: "p1" })
+    r.hear(.Could([("ember", ["Fs"])]))
+    r.hear(.About([Asked { id: "ember", version: "0.2.0", caps: ["Fs"] }]))
+    r.hear(.Wary(["ember"]))
+    r.packs[0].put_made(smith.Made { dir: "/dev/ember-a", id: "ember", name: "Ember", version: "1", games: [GAME_LATEST], kind: .Mod, caps: ["Fs"] })
+    r.touch(0)
+    assert r.trouble is .None && r.could.is_empty() && r.asks_for.is_empty()
+    let ka = local_trust_key("/dev/ember-a")
+    r.playing = .Some(Playing { id: "p1" })
+    r.hear(.Wary([ka.clone(), may(ka, "Fs")]))
+    assert r.trouble is .Some(_)
+    r.touch(0)
+    assert r.trouble is .Some(_)
+    r.packs[0].put_made(smith.Made { dir: "/dev/ember-b", id: "ember", name: "Ember", version: "1", games: [GAME_LATEST], kind: .Mod, caps: ["Fs"] })
+    r.touch(0)
+    assert r.trouble is .None
+}
+
+test "only the mods that ask are counted as asking, not those that lean on them" {
+    let c = sample()
+    c.entries[c.find("vein") ?? 0].needs = ["ember"]
+    let s = State.open(Catalogue.from(c.entries.clone()), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")] }], 1_000_000)
+    assert askers(s.packs[0], .Allow(["ember", hears("ember")])) == ["ember"]
+    assert s.asked_of(s.packs[0], .Allow(["ember"])) == ["ember", "vein"]
+}
+
+test "a double click on Play while signed out does not begin to sign in" {
+    let sign = page_id().child("account").child("words").child("keys").child("sign")
+    for m in [Msg.Play, Msg.PlayAt(0), Msg.EnterWorld("Home")] {
+        let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+        tell_it(mut s, m.clone())
+        assert s.page is .Account && s.bound == "p1"
+        let w = plain_scene(s)
+        w.input_with(mut s, .Activate { id: sign }, paint, react)
+        assert s.entering is .None && s.knocks.is_empty()
+        tell_it(mut s, .Steady(s.hurried))
+        w.input_with(mut s, .Activate { id: sign }, paint, react)
+        assert s.entering is .Some(_) && s.knocks.len() == 1
+    }
+}
+
+test "a double click on what opens a page does nothing on that page" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")] }], 1_000_000)
+    let ember = s.catalogue.find("ember") ?? 99
+    s.enter(.Packs)
+    tell_it(mut s, .EditAt(0))
+    for m in [Msg.OpenMod(ember), Msg.Toggle(0), Msg.Remove(0)] { tell_it(mut s, m.clone()) }
+    assert s.page is .Pack && s.packs[0].items.len() == 2 && s.packs[0].items[0].on
+    // Once the moment is over they do what they say, and Play never waits for it.
+    tell_it(mut s, .Steady(s.hurried))
+    tell_it(mut s, .Toggle(0))
+    assert !s.packs[0].items[0].on
+    tell_it(mut s, .OpenMaker(ember))
+    tell_it(mut s, .OpenMod(ember))
+    assert s.page is .Maker(_)
+    tell_it(mut s, .Steady(s.hurried))
+    tell_it(mut s, .BrowseFor(.Packs))
+    tell_it(mut s, .OpenMod(ember))
+    assert s.page is .Browse
+    tell_it(mut s, .Steady(s.hurried))
+    s.know(me_book())
+    tell_it(mut s, .EditAt(0))
+    tell_it(mut s, .Play)
+    assert s.starts.len() == 1
+}
