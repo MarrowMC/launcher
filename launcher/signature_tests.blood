@@ -76,6 +76,24 @@ test "a Signature Shader is only ever added, with the Bloodstream it is in, and 
     }
 }
 
+test "a Signature Shader is not ready where nobody has built Bloodstream, unless the player has their own" {
+    provide { std.sys.SystemFs } {
+        let s = sig_shop()
+        let (sol, base) = (at_of(s, SOLSTICE), at_of(s, BLOODSTREAM))
+        s.catalogue.entries[base].ready = .Some(false)
+        s.take_stock([])
+        assert s.standing(sol) is .Waits && s.standing(base) is .Waits
+        tell_it(mut s, .AddEntry(sol))
+        assert s.packs[0].items.is_empty() && note(s) == "Solstice is not ready to play yet."
+        // One from the player's own folder is all it needs, and so is one that was downloaded before.
+        s.packs[0].items = [Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.3", dir: "C:/dev/bloodstream" }]
+        assert s.standing(sol) is .Add
+        s.packs[0].items = []
+        s.take_stock([blood_at("0.0.2")])
+        assert s.standing(sol) is .Add
+    }
+}
+
 test "an older Bloodstream is brought up to one that has them, and Undo takes it back" {
     provide { std.sys.SystemFs } {
         let s = sig_shop()
