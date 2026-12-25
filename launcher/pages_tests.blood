@@ -306,6 +306,43 @@ test "a maker's page has each sort by itself, and the choice of pack where Brows
     }
 }
 
+test "in a wide window every page stands in the middle, and the choice of pack still hangs under its key" {
+    for width in [WINDOW_W, 1_400.0, 1_912.0, 2_561.0, 3_440.0] {
+        let s = State.open(Catalogue.from(looks()), [Pack { id: "p${1_000 + i}", name: "Pack ${i}", game: GAME_LATEST } for i in 0..4], 1_000_000)
+        s.win = ui.WindowInfo { w: width, h: 1_050.0, ..s.win }
+        s.at = .Some(0)
+        let end = RAIL_W + std.num.min(page_w(s.win), column_w(s.win)) - EDGE
+        // As much dark before the column as after it, but for half a point.
+        assert std.f32.abs(width - end - edge_of(s.win)) <= 1.0
+        let pages: [Page; 5] = [.Settings, .Browse, .Mod(0), .Maker(0), .Pack]
+        for page in pages {
+            s.go(page)
+            let w = plain_scene(s)
+            let root = page_id()
+            let at = rect(w, match page {
+                .Settings => root.child("settings").child("all").child("memory")
+                .Browse => root.child("head").child("line")
+                .Mod(_) => root.child("about").child(turn_key("mod", s.turn)).child("who").child("line")
+                .Maker(_) => root.child("top").child("line")
+                _ => root.child("head").child("line")
+            })
+            // The name of a pack is a field, whose ground reaches past its words.
+            assert at.x == RAIL_W + edge_of(s.win) - (if page is .Pack { NAME_REACH } else { 0.0 }) && at.x + at.w == end
+            if page is .Settings | .Pack { continue }
+            s.open_choices()
+            let panel = rect(plain_scene(s), ui.key("root").child("choices").child("place").child("panel"))
+            assert panel.x + panel.w == end
+            s.into = false
+        }
+        // Nothing moves in a window that the column fills.
+        assert (aside_w(s.win) == 0.0) == (width <= RAIL_W + PAGE_MAX + 2.0 * EDGE)
+        s.go(.Packs)
+        let w = plain_scene(s)
+        let (title, last) = (rect(w, page_id().child("head").child("title")), rect(w, page_id().child("head").child("new")))
+        assert title.x == RAIL_W + edge_of(s.win) && std.f32.abs(width - last.x - last.w - edge_of(s.win)) <= 1.0
+    }
+}
+
 test "a shader's page is laid out like a mod's, and says beside the picture what it comes with" {
     provide { std.sys.SystemFs } {
         for small in [false, true] {

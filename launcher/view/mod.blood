@@ -573,7 +573,7 @@ priv fn version_words(s: State, e: Entry) -> str {
 
 /// What it is and who made it, before anything else. `keyed` puts its key at the end.
 priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k: Kit) {
-    v.col("who", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: BACK_TOP, right: EDGE, bottom: 32.0 } }) { mut v =>
+    v.col("who", ui.Box { max_w: column_w(s.win), gap: 24.0, pad: ui.Insets { left: edge_of(s.win), top: BACK_TOP, right: EDGE, bottom: 32.0 } }) { mut v =>
         back(mut v, k)
         // As tall without a picture, so that more of the page can arrive and leave the rest in place.
         v.row("line", ui.Box { min_h: if keyed { 0.0 } else { WHO_H }, align: if keyed { .Start } else { .Center }, gap: 24.0 }) { mut v =>
@@ -628,7 +628,7 @@ priv const WARN_MAX_H: f32 = 120.0
 /// The key and the narrow column. They stay where they are while the rest of the page rolls by, so
 /// the key is always at hand.
 priv fn stays(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
-    v.row("stays", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * EDGE, justify: .End, pad: ui.Insets { left: EDGE, top: BESIDE_TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
+    v.row("stays", ui.Box { h: .Fill, max_w: column_w(s.win), justify: .End, pad: ui.Insets { left: edge_of(s.win), top: BESIDE_TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
         v.col("column", ui.Box { w: .Fixed(SIDE_W), h: .Fill, gap: 28.0 }) { mut v =>
             v.col("key", ui.Box { gap: 8.0 }) { mut v => ways(mut v, s, entry, SIDE_W, k) }
             // It rolls by itself when it is taller than the window. When it is not, the wheel goes on
@@ -640,12 +640,12 @@ priv fn stays(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
 
 priv fn mod_page(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     let e = s.catalogue.entries[entry]
-    let pad = ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: EDGE }
+    let pad = ui.Insets { left: edge_of(s.win), top: 0.0, right: EDGE, bottom: EDGE }
     if wide(s.win) {
         v.stack("about", ui.Box { h: .Fill }) { mut v =>
             v.scroll(turn_key("mod", s.turn), ui.Box { h: .Fill }) { mut v =>
                 who(mut v, s, entry, e, false, k)
-                v.row("body", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: COLUMN_GAP, pad }) { mut v =>
+                v.row("body", ui.Box { max_w: column_w(s.win), gap: COLUMN_GAP, pad }) { mut v =>
                     story(mut v, s, entry, e, k)
                     v.spacer("room", .Fixed(SIDE_W), .Fixed(1.0))
                 }
@@ -686,7 +686,7 @@ priv fn maker_page(mut v: ui.View<Msg>, s: State, one: u64, k: Kit) {
     let all = s.catalogue.by(name)
     // A pack goes to no other pack.
     let adds = all.any({ i => !s.catalogue.entries[i].pack })
-    v.col("top", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: BACK_TOP, right: EDGE, bottom: 12.0 } }) { mut v =>
+    v.col("top", ui.Box { max_w: column_w(s.win), gap: 24.0, pad: ui.Insets { left: edge_of(s.win), top: BACK_TOP, right: EDGE, bottom: 12.0 } }) { mut v =>
         back(mut v, k)
         v.row("line", ui.Box { h: .Fixed(KEY_H), align: .Center }) { mut v =>
             let room = std.num.min(page_w(s.win) - 2.0 * EDGE, PAGE_MAX)
@@ -698,7 +698,7 @@ priv fn maker_page(mut v: ui.View<Msg>, s: State, one: u64, k: Kit) {
         }
     }
     v.scroll(turn_key("maker", s.turn), ui.Box { h: .Fill }) { mut v =>
-        v.col("works", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: 20.0, pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: FOOT } }) { mut v =>
+        v.col("works", ui.Box { max_w: column_w(s.win), gap: 20.0, pad: ui.Insets { left: edge_of(s.win) - REACH, top: 0.0, right: EDGE - REACH, bottom: FOOT } }) { mut v =>
             for (sort, key, words) in [(Sort.Mods, "mods", "Mods"), (Sort.Packs, "packs", "Packs"), (Sort.Shaders, "shaders", "Shaders")] {
                 let some = [i for i in all if s.catalogue.entries[i].sort() == sort]
                 if some.is_empty() { continue }
