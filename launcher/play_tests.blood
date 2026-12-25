@@ -1034,6 +1034,14 @@ test "revoked local trust stays revoked across Undo, once grants stay separate a
     assert p.is_still(page_id().child("versions").child("all").child("version").index(0))
 }
 
+test "only the mods that ask are counted as asking, not those that lean on them" {
+    let c = sample()
+    c.entries[c.find("vein") ?? 0].needs = ["ember"]
+    let s = State.open(Catalogue.from(c.entries.clone()), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")] }], 1_000_000)
+    assert askers(s.packs[0], .Allow(["ember", hears("ember")])) == ["ember"]
+    assert s.asked_of(s.packs[0], .Allow(["ember"])) == ["ember", "vein"]
+}
+
 test "a double click on Play while signed out does not begin to sign in" {
     let sign = page_id().child("account").child("words").child("keys").child("sign")
     for m in [Msg.Play, Msg.PlayAt(0), Msg.EnterWorld("Home")] {
