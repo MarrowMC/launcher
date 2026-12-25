@@ -174,3 +174,34 @@ test "a face that was not there is looked for again after a sign-in, and a new o
     let _ = s.hold("u0@face", ui.ImageId.none())
     assert s.held.len() == held
 }
+
+test "a skin that did not come is sent for again when the registry answers, now and then" {
+    let s = State.open(sample(), [], 1_000_000)
+    let url = "http://textures.minecraft.net/texture/ab12"
+    s.know(account.Book { chosen: "u0", accounts: [account.Account { uuid: "u0", name: "Al", skin: url.clone() }, account.Account { uuid: "u1", name: "Bo", skin: url.clone() }, account.Account { uuid: "u2", name: "Cy" }] })
+    s.errands.clear()
+    // Nobody knows yet whether the faces are here.
+    s.answered(true, 1_000)
+    assert s.errands.is_empty()
+    // The first is still being looked for.
+    for id in ["u1", "u2"] { let _ = s.hold("${id}@face", ui.ImageId.none()) }
+    s.answered(true, 1_120)
+    assert s.errands.len() == 1 && s.errands[0] is .Faces(all) && all.len() == 1 && all[0].uuid == "u1"
+    s.errands.clear()
+    s.answered(true, 1_240)
+    s.answered(false, 1_300)
+    assert s.errands.is_empty()
+    // The connection was gone and is back, so it is tried at once. After that it rests again.
+    s.answered(true, 1_310)
+    assert s.errands.any({ e => e is .Faces(_) })
+    s.errands.clear()
+    s.answered(true, 1_900)
+    assert s.errands.is_empty()
+    s.answered(true, 1_910)
+    assert s.errands.len() == 1
+    // One that came is asked for as a picture, and of nobody who has signed out.
+    s.wanted.clear()
+    s.renew_face("u1")
+    s.renew_face("gone")
+    assert s.wanted.contains("u1@face") && !s.wanted.any({ k => k.starts_with("gone") })
+}
