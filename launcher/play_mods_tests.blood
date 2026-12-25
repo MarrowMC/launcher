@@ -396,6 +396,15 @@ test "a yes to a mod of the player's own is for what its folder asked for, and n
         assert (try still_allowed(made, s.starts[0], tell)) is .Ok(_)
         put_own("[.Fs, .NetRaw]")
         assert (try still_allowed(made, s.starts[0], tell)) is .Err(u) && u.asks == [local_trust_key("/dev/tool"), may(local_trust_key("/dev/tool"), "NetRaw")]
+        // Nobody was asked about whatever stands there under another id, nor about nothing at all.
+        std.sys.Fs.write("/dev/tool/marrow.blood", std.bytes.of_str("Mod { id: \"other\" name: \"Tool\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [.Process] }")) ?? assert false
+        assert (try still_allowed(made, s.starts[0], tell)) is .Err(u) && u.asks.is_empty() && u.why == .Gone { dir: "/dev/tool" }
+        std.sys.Fs.remove("/dev/tool/marrow.blood") ?? assert false
+        assert (try still_allowed(made, s.starts[0], tell)) is .Err(u) && u.why is .Gone { .. }
+        // A subfolder manifest with the same id cannot stand in for a missing root manifest.
+        std.sys.Fs.make_dir_all("/dev/tool/sub") ?? assert false
+        std.sys.Fs.write("/dev/tool/sub/marrow.blood", std.bytes.of_str("Mod { id: \"${made.id}\" name: \"Tool\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] }")) ?? assert false
+        assert (try still_allowed(made, s.starts[0], tell)) is .Err(u) && u.asks.is_empty() && u.why is .Gone { .. }
         tell.release()
         words.release()
     }
