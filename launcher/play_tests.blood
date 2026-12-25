@@ -84,6 +84,20 @@ test "what mods ask for can be allowed for one game, and is asked about before t
     assert s.packs[0].lent == ["ember:Net"]
 }
 
+test "Stop is said again to a game that goes on all the same" {
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST })
+    tell_it(mut s, .Play)
+    s.hasty = false
+    tell_it(mut s, .Stop)
+    // The worker was still busy with what it got ahead of signing in, and never heard it.
+    s.stop_game = false
+    s.hear(.Getting(game.Progress { step: .Looking }))
+    assert s.stop_game && s.playing is .Some(p) && p.stopping
+    s.stop_game = false
+    s.hear(.Starting)
+    assert s.stop_game
+}
+
 test "what was allowed for one game is new again for the next" {
     provide { std.sys.MemFs } {
         let plan = store.Plan { game: GAME_LATEST, mods: [store.Found { mod: store.Mod { id: "vein", version: "2.0.0", layers: [] }, here: [] }], lost: [], left: 0, offline: false }
