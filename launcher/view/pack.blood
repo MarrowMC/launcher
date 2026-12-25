@@ -124,6 +124,16 @@ priv fn brought(mut v: ui.View<Msg>, s: State, ids: Vec<str>, k: Kit) {
     }
 }
 
+/// Room for what changed in a version, and for what has changed since the last one, beside the keys.
+priv fn version_w(win: ui.WindowInfo) -> f32 {
+    std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX) - CHANNEL - 3.0 * 16.0 - (if wide(win) { BROUGHT_W } else { COPY_W }) - RESTORE_W
+}
+priv fn draft_w(win: ui.WindowInfo) -> f32 {
+    let roomy = wide(win)
+    std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX) - CHANNEL - 3.0 * 16.0 - note_w(roomy) - (if roomy { 160.0 } else { 92.0 })
+}
+priv fn note_w(roomy: bool) -> f32 { if roomy { 264.0 } else { 216.0 } }
+
 /// One version: its number, what its maker says, what changed in it, and the ways back to it.
 priv fn version_row(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
     let e = p.versions[i]
@@ -140,8 +150,8 @@ priv fn version_row(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
                 v.text("n", "Version ${e.n}", k.strong)
                 if !e.note.is_empty() { v.text("note", e.note, k.body) }
             }
-            v.text_box("what", e.what, .Fill, .Fixed(20.0), k.soft)
-            v.text("at", "${count_in(e.items)}, ${ago(s.now, e.at)}", k.small)
+            v.text_box("what", shorter(e.what, letters_in(version_w(s.win), 1)), .Fill, .Fixed(20.0), k.soft)
+            v.text("at", "${count_on(e.items)}, ${ago(s.now, e.at)}", k.small)
         }
         let roomy = wide(s.win)
         away(mut v, "Duplicate", if roomy { BROUGHT_W } else { COPY_W }, k, .CopyVersion(e.n)) { mut v => if roomy { brought(mut v, s, ids, k) } }
@@ -160,12 +170,12 @@ priv fn draft(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
         if !p.versions.is_empty() { growth(mut v, .None, false, .Some(false), false, k) }
         v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
             v.text("n", "Unsaved snapshot", k.strong)
-            v.text_box("what", s.draft, .Fill, .Fixed(20.0), k.soft)
+            v.text_box("what", shorter(s.draft, letters_in(draft_w(s.win), 1)), .Fill, .Fixed(20.0), k.soft)
         }
         let bare = field(mut v, s.note, k)
         // The narrowest window has room for the words, or for the whole of what the key does.
         let roomy = wide(s.win)
-        well(mut v, "note", .Fixed(if roomy { 264.0 } else { 216.0 }), PLAY_H, k) { mut v =>
+        well(mut v, "note", .Fixed(note_w(roomy)), PLAY_H, k) { mut v =>
             v.text_field("text", "Note (optional)", s.note, ui.FieldSpec { h: .Fixed(24.0), style: bare }) { move c => .Note(move c) }
             v.on_key(.Enter, ui.Mods {}, .SaveVersion)
         }
