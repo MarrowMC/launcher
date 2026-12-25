@@ -75,7 +75,7 @@ test "Java comes from Mojang, and from nowhere when it has none" {
 
 test "a Java's list gives its program, its links and what must be runnable" {
     let sum = "a2ca9a6925de17d7692bd6528ae58c3c26abde52"
-    let file = "{\"type\":\"file\",\"executable\":true,\"downloads\":{\"raw\":{\"sha1\":\"${sum}\",\"size\":4,\"url\":\"https://a/b\"}}}"
+    let file = "{\"type\":\"file\",\"executable\":true,\"downloads\":{\"raw\":{\"sha1\":\"${sum}\",\"size\":4,\"url\":\"https://piston-data.mojang.com/b\"}}}"
     let list = "{\"files\":{\"bin\":{\"type\":\"directory\"},\"jre.bundle/Contents/Home/bin/java\":${file},\"legal/a\":{\"type\":\"link\",\"target\":\"../jre.bundle/x\"}}}"
     let j = read_java(list, "java/x", .Mac)?
     assert j is .Files { exe, runs, links, .. } && exe == "java/x/jre.bundle/Contents/Home/bin/java" && runs.len() == 1 && links.len() == 1
@@ -86,7 +86,7 @@ test "a Java's list gives its program, its links and what must be runnable" {
 
 test "Temurin's answer gives one archive with its digest" {
     let sum = std.enc.hex_str(std.crypto.sha256("x"))
-    let answer = "[{\"release_name\":\"jdk-25.0.1+8\",\"binary\":{\"package\":{\"checksum\":\"${sum}\",\"link\":\"https://github.com/a.zip\",\"size\":9}}}]"
+    let answer = "[{\"release_name\":\"jdk-25.0.1+8\",\"binary\":{\"package\":{\"checksum\":\"${sum}\",\"link\":\"https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.1%2B8/a.zip\",\"size\":9}}}]"
     let j = read_temurin(answer)?
     assert j is .Some(.Archive { dir, need }) && dir == "java/temurin-jdk-25.0.1+8" && need.to.ends_with("+8.zip") && need.digest == .Sha256(sum)
     assert read_temurin("[]")? is .None
@@ -96,4 +96,54 @@ test "a path from outside never leaves its folder" {
     for good in ["a", "a/b.c/d", "META-INF/x", "..a/b", "console", "com", "com0", "com10", "a.con", "icon/nullable"] { assert is_inside(good) }
     for device in ["CON", "nul", "a/Aux/b", "prn.txt", "NUL.tar.gz", "con .txt", "COM1", "lpt9.dll", "com\u{b9}", "CONIN$", "CON.", "NUL "] { assert !is_inside(device) }
     for bad in ["", "/a", "a//b", "../a", "a/../b", "a/.", "a\\b", "C:/a", "a\u{0}", "a /b", "a./b", "a/"] { assert !is_inside(bad) }
+}
+
+test "Mojang and Adoptium URLs are held to their HTTPS host allowlists" {
+    for host in [
+        "piston-meta.mojang.com", "piston-data.mojang.com", "launchermeta.mojang.com",
+        "launcher.mojang.com", "libraries.minecraft.net", "resources.download.minecraft.net",
+    ] {
+        assert is_mojang_url("https://${host}/v1/file.jar")
+    }
+    for bad in [
+        "", "http://piston-meta.mojang.com/a", " https://piston-meta.mojang.com/a",
+        "https://piston-meta.mojang.com/a\n", "https://evil.example/a",
+        "https://piston-meta.mojang.com.evil.example/a", "https://piston-meta.mojang.com@evil.example/a",
+        "https://u@piston-meta.mojang.com/a", "https://:p@piston-meta.mojang.com/a",
+        "https://@piston-meta.mojang.com/a", "https://piston-meta.mojang.com:443/a",
+        "https://piston-meta.mojang.com:8443/a", "https://piston-meta.mojang.com:/a",
+        "https://piston-meta.mojang.com\\@evil.example/a", "https://github.com/adoptium/a.zip",
+        "https://piston-meta.mojang%2ecom/a", "https://piston-meta.mojang.co%6d/a", "https://piston-meta.mojang.com./a",
+    ] {
+        assert !is_mojang_url(bad)
+    }
+    let bad_ver: Option<Version> = try Version.parse(NEW.replace("https://libraries.minecraft.net/", "https://evil.example/"))
+    let bad_port: Option<Version> = try Version.parse(NEW.replace("https://piston-data.mojang.com/", "https://piston-data.mojang.com:443/"))
+    let bad_list: Option<Option<Listed>> = try find_listed(LIST.replace("https://piston-meta.mojang.com/", "https://evil.example/"), "26.4.1")
+    let bad_java: Option<Option<Need>> = try find_java(JAVAS.replace("https://piston-meta.mojang.com/", "https://u@piston-meta.mojang.com/"), "java-runtime-epsilon", on(.Windows, .X64))
+    assert bad_ver is .None && bad_port is .None && bad_list is .None && bad_java is .None
+
+    for good in [
+        "https://api.adoptium.net/v3/binary/latest/25/ga/linux/x64/jre/hotspot/normal/eclipse",
+        "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.1%2B8/jre.tar.gz",
+    ] {
+        assert is_adoptium_url(good)
+    }
+    let sum = std.enc.hex_str(std.crypto.sha256("x"))
+    for bad in [
+        "", "http://api.adoptium.net/a", "https://api.adoptium.net:443/a", "https://u@api.adoptium.net/a",
+        "https://api.adoptium.net.evil.example/a", "https://github.com/a.zip", "https://github.com/other/repo/a.zip",
+        "https://github.com/adoptium", "https://github.com/adoptium/", "https://github.com/adoptium2/a.zip",
+        "https://github.com/Adoptium/a.zip", "https://github.com/adoptium/../evil/a.zip",
+        "https://github.com/adoptium/%2e%2e/evil/a.zip", "https://github.com/adoptium/a%2fb.zip",
+        "https://github.com/adoptium/a%5cb.zip", "https://github.com/adoptium/a\\b.zip",
+        "https://github.com/adoptium/a//b.zip", "https://github.com:443/adoptium/a.zip",
+        "https://u@github.com/adoptium/a.zip", "https://piston-data.mojang.com/a.zip",
+        "https://github%2ecom/adoptium/a.zip", "https://api.adoptium.ne%74/a.zip",
+    ] {
+        assert !is_adoptium_url(bad)
+        let answer = "[{\"release_name\":\"jdk-25.0.1+8\",\"binary\":{\"package\":{\"checksum\":\"${sum}\",\"link\":\"${bad.replace("\\", "\\\\")}\",\"size\":9}}}]"
+        let parsed: Option<Option<Java>> = try read_temurin(answer)
+        assert parsed is .None
+    }
 }

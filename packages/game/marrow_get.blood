@@ -6,6 +6,7 @@ priv const RELEASES: str = "https://github.com/MarrowMC/marrow/releases/download
 /// The last release that stops every game it is attached to from starting. Nothing up to it is used.
 priv const BROKEN: str = "0.3.2"
 priv const VERSION_MAX: u64 = 24
+priv const ARCHIVE_MAX: u64 = 268_435_456
 
 /// One release, as the registry tells of it.
 @derive(std.Json) priv struct Release { priv version: str = "", priv channel: str = "", priv mc: str = "", priv sdk_schema_hash: str = "", priv host: str = "", priv blood: str = "" }
@@ -43,8 +44,8 @@ pub struct Schema {
 /// What there is for a version of Minecraft: the newest release that works, or one that does not.
 @derive(Eq, Show) pub enum Offer { Nothing, Broken(str), Newest(str) }
 
-/// `1.20.3` and the like, which is safe in an address and as a folder.
-priv fn is_plain(version: str) -> bool {
+/// Whether `version` is `1.20.3` and the like: dotted ASCII digits, safe in an address and as a folder.
+pub fn is_plain_version(version: str) -> bool {
     if version.is_empty() || version.len() > VERSION_MAX { return false }
     for part in version.split(".") {
         if part.is_empty() { return false }
@@ -59,7 +60,7 @@ priv fn all_for(text: str, game: str) -> Vec<str> {
     let seen: Set<str> = Set.new()
     let all: Vec<str> = []
     for r in told.releases {
-        if r.channel == "stable" && r.mc == game && is_plain(r.version) && seen.insert(r.version.clone()) {
+        if r.channel == "stable" && r.mc == game && is_plain_version(r.version) && seen.insert(r.version.clone()) {
             all.push(r.version.clone())
         }
     }
@@ -115,15 +116,15 @@ pub fn read_newest(text: str) -> Map<str, str> {
 
 /// The SDK schema saved when `version` was installed into `dir`, or an empty `Schema` when unknown.
 pub fn installed_schema(dir: str, version: str) -> Schema needs { std.sys.Fs } {
-    if !is_plain(version) { return Schema {} }
-    let bytes = std.sys.Fs.read_regular_bounded("${dir}/${version}/runtime.json", SUPPORTS_MAX) ?? return Schema {}
+    if !is_plain_version(version) { return Schema {} }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("${dir}/${version}/runtime.json", SUPPORTS_MAX) ?? return Schema {}
     let says = std.json.decode_bytes<Supports>(bytes.view_of()) ?? return Schema {}
     Schema { hash: says.sdk_schema_hash, op_counts: says.sdk_op_counts, bmod_abi: says.bmod_abi, compatible_hashes: says.compatible_sdk_schema_hashes }
 }
 
 /// Whether this one release is in `dir`, whole, and runs `game`.
 pub fn has_marrow(dir: str, version: str, game: str, on: Platform) -> bool needs { std.sys.Fs } {
-    is_plain(version) && (try (Runtime { dir: "${dir}/${version}" }).check(game, on)) is .Ok(_)
+    is_plain_version(version) && (try (Runtime { dir: "${dir}/${version}" }).check(game, on)) is .Ok(_)
 }
 
 /// Whether `version` is worth getting for someone who has `have`, which is empty for nothing.
@@ -134,7 +135,7 @@ pub fn marrow_here(dir: str, game: str, on: Platform) -> Option<str> needs { std
     let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? return .None
     let best = ""
     for e in all {
-        if !is_plain(e.name) || !is_newer(e.name, best) { continue }
+        if !is_plain_version(e.name) || !is_newer(e.name, best) { continue }
         if (try (Runtime { dir: "${dir}/${e.name}" }).check(game, on)) is .Ok(_) { best = e.name.clone() }
     }
     if best.is_empty() { .None } else { .Some(best) }
@@ -146,29 +147,41 @@ priv fn native_name(version: str, on: Platform) -> str {
     "marrow-v${version}-${os}-${on.cpu.name()}.${if on.os == .Windows { "zip" } else { "tar.gz" }}"
 }
 
+/// Whether `name` appears in a `sha256sum` list, and its lowercase hex digest when valid.
+priv enum Sum { Missing, Bad, Ok(str) }
+
 /// The digest of `name` in a list as `sha256sum` writes it.
-priv fn find_sum(list: str, name: str) -> Option<str> {
+priv fn find_sum(list: str, name: str) -> Sum {
     for line in list.split("\n") {
         let at = line.find(" ") ?? continue
         let rest = line[at..].trim()
         let bare: str = if rest.starts_with("*") { rest[1..].clone() } else { rest.clone() }
-        if bare == name && is_hex(line[0..at].clone(), 64) { return .Some(line[0..at].clone()) }
+        if bare != name { continue }
+        let hex = line[0..at].clone()
+        return if is_hex(hex, 64) { .Ok(hex) } else { .Bad }
     }
-    .None
+    .Missing
 }
 
 /// Marrow's own files come from elsewhere than Minecraft's, and so does the blame.
-priv fn blame(e: Error) -> Error { match e { .Net(f) => .MarrowNet(f), .Stopped => .Stopped, .Disk { path } => .Disk { path: path.clone() }, _ => .Bad { what: "Marrow" } } }
+priv fn blame(e: Error) -> Error { match e { .Net(f) => .MarrowNet(f), .Stopped => .Stopped, .NoMarrowHere => .NoMarrowHere, .Disk { path } => .Disk { path: path.clone() }, _ => .Bad { what: "Marrow" } } }
 
 /// Fetches files of a release into `part`, each checked against the list beside them.
-priv fn bring_files(part: str, version: str, names: Vec<str>, tell: std.sync.Sink<Progress>) needs { net.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+priv fn bring_files(part: str, version: str, names: Vec<str>, tell: std.sync.Sink<Progress>, native: str = "") needs { net.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
     let from = "${RELEASES}/v${version}"
     std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part.clone() }
     let list = fetch_text("${from}/SHA256SUMS")?
     let sums = list.to_str() ?? fail .Bad { what: "Marrow" }
     let files: Vec<net.File> = []
     for name in names {
-        let sum = find_sum(sums, name) ?? fail .Bad { what: "Marrow" }
+        let sum = match find_sum(sums, name) {
+            .Ok(s) => s.clone()
+            .Missing => {
+                if !native.is_empty() && name == native && find_sum(sums, AGENT) is .Ok(_) { fail .NoMarrowHere }
+                fail .Bad { what: "Marrow" }
+            }
+            .Bad => fail .Bad { what: "Marrow" }
+        }
         files.push(net.File { url: "${from}/${name}", to: "${part}/${name}", digest: .Some(.Sha256(sum)) })
     }
     let began = std.sys.Clock.now()
@@ -187,7 +200,7 @@ priv fn bring_files(part: str, version: str, names: Vec<str>, tell: std.sync.Sin
 /// Unpacks `${part}/${name}` into `into`, and removes it.
 priv fn open_up(part: str, name: str, into: str) needs { std.sys.Fs, Machine } fails { Error } {
     let path = "${part}/${name}"
-    let bytes = std.sys.Fs.read(path) ?? fail .Disk { path }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, ARCHIVE_MAX) ?? fail .Disk { path }
     if name.ends_with(".zip") { let _ = unpack_zip(bytes.view_of(), into, [], 0)? } else { unpack_tar(bytes.view_of(), into, 0)? }
     std.sys.Fs.remove(path) ?? fail .Disk { path }
 }
@@ -228,13 +241,20 @@ priv fn bring_marrow(dir: str, version: str, game: str, on: Platform, schema: Sc
     errdefer std.sys.Fs.remove_tree(part) ?? ()
     let steps = std.sync.Channel.new<Progress>(1)
     let tell = steps.sink()
-    let got: Result<(), Error> = try bring_files(part, version, [AGENT, BRIDGE, native.clone()], tell)
+    let got: Result<(), Error> = try bring_files(part, version, [AGENT, BRIDGE, native.clone()], tell, native)
     tell.release()
     steps.release()
     if got is .Err(e) { fail e }
     open_up(part, native, "${part}/native")?
     let library = library_name(on.os)
-    std.sys.Fs.rename("${part}/native/lib/${library}", "${part}/${library}") ?? fail .Bad { what: "Marrow" }
+    let lib_from = "${part}/native/lib/${library}"
+    let lib_found: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.lstat(lib_from)
+    match lib_found {
+        .Ok(s) => if !(s.kind is .File) || s.len == 0 { fail .Bad { what: "Marrow" } }
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => fail .Bad { what: "Marrow" }
+        .Err(_) => fail .Disk { path: lib_from.clone() }
+    }
+    std.sys.Fs.rename(lib_from, "${part}/${library}") ?? fail .Bad { what: "Marrow" }
     let metal: Option<bool> = if on.os == .Mac { .Some(take_metal(part)?) } else { .None }
     std.sys.Fs.remove_tree("${part}/native") ?? fail .Disk { path: part.clone() }
     let supports = Supports {
@@ -279,7 +299,7 @@ priv fn workshop_at(root: str, on: Platform) -> Option<Workshop> needs { std.sys
 
 /// The workshop of a release in `dir`, if it is there. It only gets its name once it is whole.
 pub fn workshop_here(dir: str, version: str, on: Platform) -> Option<Workshop> needs { std.sys.Fs } {
-    if !is_plain(version) { return .None }
+    if !is_plain_version(version) { return .None }
     workshop_at("${dir}/${version}", on)
 }
 
@@ -293,7 +313,7 @@ priv fn bring_workshop(dir: str, version: str, on: Platform, tell: std.sync.Sink
     std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part.clone() }
     defer { std.sys.Fs.remove_tree(part) ?? () }
     let _ = tell.try_send(Progress { step: .Looking })
-    bring_files(dl, version, [native.clone(), sdk.clone()], tell)?
+    bring_files(dl, version, [native.clone(), sdk.clone()], tell, native)?
     let _ = tell.try_send(Progress { step: .Unpacking })
     // Separate staging folders keep the native archive from overwriting the verified SDK archive
     // or planting an `sdk` entry or symlink before the SDK is unpacked.
@@ -311,7 +331,7 @@ priv fn bring_workshop(dir: str, version: str, on: Platform, tell: std.sync.Sink
 /// Puts what it takes to build mods for a release into a folder of its own in `dir`, whole or not at
 /// all. Cancelling its task stops it.
 pub fn get_workshop(dir: str, version: str, on: Platform, tell: std.sync.Sink<Progress>) -> Workshop needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
-    if !is_plain(version) { fail .Bad { what: "Marrow" } }
+    if !is_plain_version(version) { fail .Bad { what: "Marrow" } }
     if workshop_here(dir, version, on) is .Some(w) { return w }
     let r: Result<(), Error> = try bring_workshop(dir, version, on, tell)
     if r is .Err(e) { fail blame(e) }
@@ -321,7 +341,7 @@ pub fn get_workshop(dir: str, version: str, on: Platform, tell: std.sync.Sink<Pr
 /// Puts a release into a folder of its own in `dir`, whole or not at all, saving `schema` in its
 /// `runtime.json` for offline launches when known.
 pub fn get_marrow(dir: str, version: str, game: str, on: Platform, schema: Schema = Schema {}) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
-    if !is_plain(version) { fail .Bad { what: "Marrow" } }
+    if !is_plain_version(version) { fail .Bad { what: "Marrow" } }
     let r: Result<(), Error> = try bring_marrow(dir, version, game, on, schema)
     if r is .Err(e) { fail blame(e) }
 }

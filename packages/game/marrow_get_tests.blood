@@ -347,3 +347,102 @@ test "a real release is put in place" {
         assert marrow_here(dir, "26.4.1", Platform.here()) == .Some(version)
     }
 }
+
+test "is_plain_version allows only bounded dotted ASCII digits" {
+    for good in ["0", "0.3.3", "26.4.1", "1.2.3.4", std.text.repeat("1", 24)] { assert is_plain_version(good) }
+    for bad in ["", ".", "..", "../0.3.3", "0.3.", ".0.3", "0..3", "v0.3.3", "0.3.3-rc1", "0.3.3/1", "0.3.3\\1", "0.3 3", std.text.repeat("1", 25)] {
+        assert !is_plain_version(bad)
+    }
+}
+
+test "a release without a native archive for this computer fails NoMarrowHere, not Bad" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        publish("0.3.6", "")?
+        let arm = Platform { os: .Linux, cpu: .Arm64 }
+        assert (try get_marrow("r", "0.3.6", "26.4.1", arm)) is .Err(.NoMarrowHere)
+        let a = Error.NoMarrowHere.advice()
+        assert a.said == "There is no Marrow for this computer yet."
+        assert a.todo == "Marrow runs on Windows and Linux (x86_64), and macOS on Apple Silicon."
+
+        // Missing bridge (with agent present) or missing agent altogether stays Bad { what: "Marrow" }.
+        publish_files("0.3.7", [("marrow-agent-core.jar", std.bytes.of_str("agent"))], "")
+        assert (try get_marrow("r", "0.3.7", "26.4.1", here())) is .Err(.Bad { what }) && what == "Marrow"
+        publish_files("0.3.8", [("marrow-bridge-core.jar", std.bytes.of_str("bridge"))], "")
+        assert (try get_marrow("r", "0.3.8", "26.4.1", arm)) is .Err(.Bad { what }) && what == "Marrow"
+
+        // A native archive listed with a malformed or uppercase digest is Bad, not NoMarrowHere.
+        let agent_sum = std.enc.hex_str(std.crypto.sha256("agent"))
+        let bridge_sum = std.enc.hex_str(std.crypto.sha256("bridge"))
+        for bad_sum in [std.text.repeat("A", 64), std.text.repeat("a", 63), "not-a-digest"] {
+            let sums = "${agent_sum}  marrow-agent-core.jar\n${bridge_sum}  marrow-bridge-core.jar\n${bad_sum}  marrow-v0.3.13-linux-arm64.tar.gz\n"
+            Script.put("${RELEASES}/v0.3.13/SHA256SUMS", std.bytes.of_str(sums))
+            assert (try get_marrow("r", "0.3.13", "26.4.1", arm)) is .Err(.Bad { what }) && what == "Marrow"
+        }
+
+        // Workshop also reports NoMarrowHere when the release lists the agent but not this platform's archive.
+        let steps = std.sync.Channel.new<Progress>(8)
+        defer steps.release()
+        let tell = steps.sink()
+        defer tell.release()
+        assert (try get_workshop("t", "0.3.6", arm, tell)) is .Err(.NoMarrowHere)
+        assert (try get_workshop("t", "0.3.8", arm, tell)) is .Err(.Bad { what }) && what == "Marrow"
+    }
+}
+
+test "runtime install and check refuse empty, folder and symlinked files" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        // open_up refuses a symlinked archive.
+        std.sys.Fs.make_dir_all("p")?
+        let z = zip.Archive.new()
+        z.put("bin/marrow.exe", "tool", .Deflated)?
+        std.sys.Fs.write("real.zip", z.to_bytes())?
+        std.sys.Fs.symlink("../real.zip", "p/link.zip")?
+        assert (try open_up("p", "link.zip", "p/out")) is .Err(.Disk { .. })
+
+        // An archive whose native library is empty or a folder is refused.
+        let empty_lib = zip.Archive.new()
+        empty_lib.put("lib/marrow.dll", "", .Deflated)?
+        publish_files("0.3.9", [("marrow-v0.3.9-windows-x86_64.zip", empty_lib.to_bytes()), ("marrow-agent-core.jar", std.bytes.of_str("agent")), ("marrow-bridge-core.jar", std.bytes.of_str("bridge"))], "")
+        assert (try get_marrow("r", "0.3.9", "26.4.1", here())) is .Err(.Bad { what }) && what == "Marrow"
+
+        let dir_lib = zip.Archive.new()
+        dir_lib.put("lib/marrow.dll/inside", "x", .Deflated)?
+        publish_files("0.3.10", [("marrow-v0.3.10-windows-x86_64.zip", dir_lib.to_bytes()), ("marrow-agent-core.jar", std.bytes.of_str("agent")), ("marrow-bridge-core.jar", std.bytes.of_str("bridge"))], "")
+        assert (try get_marrow("r", "0.3.10", "26.4.1", here())) is .Err(.Bad { what }) && what == "Marrow"
+
+        // A tar archive whose native library is a symlink is refused.
+        let mac = Platform { os: .Mac, cpu: .Arm64 }
+        let sym_entries: Vec<(tar.Header, str)> = [
+            (tar.Header.file("bin/marrow", 4), "tool")
+            (tar.Header.symlink("lib/libmarrow.dylib", "../bin/marrow"), "")
+        ]
+        publish_files("0.3.11", [("marrow-v0.3.11-macos-arm64.tar.gz", tarred(sym_entries)?), ("marrow-agent-core.jar", std.bytes.of_str("agent")), ("marrow-bridge-core.jar", std.bytes.of_str("bridge"))], "")
+        assert (try get_marrow("r", "0.3.11", "26.4.1", mac)) is .Err(.Bad { what }) && what == "Marrow"
+
+        // Runtime.check refuses empty, folder, and symlinked core files, and symlinked runtime.json.
+        publish("0.3.12", "")?
+        get_marrow("r", "0.3.12", "26.4.1", here(), Schema { hash: "0x00000000000000AA" })?
+        std.sys.Fs.write("r/target", std.bytes.of_str("ok"))?
+        let rt = Runtime { dir: "r/0.3.12" }
+        for name in ["marrow-agent-core.jar", "marrow-bridge-core.jar", "marrow.dll"] {
+            let path = "r/0.3.12/${name}"
+            std.sys.Fs.write(path, [])?
+            assert (try rt.check("26.4.1", here())) is .Err(.NoMarrow)
+            std.sys.Fs.remove(path)?
+            std.sys.Fs.make_dir_all(path)?
+            assert (try rt.check("26.4.1", here())) is .Err(.NoMarrow)
+            std.sys.Fs.remove_tree(path)?
+            std.sys.Fs.symlink("../target", path)?
+            assert (try rt.check("26.4.1", here())) is .Err(.NoMarrow)
+            std.sys.Fs.remove(path)?
+            std.sys.Fs.write(path, std.bytes.of_str("ok"))?
+        }
+        assert (try rt.check("26.4.1", here())) is .Ok(_)
+        let meta = std.sys.Fs.read("r/0.3.12/runtime.json")?
+        std.sys.Fs.write("r/meta.json", meta)?
+        std.sys.Fs.remove("r/0.3.12/runtime.json")?
+        std.sys.Fs.symlink("../meta.json", "r/0.3.12/runtime.json")?
+        assert (try rt.check("26.4.1", here())) is .Err(.MarrowCannot { .. })
+        assert installed_schema("r", "0.3.12") == Schema {}
+    }
+}

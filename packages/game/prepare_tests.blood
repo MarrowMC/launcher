@@ -48,7 +48,7 @@ test "what another launcher has is copied, if it is the real thing" {
         }
         assert try_prepare("s", "one") is .Ok(_)
         let asked = Script.asked()
-        assert !asked.contains("https://t/lib") && !asked.contains(sound_url("shared sound")) && asked.contains("https://t/client-one")
+        assert !asked.contains("https://piston-data.mojang.com/lib") && !asked.contains(sound_url("shared sound")) && asked.contains("https://piston-data.mojang.com/client-one")
         assert std.sys.Fs.read_text("s/libraries/a/b.jar")? == "library" && std.sys.Fs.read_text("s/versions/one/one.jar")? == "client one"
         assert std.sys.Fs.read_text("theirs/versions/one/one.jar")? == "client 0ne"
         assert try_finish("s", "one", ["nowhere", "theirs"]) is .Ok(_) && !(Script.asked().contains(sound_url("a song")))
@@ -94,15 +94,15 @@ test "a second version fetches only what the first did not" {
         let _ = Script.asked()
         assert try_prepare("s", "two") is .Ok(_)
         let asked = Script.asked()
-        assert asked.contains("https://t/client-two") && asked.contains(sound_url("sound of two"))
-        assert !asked.contains("https://t/lib") && !asked.contains("https://t/javaw") && !asked.contains(sound_url("shared sound"))
+        assert asked.contains("https://piston-data.mojang.com/client-two") && asked.contains(sound_url("sound of two"))
+        assert !asked.contains("https://piston-data.mojang.com/lib") && !asked.contains("https://piston-data.mojang.com/javaw") && !asked.contains(sound_url("shared sound"))
     }
 }
 
 test "an install that broke off carries on where it was" {
     provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
         open_site()
-        Script.drop("https://t/lib")
+        Script.drop("https://piston-data.mojang.com/lib")
         assert try_prepare("s", "one") == .Err("Could not reach Mojang.")
         assert !(std.sys.Fs.exists("s/receipts/one")?) && !(std.sys.Fs.exists("s/libraries/a/b.jar")?)
         let had = [std.sys.Fs.exists("s/${p}")? for p in ["versions/one/one.jar", "java/j-25/bin/javaw.exe"]]
@@ -110,7 +110,7 @@ test "an install that broke off carries on where it was" {
         let _ = Script.asked()
         assert try_prepare("s", "one") is .Ok(_)
         let asked = Script.asked()
-        assert asked.contains("https://t/lib") && asked.contains("https://t/client-one") != had[0] && asked.contains("https://t/javaw") != had[1]
+        assert asked.contains("https://piston-data.mojang.com/lib") && asked.contains("https://piston-data.mojang.com/client-one") != had[0] && asked.contains("https://piston-data.mojang.com/javaw") != had[1]
     }
 }
 
@@ -121,7 +121,7 @@ test "a file that changed is noticed and replaced, and nothing else is fetched" 
         let _ = Script.asked()
         std.sys.Fs.write("s/versions/one/one.jar", std.bytes.of_str("damage"))?
         assert try_prepare("s", "one") is .Ok(_)
-        assert Script.asked() == [JAVA_LIST, "https://t/client-one"] && std.sys.Fs.read_text("s/versions/one/one.jar")? == "client one"
+        assert Script.asked() == [JAVA_LIST, "https://piston-data.mojang.com/client-one"] && std.sys.Fs.read_text("s/versions/one/one.jar")? == "client one"
     }
 }
 
@@ -153,7 +153,7 @@ test "a missing or damaged file crash asks for the install to be doubted" {
 test "bytes that are not the promised ones never get a file's name" {
     provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
         open_site()
-        Script.put("https://t/lib", std.bytes.of_str("librarY"))
+        Script.put("https://piston-data.mojang.com/lib", std.bytes.of_str("librarY"))
         assert try_prepare("s", "one") == .Err("Download failed verification.") && !(std.sys.Fs.exists("s/libraries/a/b.jar")?)
     }
 }
@@ -196,7 +196,7 @@ test "two packs preparing at once both end up whole" {
         let (a, b) = all { try_prepare(store, "one"), try_prepare(store, "two") }
         assert a is .Ok(_) && b is .Ok(_)
         assert is_ready(store, "one", here()) is .Some(_) && is_ready(store, "two", here()) is .Some(_)
-        assert [u.clone() for u in Script.asked() if u == "https://t/lib"].len() == 1
+        assert [u.clone() for u in Script.asked() if u == "https://piston-data.mojang.com/lib"].len() == 1
     }
 }
 
