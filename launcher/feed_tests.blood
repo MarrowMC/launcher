@@ -59,4 +59,35 @@ test "an entry nobody can read is left out, and the others are still found" {
     assert [e.id.clone() for e in feed.entries()] == ["glow", "new", "fresh", "${SHADER}dawn"]
     let bad: Option<Feed> = try read_feed("<html>")
     assert bad is .None
+    // Too many are refused before any of them is read by itself.
+    let many = "0"
+    for _ in 0..ENTRIES_MAX { many.push(",0") }
+    let long: Option<Feed> = try read_feed("{\"schema\":1,\"mods\":[${many}]}")
+    assert long is .None
+}
+
+priv fn glow_index(v: str, builds: str) -> Vec<Entry> { (read_feed("{\"schema\":1,\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"latest\":\"${v}\",\"builds\":[${builds}]}]}") ?? Feed { schema: 1 }).entries() }
+priv fn glow_page(yanked: bool) -> Option<Entry> {
+    let on = store.this_system()
+    read_entry("{\"schema\":1,\"id\":\"glow\",\"name\":\"Glow\",\"versions\":[{\"version\":\"0.0.2\",\"yanked\":${yanked},\"layers\":[{\"kind\":\"clot-${on}\",\"sdk_schema_hash\":\"0x2\"}]},{\"version\":\"0.0.3\",\"layers\":[{\"kind\":\"code\",\"sdk_schema_hash\":\"0x3\"}]}]}", false)
+}
+
+test "a version that is not built yet does not take the one before it away" {
+    let on = store.this_system()
+    let had = Catalogue.from(glow_index("0.0.2", "\"${on}\""))
+    assert had.entries[0].ready == .Some(true)
+    // Published some minutes ago, and its builds are still being made.
+    let soon = had.renewed(glow_index("0.0.3", ""))
+    assert soon.entries[0].version() == "0.0.2" && soon.entries[0].ready == .Some(true)
+    let done = soon.renewed(glow_index("0.0.3", "\"${on}\""))
+    assert done.entries[0].version() == "0.0.3" && done.entries[0].ready == .Some(true)
+    // Somebody who never saw it before is told by its own page.
+    let new = Catalogue.from(glow_index("0.0.3", ""))
+    assert new.entries[0].ready == .Some(false)
+    if glow_page(false) is .Some(e) { new.tell(e) }
+    assert new.entries[0].version() == "0.0.2" && new.entries[0].ready == .Some(true) && new.entries[0].schemas == ["0x2"] && new.entries[0].releases.len() == 2
+    assert new.renewed(glow_index("0.0.3", "")).entries[0].version() == "0.0.2"
+    // Unless that one was taken back.
+    if glow_page(true) is .Some(e) { new.tell(e) }
+    assert new.entries[0].version() == "0.0.3" && new.entries[0].ready == .Some(false)
 }
