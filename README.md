@@ -9,7 +9,7 @@ In development. The first version, `0.0.1`, is being prepared. `CHANGELOG.md` sa
 
 - **Game:** unmodified Minecraft Java Edition `26.4.1` on JDK 25. The launcher gets both.
 - **Systems:** Windows x86_64 is the one it is built and tested on. On Linux x86_64 it builds, passes its tests and
-  starts Minecraft, but nobody has opened a world there yet. The code for macOS, and for arm64, has not been verified.
+  has played a world, but only in a container without a real graphics card or desktop. The code for macOS, and for arm64, has not been verified.
 - **Mods:** a mod from the registry can be played once the registry has a build of it for your kind of computer.
   Not every mod has one yet. The launcher builds only the mods you are making yourself.
 - **Sign-in:** for testing only. `packages/account/stand_in.blood` uses Minecraft's own client ID and has to be
