@@ -49,7 +49,7 @@ test "the small bone keeps its dark beside the keys, down to the smallest window
     assert s.wanted.contains(SMALL_BONE) && !is_captured(SMALL_BONE)
     small_window(mut s)
     let w = plain_scene(s)
-    let open = w.rect_of(page_id().child("home").child("words").child("keys").child("open")) ?? assert false
+    let open = w.rect_of(page_id().child("home").child("words").child("keys").child("new")) ?? assert false
     // The head of the bone begins this far into its picture, and the keys end above its shaft.
     let head = WINDOW_MIN_W + bone_out(s.win) - SMALL_BONE_SIZE.w + BONE_HEAD_AT
     assert open.x + open.w <= head && open.y + open.h - (WINDOW_MIN_H - SMALL_BONE_SIZE.h + BONE_DOWN) <= 170.0
@@ -152,6 +152,9 @@ test "a double click on Play does not grant access when a question lands under t
     assert s.approved.lookup("p1") == .Some(["ember@2:Process"])
 }
 
+/// Keys on Play keep to this much of the page, where the print is still dark.
+priv const KEYS_CLEAR: f32 = 480.0
+
 test "after trouble the same can be tried again beside its cure, and no key moves" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "A mod with a very long name", version: "1" }] }], 1_000_000)
     s.ram_mb = 32_768
@@ -162,9 +165,12 @@ test "after trouble the same can be tried again beside its cure, and no key move
         let asks = fix is .Allow(_) | .AllowCaps { .. }
         s.trouble = .Some(Trouble { id: "p1", said: "Something long enough went wrong here to need a second line.", todo: "And this is what can be done about it, which is long as well.", log: if asks { "" } else { "x" }, fix: fix.clone() })
         let w = plain_scene(s)
-        assert w.rect_of(keys.child("edit")) == .Some(was)
+        // A question has keys of its own in that place.
+        assert if asks { w.rect_of(keys.child("once")) is .Some(o) && o.x == was.x && o.y == was.y } else { w.rect_of(keys.child("edit")) == .Some(was) }
         assert (w.rect_of(keys.child("retry")) is .Some(_)) == !asks
-        if !asks { assert w.rect_of(keys.child("log")) is .Some(l) && l.x + l.w <= WINDOW_MIN_W }
+        let also = page_id().child("home").child("words").child("top").child("also")
+        assert (w.rect_of(also.child("log")) is .Some(_)) == !asks && (w.rect_of(also.child("copy")) is .Some(_)) == !asks
+        if w.rect_of(keys.child(if asks { "without" } else { "retry" })) is .Some(r) { assert r.x + r.w <= RAIL_W + EDGE + KEYS_CLEAR }
     }
 }
 
@@ -186,7 +192,8 @@ test "a long permission question stays below the top edge and scrolls without mo
         let title = w.rect_of(top.child("said").child("title")) ?? assert false
         let say_id = top.child("said").child(turn_key("say", s.trouble_turn))
         let say = w.rect_of(say_id) ?? assert false
-        assert title.y >= SILL_H && w.rect_of(top.child("keys").child("edit")) == .Some(was)
+        // A question has a key of its own where the way to edit the pack was.
+        assert title.y >= SILL_H && w.rect_of(top.child("keys").child("once")) is .Some(o) && o.x == was.x && o.y == was.y
         w.input_with(mut s, .Wheel { x: say.x + 20.0, y: say.y + 20.0, dy: 120.0, precise: true }, paint, react)
         let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
         assert w.scroll_of(say_id) > 0.0
@@ -744,7 +751,7 @@ test "row ends fit without clipping, negative edit times stay safe, and is_still
     let (prr, ver) = (pw.rect_of(proom) ?? assert false, pw.rect_of(proom.child("rest").child("version")) ?? assert false)
     assert ver.x >= prr.x && ver.x + ver.w <= prr.x + prr.w
     // Stale indices or another tab never trap in is_still.
-    s.inside = [99]
+    s.lines = [.Of(99)]
     assert !s.is_still(page_id().child("mods").child("list").index(0).child("mod").index(99))
     s.at = .Some(99)
     assert !s.is_still(page_id().child("mods").child("list").index(0).child("mod").index(0))

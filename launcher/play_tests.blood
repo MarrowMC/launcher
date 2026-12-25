@@ -1,0 +1,607 @@
+/// The way into a game: the first pack, Play and what it asks.
+namespace launcher
+
+test "a capture is shown below its counter, and the factory without the hand and the hotbar" {
+    // Each texel says where it was, in hundredths.
+    let src = image.Image { w: 100, h: 100, pixels: [0u8 for _ in 0u64..40_000] }
+    for y in 0u64..100 { for x in 0u64..100 { src.pixels[(y * 100 + x) * 4] = x.to_u8(); src.pixels[(y * 100 + x) * 4 + 1] = y.to_u8() } }
+    let to = ui.Size { w: 1.0, h: 1.0 }
+    let plain = crop(src, to, cut_of("coast", true))
+    assert plain.pixels[1] == 7u8 && plain.pixels[plain.pixels.len() - 3] == 99u8
+    let cut = crop(src, to, cut_of("factory", true))
+    let end = cut.pixels.len() - 4
+    assert cut.pixels[0] == 15u8 && cut.pixels[1] == 7u8 && cut.pixels[end] < 78u8 && cut.pixels[end + 1] < 71u8
+    // A player's own picture has no counter, whatever it is called.
+    assert crop(src, to, cut_of("factory", false)).pixels.len() == src.pixels.len()
+    assert WORLDS.all({ a => is_id(a) }) && !WORLDS.any({ a => a == "violet" || a == "amber" })
+}
+
+priv fn at_play(move p: Pack) -> State {
+    let s = State.open(sample(), [move p], 1_000_000)
+    s.know(me_book())
+    s.play_pack(0)
+    move s
+}
+
+priv fn play_top() -> ui.Id { page_id().child("home").child("words").child("top") }
+
+test "what a pack runs on is short, ends before the picture, and offers nothing new in trouble or in a game" {
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, marrow: "0.3.10", items: [Item { id: "ember", name: "Ember", version: "0.0.1" }] })
+    assert runs_short(s.packs[0]) == "26.4.1 · Marrow 0.3.10" && runs_short(Pack { id: "p", name: "", game: GAME_LATEST }) == "Minecraft 26.4.1"
+    s.newest.insert(GAME_LATEST.clone(), "0.3.12")
+    small_window(mut s)
+    let line = play_top().child("said").child("room").child("line")
+    let w = plain_scene(s)
+    assert w.rect_of(line.child("made").child("next")) is .Some(_) && w.rect_of(line) is .Some(l) && l.x + l.w <= RAIL_W + EDGE + ASIDE_W
+    s.playing = .Some(Playing { id: "p1", at: .Running })
+    let on = plain_scene(s)
+    assert on.rect_of(line.child("made")) is .Some(_) && on.rect_of(line.child("made").child("next")) is .None && on.rect_of(line.child("fresh")) is .None
+    s.playing = .None
+    s.trouble = .Some(Trouble { id: "p1", said: "x", todo: "y", log: "", fix: .Nothing })
+    assert plain_scene(s).rect_of(line.child("made").child("next")) is .None
+}
+test "a log is copied without the player's own folder and without what lets them in" {
+    let text = "at C:\\Play\\Ann\\x and C:/Play/Ann/y\njava_command: Main --accessToken abc.DEF-1 --userType msa\n[\"--accessToken\", \"abc\", \"--uuid\"]\n--accessToken"
+    let out = sendable(text, "C:/Play/Ann")
+    assert out == "at ~\\x and ~/y\njava_command: Main --accessToken <token> --userType msa\n[\"--accessToken\", \"<token>\", \"--uuid\"]\n--accessToken<token>"
+    assert sendable("plain", "") == "plain"
+    assert sendable("file:///C:/Play/Ann%20Mari%C3%A9/x.jar and C:/Play/Ann Mari\u{e9}/y", "C:/Play/Ann Mari\u{e9}") == "file:///~/x.jar and ~/y"
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST })
+    s.trouble = .Some(Trouble { id: "p1", said: "x", todo: "y", log: "/a/b.log", fix: .Nothing })
+    s.errands.clear()
+    tell_it(mut s, .CopyLog)
+    assert s.errands.len() == 1 && s.errands[0] is .CopyLog(p) && p == "/a/b.log"
+}
+test "what mods ask for can be allowed for one game, and is asked about before the next" {
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")], trusted: ["vein"] })
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary(["ember", hears("ember")]))
+    // The second half of a double click on Play is no answer.
+    s.hasty = true
+    tell_it(mut s, .Mend)
+    tell_it(mut s, .AllowOnce)
+    tell_it(mut s, .PlayWithout)
+    assert s.starts.is_empty() && s.packs[0].trusted == ["vein"]
+    s.hasty = false
+    tell_it(mut s, .AllowOnce)
+    assert s.starts.len() == 1 && s.starts[0].trusted == ["vein", "ember", "mic:ember"] && s.packs[0].trusted == ["vein"]
+    // The next question of the same start keeps the first answer.
+    s.hear(.AskCaps { gains: [store.Gain { id: "vein", version: "2.0.0", caps: ["Fs"] }], wary: [] })
+    s.hasty = false
+    tell_it(mut s, .AllowOnce)
+    assert s.starts.len() == 2 && s.starts[1].trusted.contains("ember") && s.starts[1].approved.contains("vein@2.0.0:Fs")
+    assert s.packs[0].lent == ["vein:Fs"] && s.starts[1].lent == ["vein:Fs"]
+    s.hear(.Starting)
+    s.hear(.Closed)
+    s.hasty = false
+    tell_it(mut s, .Play)
+    assert s.starts[2].trusted == ["vein"] && s.starts[2].approved.is_empty() && s.starts[2].lent == ["vein:Fs"]
+    // A yes for good ends that, and so does taking the mod out.
+    let _ = s.mend(0, .AllowCaps { trust: [], caps: ["vein@2.0.0:Fs"] })
+    assert s.packs[0].lent.is_empty()
+    s.packs[0].lent = ["vein:Fs", "ember:Net"]
+    s.packs[0].remove("vein")
+    assert s.packs[0].lent == ["ember:Net"]
+}
+
+test "what was allowed for one game is new again for the next" {
+    provide { std.sys.MemFs } {
+        let plan = store.Plan { game: GAME_LATEST, mods: [store.Found { mod: store.Mod { id: "vein", version: "2.0.0", layers: [] }, here: [] }], lost: [], left: 0, offline: false }
+        let s = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "", memory_mb: 0, trusted: ["vein"], lent: ["vein:Fs", "gone:Fs"] }
+        let lock = store.Lock { mods: [plan.mods[0].mod.clone()] }
+        // Nobody can say any more whether it still asks for that, so nothing is made up.
+        assert pack_gains("/m", s, plan, .Some(lock.clone())).is_empty()
+        std.sys.Fs.make_dir_all("/m/registry/v1/mods")?
+        let sum = std.text.repeat("a", 64)
+        std.sys.Fs.write("/m/registry/v1/mods/vein.json", std.bytes.of_str("{\"schema\":1,\"id\":\"vein\",\"versions\":[{\"version\":\"2.0.0\",\"mc\":\"26.4.1\",\"caps\":[\"Fs\"],\"layers\":[{\"kind\":\"code\",\"blake3\":\"${sum}\",\"size\":9,\"urls\":[\"https://github.com/a/b/releases/download/v1/vein.zip\"]}]}]}"))?
+        let again = pack_gains("/m", s, plan, .Some(lock.clone()))
+        assert again.len() == 1 && again[0].id == "vein" && again[0].version == "2.0.0" && again[0].caps == ["Fs"]
+        s.approved = ["vein@2.0.0:Fs"]
+        assert pack_gains("/m", s, plan, .Some(lock)).is_empty()
+    }
+}
+
+test "a pack can be played without the mods that ask, and without what leans on them" {
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein"), Item { id: "own", name: "Own", version: "1", dir: "/dev/own" }] })
+    let lean = s.packs[0].items.find_index({ i => i.leans_on(s.catalogue, "ember") })
+    assert s.asked_of(s.packs[0], .Allow(["mic:${local_trust_key("/dev/own")}"])) == ["own"]
+    let gone = s.asked_of(s.packs[0], .AllowCaps { trust: [], caps: ["ember@2:Fs"] })
+    assert gone.contains("ember") && (lean is .None || gone.len() == 2)
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary(["ember"]))
+    tell_it(mut s, .PlayWithout)
+    assert !s.packs[0].items[0].on && s.packs[0].trusted.is_empty() && s.starts.len() == 1 && !s.starts[0].mods.any({ m => m.id == "ember" })
+    tell_it(mut s, .Undo)
+    assert s.packs[0].items[0].on
+}
+
+test "however much is said, Play's name stays on the page and nothing reaches the pictures" {
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+    s.packs.push(Pack { id: "p2", name: "B", game: GAME_LATEST })
+    let words = page_id().child("home").child("words").child("top")
+    for small in [false, true] {
+        if small { small_window(mut s) }
+        for n in [1u64, 6, 30] {
+            s.trouble = .Some(Trouble { id: "p1", said: std.text.repeat("ember can reach your files. ", n), todo: "Allow that only for mods you trust.", log: "", fix: .Allow(["ember"]) })
+            let w = plain_scene(s)
+            let title = w.rect_of(words.child("said").child("title")) ?? assert false
+            let also = w.rect_of(words.child("also")) ?? assert false
+            let foot = w.rect_of(page_id().child("home").child("others").child("which")) ?? assert false
+            assert title.y >= 16.0 && also.y + also.h <= foot.y
+        }
+    }
+}
+test "Play says that those are worlds, and leads to them where there is no room" {
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST })
+    s.packs.push(Pack { id: "p2", name: "B", game: GAME_LATEST })
+    s.worlds = [World { folder: "a", name: "A" }, World { folder: "b", name: "B" }, World { folder: "c", name: "C" }]
+    let words = page_id().child("home").child("words")
+    let foot = page_id().child("home").child("others").child("which")
+    let w = plain_scene(s)
+    assert w.rect_of(words.child("worlds").child("label")) is .Some(_) && w.rect_of(words.child("far")) is .None
+    let last = w.rect_of(words.child("worlds").child("world").index(2)) ?? assert false
+    assert w.rect_of(foot) is .Some(f) && last.y + last.h <= f.y
+    small_window(mut s)
+    let low = plain_scene(s)
+    assert low.rect_of(words.child("worlds")) is .None
+    let far = low.rect_of(words.child("far")) ?? assert false
+    assert low.rect_of(foot) is .Some(f) && far.y + far.h <= f.y
+    low.input_with(mut s, .Activate { id: words.child("far").child("worlds") }, paint, react)
+    assert s.page is .Pack && s.tab is .Worlds
+}
+
+test "signing in for a pack says which, and going back forgets both" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "Long winter", game: GAME_LATEST }], 1_000_000)
+    s.enter(.Packs)
+    tell_it(mut s, .PlayAt(1))
+    assert s.page is .Account && s.bound == "p2" && s.bound_name() == "Long winter"
+    let w = plain_scene(s)
+    let out = page_id().child("account").child("out").child("back")
+    assert w.rect_of(out) is .Some(_)
+    tell_it(mut s, .SignIn(.Browser))
+    let on = plain_scene(s)
+    on.input_with(mut s, .Activate { id: out }, paint, react)
+    assert s.page is .Home && s.bound.is_empty() && s.entering is .None && s.stop_entering
+    // It goes by the pack and not by its place, and another pack is not played instead.
+    s.stop_entering = false
+    tell_it(mut s, .Play)
+    tell_it(mut s, .SignIn(.Browser))
+    let _ = s.packs.remove(0)?
+    s.hear(.Known(me_book()))
+    assert s.starts.len() == 1 && s.starts[0].id == "p2" && s.bound.is_empty()
+    // Cancel goes back too. Without a pack it stays on the page.
+    let t = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    tell_it(mut t, .Play)
+    tell_it(mut t, .SignIn(.Browser))
+    tell_it(mut t, .StayOut)
+    assert t.page is .Home && t.bound.is_empty()
+    tell_it(mut t, .Account)
+    tell_it(mut t, .SignIn(.Browser))
+    tell_it(mut t, .StayOut)
+    assert t.page is .Account && t.entering is .None && plain_scene(t).rect_of(out) is .None
+}
+
+test "what anybody may download comes while the player signs in, and stops with that" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "1.0.0")] }], 1_000_000)
+    tell_it(mut s, .Play)
+    // Nothing starts: it is only fetched, for nobody, and under a number.
+    assert s.starts.is_empty() && s.playing is .None && s.aheads.len() == 1 && s.aheads[0].ahead == 1 && s.aheads[0].uuid.is_empty()
+    let sent = s.coming[0].n
+    assert s.gets.any({ g => g.n == sent && !g.look }) && s.coming.len() == 1
+    s.hear(.Ahead { n: 1, got: game.Progress { step: .Downloading, done: 10 * MB, total: 100 * MB } })
+    assert s.ahead_words() == "Getting Minecraft meanwhile. 10 of 100 MB."
+    let bar = page_id().child("account").child("meanwhile").child("room").child("channel")
+    assert plain_scene(s).rect_of(bar) is .Some(_)
+    // Back stops both, and says nothing.
+    tell_it(mut s, .Back)
+    assert s.stop_game && s.ahead is .None && s.coming.is_empty() && s.ungets == [sent] && s.notice is .None
+    // What the first one still says is not about the second.
+    s.stop_game = false
+    tell_it(mut s, .Play)
+    s.hear(.Ahead { n: 1, got: game.Progress { step: .Downloading, done: 90 * MB, total: 100 * MB } })
+    s.hear(.AheadOver { n: 1, here: true })
+    assert s.ahead_words() == "Getting Minecraft meanwhile."
+    s.hear(.AheadOver { n: 2, here: true })
+    assert s.ahead_words().starts_with("Minecraft is here.")
+    // Once they are in, the pack is played, and its mods go on coming.
+    tell_it(mut s, .SignIn(.Browser))
+    s.hear(.Known(me_book()))
+    assert s.stop_game && s.ahead is .None && s.starts.len() == 1 && s.starts[0].ahead == 0 && s.starts[0].uuid == "u" && s.coming.len() == 1
+}
+
+test "a game does not start behind the back of whoever left the sign-in page" {
+    let ways: Vec<Msg> = [.Packs, .Browse, .Settings, .Home, .NewPack, .OpenShared]
+    for way in ways {
+        let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "1.0.0")] }], 1_000_000)
+        tell_it(mut s, .Play)
+        tell_it(mut s, .SignIn(.Browser))
+        let sent = s.coming[0].n
+        tell_it(mut s, way.clone())
+        let page = s.page
+        // Nothing comes for that game any more, but they can still finish signing in.
+        assert s.bound.is_empty() && s.ahead is .None && s.stop_game && s.ungets == [sent] && s.entering is .Some(_) && !s.stop_entering
+        s.hear(.Known(me_book()))
+        assert s.me() is .Some(_) && s.starts.is_empty() && s.playing is .None && s.page == page
+    }
+}
+
+test "whoever has to sign in again to play is told for which pack, and plays it after that" {
+    let title = account_words().child("name").child("title")
+    let s = State.open(sample(), [Pack { id: "p1", name: "Long winter", game: GAME_LATEST }], 1_000_000)
+    s.know(me_book())
+    tell_it(mut s, .Play)
+    assert s.starts.len() == 1
+    s.starts.clear()
+    s.hear(.Turned(.SignInAgain))
+    assert s.page is .Account && s.playing is .None && sign_words(s) == "Sign in to play Long winter" && s.aheads.len() == 1
+    let w = plain_scene(s)
+    assert w.rect_of(title) is .Some(_) && w.rect_of(page_id().child("account").child("out").child("back")) is .Some(_)
+    // Another try that fails still says it.
+    tell_it(mut s, .SignIn(.Browser))
+    s.hear(.Turned(.Expired))
+    assert sign_words(s) == "Sign in to play Long winter" && plain_scene(s).rect_of(title) is .Some(_)
+    tell_it(mut s, .SignIn(.Browser))
+    s.hear(.Known(me_book()))
+    assert s.starts.len() == 1 && s.starts[0].id == "p1" && s.bound.is_empty() && sign_words(s) == "Sign in to play."
+}
+
+test "whoever does not own the game stops getting it" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    tell_it(mut s, .Play)
+    tell_it(mut s, .SignIn(.Browser))
+    s.hear(.Turned(.Offline))
+    assert s.ahead is .Some(_) && !s.stop_game
+    tell_it(mut s, .SignIn(.Browser))
+    s.hear(.Turned(.NotOwned))
+    assert s.ahead is .None && s.stop_game && s.starts.is_empty() && s.page is .Account
+}
+
+test "one press on the first page makes the pack, with its shader, and goes on to playing" {
+    let c = sample()
+    let at = c.find("starter", true) ?? 99
+    for look in [true, false] {
+        for known_who in [true, false] {
+            let s = State.open(c.clone(), [], 1_000_000)
+            s.catalogue.entries[at].suggests = "chandelier"
+            if known_who { s.know(me_book()) }
+            assert s.starter() == .Some(at)
+            tell_it(mut s, .WithLook(look))
+            let w = plain_scene(s)
+            let keys = page_id().child("home").child("words").child("keys")
+            let was = (w.rect_of(keys.child("start")), w.rect_of(keys.child("new")))
+            w.input_with(mut s, .Activate { id: keys.child("start") }, paint, react)
+            // It is looked up first, and the key says so in its own place.
+            assert s.packs.is_empty() && s.coming.len() == 1
+            let on = plain_scene(s)
+            assert was.0 is .Some(_) && on.rect_of(keys.child("busy")) == was.0 && on.rect_of(keys.child("new")) == was.1
+            s.found_out("starter", true, false)
+            assert s.packs.len() == 1 && s.packs[0].from == "starter" && s.packs[0].has("chandelier") == look && s.packs[0].draft().is_empty() && s.notice is .None && !s.hasty
+            if known_who { assert s.page is .Home && s.starts.len() == 1 && s.starts[0].id == s.packs[0].id }
+            else { assert s.page is .Account && s.bound == s.packs[0].id && s.aheads.len() == 1 && s.bound_name() == "Starter" }
+        }
+    }
+}
+
+test "the first pack does not start behind the back of whoever went elsewhere or called it off" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.know(me_book())
+    let at = s.starter() ?? 99
+    tell_it(mut s, .PlayReady(at))
+    tell_it(mut s, .Browse)
+    s.found_out("starter", true, false)
+    assert s.packs.len() == 1 && s.page is .Browse && s.starts.is_empty()
+    let t = State.open(sample(), [], 1_000_000)
+    t.know(me_book())
+    tell_it(mut t, .PlayReady(at))
+    tell_it(mut t, .CallOff(t.coming[0].n))
+    t.found_out("starter", true, false)
+    assert t.packs.is_empty() && t.starts.is_empty()
+    // Without a catalogue nothing is made up.
+    let none = State.open(Catalogue.from([]), [], 1_000_000)
+    assert none.starter() is .None && plain_scene(none).rect_of(page_id().child("home").child("words").child("keys").child("new")) is .Some(_)
+}
+
+test "a press on a pack's row opens that pack, and what is newer in it can be pressed" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.0.1" }] }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    s.newer.insert(newer_key(s.packs[0], s.packs[0].items[0], s.catalogue.entries[s.catalogue.find("ember") ?? 0].version()), s.catalogue.entries[s.catalogue.find("ember") ?? 0].version())
+    s.enter(.Packs)
+    let list = page_id().child("packs").child("list")
+    let at = s.shelf.find_index({ i => i == 0 }) ?? 9
+    let row = list.index(at).child("pack").index(0)
+    let w = plain_scene(s)
+    let fresh = row.child("what").child("words").child("past").child("fresh")
+    assert w.rect_of(fresh) is .Some(_) == !s.fresh_words(s.packs[0]).is_empty() && !s.fresh_words(s.packs[0]).is_empty()
+    w.input_with(mut s, .Activate { id: fresh }, paint, react)
+    assert s.page is .Pack && s.at == .Some(0) && s.tab is .Mods
+    s.enter(.Packs)
+    let other = s.shelf.find_index({ i => i == 1 }) ?? 9
+    let again = plain_scene(s)
+    again.input_with(mut s, .Activate { id: list.index(other).child("pack").index(1) }, paint, react)
+    assert s.page is .Pack && s.at == .Some(1)
+    // Back leads to the list, and its key plays.
+    tell_it(mut s, .Back)
+    assert s.page is .Packs
+}
+
+test "a pack's page has a way back, and a name that takes the pointer and the keyboard" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.enter(.Packs)
+    tell_it(mut s, .EditAt(0))
+    let w = plain_scene(s)
+    let name = w.rect_of(name_id()) ?? assert false
+    assert w.rect_of(name_id()) is .Some(_) && name.w > 100.0
+    // The pen lies over the field and leaves the press to it.
+    w.input_with(mut s, .Down { x: name.x + 34.0, y: name.y + 19.0 }, paint, react)
+    w.input_with(mut s, .Up { x: name.x + 34.0, y: name.y + 19.0 }, paint, react)
+    w.input_with(mut s, .Key { key: .Char { ch: 'b' } }, paint, react)
+    assert s.packs[0].name.contains("b")
+    let on = plain_scene(s)
+    on.input_with(mut s, .Activate { id: page_id().child("head").child("out").child("back") }, paint, react)
+    assert s.page is .Packs
+}
+
+test "a pack's shaders stand under a heading of their own, the one in use is named, and a suggested one is offered" {
+    let c = sample()
+    c.entries[c.find("starter", true) ?? 0].suggests = "shader/bloodstream.x"
+    let look = c.entries[c.find("ember") ?? 0].clone()
+    let packed = "shader/+BSL_v10"
+    let s = State.open(move c, [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: packed.clone(), name: "BSL", version: "" }, Item { id: "shader/+Sildur", name: "Sildur", version: "" }, item("ember"), item("vein")] }], 1_000_000)
+    s.show_pack(0)
+    assert s.lines.len() == 5 && s.lines[2] == .Shaders(2) && s.errands.any({ e => e is .Worn(_) })
+    assert s.wears(s.packs[0]).is_empty()
+    s.worn_for = "p1"
+    s.worn = look_of(packed)
+    s.worn_among = [packed.clone(), "shader/+Sildur"]
+    assert s.wears(s.packs[0]) == packed
+    // One that is new since then is what the next game starts with, and one that is off is not.
+    s.worn_among = [packed.clone()]
+    assert s.wears(s.packs[0]) == "shader/+Sildur"
+    s.packs[0].items[1].on = false
+    assert s.wears(s.packs[0]) == packed
+    // Fewer than eight fit in one look.
+    assert !s.finds_within()
+    for n in 0..4 { s.packs[0].items.push(item("m${n}")) }
+    assert s.finds_within() && look.id == "ember"
+}
+
+test "the shader a published pack goes with is offered in it until it is there" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, from: "starter", from_at: "1.0.0", items: [item("rift")] }], 1_000_000)
+    let from = s.catalogue.find("starter", true) ?? 99
+    s.catalogue.entries[from].suggests = "chandelier"
+    s.show_pack(0)
+    assert s.lines == [.Of(0), .Shaders(0), .Offer] && s.look_for(s.packs[0]) == s.catalogue.find("chandelier")
+    s.within.set("ri")
+    s.remod(false)
+    assert s.lines == [.Of(0)]
+}
+
+test "one mod can be brought up to date without the others, in the smallest window too" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.0.1" }, Item { id: "jei", name: "JEI", version: "0.0.1" }] }], 1_000_000)
+    for i in 0..2 {
+        let it = s.packs[0].items[i].clone()
+        let to = it.update(s.catalogue, GAME_LATEST) ?? ""
+        s.newer.insert(newer_key(s.packs[0], it, to), to.clone())
+    }
+    s.go(.Pack)
+    small_window(mut s)
+    s.remod(false)
+    let row = page_id().child("mods").child("list").index(0).child("mod").index(0)
+    let w = plain_scene(s)
+    let key = w.rect_of(row.child("update")) ?? assert false
+    let slot = w.rect_of(row.child("room")) ?? assert false
+    let words = w.rect_of(row.child("room").child("rest").child("version")) ?? assert false
+    assert key.x + key.w <= slot.x && words.x + words.w == slot.x + slot.w
+    w.input_with(mut s, .Activate { id: row.child("update") }, paint, react)
+    assert s.packs[0].items[0].version != "0.0.1" && s.packs[0].items[1].version == "0.0.1" && s.notice is .Some(n) && n.text == "Updated Ember."
+    let on = plain_scene(s)
+    assert on.rect_of(row.child("room")) == .Some(slot)
+    tell_it(mut s, .Undo)
+    assert s.packs[0].items[0].version == "0.0.1"
+}
+
+test "the worlds of a pack are counted on their tab, and stand apart from those elsewhere" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.show_pack(0)
+    assert s.tab is .Mods && s.errands.any({ e => e is .Saves(id) && id == "p1" })
+    let tabs = page_id().child("head").child("tabs")
+    let bare = plain_scene(s).rect_of(tabs.child("worlds")) ?? assert false
+    s.take_saves("p1", [World { folder: "Mine", name: "Mine", at: 999_990 }], [Elsewhere { pack: ORDINARY, world: World { folder: "Old", name: "Old" } }])
+    let counted = plain_scene(s).rect_of(tabs.child("worlds")) ?? assert false
+    assert counted.w > bare.w
+    tell_it(mut s, .Show(.Worlds))
+    let w = plain_scene(s)
+    let all = page_id().child(turn_key("saves", s.turn)).child("all")
+    let (here, mine) = (w.rect_of(all.child("here")) ?? assert false, w.rect_of(all.child("world").index(0)) ?? assert false)
+    let (label, old) = (w.rect_of(all.child("label")) ?? assert false, w.rect_of(all.child("other").index(0)) ?? assert false)
+    assert here.y < mine.y && mine.y < label.y && label.y < old.y
+    // A press on the row plays the world, as on Play.
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Tester" }] }
+    let from = s.clone()
+    let now = plain_scene(s)
+    now.input_with(mut from, .Activate { id: all.child("world").index(0) }, paint, react)
+    assert from.starts.len() == 1 && from.starts[0].into == .World("Mine")
+    assert w.rect_of(all.child("other").index(0).child("way").child("copy")) is .Some(k) && k.w == 96.0
+}
+
+test "Enter in the note saves the version, and a first one has no dot beside it" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] }], 1_000_000)
+    s.show_pack(0)
+    tell_it(mut s, .Show(.Versions))
+    assert !s.draft.is_empty()
+    let w = plain_scene(s)
+    let row = page_id().child("versions").child("all").child("draft")
+    assert w.rect_of(note_id()) is .Some(_) && w.rect_of(row.child("growth")) is .None
+    // Elsewhere on the page Enter saves nothing.
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert s.packs[0].versions.is_empty()
+    w.input_with(mut s, .Focus { id: note_id() }, paint, react)
+    w.input_with(mut s, .Key { key: .Char { ch: 'x' } }, paint, react)
+    s.focus = w.focused()
+    let at = plain_scene(s)
+    at.input_with(mut s, .Focus { id: note_id() }, paint, react)
+    at.input_with(mut s, .Key { key: .Enter }, paint, react)
+    s.focus = ui.Id.none()
+    assert s.packs[0].versions.len() == 1 && s.packs[0].versions[0].note == "x" && s.note.value.is_empty()
+    s.packs[0].items.push(item("vein"))
+    s.show_pack(0)
+    let on = plain_scene(s)
+    assert on.rect_of(row.child("growth")) is .Some(_)
+    let copy = page_id().child("versions").child("all").child("version").index(0).child("room").child("way").child("away")
+    // It is there for the keyboard as it is for the pointer.
+    s.focus = copy
+    let lit = plain_scene(s)
+    assert on.rect_of(copy) is .Some(r) && lit.rect_of(copy) == .Some(r)
+    lit.input_with(mut s, .Activate { id: copy }, paint, react)
+    assert s.packs.len() == 2 && s.packs[1].items.len() == 1
+    // Each row copies its own version.
+    s.focus = ui.Id.none()
+    s.show_pack(0)
+    let _ = s.packs[0].save_version(s.now, "")
+    tell_it(mut s, .Show(.Versions))
+    let all = page_id().child("versions").child("all").child("version")
+    let over = plain_scene(s)
+    let at = over.rect_of(all.index(1)) ?? assert false
+    over.input_with(mut s, .Move { x: at.x + 60.0, y: at.y + 20.0 }, paint, react)
+    let _ = over.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    over.input_with(mut s, .Activate { id: all.index(1).child("room").child("way").child("away") }, paint, react)
+    assert s.packs.len() == 3 && s.packs[2].items.len() == 2
+}
+
+test "what a mod was allowed can be taken back in the pack's settings, and given again" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")], trusted: ["ember", "mic:vein", "gone"] }], 1_000_000)
+    s.show_pack(0)
+    tell_it(mut s, .Show(.Setup))
+    // What was allowed to a mod that is no longer here is nothing to choose about.
+    assert s.granted == ["ember", "mic:vein"]
+    s.approved.insert("p1", ["ember@1.0.0:Fs", "vein@1.0.0:Net"])
+    let w = plain_scene(s)
+    let lines = page_id().child(turn_key("setup", s.turn)).child("all").child("lines")
+    let was = w.rect_of(lines.child("delete"))
+    assert was is .Some(_)
+    w.input_with(mut s, .Activate { id: lines.child("access0").child("keys").child("on") }, paint, react)
+    assert s.packs[0].trusted == ["mic:vein", "gone"] && s.approved.lookup("p1") == .Some(["vein@1.0.0:Net"])
+    assert s.granted.len() == 2 && plain_scene(s).rect_of(lines.child("delete")) == was
+    tell_it(mut s, .Grant(0))
+    assert s.packs[0].trusted.contains("ember")
+    tell_it(mut s, .Grant(0))
+    tell_it(mut s, .Show(.Versions))
+    tell_it(mut s, .Show(.Setup))
+    assert s.granted == ["mic:vein"]
+}
+
+test "all of a pack's settings are in view in the window it opens with" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] }], 1_000_000)
+    s.show_pack(0)
+    tell_it(mut s, .Show(.Setup))
+    let w = plain_scene(s)
+    let lines = page_id().child(turn_key("setup", s.turn)).child("all").child("lines")
+    assert w.rect_of(lines.child("access")) is .Some(_) && w.rect_of(lines.child("delete")) is .Some(r) && r.y + r.h <= WINDOW_H
+}
+
+test "copied logs scrub every token shape and folder casing, and refuse symlinks or paths outside instances" {
+    assert sendable("--accessToken\ts1\n--accessToken\ns2\n--accessToken: s3\n['--accessToken', 's4']\n\\\"--accessToken\\\", \\\"s5\\\"", "") == "--accessToken\t<token>\n--accessToken\n<token>\n--accessToken: <token>\n['--accessToken', '<token>']\n\\\"--accessToken\\\", \\\"<token>\\\""
+    let json = "{\"access_token\":\"a.b.c\",\"refresh_token\":\"M.R3\",\"id_token\":\"id1\",\"client_secret\":\"cs1\",\"accessTokenCount\":3}"
+    assert sendable(json, "") == "{\"access_token\":\"<token>\",\"refresh_token\":\"<token>\",\"id_token\":\"<token>\",\"client_secret\":\"<token>\",\"accessTokenCount\":3}"
+    assert sendable("Authorization: Bearer eyJ.x.y\nAuthorization: XBL3.0 x=123;tok\naccess_token=q1&token_type=bearer", "") == "Authorization: Bearer <token>\nAuthorization: XBL3.0 <token>\naccess_token=<token>&token_type=bearer"
+    assert sendable("file:///c:/play/ann%20mari%c3%a9/x and file:///C%3A/Play/Ann%20Mari%C3%A9/y and c:\\\\play\\\\ann mari\u{e9}\\\\z", "C:\\Play\\Ann Mari\u{e9}\\") == "file:///~/x and file:///~/y and ~\\\\z"
+    assert sendable("C:/keep and /keep", "C:/") == "C:/keep and /keep"
+    assert sendable("/keep", "/") == "/keep"
+    provide { std.sys.MemFs } {
+        let root = if std.os.windows() { "C:" } else { "" }
+        let home = "${root}/m"
+        std.sys.Fs.make_dir_all("${home}/instances/p1/logs")?
+        std.sys.Fs.make_dir_all("${root}/outside")?
+        std.sys.Fs.write("${home}/instances/p1/logs/latest.log", std.bytes.of_str("ok"))?
+        std.sys.Fs.write("${root}/outside/secret.txt", std.bytes.of_str("nope"))?
+        std.sys.Fs.symlink("${root}/outside/secret.txt", "${home}/instances/p1/logs/link.log")?
+        std.sys.Fs.symlink("${root}/outside", "${home}/instances/p1/symlogs")?
+        std.sys.Fs.symlink("${root}/outside", "${home}/instances/sympack")?
+        assert read_log(home, "${home}/instances/p1/logs/latest.log") == .Some("ok")
+        assert read_log(home, "${root}/outside/secret.txt") is .None
+        assert read_log(home, "${home}/instances/p1/logs/../../../outside/secret.txt") is .None
+        assert read_log(home, "${home}/instances/p1/logs/link.log") is .None
+        assert read_log(home, "${home}/instances/p1/symlogs/secret.txt") is .None
+        assert read_log(home, "${home}/instances/sympack/secret.txt") is .None
+        assert read_log(home, "//host/share/latest.log") is .None
+    }
+}
+
+test "revoked local trust stays revoked across Undo, once grants stay separate and clear on abandon, and begins clears" {
+    let dir = "/dev/own"
+    let key = local_trust_key(dir)
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "own", name: "Own", version: "1", dir: dir.clone() }, item("rift")], trusted: [key.clone(), hears(key)], lent: ["own:Fs"] })
+    // Pack.lent persists in JSON and defaults to empty for older files.
+    assert (std.json.decode<Pack>(std.json.encode(s.packs[0]))?).lent == ["own:Fs"]
+    assert (std.json.decode<Pack>("{\"id\":\"p1\",\"name\":\"A\",\"game\":\"26.4.1\"}")?).lent.is_empty()
+    s.show_pack(0)
+    tell_it(mut s, .Remove(1))
+    tell_it(mut s, .Show(.Setup))
+    tell_it(mut s, .Grant(0))
+    assert !s.packs[0].trusted.contains(key)
+    tell_it(mut s, .Undo)
+    assert s.packs[0].has("rift") && !s.packs[0].trusted.contains(key) && s.packs[0].trusted.contains(hears(key))
+    // Grant does not re-trust a mod removed meanwhile or fire outside Setup.
+    s.packs[0].remove("own")
+    tell_it(mut s, .Grant(0))
+    assert s.packs[0].trusted.is_empty()
+    s.packs[0].lent = ["ember:Fs"]
+    s.packs[0].put_made(in_making("Ember"))
+    assert s.packs[0].lent.is_empty()
+    // AllowOnce keeps trust keys out of approved and cap tokens out of trusted, and clears on fresh Play or Turned.
+    let o = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")], trusted: ["vein"] })
+    o.playing = .Some(Playing { id: "p1" })
+    o.hear(.Wary(["ember"]))
+    tell_it(mut o, .AllowOnce)
+    assert o.starts[0].trusted == ["vein", "ember"] && o.starts[0].approved.is_empty()
+    o.hear(.AskCaps { gains: [store.Gain { id: "vein", version: "2.0.0", caps: ["Fs"] }], wary: [] })
+    o.hasty = false
+    tell_it(mut o, .AllowOnce)
+    assert !o.starts[1].trusted.contains("vein@2.0.0:Fs") && o.starts[1].approved == ["vein@2.0.0:Fs"]
+    o.hear(.Missed { worlds: ["Home"], mods: [Absent { id: "jei" }], keys: ["jei@Home"], into: .Menu })
+    o.hasty = false
+    tell_it(mut o, .Play)
+    assert o.starts[2].trusted == ["vein"] && o.starts[2].approved.is_empty()
+    o.hear(.Wary(["ember"]))
+    o.hasty = false
+    tell_it(mut o, .AllowOnce)
+    o.hear(.Turned(.SignInAgain))
+    assert o.once.is_empty()
+    // Calling off or failing PlayReady clears begins, and incompatible suggested shaders are skipped.
+    let b = State.open(sample(), [], 1_000_000)
+    let starter = b.starter() ?? 99
+    b.catalogue.entries[starter].suggests = "bloodstream"
+    tell_it(mut b, .PlayReady(starter))
+    assert b.begins == "starter"
+    tell_it(mut b, .CallOff(b.coming[0].n))
+    assert b.begins.is_empty()
+    b.catalogue.entries[starter].mods.clear()
+    tell_it(mut b, .PlayReady(starter))
+    b.found_out("starter", true, false)
+    assert b.begins.is_empty()
+    b.catalogue.entries[starter].mods = [PartOf { id: "rift", version: "0.2.0" }]
+    tell_it(mut b, .PlayReady(starter))
+    b.found_out("starter", true, false)
+    assert b.packs.len() == 1 && !b.packs[0].has("bloodstream")
+    // Unsolicited Known without an active sign-in cancels speculative mod downloads.
+    let k = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "1.0.0")] }], 1_000_000)
+    tell_it(mut k, .Play)
+    let sent = k.coming[0].n
+    // Pointer click on Sign in passes through the meanwhile layer.
+    let kw = plain_scene(k)
+    let sign = kw.rect_of(account_words().child("keys").child("sign")) ?? assert false
+    let kc = k.clone()
+    kw.input_with(mut kc, .Down { x: sign.x + 20.0, y: sign.y + 20.0 }, paint, react)
+    kw.input_with(mut kc, .Up { x: sign.x + 20.0, y: sign.y + 20.0 }, paint, react)
+    assert kc.entering is .Some(_)
+    k.hear(.Known(me_book()))
+    assert k.starts.is_empty() && k.ungets == [sent] && k.coming.is_empty()
+    // is_still follows s.lines (past the Shaders heading) and non-opening version/other-world rows.
+    let p = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), Item { id: "shader/+BSL_v10", name: "BSL", version: "" }] }], 1_000_000)
+    p.show_pack(0)
+    assert p.lines == [.Of(0), .Shaders(1), .Of(1)]
+    let list = page_id().child("mods").child("list")
+    assert !p.is_still(list.index(0).child("mod").index(0)) && p.is_still(list.index(2).child("mod").index(1))
+    let _ = p.packs[0].save_version(p.now, "")
+    tell_it(mut p, .Show(.Versions))
+    assert p.is_still(page_id().child("versions").child("all").child("version").index(0))
+}

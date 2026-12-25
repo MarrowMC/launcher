@@ -60,6 +60,7 @@ priv fn unapproved_gains(all: Vec<store.Gain>, approved: Vec<str>) -> Vec<store.
 /// trusted mod that was absent from the lock (for example, disabled during the last run), the
 /// baseline is the version this pack last played it at, or else the one currently in stock: an
 /// update that was only downloaded is in stock already, and says nothing about what was allowed.
+/// What was allowed for the last game only is new again.
 priv fn pack_gains(home: str, s: Start, p: store.Plan, last: Option<store.Lock>) -> Vec<store.Gain> needs { std.sys.Fs } {
     let found: Vec<store.Gain> = match last { .Some(lock) => store.gains_since(home, p, lock), .None => [] }
     let before: Vec<store.Mod> = []
@@ -79,6 +80,16 @@ priv fn pack_gains(home: str, s: Start, p: store.Plan, last: Option<store.Lock>)
     }
     if !before.is_empty() {
         for g in store.gains_since(home, p, store.Lock { mods: move before }) { found.push(g.clone()) }
+    }
+    for t in s.lent {
+        let id = lent_id(t)
+        let cap = t[std.num.min(id.len() + 1, t.len())..].clone()
+        let .Some(at) = p.mods.find_index({ f => f.mod.id == id }) else { continue }
+        if !store.that_ask(home, p, cap).contains(id) { continue }
+        match found.find_index({ g => g.id == id }) {
+            .Some(i) => if !found[i].caps.contains(cap) { found[i].caps.push(cap) }
+            .None => found.push(store.Gain { id, version: p.mods[at].mod.version.clone(), caps: [cap] })
+        }
     }
     unapproved_gains(found, s.approved)
 }
