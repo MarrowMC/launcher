@@ -96,8 +96,11 @@ test "a mod that is only built for a newer Marrow says from which one on" {
         let p = plan("m", all, GAME, old)?
         assert whys(p) == [("ahead", .NewerMarrow { from: "0.3.9" }), ("behind", .OtherMarrow), ("both", .NewerMarrow { from: "0.3.9" }), ("silent", .OtherMarrow)]
         assert p.mods.len() == 1 && p.mods[0].mod.id == "here"
-        // Without a word on which Marrow this is, nothing is claimed.
+        // Without a readable Marrow version, or with an oversized layer version, nothing is claimed.
         assert whys(plan("m", wanted(["ahead"]), GAME, schema_of("0x00000000000000AA"))?) == [("ahead", .OtherMarrow)]
+        assert whys(plan("m", wanted(["ahead"]), GAME, Schema { version: "dev", ..schema_of("0x00000000000000AA") })?) == [("ahead", .OtherMarrow)]
+        list("huge", [release("0.0.1", [built_by("0.3.9+${std.text.repeat("a", 70)}", "0x00000000000000BB", "j")])])
+        assert whys(plan("m", wanted(["huge"]), GAME, old)?) == [("huge", .OtherMarrow)]
         assert (Why.NewerMarrow { from: "0.3.9" }).advice("Freecam").said == "Freecam needs Marrow 0.3.9."
     }
 }

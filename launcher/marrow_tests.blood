@@ -73,6 +73,21 @@ test "a mod that needs a newer Marrow than the pack has says so, and one press g
     s = old.clone()
     s.packs[0].items[0].on = false
     assert s.want_newer(s.packs[0]).is_empty()
+    // A second raise notice for the same pack replaces the first, while a plain one keeps it.
+    s = old.clone()
+    s.post(Notice { text: "Ember needs a newer Marrow than Factory has.", sticky: true })
+    assert s.older.any({ o => o.raises == "p1" })
+    s.post(Notice { text: "Rift needs a newer Marrow than Factory has.", sticky: true, raises: "p1" })
+    assert s.notice is .Some(n) && n.raises == "p1" && !s.older.any({ o => o.raises == "p1" })
+    // Empty or unchanged Marrow changes nothing and posts no notice.
+    let before_serial = s.serial
+    send(mut s, .MarrowTo(""))
+    send(mut s, .MarrowTo("0.3.8"))
+    assert s.packs[0].marrow == "0.3.8" && s.serial == before_serial && !s.slid
+    // A copy of the player's own does not ask to update Marrow.
+    s = old.clone()
+    s.packs[0].items[0].dir = "/me/dev/ember"
+    assert plain_scene(s).rect_of(ways.child("aside").child("marrow")) is .None
 }
 
 test "the second half of a double click neither gives a pack another Marrow nor does anything after that" {

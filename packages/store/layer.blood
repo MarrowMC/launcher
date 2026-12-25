@@ -177,6 +177,13 @@ priv fn layer_fit(l: Layer, needs: str, runtime: Schema) -> Fit {
 
 /// Whether Marrow release `a` is newer than `b` by SemVer precedence. An empty or unreadable
 /// version counts as oldest, so ties (including two unreadable versions) return `false`.
+/// Whether `v` is a bounded, plain, parseable SemVer Marrow release.
+priv fn is_marrow_version(v: str) -> bool {
+    if !is_version(v) { return false }
+    let _ = semver.Version.parse(v) ?? return false
+    true
+}
+
 priv fn is_newer_marrow(a: str, b: str) -> bool {
     let va = semver.Version.parse(a) ?? return false
     let vb = semver.Version.parse(b) ?? return true
@@ -196,6 +203,7 @@ priv fn built_for_here(layers: Vec<Layer>, usual: str, schema: Schema) -> Layer 
     let best_idx: Option<u64> = .None
     let best_needs = ""
     let from = ""
+    let known_ver = is_marrow_version(schema.version)
     for i in 0..layers.len() {
         let l: view Layer = layers[i]
         if l.kind != kind { continue }
@@ -220,7 +228,7 @@ priv fn built_for_here(layers: Vec<Layer>, usual: str, schema: Schema) -> Layer 
             .None => {
                 why = .OtherMarrow
                 let made = l.marrow_version.clone()
-                if !schema.version.is_empty() && is_newer_marrow(made, schema.version) && (from.is_empty() || is_newer_marrow(from, made)) { from = move made }
+                if known_ver && is_version(made) && is_newer_marrow(made, schema.version) && (from.is_empty() || is_newer_marrow(from, made)) { from = move made }
             }
         }
     }
