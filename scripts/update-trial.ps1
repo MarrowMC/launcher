@@ -104,6 +104,9 @@ $service = Start-Process node -ArgumentList "`"$tool`" serve `"$In\service`" $Po
 try {
     'A stable 0.1.0 -> 0.2.0 update that goes in when the window closes (via 302)'
     fresh 'one'; offer 'stable' '0.2.0' 2 "$In\made\two.zip"
+    # The player had an `art` folder of their own where the launcher was unpacked.
+    New-Item "$app\art\trip" -ItemType Directory -Force | Out-Null
+    Set-Content "$app\art\cat.png" 'mine'; Set-Content "$app\art\trip\one.png" 'mine'
     # Confirm the trial server serves strong ETag and 304 Not Modified.
     $feedUrl = "http://127.0.0.1:$Port/release/marrow/desktop/stable.json"
     until 'the trial service answers' { try { (Invoke-WebRequest $feedUrl -TimeoutSec 2).StatusCode -eq 200 } catch { $false } }
@@ -121,6 +124,10 @@ try {
     if (-not (Test-Path "$app\.update\old\Marrow.exe")) { throw 'FAILED: the old one was not kept' }
     [void](open); until 'the old one goes once the new one has drawn' { aside; -not (Test-Path $note) }
     shut; if ((Get-Content "$env:MARROW_HOME\launcher.json" -Raw) -notmatch '4096') { throw 'FAILED: settings were lost' }
+    # What an update set aside is cleared a little after the next start, so look once more after that.
+    [void](open); until 'what the update set aside is cleared' { aside; -not (Test-Path "$app\.update\old") }; shut
+    foreach ($f in 'cat.png', 'trip\one.png') { if (-not (Test-Path "$app\art\$f") -or (Get-Content "$app\art\$f") -ne 'mine') { throw "FAILED: the player's own $f is gone" } }
+    'ok   the player''s own files are where they were'
     $log = Get-Content "$In\service\asked.log" -Raw
     if ($log -notmatch 'ua=MarrowLauncher/0\.1\.0 \(windows; x86_64\)') { throw 'FAILED: missing launcher User-Agent' }
     if ($log -notmatch 'GET /release/marrow/files/.* status=302' -or $log -notmatch 'GET /cdn/.* status=200') { throw 'FAILED: 302 redirect was not followed' }

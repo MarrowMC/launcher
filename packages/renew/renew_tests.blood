@@ -621,6 +621,129 @@ test "a change that was cut off anywhere is undone or finished by the next start
     }
 }
 
+priv fn spend(left: Shared<std.sync.Mutex<u64>>) fails { std.sys.IoError } {
+    let on = Shared.with_mutex(left) { mut n =>
+        let some = n > 0
+        if some { n -= 1 }
+        some
+    }
+    if !on { fail std.sys.io(.Other { code: 5 }, "") }
+}
+
+/// Power that goes after so many changes to the disk: from then on nothing changes any more.
+priv layer CutOff(move left: Shared<std.sync.Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } { spend(left)?; std.sys.Fs.rename(from, to)? }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { spend(left)?; std.sys.Fs.rename_os(from, to)? }
+    fn make_dir_all(path: str) fails { std.sys.IoError } { spend(left)?; std.sys.Fs.make_dir_all(path)? }
+    fn remove(path: str) fails { std.sys.IoError } { spend(left)?; std.sys.Fs.remove(path)? }
+    fn remove_tree(path: str) fails { std.sys.IoError } { spend(left)?; std.sys.Fs.remove_tree(path)? }
+    fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } { spend(left)?; std.sys.Fs.copy_file_with(from, to, opts)? }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { spend(left)?; std.sys.Fs.write_all(fd, bytes)? }
+    ..
+}
+
+/// A launcher unpacked into a folder that had an `art` already, with a new one lying ready.
+priv fn among_others(root: str) -> Place needs { std.sys.Fs } fails { std.sys.IoError } {
+    let place = Place { root: root.clone(), program: "p", needs: [] }
+    for (path, words) in [("p", "old"), ("art/b", "old"), ("art/gone", "old"), ("words", "old"), ("art/cat.png", "mine"), ("art/trip/one.png", "mine"), ("other/x", "mine")] { put(root, path, words)? }
+    for path in ["p", "art/b", "art/trip/two", "words", "more/x"] { put(place.fresh(), path, "new")? }
+    assert write_note(place.staged_note(), std.json.encode(Staged { version: "0.2.0", build: 9 }))
+    move place
+}
+
+/// Whether every file is the version's that `p` is, and the player's own are where they were.
+priv fn is_all_of(place: Place, which: str) -> bool needs { std.sys.Fs } {
+    let r = place.root
+    for path in ["p", "art/b", "words"] { if read_note("${r}/${path}") != which { return false } }
+    for path in ["art/trip/two", "more/x"] { if read_note("${r}/${path}") != (if which == "new" { "new" } else { "" }) { return false } }
+    for path in ["art/cat.png", "art/trip/one.png", "other/x"] { if read_note("${r}/${path}") != "mine" { return false } }
+    true
+}
+
+test "a player's own files in a folder of the same name stay, before and after the new one has drawn" {
+    provide { Bench } {
+        let place = among_others(room("beside"))?
+        assert move_in(place, OLD, Staged { version: "0.2.0", build: 9 })
+        assert is_all_of(place, "new")
+        let now = Me { version: "0.2.0", build: 9, files: 1 }
+        assert begin(place, now, [])
+        drew(place, now)
+        tidy(place)
+        assert is_all_of(place, "new") && !exists(place.kept()) && !exists(place.fresh())
+    }
+}
+
+test "wherever the power goes, the next start has one whole version and the player's own files" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess } {
+        let steps: u64 = 0
+        loop {
+            let place = among_others("/cut-${steps}")?
+            let left = Shared.new_mutex(steps)
+            let _ = provide { CutOff(left.share()) } { move_in(place, OLD, Staged { version: "0.2.0", build: 9 }) }
+            let spare = Shared.with_mutex(left) { mut n => n }
+            Shared.release_mutex(move left)
+            let is_new = read_note(place.exe()) == "new"
+            let now = if is_new { Me { version: "0.2.0", build: 9, files: 1 } } else { me() }
+            assert begin(place, now, [])
+            assert is_all_of(place, if is_new { "new" } else { "old" })
+            drew(place, now)
+            tidy(place)
+            assert is_all_of(place, if is_new { "new" } else { "old" }) && !exists(place.swap_note()) && !exists(place.kept())
+            if spare > 0 { assert is_new; break }
+            steps += 1
+        }
+        assert steps > 12
+    }
+}
+
+test "a new one that never draws is taken out again, wherever the power goes while that is done" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess } {
+        let steps: u64 = 0
+        loop {
+            let place = among_others("/back-${steps}")?
+            let now = Me { version: "0.2.0", build: 9, files: 1 }
+            assert move_in(place, OLD, Staged { version: "0.2.0", build: 9 })
+            for _ in 0..STARTS_MAX { assert begin(place, now, []) }
+            let left = Shared.new_mutex(steps)
+            let _ = provide { CutOff(left.share()) } { begin(place, now, []) }
+            let spare = Shared.with_mutex(left) { mut n => n }
+            Shared.release_mutex(move left)
+            // Whichever of the two is there is the one that starts next.
+            let is_new = read_note(place.exe()) == "new"
+            assert begin(place, if is_new { now.clone() } else { me() }, []) == !is_new
+            assert is_all_of(place, "old") && !exists(place.swap_note())
+            assert spoiled(place) == [9]
+            tidy(place)
+            assert is_all_of(place, "old") && !exists(place.kept())
+            if spare > 0 { break }
+            steps += 1
+        }
+        assert steps > 12
+    }
+}
+
+test "links are moved and never followed, and a player's folder is not given up for a file" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let place = Place { root: "/app", program: "p", needs: [] }
+        put("/app", "p", "old")?
+        put("/far", "b", "mine")?
+        std.sys.Fs.symlink("/far", "/app/art")?
+        put(place.fresh(), "p", "new")?
+        put(place.fresh(), "art/b", "new")?
+        assert move_in(place, OLD, Staged { version: "0.2.0", build: 9 })
+        assert read_note("/app/art/b") == "new" && read_note("/far/b") == "mine"
+        sweep(place.swap_note())
+        tidy(place)
+        assert read_note("/far/b") == "mine" && !exists(place.kept())
+        // The next one has a file where the player has a folder.
+        put("/app", "notes/a", "mine")?
+        put(place.fresh(), "p", "newer")?
+        put(place.fresh(), "notes", "newer")?
+        assert !move_in(place, OLD, Staged { version: "0.3.0", build: 10 })
+        assert read_note("/app/notes/a") == "mine" && read_note("/app/p") == "new" && !exists(place.swap_note())
+    }
+}
+
 test "bundle rollback exchanges Contents only when the core was already swapped" {
     provide { Bench } {
         for swapped in [false, true] {
