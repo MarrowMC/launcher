@@ -93,11 +93,25 @@ priv fn windows_hold(me: str) -> bool needs { std.sys.Env, std.sys.Process } {
         && registry(["add", "${LINKS_KEY}\\shell\\open\\command", "/ve", "/d", cmd, "/f"]) is .Some(true)
 }
 
+/// More than enough for a program that only looks something up. One that hangs would hold up the
+/// other errands of the window for good.
+priv const SYSTEM_NS: u64 = 10_000_000_000
+
+/// Runs a small program of the system. One that takes too long has said nothing.
+priv fn ask_system(args: Vec<str>, tells: bool = false) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(args)
+    std.sys.timeout(mut cmd, SYSTEM_NS)
+    // What a program prints is dropped unless it is asked for.
+    if tells { cmd.stdout = .Capture }
+    let out = std.sys.Process.run_status(cmd) ?? return .None
+    if out.timed_out { .None } else { .Some(move out) }
+}
+
 /// Whether the registry did or has what was asked, or nothing when it could not be asked.
 priv fn registry(args: Vec<str>) -> Option<bool> needs { std.sys.Env, std.sys.Process } {
     let all: Vec<str> = [game.windows_program("reg.exe") ?? return .None]
     for a in args { all.push(a.clone()) }
-    let out = std.sys.Process.run_status(std.sys.argv_command(all)) ?? return .None
+    let out = ask_system(all) ?? return .None
     .Some(out.status is .Code { code: 0 })
 }
 
@@ -134,10 +148,7 @@ priv fn linux_file() -> Option<str> needs { std.sys.Env } {
 
 /// All copies of Marrow go by one file name, so what is in the file says which of them it is.
 priv fn linux_holder(me: str) -> Holder needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let cmd = std.sys.argv_command(["xdg-mime", "query", "default", LINKS_KIND])
-    // What a program prints is dropped unless it is asked for, and here it is the answer.
-    cmd.stdout = .Capture
-    let out = std.sys.Process.run_status(cmd) ?? return .Unsure
+    let out = ask_system(["xdg-mime", "query", "default", LINKS_KIND], true) ?? return .Unsure
     if !(out.status is .Code { code: 0 }) { return .Unsure }
     let name = out.stdout.trim()
     if name.is_empty() { return .Nobody }
@@ -160,7 +171,7 @@ priv fn linux_hold(me: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     try {
         std.sys.Fs.make_dir_all(dir)?
         std.sys.Fs.write_atomic(file, "[Desktop Entry]\nType=Application\nName=Marrow\nExec=${exec} -- %u\nNoDisplay=true\nMimeType=${LINKS_KIND};\n")?
-        std.sys.Process.run_status(std.sys.argv_command(["xdg-mime", "default", LINKS_FILE, LINKS_KIND]))?.status is .Code { code: 0 }
+        ask_system(["xdg-mime", "default", LINKS_FILE, LINKS_KIND]) is .Some(out) && out.status is .Code { code: 0 }
     } catch { std.sys.IoError { .. } => false }
 }
 
@@ -174,9 +185,11 @@ priv fn linux_drop() -> bool needs { std.sys.Env, std.sys.Fs } {
     } catch { std.sys.IoError { .. } => false }
 }
 
-/// As the launcher starts: on the very first start, or when links are to open here.
+/// As the launcher starts: on the very first start, for as long after that as it did not work, or
+/// when links are to open here.
 pub fn State.meet_links(mut s: State, first: bool) {
-    if !first && s.settings.links.is_empty() { return }
+    if first { s.settings.links_wait = true }
+    if s.settings.links.is_empty() && !s.settings.links_wait { return }
     s.linking = true
     s.errands.push(.MeetLinks { had: s.settings.links.clone() })
 }
@@ -185,6 +198,7 @@ pub fn State.meet_links(mut s: State, first: bool) {
 /// at a time, and the last press is what holds.
 pub fn State.turn_links(mut s: State, on: bool) {
     s.settings.links = if on { s.program.clone() } else { "" }
+    s.settings.links_wait = false
     s.links_away = false
     if s.linking { s.link_next = .Some(on) } else {
         s.linking = true
@@ -207,6 +221,7 @@ pub fn State.take_links(mut s: State, to: LinksGo, why: str) {
         return
     }
     if to is .Untold { return }
+    if to is .Here { s.settings.links_wait = false }
     s.links_away = to is .Elsewhere
     let links = if to is .Here { s.program.clone() } else { "" }
     // Those that the system did not give as the launcher started stay wished for too.

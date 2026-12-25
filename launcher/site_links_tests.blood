@@ -96,6 +96,34 @@ test "links that the system does not give at a start are asked for again at the 
     }
 }
 
+test "links that the first start did not get are tried for again, whatever was saved meanwhile" {
+    provide { std.sys.MemFs } {
+        for to in [LinksGo.Nowhere, .Untold, .Elsewhere] {
+            let s = State.open(sample(), [], 1_000_000)
+            s.program = "/new/marrow"
+            s.meet_links(true)
+            s.take_links(to, "")
+            assert write_settings("h", s.settings)
+            let next = State.open(sample(), [], 1_000_000)
+            next.program = "/new/marrow"
+            next.settings = read_settings("h")
+            next.meet_links(is_unsettled("h"))
+            assert next.errands.len() == 1 && next.errands[0] is .MeetLinks { .. }
+            next.take_links(.Here, "")
+            assert next.linked() && !next.settings.links_wait
+            // Whoever turns the switch has answered, whatever the system does about it.
+            s.turn_links(false)
+            s.take_links(.Nowhere, "")
+            s.errands.clear()
+            s.meet_links(false)
+            assert s.errands.is_empty()
+        }
+        // A file from before that was kept.
+        std.sys.Fs.write("h/launcher.json", std.bytes.of_str("{\"memory_mb\":4096}"))?
+        assert !read_settings("h").links_wait
+    }
+}
+
 test "links that another launcher opens are left to it until the player asks" {
     if !can_open_links() { return }
     provide { std.sys.MemFs, std.sys.Env.Test, LinkPc } {

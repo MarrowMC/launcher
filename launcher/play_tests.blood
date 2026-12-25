@@ -174,6 +174,72 @@ test "a question gets its moment whenever it comes into view, not only when it c
     assert s.starts.len() == 1 && s.packs[0].trusted == ["ember"]
 }
 
+test "whoever has an account can always get back to it from one that was not let in" {
+    for small in [false, true] {
+        let s = State.open(sample(), [], 1_000_000)
+        s.know(me_book())
+        if small { small_window(mut s) }
+        tell_it(mut s, .Account)
+        s.hear(.Turned(.NotOwned))
+        let back = account_words().child("keys").child("stop")
+        assert plain_scene(s).rect_of(back) is .Some(r) && r.x + r.w <= s.win.w - EDGE
+        tell_it(mut s, .StayOut)
+        assert s.turned is .None && s.page is .Account
+        s.hasty = false
+        // Leaving the page is another way.
+        s.hear(.Turned(.Offline))
+        assert s.turned is .Some(_)
+        tell_it(mut s, .Home)
+        tell_it(mut s, .Account)
+        assert s.turned is .None
+    }
+}
+
+test "the second half of a double click neither begins a sign-in, nor opens a page, nor plays" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.play_pack(0)
+    tell_it(mut s, .Play)
+    assert s.page is .Account
+    tell_it(mut s, .SignIn(.Browser))
+    assert s.entering is .None && s.knocks.is_empty()
+    tell_it(mut s, .Steady(s.hurried))
+    tell_it(mut s, .SignIn(.Browser))
+    assert s.knocks.len() == 1
+    // The browser opens fast, and its key stands where the other one was.
+    s.hear(.Entering(.Browser { url: "https://x" }))
+    s.errands.clear()
+    tell_it(mut s, .Visit("https://x"))
+    tell_it(mut s, .SignIn(.Code))
+    assert s.errands.is_empty() && s.knocks.len() == 1
+    tell_it(mut s, .Steady(s.hurried))
+    tell_it(mut s, .Visit("https://x"))
+    assert s.errands.len() == 1
+    // Cancel goes back to Play.
+    tell_it(mut s, .StayOut)
+    assert s.page is .Home
+    for m in [Msg.Play, .PlayAt(0), .EnterWorld("a")] { tell_it(mut s, m.clone()) }
+    assert s.page is .Home && s.bound.is_empty()
+    tell_it(mut s, .Steady(s.hurried))
+    tell_it(mut s, .Play)
+    assert s.page is .Account && s.bound == "p1"
+}
+
+test "a pack does not promise to start while its mods are still on their way" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.2.0" }] }], 1_000_000)
+    s.stocked = true
+    // They were sent for when the pack was made, so signing in has nothing left to send for.
+    s.fetch_missing(0)
+    assert s.coming.len() == 1
+    s.play_pack(0)
+    tell_it(mut s, .Play)
+    let .Some(a) = s.ahead else { assert false; return }
+    assert a.gets == 0
+    s.hear(.AheadOver { n: a.n, here: true })
+    assert s.ahead_words() == "Downloading mods meanwhile."
+    s.coming.clear()
+    assert s.ahead_words().contains("as soon as you have signed in")
+}
+
 test "what becomes of a sign-in says nothing about the game that runs" {
     for e in [account.Error.Cancelled, .Offline, .SignInAgain] {
         let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST })
@@ -372,6 +438,7 @@ test "signing in for a pack says which, and going back forgets both" {
     let w = plain_scene(s)
     let out = page_id().child("account").child("out").child("back")
     assert w.rect_of(out) is .Some(_)
+    tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .SignIn(.Browser))
     let on = plain_scene(s)
     on.input_with(mut s, .Activate { id: out }, paint, react)
@@ -380,6 +447,7 @@ test "signing in for a pack says which, and going back forgets both" {
     s.stop_entering = false
     tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .Play)
+    tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .SignIn(.Browser))
     let _ = s.packs.remove(0)?
     s.hear(.Known(me_book()))
@@ -387,6 +455,7 @@ test "signing in for a pack says which, and going back forgets both" {
     // Cancel goes back too. Without a pack it stays on the page.
     let t = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
     tell_it(mut t, .Play)
+    tell_it(mut t, .Steady(t.hurried))
     tell_it(mut t, .SignIn(.Browser))
     tell_it(mut t, .Steady(t.hurried))
     tell_it(mut t, .StayOut)
@@ -415,13 +484,15 @@ test "what anybody may download comes while the player signs in, and stops with 
     assert s.stop_game && s.ahead is .None && s.coming.is_empty() && s.ungets == [sent] && s.notice is .None
     // What the first one still says is not about the second.
     s.stop_game = false
+    tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .Play)
     s.hear(.Ahead { n: 1, got: game.Progress { step: .Downloading, done: 90 * MB, total: 100 * MB } })
     s.hear(.AheadOver { n: 1, here: true })
     assert s.ahead_words() == "Downloading Minecraft meanwhile."
     s.hear(.AheadOver { n: 2, here: true })
-    assert s.ahead_words().starts_with("Minecraft is here.")
+    assert s.ahead_words() == "Downloading mods meanwhile."
     // Once they are in, the pack is played, and its mods go on coming.
+    tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .SignIn(.Browser))
     s.hear(.Known(me_book()))
     assert s.stop_game && s.ahead is .None && s.starts.len() == 1 && s.starts[0].ahead == 0 && s.starts[0].uuid == "u" && s.coming.len() == 1
@@ -432,6 +503,7 @@ test "a game does not start behind the back of whoever left the sign-in page" {
     for way in ways {
         let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "1.0.0")] }], 1_000_000)
         tell_it(mut s, .Play)
+        tell_it(mut s, .Steady(s.hurried))
         tell_it(mut s, .SignIn(.Browser))
         let sent = s.coming[0].n
         tell_it(mut s, way.clone())
@@ -467,7 +539,9 @@ test "whoever has to sign in again to play is told for which pack, and plays it 
 test "whoever does not own the game stops getting it" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
     tell_it(mut s, .Play)
+    tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .SignIn(.Browser))
+    assert s.entering is .Some(_)
     s.hear(.Turned(.Offline))
     assert s.ahead is .Some(_) && !s.stop_game
     tell_it(mut s, .Steady(s.hurried))
@@ -529,7 +603,7 @@ test "one press on the first page makes the pack, with its shader, and goes on t
             let on = plain_scene(s)
             assert was.0 is .Some(_) && on.rect_of(keys.child("busy")) == was.0 && on.rect_of(keys.child("new")) == was.1
             s.found_out("starter", true, false)
-            assert s.packs.len() == 1 && s.packs[0].from == "starter" && s.packs[0].has(GLOW) == look && s.packs[0].draft().is_empty() && s.notice is .None && !s.hasty
+            assert s.packs.len() == 1 && s.packs[0].from == "starter" && s.packs[0].has(GLOW) == look && s.packs[0].draft().is_empty() && s.notice is .None && s.hasty
             if known_who { assert s.page is .Home && s.starts.len() == 1 && s.starts[0].id == s.packs[0].id }
             else { assert s.page is .Account && s.bound == s.packs[0].id && s.aheads.len() == 1 && s.bound_name() == "Starter" }
         }
@@ -975,6 +1049,7 @@ test "revoked local trust stays revoked across Undo, once grants stay separate a
     // Unsolicited Known without an active sign-in cancels speculative mod downloads.
     let k = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "1.0.0")] }], 1_000_000)
     tell_it(mut k, .Play)
+    tell_it(mut k, .Steady(k.hurried))
     let sent = k.coming[0].n
     // Pointer click on Sign in passes through the meanwhile layer.
     let kw = plain_scene(k)

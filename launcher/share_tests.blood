@@ -292,6 +292,20 @@ test "the page of sharing says what the link leaves out that the picture keeps" 
     }
 }
 
+test "no name turns the words round it round, or breaks its line" {
+    for bad in ["a\u{202e}b", "a\u{2028}b", "a\u{2066}b", "a\u{200f}b", "a\u{85}b", "a\nb", ""] { assert !tidy(bad, NAME_MAX) }
+    for good in ["Winter", "Caf\u{e9} \u{2744}", "\u{41c}\u{430}\u{440}", "\u{1f468}\u{200d}\u{1f469}"] { assert tidy(good, NAME_MAX) }
+    assert line("Reads \u{202e}files\nand more", 48) == "Reads  files and more"
+}
+
+test "broken pictures in Downloads do not keep Marrow busy" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        for i in 0..TRIED_MAX + 8 { std.sys.Fs.write("/d/${i}.marrow.png", std.bytes.of_str("no picture"))? }
+        assert find_cards("/d").is_empty()
+    }
+}
+
 test "a link that brings another pack does not have it added by a press meant for the one before" {
     let s = State.open(sample(), [], 1_000_000)
     s.follow("https://marrowmc.com/packs/shared/?name=Winter&mods=ember")
