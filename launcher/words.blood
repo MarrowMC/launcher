@@ -934,8 +934,23 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
 
 /// Takes in who has signed in, and asks for their faces.
 pub fn State.know(mut s: State, move book: account.Book) {
+    let had = match s.me() { .Some(i) => s.book.accounts[i].uuid.clone(), .None => "" }
     s.book = move book
+    // Whoever has turned to another group stays there, unless somebody else plays now.
+    let same = s.me() is .Some(i) && s.book.accounts[i].uuid == had
+    if !same || s.group >= groups(s.book.accounts.len()) { s.show_me() }
     s.want_faces()
+}
+
+/// This many accounts have a place beside the key to the others.
+priv const GROUP: u64 = OTHERS_MAX - 1
+
+/// How many groups the accounts are shown in. As many as have room at once are one.
+priv fn groups(n: u64) -> u64 { if n <= OTHERS_MAX { 1 } else { (n + GROUP - 1) / GROUP } }
+
+/// Turns to the accounts that the one who plays is among.
+pub fn State.show_me(mut s: State) {
+    s.group = if groups(s.book.accounts.len()) > 1 && s.me() is .Some(i) { i / GROUP } else { 0 }
 }
 
 /// Asks for every account's face, and for the one that plays at the sizes its page shows it.

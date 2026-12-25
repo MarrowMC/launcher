@@ -77,10 +77,12 @@ priv fn signed_w(win: ui.WindowInfo, n: u64) -> f32 { if n == 0 { 0.0 } else { s
 /// Everyone who has signed in, along the foot of the page, as packs are on Play, and by name.
 priv fn others_in(mut v: ui.View<Msg>, s: State, me: u64, k: Kit) {
     v.col("others", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: TOP } }) { mut v =>
-        let n = std.num.min(s.book.accounts.len(), OTHERS_MAX)
-        let w = signed_w(s.win, n)
+        let all = s.book.accounts.len()
+        let more = groups(all) > 1
+        let from = if more { s.group * GROUP } else { 0 }
+        let w = signed_w(s.win, std.num.min(all, OTHERS_MAX))
         v.row("line", ui.Box { gap: SIGNED_GAP }) { mut v =>
-            for i in 0..n {
+            for i in from..std.num.min(all, from + (if more { GROUP } else { OTHERS_MAX })) {
                 let st = choice_st(mut v, "who", i, i == me, 0.45)
                 v.col_at("who", i, ui.Box { w: .Fixed(w), gap: 8.0, style: st }) { mut v =>
                     v.on_click(.PickAccount(i))
@@ -89,6 +91,12 @@ priv fn others_in(mut v: ui.View<Msg>, s: State, me: u64, k: Kit) {
                     v.text_box("name", s.book.accounts[i].name, .Fill, .Fixed(18.0), if i == me { k.small_lit } else { k.link_small })
                 }
                 heed(mut v, k.focus, v.id_at("who", i))
+            }
+            if more {
+                // The key keeps its place beside a group that is not full.
+                let short = from + GROUP - std.num.min(all, from + GROUP)
+                if short > 0 { v.spacer("room", .Fixed(short.to_f32() * w + (short - 1).to_f32() * SIGNED_GAP), .Fixed(1.0)) }
+                v.row("more", ui.Box { h: .Fixed(ICON), align: .Center }) { mut v => link(mut v, k, "key", "More", k.link_small, .MoreAccounts) }
             }
         }
     }

@@ -18,6 +18,44 @@ test "whoever is signed in has their face asked for at once, in both sizes" {
     for key in ["u@face", "u@head", "u:small@head"] { assert s.wanted.contains(key) }
 }
 
+priv fn full_book(n: u64, me: u64) -> account.Book { account.Book { chosen: "u${me}", accounts: [account.Account { uuid: "u${i}", name: "Player_${i}" } for i in 0..n] } }
+
+test "every account can be picked, however many there are, and the one that plays is in sight" {
+    let line = page_id().child("account").child("others").child("line")
+    for win in [ui.WindowInfo { w: WINDOW_MIN_W, h: WINDOW_MIN_H }, ui.WindowInfo { w: 1160.0, h: 740.0 }] {
+        let s = State.open(sample(), [], 1_000_000)
+        s.know(full_book(9, 8))
+        s.enter(.Account)
+        s.win = win
+        let w = plain_scene(s)
+        for i in 0..9 { assert w.rect_of(line.child("who").index(i)) is .Some(_) }
+        assert w.rect_of(line.child("more")) is .None
+        s.know(full_book(19, 9))
+        w.invalidate()
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+        // The second of three groups, because the one that plays is in it.
+        assert w.rect_of(line.child("who").index(7)) is .None && w.rect_of(line.child("who").index(9)) is .Some(_)
+        let key = w.rect_of(line.child("more").child("key")) ?? assert false
+        assert key.x + key.w <= win.w
+        let seen: Set<u64> = Set.new()
+        for _ in 0..3 {
+            for i in 0..19 { if w.rect_of(line.child("who").index(i)) is .Some(_) { let _ = seen.insert(i) } }
+            w.input_with(mut s, .Activate { id: line.child("more").child("key") }, paint, react)
+            w.invalidate()
+            let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+            // The key keeps its place, also beside a group that is not full.
+            assert w.rect_of(line.child("more").child("key")) is .Some(r) && r.x == key.x
+        }
+        assert seen.len() == 19 && s.group == 1
+        // It stays turned when the same people are read again, and goes along with somebody else.
+        tell_it(mut s, .MoreAccounts)
+        s.know(full_book(19, 9))
+        assert s.group == 2
+        s.know(full_book(19, 0))
+        assert s.group == 0
+    }
+}
+
 test "a player's name keeps clear of both edges of the side, however wide its letters" {
     let id = ui.key("root").child("body").child("rail").child("account").child("face").child("name")
     for name in ["Captain_Redstone", "WWWWWWWWWWW", "Echo_Ridge", "Al"] {
