@@ -162,3 +162,15 @@ test "a skin is read only from a file of its own that is no larger than one can 
         }
     }
 }
+
+test "a face that was not there is looked for again after a sign-in, and a new one takes the old one's place" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.know(signed_in(["Al"]))
+    s.wanted.clear()
+    for key in ["u0@face", "u0@head", "u0:small@head"] { assert s.hold(key.clone(), ui.ImageId.none()) == ui.ImageId.none() }
+    let held = s.held.len()
+    s.hear(.Known(signed_in(["Al"])))
+    for key in ["u0@face", "u0@head", "u0:small@head"] { assert s.wanted.contains(key) }
+    let _ = s.hold("u0@face", ui.ImageId.none())
+    assert s.held.len() == held
+}
