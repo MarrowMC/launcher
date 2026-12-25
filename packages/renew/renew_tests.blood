@@ -462,6 +462,7 @@ test "switching channels drops what was fetched, offers the other's, and only go
         let older = pack_up([("p", "stable"), ("art/b", "y")])
         let place = installed("switch")?
         let came: Vec<(Status, bool)> = []
+        let kept = false
         let _ = with_desk({ at =>
             let all = release(at, "nightly", nightly, 9, zip)
             for f in release(at, "stable", "0.1.0", 5, older) { all.push(Served { path: f.path.clone(), bytes: f.bytes.clone(), etag: f.etag.clone() }) }
@@ -478,11 +479,43 @@ test "switching channels drops what was fetched, offers the other's, and only go
             // The same from inside the nightly: stable is older, and nothing happens by itself.
             came.push(rest_of(inside, .None))
             came.push(rest_of(inside, .Some(.GoBack)))
+            kept = staged_by(place, inside.me) is .Some(_)
             unstage(place)
             // This nightly has written files that 0.1.0 does not know.
             came.push(rest_of(Watch { me: me(nightly, 2), ..watch_of(origin, place) }, .Some(.GoBack)))
         }?
+        assert kept
         assert came == [(.Newest, false), (.Ready { version: nightly.clone() }, true), (.Newest, false), (.Older { version: "0.1.0", can: true }, false), (.Ready { version: "0.1.0" }, true), (.Older { version: "0.1.0", can: false }, false)]
+    }
+}
+
+test "what another version made ready does not go in over one put there by hand" {
+    provide { Bench } {
+        let zip = pack_up([("p", "second"), ("art/b", "y")])
+        let place = installed("by-hand")?
+        let third = Me { version: "0.3.0", build: 12, files: 1 }
+        let came: (Status, bool) = (.Idle, false)
+        let all: Vec<Status> = []
+        let handed = true
+        let _ = with_desk({ at => release(at, "stable", "0.2.0", 9, zip) }) { origin =>
+            came = rest_of(watch_of(origin, place), .None)
+            std.sys.Fs.write(place.exe(), std.bytes.of_str("third")) ?? ()
+            // Its window is closed before it has looked at anything.
+            handed = hand_off(place, third, false)
+            all = follow(Watch { me: third.clone(), ..watch_of(origin, place) }, .None, rests)
+        }?
+        assert came == (.Ready { version: "0.2.0" }, true)
+        assert !handed && !exists(place.keeper())
+        assert all[all.len() - 1] is .Newest && !all.contains(Status.Ready { version: "0.2.0" })
+        assert staged(place) is .None && !exists(place.fresh())
+        // The keeper is a copy of what is installed now, and finds the same, whoever sent it.
+        for note in ["{\"version\":\"0.2.0\",\"build\":9,\"by\":\"0.1.0\",\"by_build\":5}", "{\"version\":\"0.2.0\",\"build\":9}", "{\"version\":\"0.2.0\",\"build\":9,\"by\":\"0.3.0\",\"by_build\":11}"] {
+            put(place.fresh(), "p", "second")?
+            assert write_note(place.staged_note(), note) && staged(place) is .Some(_)
+            assert staged_by(place, third) is .None
+            assert !change(place, third, OLD)
+            assert staged(place) is .None && spoiled(place).is_empty() && read_note(place.exe()) == "third"
+        }
     }
 }
 
@@ -668,7 +701,7 @@ test "a player's own files in a folder of the same name stay, before and after t
         let now = Me { version: "0.2.0", build: 9, files: 1 }
         assert begin(place, now, [])
         drew(place, now)
-        tidy(place)
+        tidy(place, now)
         assert is_all_of(place, "new") && !exists(place.kept()) && !exists(place.fresh())
     }
 }
@@ -687,7 +720,7 @@ test "wherever the power goes, the next start has one whole version and the play
             assert begin(place, now, [])
             assert is_all_of(place, if is_new { "new" } else { "old" })
             drew(place, now)
-            tidy(place)
+            tidy(place, now)
             assert is_all_of(place, if is_new { "new" } else { "old" }) && !exists(place.swap_note()) && !exists(place.kept())
             if spare > 0 { assert is_new; break }
             steps += 1
@@ -713,7 +746,7 @@ test "a new one that never draws is taken out again, wherever the power goes whi
             assert begin(place, if is_new { now.clone() } else { me() }, []) == !is_new
             assert is_all_of(place, "old") && !exists(place.swap_note())
             assert spoiled(place) == [9]
-            tidy(place)
+            tidy(place, me())
             assert is_all_of(place, "old") && !exists(place.kept())
             if spare > 0 { break }
             steps += 1
@@ -733,7 +766,7 @@ test "links are moved and never followed, and a player's folder is not given up 
         assert move_in(place, OLD, Staged { version: "0.2.0", build: 9 })
         assert read_note("/app/art/b") == "new" && read_note("/far/b") == "mine"
         sweep(place.swap_note())
-        tidy(place)
+        tidy(place, me())
         assert read_note("/far/b") == "mine" && !exists(place.kept())
         // The next one has a file where the player has a folder.
         put("/app", "notes/a", "mine")?
@@ -785,7 +818,7 @@ test "keeper copies regular files from lib, keeps executable mode, and tidy swee
         assert exists(place.swap_note())
         drew(place, Me { version: "0.2.0", build: 9, files: 1 })
         assert !exists(place.swap_note())
-        tidy(place)
+        tidy(place, me())
         assert !exists(place.keeper()) && !exists("${place.work()}/lib")
     }
 }

@@ -13,7 +13,13 @@
 namespace renew
 
 /// A release that lies unpacked and is ready to go in.
-@derive(std.Json) pub struct Staged { pub version: str, pub build: u64 }
+@derive(std.Json) pub struct Staged {
+    pub version: str
+    pub build: u64
+    /// The launcher that made it ready.
+    pub by: str = ""
+    pub by_build: u64 = 0
+}
 
 @derive(std.Json) priv struct Swap {
     priv from: str
@@ -63,6 +69,13 @@ pub fn staged(p: Place) -> Option<Staged> needs { std.sys.Fs } {
     if !exists(p.staged_note()) || !exists("${p.fresh()}/${p.program}") { return .None }
     let s = std.json.decode<Staged>(read_note(p.staged_note())) ?? return .None
     .Some(move s)
+}
+
+/// The same, when `me` made it ready. A player who has put in another version by hand since then does
+/// not want what the one before had in store.
+pub fn staged_by(p: Place, me: Me) -> Option<Staged> needs { std.sys.Fs } {
+    let s = staged(p) ?? return .None
+    if s.by == me.version && s.by_build == me.build { .Some(move s) } else { .None }
 }
 
 pub fn unstage(p: Place) needs { std.sys.Fs } {
@@ -262,12 +275,12 @@ priv fn open_alone(p: Place, args: Vec<str>) needs { std.sys.Process } {
     if start(p, args) is .Some(c) { let_go(move c) }
 }
 
-/// Puts in what is ready, in a process of its own. Answers whether the new one is in.
-pub fn change(p: Place, from: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+/// Puts in what `me` made ready, in a process of its own. Answers whether the new one is in.
+pub fn change(p: Place, me: Me, from: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let .Some(fd) = hold(p, LEAVE_NS) else { return false }
     defer std.sys.Fs.close_quiet(move fd)
     if exists(p.swap_note()) { return false }
-    let .Some(s) = staged(p) else { return false }
+    let .Some(s) = staged_by(p, me) else { unstage(p); return false }
     if !proves_itself(p) {
         spoil(p, s.build)
         unstage(p)
@@ -277,9 +290,9 @@ pub fn change(p: Place, from: str) -> bool needs { std.sys.Fs, std.sys.Clock, st
 }
 
 /// The keeper's whole life. With `open` it starts the launcher when it is done and stays until the
-/// new one has drawn, or puts the old one back.
-pub fn keep(p: Place, from: str, open: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
-    let changed = change(p, from)
+/// new one has drawn, or puts the old one back. `me` is the keeper itself, a copy of what is installed.
+pub fn keep(p: Place, me: Me, from: str, open: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let changed = change(p, me, from)
     if !open { return }
     let .Some(c) = start(p, []) else {
         if changed { give_up(p); open_alone(p, []) }
@@ -348,10 +361,10 @@ pub fn drew(p: Place, me: Me) needs { std.sys.Fs, std.sys.Clock } {
 }
 
 /// Clears what earlier changes left. The lock has to be held.
-priv fn tidy(p: Place) needs { std.sys.Fs } {
+priv fn tidy(p: Place, me: Me) needs { std.sys.Fs } {
     if exists(p.swap_note()) { return }
     for path in [p.kept(), p.aside(), p.keeper(), "${p.work()}/lib"] { sweep(path) }
-    if staged(p) is .None { unstage(p) }
+    if staged_by(p, me) is .None { unstage(p) }
 }
 
 /// Copies regular files from `lib/` beside the program into the work folder so a Linux keeper with
@@ -375,7 +388,7 @@ priv fn copy_keeper_libs(p: Place) needs { std.sys.Fs } fails { std.sys.IoError 
 
 /// Leaves a keeper behind to put in what is ready. This program should end now.
 pub fn hand_off(p: Place, me: Me, open: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
-    if !is_safe_work(p) || staged(p) is .None || exists(p.swap_note()) { return false }
+    if !is_safe_work(p) || staged_by(p, me) is .None || exists(p.swap_note()) { return false }
     let keeper = p.keeper()
     let copied = try {
         sweep(keeper)
