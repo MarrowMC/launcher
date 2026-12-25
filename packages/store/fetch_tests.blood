@@ -249,3 +249,99 @@ test "two packs fetching at once on a real disk both end up whole" {
         assert sum_of(std.sys.Fs.read(shared.path(home))?) == shared.blake3
     }
 }
+
+test "fetch refuses non-built layer kinds even when already in the store" {
+    provide { Stage, std.sys.MemFs } {
+        let bytes = code("one", 100)
+        for kind in ["code", "assets", "lang", "audio", "overrides", ""] {
+            let l = offer("src", bytes, kind)
+            assert fetched("m", plan_for([l.clone()])).0 == .Some(.Wrong { id: "one" })
+            assert Script.asked().is_empty() && !(std.sys.Fs.exists(l.path("m"))?)
+            let other = Layer { urls: ["https://github.com/author/repo/releases/download/v1/a.clot"], ..l.clone() }
+            assert fetched("m", plan_for([other])).0 == .Some(.Wrong { id: "one" })
+            assert Script.asked().is_empty()
+        }
+        // Cached bytes with a matching digest cannot be accepted under a non-built kind either.
+        let cached = layer_of("src", bytes, "code")
+        std.sys.Fs.make_dir_all(std.path.parent(cached.path("m"))?)?
+        std.sys.Fs.write(cached.path("m"), bytes)?
+        assert fetched("m", plan_for([cached])).0 == .Some(.Wrong { id: "one" })
+        assert Script.asked().is_empty()
+    }
+}
+
+test "Layer.is_here rejects malformed digests, folders and symlinks" {
+    provide { std.sys.MemFs } {
+        let bytes = code("one", 64)
+        let l = layer_of("a", bytes)
+        for bad in ["", "a", "..", "../x", std.text.repeat("A", 64), std.text.repeat("g", 64), std.text.repeat("a", 63), std.text.repeat("a", 65)] {
+            assert !(Layer { blake3: bad.clone(), ..l.clone() }).is_here("m")
+        }
+        std.sys.Fs.make_dir_all(std.path.parent(l.path("m"))?)?
+        std.sys.Fs.write("m/real", bytes)?
+        std.sys.Fs.symlink("../../../real", l.path("m"))?
+        assert !l.is_here("m")
+        std.sys.Fs.remove(l.path("m"))?
+        std.sys.Fs.make_dir_all(l.path("m"))?
+        assert !l.is_here("m")
+        std.sys.Fs.remove_tree(l.path("m"))?
+        std.sys.Fs.write(l.path("m"), bytes)?
+        assert l.is_here("m")
+    }
+}
+
+test "registry cache refuses bad ids, symlinks and oversized files" {
+    provide { Stage, std.sys.MemFs } {
+        let silent = std.sync.Atomic.new(false)
+        let l = layer_of("a", code("one", 16))
+        let good = std.json.encode(Entry { schema: 1, id: "jei", versions: [release("0.0.1", [l])] })
+        for bad in ["", "a", "../evil", "a/b", "a\\b", "JEI", "con", "nul"] {
+            assert last_told("m", bad) is .None
+            assert last_tag("m", bad) is .None
+            assert !remember("m", bad, std.bytes.of_str(good).view_of(), "\"t\"")
+            assert (try look_up("m", bad, silent)) is .Err(.BadName)
+        }
+        assert Script.asked().is_empty() && !(std.sys.Fs.exists("m/registry")?)
+
+        assert remember("m", "jei", std.bytes.of_str(good).view_of(), "\"v1\"")
+        assert last_told("m", "jei") is .Some(_) && last_tag("m", "jei") == .Some("\"v1\"")
+
+        // Symlinked cache entries and etags are never followed.
+        std.sys.Fs.write("m/outside.json", std.bytes.of_str(good))?
+        std.sys.Fs.write("m/outside.etag", std.bytes.of_str("\"v2\"\n"))?
+        std.sys.Fs.remove(cached("m", "jei"))?
+        std.sys.Fs.symlink("../../../outside.json", cached("m", "jei"))?
+        std.sys.Fs.remove("${cached("m", "jei")}.etag")?
+        std.sys.Fs.symlink("../../../outside.etag", "${cached("m", "jei")}.etag")?
+        assert last_told("m", "jei") is .None && last_tag("m", "jei") is .None
+
+        // Oversized etag and oversized cached answer are ignored.
+        std.sys.Fs.remove("${cached("m", "jei")}.etag")?
+        std.sys.Fs.write("${cached("m", "jei")}.etag", Vec.filled(TAG_MAX + 1, 'a'))?
+        assert last_tag("m", "jei") is .None
+        std.sys.Fs.remove(cached("m", "jei"))?
+        let huge = std.bytes.of_str(good)
+        let pad: Vec<u8> = Vec.filled(ANSWER_MAX + 1 - huge.len(), 0x20u8)
+        huge.push_bytes(pad.view_of())
+        std.sys.Fs.write(cached("m", "jei"), huge)?
+        assert last_told("m", "jei") is .None
+    }
+}
+
+test "write_all_at writes whole slices at an offset and fails Disk when unwritable" {
+    provide { std.sys.MemFs } {
+        {
+            let fd = std.sys.Fs.open("out", .ReadWriteCreate)?
+            defer std.sys.Fs.close_quiet(move fd)
+            write_all_at(fd, 0, std.bytes.of_str("hello").view_of())?
+            write_all_at(fd, 5, std.bytes.of_str("").view_of())?
+            write_all_at(fd, 5, std.bytes.of_str(" world").view_of())?
+            assert std.sys.Fs.size(fd)? == 11
+        }
+        assert std.sys.Fs.read_text("out")? == "hello world"
+
+        let ro = std.sys.Fs.open("out", .Read)?
+        defer std.sys.Fs.close_quiet(move ro)
+        assert (try write_all_at(ro, 0, std.bytes.of_str("x").view_of())) is .Err(.Disk)
+    }
+}

@@ -110,13 +110,23 @@ priv fn read_back(mut h: Half, fd: std.os.Fd, size: u64) needs { std.sys.Fs } fa
     } catch { std.sys.IoError { .. } => fail .Disk }
 }
 
+/// Writes every byte of `bytes` at `at`, continuing after short writes and failing on zero progress.
+priv fn write_all_at(fd: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { Miss } {
+    let done: u64 = 0
+    while done < bytes.len() {
+        let wrote = std.sys.Fs.write_at(fd, at + done, bytes[done..bytes.len()]) catch { std.sys.IoError { .. } => fail .Disk }
+        if wrote == 0 || wrote > bytes.len() - done { fail .Disk }
+        done += wrote
+    }
+}
+
 /// Pours an answer into the file. `tell` hears how much of it is here and says whether to go on.
 priv fn pour(mut h: Half, id: u64, size: u64, fd: std.os.Fd, tell: u64 -> bool from { tell }) needs { Direct, std.sys.Fs } fails { Miss } {
     loop {
         let part = Direct.take(id, PIECE) catch { f => fail miss_of(f) }
         if part.is_empty() { return }
-        if h.got + part.len() > size { fail .Wrong }
-        let _ = std.sys.Fs.write_at(fd, h.got, part) catch { std.sys.IoError { .. } => fail .Disk }
+        if h.got > size || part.len() > size - h.got { fail .Wrong }
+        write_all_at(fd, h.got, part.view_of())?
         h.sum.update(part)
         h.got += part.len()
         if !tell(h.got) { fail .Stopped }
@@ -218,6 +228,7 @@ priv fn fill(l: Layer, fd: std.os.Fd, live: Live, tell: u64 -> bool from { tell 
         tried += 1
     }
     try {
+        if std.sys.Fs.size(fd)? != l.size { fail .Disk }
         if !is_built(fd, l.size)? { fail .NotAMod }
         // A size is all that is looked at later, so the bytes must be down before the name is.
         std.sys.Fs.sync(fd, .Ordered)?

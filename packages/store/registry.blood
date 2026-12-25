@@ -5,6 +5,7 @@ namespace store
 
 priv const REGISTRY: str = "https://marrowmc.com/registry/v1"
 priv const ANSWER_MAX: u64 = 4_194_304
+priv const TAG_MAX: u64 = 256
 priv const ASK_MS: u64 = 10_000
 priv const PIECE: u64 = 65_536
 
@@ -14,13 +15,15 @@ priv struct Told { pub entry: Entry, pub fresh: bool }
 priv fn cached(home: str, id: str) -> str { "${home}/registry/v1/mods/${id}.json" }
 
 priv fn last_told(home: str, id: str) -> Option<Entry> needs { std.sys.Fs } {
-    let bytes: Vec<u8> = std.sys.Fs.read(cached(home, id)) ?? return .None
+    if !is_id(id) { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(cached(home, id), ANSWER_MAX) ?? return .None
     read_entry(bytes.view_of(), id)
 }
 
 /// The mark the answer in the cache came with, unless it could not be sent back as it is.
 priv fn last_tag(home: str, id: str) -> Option<str> needs { std.sys.Fs } {
-    let bytes: Vec<u8> = std.sys.Fs.read("${cached(home, id)}.etag") ?? return .None
+    if !is_id(id) { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("${cached(home, id)}.etag", TAG_MAX) ?? return .None
     let tag = (bytes.to_str() ?? return .None).trim()
     for i in 0..tag.len() { if tag.byte(i) < ' ' || tag.byte(i) > '~' { return .None } }
     if tag.is_empty() { .None } else { .Some(tag) }
@@ -29,6 +32,7 @@ priv fn last_tag(home: str, id: str) -> Option<str> needs { std.sys.Fs } {
 /// Keeps an answer for the next time. The tag goes last, so it never stands beside an older answer.
 /// Not being able to costs a download next time and nothing else.
 priv fn remember(home: str, id: str, body: [u8], tag: str) -> bool needs { std.sys.Fs } {
+    if !is_id(id) { return false }
     let path = cached(home, id)
     try {
         std.sys.Fs.make_dir_all("${home}/registry/v1/mods")?
@@ -55,6 +59,7 @@ priv fn send(req: net.Request) -> net.Response needs { Direct } fails { net.Faul
 /// What is known about a mod with a sound `id`. `silent` starts out true when nobody is to be asked,
 /// and becomes true once the registry cannot be reached, so that one wait is enough for all.
 priv fn look_up(home: str, id: str, silent: std.sync.Atomic<bool>) -> Told needs { Direct, std.sys.Fs } fails { Why } {
+    if !is_id(id) { fail .BadName }
     let last = last_told(home, id)
     if silent.load(.Relaxed) { return Told { entry: move last ?? fail .Unseen, fresh: false } }
     let req = net.Request { url: "${REGISTRY}/mods/${id}.json", headers: [net.Header { name: "Accept", value: "application/json" }], timeout_ms: ASK_MS }

@@ -37,11 +37,50 @@ pub struct Version {
 
 priv const SHA1_LEN: u64 = 40
 
+/// Hosts Mojang serves version manifests, game files, libraries, assets and Java runtimes from.
+priv const MOJANG_HOSTS: [str; 6] = [
+    "piston-meta.mojang.com"
+    "piston-data.mojang.com"
+    "launchermeta.mojang.com"
+    "launcher.mojang.com"
+    "libraries.minecraft.net"
+    "resources.download.minecraft.net"
+]
+
+/// Parses a plain `https://` URL with no userinfo, no explicit port (including `:443` or bare `:`),
+/// no backslash ending the authority, and no whitespace or control bytes.
+priv fn plain_https(url: str) -> Option<std.url.Url> {
+    if !url.starts_with("https://") { return .None }
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        if b <= 0x20u8 || b >= 0x7fu8 { return .None }
+    }
+    let rest = url[8..]
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == '/' || b == '?' || b == '#' || b == '\\' { end = i; break }
+    }
+    if end == 0 || (end < rest.len() && rest.byte(end) == '\\') { return .None }
+    let auth = rest[0..end]
+    if auth.contains("@") || auth.contains(":") { return .None }
+    let u = std.url.parse(url) ?? return .None
+    if u.scheme != "https" || !u.userinfo.is_empty() || u.port is .Some(_) || u.host.is_empty() { return .None }
+    .Some(u)
+}
+
+/// Whether `url` is a plain HTTPS address on one of Mojang's download hosts.
+priv fn is_mojang_url(url: str) -> bool {
+    let .Some(u) = plain_https(url) else { return false }
+    for h in MOJANG_HOSTS { if u.host == h { return true } }
+    false
+}
+
 /// `to` is partly Mojang's word, so it must stay inside the store.
 priv fn read_need(c: std.json.Cursor, move to: str) -> Need fails { std.json.Bad, std.Malformed } {
     let sha1 = c.field("sha1")?.as_str()?
     let url = c.field("url")?.as_str()?
-    if !is_inside(to) || !is_hex(sha1, SHA1_LEN) || !url.starts_with("https://") { fail std.Malformed { at: c.offset() } }
+    if !is_inside(to) || !is_hex(sha1, SHA1_LEN) || !is_mojang_url(url) { fail std.Malformed { at: c.offset() } }
     Need { url, to, size: c.field("size")?.as_u64()?, digest: .Sha1(sha1) }
 }
 
@@ -202,10 +241,15 @@ pub fn Version.packed(v: Version, on: Platform) -> Vec<(Need, Vec<str>)> {
 pub struct Listed { pub id: str, pub url: str, pub sha1: str }
 
 /// Finds one version in Mojang's list.
-priv fn find_listed(list: [u8], id: str) -> Option<Listed> fails { std.json.Bad } {
+priv fn find_listed(list: [u8], id: str) -> Option<Listed> fails { std.json.Bad, std.Malformed } {
     let all = std.json.Cursor.new(list).field("versions")?
     while all.next_elem()? is .Some(e) {
-        if e.field("id")?.as_str()? == id { return .Some(Listed { id: id.clone(), url: e.field("url")?.as_str()?, sha1: e.field("sha1")?.as_str()? }) }
+        if e.field("id")?.as_str()? == id {
+            let url = e.field("url")?.as_str()?
+            let sha1 = e.field("sha1")?.as_str()?
+            if !is_mojang_url(url) || !is_hex(sha1, SHA1_LEN) { fail std.Malformed { at: e.offset() } }
+            return .Some(Listed { id: id.clone(), url, sha1 })
+        }
     }
     .None
 }

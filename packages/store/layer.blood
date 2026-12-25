@@ -241,8 +241,9 @@ priv fn is_built(fd: std.os.Fd, size: u64) -> bool needs { std.sys.Fs } fails { 
 /// Whether it is in the store. Files are checked before they get their name and are never changed
 /// after, so a look at the size is enough and nothing is hashed again.
 pub fn Layer.is_here(l: Layer, home: str) -> bool needs { std.sys.Fs } {
+    if !is_sum(l.blake3) { return false }
     try {
-        let s = std.sys.Fs.stat(layer_path(home, l.blake3))?
+        let s = std.sys.Fs.lstat(layer_path(home, l.blake3))?
         s.kind is .File && s.len == l.size
     } catch { std.sys.IoError { .. } => false }
 }

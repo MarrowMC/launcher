@@ -33,8 +33,8 @@ priv const SUPPORTS_MAX: u64 = 65_536
 
 priv fn library_name(os: Os) -> str { match os { .Windows => "marrow.dll", .Mac => "libmarrow.dylib", .Linux => "libmarrow.so" } }
 
-priv fn has_metal(dir: str) -> bool needs { std.sys.Fs } {
-    let st = std.sys.Fs.lstat("${dir}/${METAL}") ?? return false
+priv fn has_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) ?? return false
     st.kind is .File && st.len > 0
 }
 
@@ -43,13 +43,13 @@ priv fn has_metal(dir: str) -> bool needs { std.sys.Fs } {
 pub fn Runtime.check(r: Runtime, game: str, on: Platform) -> Marrow needs { std.sys.Fs } fails { Error } {
     let library = library_name(on.os)
     for name in [AGENT, BRIDGE, library.clone()] {
-        if !(std.sys.Fs.exists("${r.dir}/${name}") ?? false) { fail .NoMarrow }
+        if !has_file("${r.dir}/${name}") { fail .NoMarrow }
     }
-    let bytes = std.sys.Fs.read_regular_bounded("${r.dir}/runtime.json", SUPPORTS_MAX) ?? fail .MarrowCannot { game: game.clone() }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("${r.dir}/runtime.json", SUPPORTS_MAX) ?? fail .MarrowCannot { game: game.clone() }
     let says = std.json.decode_bytes<Supports>(bytes.view_of()) ?? fail .MarrowCannot { game: game.clone() }
     if !says.games.contains(game) { fail .MarrowCannot { game: game.clone() } }
     // A macOS install from before `metal` was recorded has `.None`, so it counts as incomplete
     // once and is fetched again unless the file is already in place or recorded absent.
-    if on.os == .Mac && says.metal != .Some(false) && !has_metal(r.dir) { fail .NoMarrow }
+    if on.os == .Mac && says.metal != .Some(false) && !has_file("${r.dir}/${METAL}") { fail .NoMarrow }
     Marrow { agent: "${r.dir}/${AGENT}", library: "${r.dir}/${library}" }
 }
