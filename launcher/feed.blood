@@ -29,7 +29,7 @@ pub struct Listed {
     pub banner: Option<str> = .None
     pub upstream: Option<Upstream> = .None
     pub caps: Vec<str> = []
-    pub permissions: Vec<str> = []
+    pub permissions: Option<Vec<str>> = .None
     pub needs_pc_access: bool = false
     pub latest: Option<str> = .None
     /// The systems its latest version is built for, such as `windows-x86_64`. Nothing when an answer
@@ -166,11 +166,12 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
     if !is_id(l.id) || !tidy(l.name, NAME_MAX) { return .None }
     let art = art_of((if pack { l.banner.clone() } else { l.cover.clone() }) ?? "")
     let picked: Option<u64> = if !pack && l.builds is .None { l.built() } else { .None }
-    let perms = [line(p, 48) for p in l.permissions]
+    let perms = [line(p, 48) for p in l.permissions ?? []]
     let releases: Vec<Release> = []
     let mods: Vec<PartOf> = []
     let latest_caps: Vec<str> = []
     let latest_pc = false
+    let told = pack || l.permissions is .Some(_) || !l.caps.is_empty()
     for i in 0..l.versions.len() {
         // The registry keeps the newest last.
         let at = l.versions.len() - 1 - i
@@ -184,11 +185,13 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
         if releases.is_empty() {
             for m in v.mods { if is_id(m.id) { mods.push(m.clone()) } }
             if picked is .None {
+                told = told || v.caps is .Some(_)
                 latest_caps = v.caps.clone() ?? []
                 latest_pc = v.needs_pc_access
             }
         }
         if picked == .Some(at) {
+            told = told || v.caps is .Some(_)
             latest_caps = v.caps.clone() ?? []
             latest_pc = v.needs_pc_access
         }
@@ -218,7 +221,7 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
         summary: line(l.summary, SUMMARY_MAX), about: [line(p, PART_MAX) for p in l.about if p.trim() != l.summary.trim()], releases, art, shots
         before: if before.is_empty() { .None } else { .Some(before) }
         does: [line(d, POINT_MAX) for d in l.does], presses: [Press { key: line(p.key, KEY_MAX), does: line(p.does, POINT_MAX) } for p in l.presses]
-        asks, reaches_out
+        asks, reaches_out, told
         ready: l.ready(), schemas: l.schemas(), pack, mods, count, games: [game], latest
         suggests: match l.recommended_shader { .Some(id) if pack && is_id(id) => "${SHADER}${id}", _ => "" }
         side: match l.side { "client" => .Yours, "server" => .Server, _ => .Everyone }
@@ -272,6 +275,7 @@ pub fn Entry.over(e: Entry, was: Entry) -> Entry {
         n.ready = .Some(true)
         n.schemas = was.schemas.clone()
         if !was.asks.is_empty() { n.asks = was.asks.clone() }
+        n.told = was.told
         n.reaches_out = n.reaches_out || was.outside()
     }
     // A pack's page does not say what is built. As long as the index has not said otherwise, it stays
@@ -304,6 +308,7 @@ pub fn Entry.over(e: Entry, was: Entry) -> Entry {
     if n.shots.len() < was.shots.len() { n.shots = was.shots.clone() }
     if n.asks.is_empty() {
         n.asks = was.asks.clone()
+        n.told = n.told || was.told
         if n.version() == was.version() { n.reaches_out = n.reaches_out || was.outside() }
     }
     if !n.reach().is_empty() { n.reaches_out = true }

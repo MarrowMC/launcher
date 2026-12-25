@@ -329,6 +329,7 @@ priv fn powers(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
 priv struct KnownAsks {
     priv asks: Vec<str> = []
     priv outside: bool = false
+    priv told: bool = true
     priv exact: bool = false
 }
 
@@ -336,7 +337,7 @@ priv const STAYS_INSIDE: str = "Stays inside Minecraft"
 
 priv fn asks_at(e: Entry, version: str) -> KnownAsks {
     if is_shader(e.id) || version.is_empty() || version == e.version() {
-        return KnownAsks { asks: e.asks.clone(), outside: e.outside(), exact: true }
+        return KnownAsks { asks: e.asks.clone(), outside: e.outside(), told: e.told, exact: true }
     }
     if e.releases.find_index({ r => r.version == version }) is .Some(i) {
         let r = e.releases[i]
@@ -344,9 +345,9 @@ priv fn asks_at(e: Entry, version: str) -> KnownAsks {
             let out = r.reaches_out || REACHES.any({ c => r.asks.contains(cap_label(c)) })
             return KnownAsks { asks: r.asks.clone(), outside: out, exact: true }
         }
-        return KnownAsks { asks: e.asks.clone(), outside: e.outside() || r.reaches_out, exact: false }
+        return KnownAsks { asks: e.asks.clone(), outside: e.outside() || r.reaches_out, told: e.told, exact: false }
     }
-    KnownAsks { asks: e.asks.clone(), outside: e.outside(), exact: false }
+    KnownAsks { asks: e.asks.clone(), outside: e.outside(), told: e.told, exact: false }
 }
 
 /// Permission warnings and gaps across a pack's entries, at their pinned versions when known.
@@ -364,6 +365,7 @@ priv struct PackAsks {
 priv fn pack_asks(s: State, parts: Vec<PartOf>) -> PackAsks {
     let checked: Vec<(str, str, KnownAsks)> = []
     let (unk, inside, unknown): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    let silent: Vec<str> = []
     let (unk_ids, lost_ids, other_ids): (Set<str>, Set<str>, Set<str>) = (Set.new(), Set.new(), Set.new())
     for p in parts {
         let .Some(at) = s.catalogue.find(p.id) else {
@@ -376,7 +378,9 @@ priv fn pack_asks(s: State, parts: Vec<PartOf>) -> PackAsks {
         let u = unknown_asks(got.asks.view_of())
         for a in u { if !unknown.contains(a) { unknown.push(a.clone()) } }
         if !u.is_empty() && unk_ids.insert(p.id.clone()) { unk.push(e.name.clone()) }
-        if !got.exact { let _ = other_ids.insert(p.id.clone()) }
+        // Whoever says nothing at all may ask for anything.
+        if !got.told { if !silent.contains(e.name) { silent.push(e.name.clone()) } }
+        else if !got.exact { let _ = other_ids.insert(p.id.clone()) }
         checked.push((p.id.clone(), e.name.clone(), move got))
     }
     // Group by the exact mod IDs, not the shortened summary, so distinct sets never merge.
@@ -399,14 +403,25 @@ priv fn pack_asks(s: State, parts: Vec<PartOf>) -> PackAsks {
     let warns = ["${g.1} can ${either(g.2)}." for g in groups]
     let notes: Vec<str> = []
     if !unk.is_empty() { notes.push("${together(unk)} ${if unk.len() == 1 { "asks" } else { "ask" }} for a permission Marrow does not know.") }
+    if !silent.is_empty() { notes.push("${together(silent)} ${if silent.len() == 1 { "does" } else { "do" }} not say what ${if silent.len() == 1 { "it asks" } else { "they ask" }} for.") }
     if !other_ids.is_empty() { notes.push("Only the latest permissions are known for ${count_of(other_ids.len(), "pinned mod", "pinned mods")}.") }
     let missing = lost_ids.len()
-    let known = missing == 0 && other_ids.is_empty() && unk.is_empty()
+    let known = missing == 0 && other_ids.is_empty() && unk.is_empty() && silent.is_empty()
     PackAsks { warns, notes, inside, unknown, missing, known }
 }
 
 /// Which of these mods can do what matters most, at their latest version.
 priv fn dangers(s: State, ids: Vec<str>) -> Vec<str> { pack_asks(s, [PartOf { id: id.clone() } for id in ids]).warns }
+
+/// What nobody can say for sure about it. That is no warning, and is still read before anything is
+/// downloaded.
+priv fn unsure_of(s: State, e: Entry) -> Vec<str> {
+    if !e.pack { return e.unknown() }
+    if !e.known() { return [UNREAD.clone()] }
+    pack_asks(s, e.mods).notes
+}
+
+priv const UNREAD: str = "What its newest version may do is not known yet"
 
 /// What to know about a published pack before it is downloaded, added up over its mods. A mod
 /// nobody here knows could do anything, so that is said as well.
@@ -434,7 +449,7 @@ priv fn noted_at(e: Entry, version: str) -> str {
     let danger = danger_from(got.asks, got.outside)
     let all: Vec<str> = if danger.is_empty() { [] } else { [danger] }
     for a in unknown_asks(got.asks.view_of()) { all.push(a.clone()) }
-    if !got.exact { all.push("Version ${version} not checked") }
+    if !got.told { all.push(UNTOLD.clone()) } else if !got.exact { all.push("Version ${version} not checked") }
     std.text.join(all, ", ")
 }
 
@@ -445,7 +460,7 @@ priv fn noted_of(e: Entry) -> str { noted_at(e, "") }
 priv fn pack_powers(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
     v.col("powers", ui.Box { gap: 9.0 }) { mut v =>
         v.text("label", "Permissions", k.small)
-        if !e.known() { v.text("unknown", "What its newest version may do is not known yet", k.soft); return }
+        if !e.known() { v.text("unknown", UNREAD, k.soft); return }
         let got = pack_asks(s, e.mods)
         let first = got.warns.clone()
         if got.missing > 0 { first.push("Nobody can say what ${count_of(got.missing, "of its mods does", "of its mods do")}.") }
@@ -570,9 +585,11 @@ priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k:
         // The column that says this is far down the page here, and this has to be seen first.
         if keyed {
             let first = if e.pack { pack_warns(s, e) } else { e.warns() }
-            if !first.is_empty() {
+            let unsure = unsure_of(s, e)
+            if !first.is_empty() || !unsure.is_empty() {
                 v.scroll(turn_key("warns", s.turn), ui.Box { gap: 4.0, max_h: WARN_MAX_H }) { mut v =>
-                    warnings(mut v, if e.pack { first } else { [std.text.join(first, " · ")] }, k)
+                    warnings(mut v, if e.pack || first.is_empty() { first } else { [std.text.join(first, " · ")] }, k)
+                    for i in 0..unsure.len() { v.row_at("unsure", i, ui.Box {}) { mut v => v.text("words", unsure[i], k.soft) } }
                 }
             }
         }
