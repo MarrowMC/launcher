@@ -329,7 +329,7 @@ pub fn State.call_off(mut s: State, n: u64) {
         // Another pack can have sent for it, and the player looks at this one.
         let ix = if s.at is .Some(at) && s.coming[i].ids.all({ id => s.packs[at].has(id) }) { at } else { sent }
         let (name, of) = (s.coming[i].name.clone(), s.packs[ix].name.clone())
-        s.note(if name == of { "Stopped. ${of} still has the mods that did not arrive." } else { "Stopped. ${name} is still in ${of}." })
+        s.note(if name == of { "Stopped. ${of} still has the mods that were not downloaded." } else { "Stopped. ${name} is still in ${of}." })
     }
     if !s.begins.is_empty() && s.coming.any({ c => c.n == n && c.seeks && c.ids.contains(id_of(s.begins, true)) }) { s.begins = "" }
     if !s.coming.any({ c => c.n == n && c.seeks }) { s.ungets.push(n) }
@@ -353,7 +353,7 @@ pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, s
     let again = !said.is_empty() || missed.any({ m => m.why is .Unseen })
     if said.is_empty() { for id in ids { let _ = s.later.remove(id); let _ = s.looked.insert(id.clone()) } }
     // Several can be on their way, so it says which one this is about.
-    let bad = if said.is_empty() || name.is_empty() { said.clone() } else { "${name} did not arrive. ${said}" }
+    let bad = if said.is_empty() || name.is_empty() { said.clone() } else { "Could not download ${name}. ${said}" }
     for m in missed {
         // Without an answer nothing was found out, so it is looked for again.
         if m.why is .Unseen | .UnknownMarrow { let _ = s.looked.remove(m.id) } else { let _ = s.looked.insert(m.id.clone()) }
@@ -416,7 +416,7 @@ pub fn State.tidied(mut s: State, bytes: u64, stock: Vec<store.Stock>, error: st
     s.take_stock(stock)
     if !error.is_empty() { s.errands.push(.Weigh); s.note(error.clone()); return }
     s.spare = store.Spare { files: 0, bytes: 0 }
-    s.note("Deleted ${size_small(bytes)}.")
+    s.note("Cleared ${size_small(bytes)}.")
 }
 
 /// How much clearing the unused files would free.

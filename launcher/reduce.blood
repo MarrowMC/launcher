@@ -380,7 +380,7 @@ priv fn take(mut s: State, shared: Shared, mut cmds: ui.Cmds<Msg>) {
     s.tab = .Mods
     s.play_pack(ix)
     s.fetch_missing(ix)
-    let but = if missing == 0 { "" } else { " ${count_of(missing, "mod is", "mods are")} no longer in the catalogue." }
+    let but = if missing == 0 { "" } else { " ${count_of(missing, "mod is", "mods are")} no longer in the registry." }
     say(mut s, mut cmds, "Added ${name}.${but}")
 }
 
@@ -394,7 +394,7 @@ priv fn renew(mut s: State, ix: u64, shared: Shared, mut cmds: ui.Cmds<Msg>) {
     s.tab = .Mods
     s.play_pack(ix)
     s.fetch_missing(ix)
-    say(mut s, mut cmds, "Updated ${before.name}. What you had is in its versions.", .Some(move before))
+    say(mut s, mut cmds, "Updated ${before.name}. What you had is in its history.", .Some(move before))
 }
 
 /// Takes the newer versions a pack can have, of all its mods or of `only` that one.
@@ -416,7 +416,7 @@ priv fn update_mods(mut s: State, ix: u64, only: str, mut cmds: ui.Cmds<Msg>) {
 /// Undo writes the pack again, which brings its folder back.
 priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let .Some(ix) = s.at else { return }
-    if s.runs(ix) { say(mut s, mut cmds, "${s.packs[ix].name} is being played. Close it first."); return }
+    if s.runs(ix) { say(mut s, mut cmds, "${s.packs[ix].name} is running. Close the game first."); return }
     let gone = s.packs.remove(ix) ?? return
     s.unsaved = [id.clone() for id in s.unsaved if id != gone.id]
     s.deleted.push(gone.id.clone())
@@ -447,7 +447,7 @@ priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>, move into: Into = .Menu) {
         let name = ""
         for q in s.packs { if q.id == p.id { name = q.name.clone() } }
         // The key of a pack that is being played says so itself, but those of its worlds do not.
-        if s.at is .Some(ix) && (!s.runs(ix) || !(into is .Menu)) { say(mut s, mut cmds, "${name} is being played. Close it first.") }
+        if s.at is .Some(ix) && (!s.runs(ix) || !(into is .Menu)) { say(mut s, mut cmds, "${name} is running. Close the game first.") }
         return
     }
     s.spend_once()
@@ -630,7 +630,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             // The game may still read the files it was started with, whatever the pack has by now.
             if s.playing is .Some(_) && s.tried.any({ it => it.id == id && it.dir.is_empty() }) {
-                say(mut s, mut cmds, "${s.name_of(id)} is being played. Close the game first.")
+                say(mut s, mut cmds, "${s.name_of(id)} is running. Close the game first.")
                 return
             }
             s.slides(mut cmds)
@@ -968,7 +968,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.remod(false)
             s.fetch_missing(ix)
             let kept = if s.packs[ix].versions.len() > before.versions.len() { " What you had is saved as version ${s.packs[ix].next_version() - 1}." } else { "" }
-            say(mut s, mut cmds, "Back to version ${n}.${kept}", .Some(move before))
+            say(mut s, mut cmds, "Restored version ${n}.${kept}", .Some(move before))
         }
         .CopyVersion(n) => if s.at is .Some(ix) {
             let .Some(i) = s.packs[ix].version(n) else { return }
