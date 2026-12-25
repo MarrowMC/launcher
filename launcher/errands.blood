@@ -305,7 +305,10 @@ priv fn sendable(text: str, user: str) -> str {
 /// The same without that folder as other programs write it: in other capitals, or as the short name
 /// that Windows gives a long one, like `ANNMAR~1`.
 priv fn without_home(text: str, user: str) -> str {
+    let win = user.len() >= 2 && user.byte(1) == ':'
     let cut = (user.rfind("/") ?? return text.clone()) + 1
+    // A home right under `/` or `C:/` would match every path, such as `C:\PROGRA~1`.
+    if cut <= 1 || (win && cut <= 3) { return text.clone() }
     let name = fold(user[cut..])
     if name.is_empty() { return text.clone() }
     let out = text.clone()
@@ -321,28 +324,54 @@ priv fn without_home(text: str, user: str) -> str {
             at = start
             let end = start + name.len()
             if !low[start..].starts_with(name) {
+                if !win { continue }
                 end = start
                 while end < low.len() && end < start + SHORT_NAME && low.byte(end) > ' ' && low.byte(end) != '/' && low.byte(end) != '\\' && low.byte(end) != '~' { end += 1 }
                 if end == start || end + 1 >= low.len() || low.byte(end) != '~' || low.byte(end + 1) < '0' || low.byte(end + 1) > '9' { continue }
                 end += 2
+                while end < low.len() && low.byte(end) >= '0' && low.byte(end) <= '9' { end += 1 }
             }
-            kept.push("${out[done..from]}~")
+            kept.push(out[done..from])
+            kept.push("~")
             done = end
             at = end
         }
-        out = "${kept}${out[done..]}"
+        if done > 0 {
+            kept.push(out[done..])
+            out = move kept
+        }
     }
     move out
 }
 
 /// Java writes the name of who is signed in to the computer on a line of its own.
 priv fn without_name(text: str) -> str {
-    std.text.join([if l.starts_with(NAME_LINE) { "${NAME_LINE}<name>${if l.ends_with("\r") { "\r" } else { "" }}" } else { l.clone() } for l in text.split("\n")], "\n")
+    let low = std.text.ascii_lower_str(text)
+    let out = ""
+    let done: u64 = 0
+    let at: u64 = 0
+    loop {
+        let hit = low.find_from(NAME_LINE, at) ?? break
+        let after = hit + NAME_LINE.len()
+        if hit > 0 && text.byte(hit - 1) != '\n' {
+            at = after
+            continue
+        }
+        let end = after
+        while end < text.len() && text.byte(end) != '\n' && text.byte(end) != '\r' { end += 1 }
+        out.push(text[done..after])
+        out.push("<name>")
+        done = end
+        at = end
+    }
+    if done == 0 { return text.clone() }
+    out.push(text[done..])
+    move out
 }
 
 /// What comes before the tilde of a short name is no longer than this.
 priv const SHORT_NAME: u64 = 6
-priv const NAME_LINE: str = "USERNAME="
+priv const NAME_LINE: str = "username="
 
 /// Reads a regular log file inside `<home>/instances` without following symlinks on the file or any
 /// directory between it and `instances`.
