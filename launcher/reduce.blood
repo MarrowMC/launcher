@@ -43,7 +43,7 @@ priv fn Msg.lands(m: Msg) -> bool {
         .AddEntry(_) | .AddLook(_) | .AddMade(_) | .AddPacked(_) | .UseRelease { .. } | .GetPack(_) | .GetOne(_) => true
         .LeaveOut(_) | .DropMade(_) | .DropPacked(_) | .Remove(_) | .Toggle(_) | .CallOff(_) => true
         .LetGo(_) | .DropFolder(_) | .HideMade(_) | .Unhide(_) => true
-        .Update | .UpdateOne(_) | .Grow => true
+        .Update | .UpdateOne(_) | .Grow | .MarrowTo(_) => true
         _ => false
     }
 }
@@ -534,6 +534,15 @@ priv fn undo(mut s: State, serial: u64) {
         }
     }
     s.remod(true)
+    // It can be back on a Marrow that is too old for something it has.
+    if s.at is .Some(at) && s.packs[at].id == before.id && !s.later_for.is_empty() && s.marrow_of(s.packs[at]) != s.later_for { s.look_over(at) }
+}
+
+/// Has a pack play with another Marrow, and says so.
+priv fn marrow_to(mut s: State, ix: u64, version: str, mut cmds: ui.Cmds<Msg>) {
+    let before = s.packs[ix].clone()
+    s.give_marrow(ix, version)
+    say(mut s, mut cmds, "${before.name} plays with Marrow ${version} from now on.", .Some(move before))
 }
 
 /// Does what a key on a notice says. The one above comes down when it goes, so the second half of a
@@ -541,12 +550,19 @@ priv fn undo(mut s: State, serial: u64) {
 priv fn answer_notice(mut s: State, serial: u64, how: NoticeKey, mut cmds: ui.Cmds<Msg>) {
     if s.answered_now { return }
     let .Some(n) = s.said_as(serial) else { return }
-    if (how is .Undo && !n.undoes()) || (how is .Retry && n.retry is .None) { return }
+    if (how is .Undo && !n.undoes()) || (how is .Retry && n.retry is .None) || (how is .Raise && n.raises.is_empty()) { return }
     s.answered_now = true
     s.hurry(mut cmds)
     if how is .Undo { undo(mut s, serial); return }
     s.unsay { o => o.serial == serial }
     if how is .Dismiss { return }
+    if how is .Raise {
+        if s.packs.find_index({ p => p.id == n.raises }) is .Some(ix) {
+            let next = s.marrow_next(s.packs[ix])
+            if !next.is_empty() { marrow_to(mut s, ix, next, mut cmds) }
+        }
+        return
+    }
     let .Some(r) = n.retry else { return }
     if !r.mods.is_empty() { s.fetch_again(r) }
     else if !r.also.is_empty() && s.catalogue.find(r.also, true) is .Some(entry) { if r.plays { play_ready(mut s, entry, mut cmds) } else { add(mut s, entry, mut cmds) } }
@@ -687,12 +703,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AddMade(i) => if i < s.made.len() && !s.spent.contains(s.made[i].dir) { add_made(mut s, i, mut cmds) }
         .DropMade(i) => if i < s.made.len() && s.plays_made(i) && s.at is .Some(ix) && s.packs[ix].index(s.made[i].id) is .Some(item) { s.leaves(s.made[i].dir.clone(), mut cmds); remove(mut s, item, mut cmds) }
         .OpenItem(i) => if s.at is .Some(ix) && i < s.packs[ix].items.len() && !s.packs[ix].items[i].dir.is_empty() { s.errands.push(.Reveal(s.packs[ix].items[i].dir.clone())) }
-        .MarrowTo(version) => if s.at is .Some(ix) {
-            let before = s.packs[ix].clone()
-            s.packs[ix].use_marrow(version)
-            s.touch(ix)
-            say(mut s, mut cmds, "${before.name} plays with Marrow ${version} from now on.", .Some(move before))
-        }
+        .MarrowTo(version) => if s.at is .Some(ix) { s.slides(mut cmds); marrow_to(mut s, ix, version, mut cmds) }
         .PackSetup => if s.at is .Some(ix) {
             update(mut s, .EditPack, mut cmds)
             update(mut s, .Show(.Setup), mut cmds)

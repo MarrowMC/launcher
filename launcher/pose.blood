@@ -66,6 +66,18 @@ pub fn State.pose(mut s: State, how: str) {
             s.coming = [Coming { n: 1, name: "Mekanism", pack: s.packs[ix].id.clone(), ids: ["mekanism"], done: 1_920_000, total: 4_585_280 }, Coming { n: 2, name: "Refined Storage", ids: ["refinedstorage"] }]
             s.later.insert("laserio", "Not ready to play yet")
         }
+        // Its Marrow is too old for one of them.
+        "aged" => {
+            let .Some(ix) = s.at else { return }
+            s.packs[ix].marrow = "0.3.8"
+            s.newest.insert(s.packs[ix].game.clone(), "0.3.9")
+            if s.catalogue.find("laserio") is .Some(at) { let _ = s.packs[ix].add(s.catalogue, at) }
+            s.judge_for("0.3.8")
+            s.fetched(0, ["laserio"], [Missed { id: "laserio", why: .NewerMarrow { from: "0.3.9" } }], "")
+            s.remod(true)
+            if s.page is .Pack { s.notice = .None }
+            if s.page is .Mod(_) && s.catalogue.find("laserio") is .Some(at) { s.go(.Mod(at)) }
+        }
         "newer" => {
             let .Some(ix) = s.at else { return }
             let p = s.packs[ix].clone()

@@ -136,14 +136,15 @@ priv fn asks_from_caps(caps: [str]) -> Vec<str> {
 /// A mod or shader that did not come, and why.
 pub struct Missed { pub id: str, pub why: store.Why }
 
-/// Whether a mod will be there some day without the player doing anything.
-priv fn comes_later(w: store.Why) -> bool { w is .NoRelease | .NoBuild | .Unmarked | .OtherMarrow }
+/// Whether a mod is only not there yet: some day it will be, or the pack needs a newer Marrow for it.
+priv fn comes_later(w: store.Why) -> bool { w is .NoRelease | .NoBuild | .Unmarked | .OtherMarrow | .NewerMarrow { .. } }
 
 /// What the player is told where the mod stands, in a few words.
 priv fn later_words(w: store.Why) -> str {
     match w {
         .NoRelease => "Not released yet"
         .OtherMarrow => "Not ready for this Marrow yet"
+        .NewerMarrow { from } => "Needs Marrow ${from}"
         _ => "Not ready to play yet"
     }
 }
@@ -161,7 +162,8 @@ priv fn Off.has(o: Off, stops: std.sync.Channel<u64>, n: u64) -> bool needs { st
 
 /// What the Marrow that will load these expects.
 priv fn schema_for(home: str, g: Get) -> store.Schema needs { store.Direct, net.Net, std.sys.Fs, std.tasks.Tasks } {
-    to_store_schema(schema_of(home, if g.marrow.is_empty() { marrow_for(home, g.mods, g.game) } else { g.marrow.clone() }))
+    let marrow = if g.marrow.is_empty() { marrow_for(home, g.mods, g.game) } else { g.marrow.clone() }
+    to_store_schema(schema_of(home, marrow), marrow)
 }
 
 /// Looks the mods up and brings what is not here. Capability gains are checked against the pack's

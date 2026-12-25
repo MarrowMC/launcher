@@ -82,6 +82,26 @@ test "a mod nobody has built for this computer is told apart, and an older one t
     }
 }
 
+priv fn built_by(made: str, hash: str, name: str) -> Layer needs { Script } { Layer { sdk_schema_hash: hash.clone(), marrow_version: made.clone(), ..offer(name, code(name, 1)) } }
+
+test "a mod that is only built for a newer Marrow says from which one on" {
+    provide { Stage, std.sys.MemFs } {
+        list("ahead", [release("0.0.1", [built_by("0.3.11", "0x00000000000000DD", "a"), built_by("0.3.9", "0x00000000000000BB", "b"), built_by("0.3.10", "0x00000000000000CC", "c")])])
+        list("behind", [release("0.0.1", [built_by("0.3.7", "0x0000000000000077", "d")])])
+        list("both", [release("0.0.1", [built_by("0.3.7", "0x0000000000000077", "e"), built_by("0.3.9", "0x00000000000000BB", "f")])])
+        list("silent", [release("0.0.1", [built_by("", "0x00000000000000BB", "g")])])
+        list("here", [release("0.0.1", [built_by("0.3.8", "0x00000000000000AA", "h"), built_by("0.3.9", "0x00000000000000BB", "i")])])
+        let all = wanted(["ahead", "behind", "both", "silent", "here"])
+        let old = Schema { version: "0.3.8", ..schema_of("0x00000000000000AA") }
+        let p = plan("m", all, GAME, old)?
+        assert whys(p) == [("ahead", .NewerMarrow { from: "0.3.9" }), ("behind", .OtherMarrow), ("both", .NewerMarrow { from: "0.3.9" }), ("silent", .OtherMarrow)]
+        assert p.mods.len() == 1 && p.mods[0].mod.id == "here"
+        // Without a word on which Marrow this is, nothing is claimed.
+        assert whys(plan("m", wanted(["ahead"]), GAME, schema_of("0x00000000000000AA"))?) == [("ahead", .OtherMarrow)]
+        assert (Why.NewerMarrow { from: "0.3.9" }).advice("Freecam").said == "Freecam needs Marrow 0.3.9."
+    }
+}
+
 test "of the builds of a mod only the one for this Marrow is taken" {
     provide { Stage, std.sys.MemFs } {
         let old = Layer { sdk_schema_hash: "0x00000000000000AA", ..offer("a", code("a", 1)) }
