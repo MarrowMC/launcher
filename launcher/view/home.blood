@@ -3,9 +3,11 @@
 namespace launcher
 
 /// Words in the dark at the left of a page, halfway down it.
-priv fn words(mut v: ui.View<Msg>, title: str, line: str, k: Kit, small: bool = false, keys: |mut ui.View<Msg>| -> ()) {
+/// `coded` for a title to be typed somewhere else, a letter at a time.
+priv fn words(mut v: ui.View<Msg>, title: str, line: str, k: Kit, small: bool = false, coded: bool = false, keys: |mut ui.View<Msg>| -> ()) {
+    let big = if coded { v.style(type_st(FACE_CODE, PT_TITLE, k.look.bone)) } else if small { k.head } else { k.title }
     v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-        v.text("title", title, if small { k.head } else { k.title })
+        v.text("title", title, big)
         // Beside the bone, never over it.
         v.col("say", ui.Box { max_w: ASIDE_W }) { mut v => v.text("line", line, k.soft) }
         v.spacer("air", .Fixed(1.0), .Fixed(16.0))
@@ -61,11 +63,10 @@ priv fn others(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
         v.row("line", ui.Box { gap: 12.0 }) { mut v =>
             for i in order {
                 let st = choice_st(mut v, "pack", i, i == ix, 0.45)
-                let lit = v.style(ui.Style { bg: if i == ix { .Some(k.look.marrow) } else { .None } })
                 v.col_at("pack", i, ui.Box { w: .Hug, gap: 8.0, style: st }) { mut v =>
                     v.on_click(.OpenPack(i))
                     block(mut v, "block", s, s.packs[i].art, ICON)
-                    v.rect("lit", ui.Box { w: .Fixed(ICON), h: .Fixed(2.0), style: lit })
+                    chosen_line(mut v, i == ix, .Fixed(ICON), k)
                 }
                 heed(mut v, k.focus, v.id_at("pack", i))
             }
@@ -140,15 +141,16 @@ priv fn made_with(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let p = s.packs[ix]
     let next = s.marrow_next(p)
     let fresh = s.fresh_words(p)
+    let quiet = v.style(ui.Style { hover_color: .Some(k.look.bone_hover), inherit_hover: true, ..type_st(FACE_TEXT, PT_SMALL, k.look.faint) })
     v.row("line", ui.Box { w: .Hug, gap: 16.0 }) { mut v =>
-        v.row("made", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, gap: 8.0, style: focal(mut v, v.scope_id().child("made"), ui.Style { radius: 4.0, hover_opacity: .Some(1.0), opacity: 0.85 }) }) { mut v =>
+        v.row("made", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, gap: 8.0, style: focal(mut v, v.scope_id().child("made"), ui.Style { radius: R_KEY }) }) { mut v =>
             v.on_click(.PackSetup)
-            v.text("on", runs_on(p), k.small)
+            v.text("on", runs_on(p), quiet)
             if !next.is_empty() { v.text("next", "${next} is out", k.small_lit) }
         }
         heed(mut v, k.focus, v.scope_id().child("made"))
         if !fresh.is_empty() {
-            v.row("fresh", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: focal(mut v, v.scope_id().child("fresh"), ui.Style { radius: 4.0, hover_opacity: .Some(1.0), opacity: 0.85 }) }) { mut v =>
+            v.row("fresh", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: focal(mut v, v.scope_id().child("fresh"), ui.Style { radius: R_KEY }) }) { mut v =>
                 v.on_click(.EditAt(ix))
                 v.text("words", fresh, k.small_lit)
             }
@@ -195,9 +197,9 @@ priv fn worlds(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
             let ground = row_st(mut v, "world", i, k)
             v.row_at("world", i, ui.Box { h: .Fixed(LINE_H - 8.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
                 v.on_click(.Enter(i))
-                if face == ui.ImageId.none() { block(mut v, "block", s, p.art, 32.0) } else { v.image("face", ui.Size { w: 32.0, h: 32.0 }, face); v.decorative() }
+                if face == ui.ImageId.none() { block(mut v, "block", s, p.art, 32.0) } else { pictured(mut v, "face", ui.Size { w: 32.0, h: 32.0 }, face); v.decorative() }
                 v.text_box("name", w.name, .Fill, .Fixed(20.0), k.strong)
-                v.row("go", ui.Box { w: .Hug, style: near }) { mut v => mark(mut v, "mark", .Play, k.look.marrow_hover) }
+                v.row("go", ui.Box { w: .Hug, style: near }) { mut v => mark(mut v, "mark", .Play, k.look.marrow_mark) }
                 v.text("at", if w.server.is_empty() { ago(s.now, w.at) } else { "Server" }, k.small)
             }
             heed(mut v, k.focus, v.id_at("world", i))
@@ -228,7 +230,7 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 // Only trouble may take more than the one line.
                 if now is .None && trouble is .Some(t) {
                     v.scroll(turn_key("say", s.trouble_turn), ui.Box { gap: 8.0, max_w: ASIDE_W, max_h: say_max }) { mut v =>
-                        v.text("line", line, k.body)
+                        v.text("line", line, if asks || t.fix is .Back { .. } { k.warn } else { k.danger })
                         v.text("todo", t.todo, k.soft)
                     }
                 } else {

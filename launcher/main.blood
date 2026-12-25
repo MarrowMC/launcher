@@ -50,10 +50,11 @@ priv const SILENT_LOOK_MS: u64 = 2_000
 priv const RUSHED_NS: u64 = 2_500_000
 priv const REST_MS: i64 = 8
 
-/// The window the launcher was drawn for. On a larger one everything grows, as the game's own
-/// screens do, up to half as large again.
-priv const DRAWN_W: f32 = 1280.0
-priv const DRAWN_H: f32 = 800.0
+/// A larger window shows more, at the size everything always has. Only on one so large that lists
+/// already show about twice as much as at first does everything grow too, up to half as large again,
+/// or it would all be small in a corner of a dark screen.
+priv const DRAWN_W: f32 = 1760.0
+priv const DRAWN_H: f32 = 1040.0
 priv const SCALE_MAX: f32 = 1.5
 
 /// Thousandths of its usual size to draw at in a window of `w` by `h` unscaled points.
@@ -120,6 +121,20 @@ priv fn roll(mut r: ui.app.Runner<Win, Msg>, mut s: State, last: u64) -> u64 nee
     s.roll -= by
     let _ = r.with_window(.Main) { mut w => { let _ = w.post_event(ui.engine.EV_SCROLL, ui.engine.WHEEL_PRECISE, 0, (-by * 16.0).to_i32()) } }
     at
+}
+
+/// How far the page that is open is rolled, as it was drawn last. A list knows that by itself. While
+/// something lies over the page it is as it was.
+priv fn rolled_of(mut r: ui.app.Runner<Win, Msg>, s: State) -> Option<Rolled> {
+    if s.into || s.large { return s.rolled }
+    let .Some(ix) = r.find_slot(.Main) else { return .None }
+    let .Some(slot) = r.take_slot(ix) else { return .None }
+    let out: Option<Rolled> = match slot.session.scene.scroll_range(RAIL_W + EDGE, s.win.h - BACK_TOP) {
+        .Some(at) => .Some(Rolled { turn: s.turn, view: at.height, most: at.most, at: slot.session.scene.scroll_of(ui.Id { bits: at.key }) })
+        .None => .None
+    }
+    r.restore_slot(ix, move slot)
+    out
 }
 
 /// Draws everything at the scale that suits the window. Changing the scale also resizes the window
@@ -200,7 +215,7 @@ priv fn point(mut r: ui.app.Runner<Win, Msg>, s: State) needs { ui.WindowHost } 
     let .Some(slot) = r.take_slot(ix) else { return }
     let on = slot.session.scene.hovered()
     r.restore_slot(ix, move slot)
-    let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(pointer_for(on, s.turn, s.card_lines())) } }
+    let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(if s.is_still(on) { .Default } else { pointer_for(on, s.turn, s.card_lines()) }) } }
 }
 
 /// Lets the oldest pictures of a kind go until at most `most` are left.
@@ -248,8 +263,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
     let was_front = true
     if a.shot.is_empty() && a.card.is_empty() && !a.proof && !a.time { frame_begin() }
     defer { let _ = frame_done() }
-    let noticed: u64 = 0
-    let noticed_at = opened
+    // When each notice was first seen.
+    let noticed: Vec<(u64, u64)> = []
     while r.next(mut s, shell, draw, update) {
         turns += 1
         let at = std.sys.Clock.now()
@@ -270,6 +285,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         rolled = roll(mut r, mut s, rolled)
         let on = focus_of(mut r)
         if on != s.focus { s.focus = on; r.invalidate(.Main) }
+        let now_rolled = rolled_of(mut r, s)
+        if now_rolled != s.rolled { s.rolled = now_rolled; r.invalidate(.Main) }
         point(mut r, s)
         let host = r.window_handle(.Main)
         if turns == 1 {
@@ -413,14 +430,17 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         }
         s.now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
         // One that a press brought has a timer of its own. This is for all the others.
-        if s.notice is .Some(n) {
-            if n.serial != noticed { noticed = n.serial; noticed_at = std.sys.Clock.now() }
-            else if !s.notice_stays() && std.sys.Clock.now() - noticed_at > NOTICE_NS { s.notice = .None; r.invalidate(.Main) }
+        let fading = s.fading()
+        noticed = [n for n in noticed if fading.contains(n.0)]
+        for serial in fading {
+            match noticed.find_index({ n => n.0 == serial }) {
+                .None => noticed.push((serial, std.sys.Clock.now()))
+                .Some(i) => if std.sys.Clock.now() - noticed[i].1 > NOTICE_NS { s.unsay { n => n.serial == serial }; r.invalidate(.Main) }
+            }
         }
         if a.shot.is_empty() {
             s.ask_again(s.now, front, returned)
-            let fading = s.notice is .Some(_) && !s.notice_stays()
-            r.set_idle_wait_ms(if fading { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+            r.set_idle_wait_ms(if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }
         if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 && s.out_getting == 0 { still += 1 }
         if still == SETTLED / 2 && a.over is .Some((x, y)) { let _ = r.with_window(.Main) { w => let _ = w.post_event(ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } }
@@ -468,6 +488,7 @@ pub fn main() -> u8 {
         if a.shot.is_empty() || a.live { s.queue_refresh(); s.seek_made() }
         s.win.w = a.size.w
         s.win.h = a.size.h
+        s.refind()
         // The first frame has the keys already, and a picture of the window shows them too.
         s.framed = std.os.windows() && a.card.is_empty()
         match a.page {

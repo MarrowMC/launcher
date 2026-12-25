@@ -131,6 +131,8 @@ pub fn State.fetch(mut s: State, ix: u64, name: str, items: Vec<Item>, also: str
     if new.is_empty() { return }
     let ids = [i.id.clone() for i in new]
     if !also.is_empty() { ids.push(also.clone()) }
+    // Nothing is left to try again of what is on its way again.
+    s.unsay { n => n.retry is .Some(r) && r.all_of(ids) }
     s.tickets += 1
     s.coming.push(Coming { n: s.tickets, name: name.clone(), pack: pack.clone(), game: game.clone(), marrow: marrow.clone(), ids, mods: [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in new] })
     s.gets.push(Get { n: s.tickets, pack, mods: wants(new), shaders: [i.clone() for i in new if is_shader(i.id)], game, marrow })
@@ -208,24 +210,20 @@ pub fn State.take_catalogue(mut s: State, all: Vec<Entry>) {
     }
     s.arrived = [(all[i].id.clone(), all[i].pack) for i in more]
     s.news = .Some(all.clone())
-    // Something that waits for an answer, or can be taken back, is not talked over.
-    if s.notice is .Some(n) && (n.sticky || n.undoes()) { return }
     let first = all[more[0]].name.clone()
-    s.serial += 1
-    s.notice = .Some(Notice { serial: s.serial, text: if more.len() == 1 { "${first} is new." } else { "${first} and ${more.len() - 1} more are new." }, news: true })
+    s.post(Notice { text: if more.len() == 1 { "${first} is new." } else { "${first} and ${more.len() - 1} more are new." }, news: true })
 }
 
 /// Puts what was only said to be new into the catalogue.
 pub fn State.settle_news(mut s: State) {
     let .Some(all) = std.mem.take(mut s.news) else { return }
-    if s.notice is .Some(n) && n.news { s.notice = .None }
+    s.unsay { n => n.news }
     s.renew(all)
 }
 
 /// Opens what is new: its own page, or the whole catalogue when it is more than one.
 pub fn State.show_news(mut s: State) {
     s.settle_news()
-    s.notice = .None
     if s.arrived.len() == 1 {
         let (id, pack) = s.arrived[0].clone()
         if s.catalogue.find(id, pack) is .Some(at) { s.go(.Mod(at)) }
@@ -311,8 +309,18 @@ pub fn State.call_off(mut s: State, n: u64) {
 
 /// How a download went, or what looking came to.
 pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, said: str) {
-    let name = match s.coming.find_index({ c => c.n == n }) { .Some(i) => s.coming[i].name.clone(), .None => "" }
+    let name = ""
+    let retry: Option<Retry> = .None
+    if s.coming.find_index({ c => c.n == n }) is .Some(i) {
+        let c = s.coming[i]
+        name = c.name.clone()
+        if !c.mods.is_empty() {
+            let also = [id.clone() for id in c.ids if !c.mods.any({ m => m.id == id })]
+            retry = .Some(Retry { name: c.name.clone(), pack: c.pack.clone(), mods: c.mods.clone(), also: also.get_cloned(0) ?? "" })
+        }
+    }
     s.coming.retain { c => c.n != n }
+    let again = !said.is_empty() || missed.any({ m => m.why is .Unseen })
     if said.is_empty() { for id in ids { let _ = s.later.remove(id); let _ = s.looked.insert(id.clone()) } }
     // Several can be on their way, so it says which one this is about.
     let bad = if said.is_empty() || name.is_empty() { said.clone() } else { "${name} did not arrive. ${said}" }
@@ -326,7 +334,13 @@ pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, s
         let a = m.why.advice(name)
         bad = "${a.said} ${a.todo}"
     }
-    s.note(bad)
+    if again && retry is .Some(_) { s.post(Notice { text: bad, sticky: true, retry }) } else { s.note(bad) }
+}
+
+/// Sends once more for what did not arrive, as the pack it was for has it now.
+pub fn State.fetch_again(mut s: State, r: Retry) {
+    let .Some(ix) = s.packs.find_index({ p => p.id == r.pack }) else { return }
+    s.fetch(ix, r.name, [i.clone() for i in s.packs[ix].items if r.mods.any({ m => m.id == i.id })], r.also)
 }
 
 /// Takes in what is on this computer now.
@@ -345,26 +359,15 @@ pub fn State.dropped(mut s: State, id: str, stock: Vec<store.Stock>, error: str)
     let said = "Removed ${s.name_of(id)}."
     s.take_stock(stock)
     if !error.is_empty() { s.note(error.clone()); return }
-    let sticky = false
-    let leads = false
-    // Undo is about the file, so what was there before stands on lines of its own.
-    let more: Vec<str> = []
-    if s.notice is .Some(o) && o.sticky {
-        sticky = true
-        leads = o.leads
-        for line in [o.text.clone()] { if line != said { more.push(line.clone()) } }
-        for line in o.more { if line != said { more.push(line.clone()) } }
-    }
-    s.serial += 1
-    s.notice = .Some(Notice { serial: s.serial, text: said, more, sticky, leads, back: id.clone() })
+    s.post(Notice { text: said, back: id.clone() })
 }
+
+/// Whether Undo of this one brings back a pack that has the mod or shader.
+priv fn Notice.returns(n: Notice, id: str) -> bool { match n.before { .Some(p) => p.items.any({ it => it.id == id }), .None => false } }
 
 /// Whether Undo may bring back a pack that has this.
 priv fn State.may_return(s: State, id: str) -> bool {
-    match s.notice {
-        .Some(n) => match n.before { .Some(p) => p.items.any({ it => it.id == id }), .None => false }
-        .None => false
-    }
+    (s.notice is .Some(n) && n.returns(id)) || s.older.any({ n => n.returns(id) })
 }
 
 /// What is on this computer and in no pack, and can be downloaded again. What is on its way, what the

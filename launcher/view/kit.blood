@@ -19,6 +19,19 @@ pub struct Kit {
     pub small: ui.StyleId
     /// The same, for something new.
     pub small_lit: ui.StyleId
+    /// What asks for a careful look, and what went wrong.
+    pub warn: ui.StyleId
+    pub danger: ui.StyleId
+    pub small_warn: ui.StyleId
+    pub small_danger: ui.StyleId
+    /// What is copied or looked up letter by letter: where a folder is, and what the compiler says.
+    pub code: ui.StyleId
+    pub code_danger: ui.StyleId
+    /// Names, and pictures, of what is off or cannot be had.
+    pub off_name: ui.StyleId
+    pub off_words: ui.StyleId
+    pub off_code: ui.StyleId
+    pub off_art: ui.StyleId
     /// Words that open something.
     pub link: ui.StyleId
     pub link_small: ui.StyleId
@@ -63,7 +76,7 @@ priv fn row_st(mut v: ui.View<Msg>, name: str, i: u64, k: Kit) -> ui.StyleId {
 /// What floats over the page. It comes in one soft move, all of it together.
 priv fn floating(k: Kit, from: f32) -> ui.Style {
     ui.Style {
-        overlay: true, radius: R_KEY + 2.0, bg: .Some(k.look.raised), border_w: 1.0, border: .Some(k.look.raised_edge)
+        overlay: true, radius: R_KEY, bg: .Some(k.look.raised), border_w: 1.0, border: .Some(k.look.raised_edge)
         shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.32
         fade_enter: true, enter_dy: from, transition: .Curve(ui.motion.SWIFT.enter)
     }
@@ -91,15 +104,36 @@ pub fn Kit.new(mut v: ui.View<Msg>, l: Look, focus: ui.Id) -> Kit {
         soft: v.style(type_st(FACE_TEXT, PT_BODY, l.soft))
         small: v.style(type_st(FACE_TEXT, PT_SMALL, l.faint))
         small_lit: v.style(type_st(FACE_TEXT, PT_SMALL, l.bone))
+        warn: v.style(type_st(FACE_TEXT, PT_BODY, l.warn))
+        danger: v.style(type_st(FACE_TEXT, PT_BODY, l.danger))
+        small_warn: v.style(type_st(FACE_TEXT, PT_SMALL, l.warn))
+        small_danger: v.style(type_st(FACE_TEXT, PT_SMALL, l.danger))
+        code: v.style(type_st(FACE_CODE, PT_SMALL, l.soft))
+        code_danger: v.style(type_st(FACE_CODE, PT_SMALL, l.danger))
+        off_name: v.style(type_st(FACE_STRONG, PT_BODY, l.faint))
+        off_words: v.style(type_st(FACE_TEXT, PT_BODY, l.faint))
+        off_code: v.style(type_st(FACE_CODE, PT_SMALL, l.faint))
+        off_art: v.style(ui.Style { opacity: OFF_ART })
         link: v.style(link)
         link_small: v.style(link_small)
         clip: v.style(ui.Style { clip_children: true })
         hair: v.style(ui.Style { bg: .Some(l.hair) })
         quiet: face(mut v, focus, l.key, l.key_hover, l.key_press, l.key_side, l.text, l.soft)
-        quiet_play: face(mut v, focus, l.key, l.key_hover, l.key_press, l.key_side, l.text, l.marrow_hover)
-        bone: face(mut v, focus, l.bone, l.bone_hover, l.bone_press, l.bone_side, l.ink, l.marrow)
+        quiet_play: face(mut v, focus, l.key, l.key_hover, l.key_press, l.key_side, l.text, l.marrow_mark)
+        bone: face(mut v, focus, l.bone, l.bone_hover, l.bone_press, l.bone_side, l.ink, l.ink)
         play: face(mut v, focus, l.marrow, l.marrow_hover, l.marrow_press, l.marrow_side, l.bone_hover, l.bone_hover)
     }
+}
+
+/// A picture this faint still shows what it is of. Words never fade: they take a quieter ink.
+priv const OFF_ART: f32 = 0.45
+
+/// The same kit for a row that is off or cannot be had, or as it is.
+priv fn kit_for(k: Kit, off: bool) -> Kit { if off { Kit { strong: k.off_name, soft: k.off_words, code: k.off_code, ..k } } else { k } }
+
+/// The picture of a row, which fades when that is off.
+priv fn faded(mut v: ui.View<Msg>, off: bool, k: Kit, art: |mut ui.View<Msg>| -> ()) {
+    v.row("art", ui.Box { w: .Hug, style: if off { k.off_art } else { k.clip } }) { mut v => art(mut v) }
 }
 
 priv fn hair_h(mut v: ui.View<Msg>, key: str, k: Kit) {
@@ -131,6 +165,13 @@ priv fn wheel(mut v: ui.View<Msg>) {
     }
 }
 
+/// A picture with the corners that everything has. They are cut as it is drawn, so they are as large
+/// on a small one as on a large one.
+priv fn pictured(mut v: ui.View<Msg>, key: str, size: ui.Size, id: ui.ImageId) {
+    let st = v.style(ui.Style { radius: R_KEY, clip_children: true })
+    v.col(key, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: st }) { mut v => v.image("image", size, id) }
+}
+
 /// An entry's picture, or its first letter on a plain ground when it has none.
 priv fn icon(mut v: ui.View<Msg>, key: str, s: State, e: Entry, side: f32, k: Kit) {
     // A maker's own picture may not come, and until it does the letter stands for it.
@@ -152,7 +193,7 @@ priv fn first_letter(name: str) -> str {
 
 /// What stands for something without a picture.
 priv fn letter(mut v: ui.View<Msg>, key: str, name: str, side: f32, k: Kit) {
-    let ground = v.style(ui.Style { bg: .Some(k.look.raised) })
+    let ground = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.raised) })
     let ink = v.style(type_st(FACE_STRONG, if side >= ENTRY_ICON { PT_HEAD } else if side >= ICON { 20.0 } else { PT_SMALL }, k.look.faint))
     v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: ground }) { mut v => v.text("letter", first_letter(name), ink) }
     v.decorative()
@@ -162,9 +203,9 @@ priv fn letter(mut v: ui.View<Msg>, key: str, name: str, side: f32, k: Kit) {
 priv fn block(mut v: ui.View<Msg>, key: str, s: State, art: str, side: f32) {
     let id = s.image(art, "@icon")
     if id == ui.ImageId.none() {
-        let place = v.style(ui.Style { bg: .Some(s.look.row_on) })
+        let place = v.style(ui.Style { radius: R_KEY, bg: .Some(s.look.row_on) })
         v.rect(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: place })
-    } else { v.image(key, ui.Size { w: side, h: side }, id) }
+    } else { pictured(mut v, key, ui.Size { w: side, h: side }, id) }
     v.decorative()
 }
 
@@ -214,7 +255,7 @@ priv const CLEAR_W: f32 = 24.0
 /// Something cut into the page: its upper edge throws a shadow on its floor.
 priv fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside: |mut ui.View<Msg>| -> (), hushed: Option<Field> = .None, clears: Option<Field> = .None, tail: f32 = 0.0) {
     let shade = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.shade) })
-    let floor = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.floor) })
+    let floor = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.floor), border_w: 1.0, border: .Some(k.look.raised_edge) })
     v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
         v.col("cut", ui.Box { h: .Fill, justify: .End, style: shade }) { mut v =>
             v.row("floor", ui.Box { h: .Fixed(h - LIP), align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0, 0.0), style: floor }) { mut v => inside(mut v) }
@@ -241,18 +282,23 @@ priv fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside
 /// How the text in a well is drawn. An empty one shows its hint, quietly.
 priv fn field(mut v: ui.View<Msg>, f: ui.TextField, k: Kit, hushed: bool = false) -> ui.StyleId {
     let ink = if f.value.is_empty() { k.look.faint } else { k.look.text }
-    v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(k.look.floor), caret_ink: .Some(if hushed { clear() } else { k.look.marrow_hover }), ..type_st(FACE_TEXT, PT_BODY, ink) })
+    v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(k.look.floor), caret_ink: .Some(if hushed { clear() } else { k.look.marrow_mark }), ..type_st(FACE_TEXT, PT_BODY, ink) })
+}
+
+/// The line under the one that is chosen, as wide as that is. It is bone, since crimson is for Play and
+/// for what is live.
+priv fn chosen_line(mut v: ui.View<Msg>, on: bool, w: ui.Sizing, k: Kit) {
+    v.rect("lit", ui.Box { w, h: .Fixed(2.0), style: v.style(ui.Style { bg: if on { .Some(k.look.bone) } else { .None } }) })
 }
 
 /// One of a line of places. The current one is lit from below.
 priv fn tab(mut v: ui.View<Msg>, key: str, words: str, on: bool, k: Kit, move msg: Msg) {
     let ink = v.style(ui.Style { hover_color: .Some(k.look.bone_hover), inherit_hover: true, ..type_st(FACE_STRONG, PT_BODY, if on { k.look.bone } else { k.look.faint }) })
-    let lit = v.style(ui.Style { bg: if on { .Some(k.look.marrow) } else { .None } })
     let st = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY })
     v.col(key, ui.Box { w: .Hug, h: .Fill, align: .Start, justify: .End, gap: 6.0, style: st }) { mut v =>
         v.on_click(move msg)
         v.text("words", words, ink)
-        v.rect("lit", ui.Box { w: .Fixed(16.0), h: .Fixed(2.0), style: lit })
+        chosen_line(mut v, on, .Fill, k)
     }
     heed(mut v, k.focus, v.scope_id().child(key))
 }
@@ -287,7 +333,7 @@ priv fn stand(mut v: ui.View<Msg>, art: str, id: ui.ImageId, size: ui.Size) {
 /// Back to the page before, at the top of a page opened from another.
 /// Over a picture it stands on a ground of its own.
 priv fn back(mut v: ui.View<Msg>, k: Kit, over: bool = false) {
-    let st = focal(mut v, v.scope_id().child("back"), if over { ui.Style { radius: R_KEY, bg: .Some(ui.Color.from_rgb(CANVAS, 0.72)), hover_bg: .Some(k.look.canvas) } } else { ui.Style { radius: R_KEY } })
+    let st = focal(mut v, v.scope_id().child("back"), if over { ui.Style { radius: R_KEY, bg: .Some(k.look.plate), hover_bg: .Some(k.look.canvas) } } else { ui.Style { radius: R_KEY } })
     let side = if over { 11.0 } else { 0.0 }
     v.row("back", ui.Box { w: .Hug, h: .Fixed(KEY_H), align: .Center, gap: 8.0, pad: ui.Insets.xy(side, 0.0), style: st }) { mut v =>
         v.on_click(.Back)
@@ -394,6 +440,7 @@ priv fn held_st(l: Look, just: bool) -> ui.Style {
 /// The same for anything that can be taken out again. `just` while the pointer that put it there
 /// has not left yet.
 priv fn held_key(mut v: ui.View<Msg>, just: bool, move out: Msg, words: str, good: bool, w: ui.Sizing, h: f32, k: Kit) {
+    // Its tick is the one place on a list where green says that all is well.
     let ground = focal(mut v, v.scope_id().child("held"), held_st(k.look, just))
     let there = v.style(ui.Style { hover_opacity: if just { .None } else { .Some(0.0) }, inherit_hover: true })
     let gone = v.style(ui.Style { opacity: 0.0, hover_opacity: if just { .None } else { .Some(1.0) }, inherit_hover: true })
@@ -402,7 +449,7 @@ priv fn held_key(mut v: ui.View<Msg>, just: bool, move out: Msg, words: str, goo
     v.stack("held", ui.Box { w, h: .Fixed(h), style: ground }) { mut v =>
         v.on_click(if just { .Nothing } else { move out })
         v.row("there", ui.Box { style: there, ..line }) { mut v =>
-            if good { mark(mut v, "mark", .Check, k.look.soft) }
+            if good { mark(mut v, "mark", .Check, k.look.ok) }
             v.text("words", words, k.soft)
         }
         v.row("gone", ui.Box { w: .Fill, style: gone, ..line }) { mut v => v.text("words", "Remove", k.strong) }

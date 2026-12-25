@@ -24,7 +24,7 @@ priv fn fact(mut v: ui.View<Msg>, key: str, label: str, value: str, k: Kit) {
 
 /// A word on a picture, dark enough behind to read on any of them.
 priv fn plate(mut v: ui.View<Msg>, key: str, words: str, k: Kit) {
-    let st = v.style(ui.Style { radius: R_KEY, bg: .Some(ui.Color.from_rgb(CANVAS, 0.72)) })
+    let st = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.plate) })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: st }) { mut v => v.text("words", words, k.link_small) }
 }
 
@@ -49,10 +49,10 @@ priv fn grip(mut v: ui.View<Msg>, k: Kit) {
 priv fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: str, names: (str, str), size: ui.Size, grows: bool, k: Kit) {
     let at = s.split(s.catalogue.entries[entry].id)
     let x = std.f32.floor(size.w * at)
-    let st = focal(mut v, v.scope_id().child("compare"), ui.Style { clip_children: true })
+    let st = focal(mut v, v.scope_id().child("compare"), ui.Style { radius: R_KEY, clip_children: true })
     v.stack("compare", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: st }) { mut v =>
-        v.image("with", size, s.image(after, "@stage"))
-        v.col("cut", ui.Box { w: .Fixed(x), h: .Fill, style: k.clip }) { mut v => v.image("without", size, s.image(before, "@stage")) }
+        pictured(mut v, "with", size, s.image(after, "@stage"))
+        v.col("cut", ui.Box { w: .Fixed(x), h: .Fill, style: k.clip }) { mut v => pictured(mut v, "without", size, s.image(before, "@stage")) }
         v.row("line", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.spacer("left", .Fixed(std.num.max(x - 2.0, 0.0)), .Fixed(1.0))
             vessel(mut v, "vessel", k, size.h)
@@ -87,14 +87,14 @@ priv fn shown(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, size: ui.Size
     match before {
         .Some(art) => compare(mut v, s, entry, art, shot.art, ("Without", "With"), size, grows, k)
         .None => if grows {
-            let st = focal(mut v, v.scope_id().child("whole"), ui.Style {})
+            let st = focal(mut v, v.scope_id().child("whole"), ui.Style { radius: R_KEY })
             v.stack("whole", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: st }) { mut v =>
                 v.on_click(.Large)
-                v.image("picture", size, s.image(shot.art, "@stage"))
+                pictured(mut v, "picture", size, s.image(shot.art, "@stage"))
                 corner(mut v, false, k)
             }
             heed(mut v, k.focus, v.scope_id().child("whole"))
-        } else { v.image("picture", size, s.image(shot.art, "@stage")) }
+        } else { pictured(mut v, "picture", size, s.image(shot.art, "@stage")) }
     }
 }
 
@@ -123,11 +123,10 @@ priv fn shots(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
         for i in first..first + fit {
             let on = i == s.shot
             let st = choice_st(mut v, "shot", i, on, 0.5)
-            let lit = v.style(ui.Style { bg: if on { .Some(k.look.marrow) } else { .None } })
             v.col_at("shot", i, ui.Box { w: .Fixed(tw), gap: 6.0, style: st }) { mut v =>
                 v.on_click(.Shot(i))
-                v.image("card", ui.Size { w: tw, h: std.f32.floor(tw * 0.5625) }, s.image(e.shots[i].art, "@card"))
-                v.rect("lit", ui.Box { h: .Fixed(2.0), style: lit })
+                pictured(mut v, "card", ui.Size { w: tw, h: std.f32.floor(tw * 0.5625) }, s.image(e.shots[i].art, "@card"))
+                chosen_line(mut v, on, .Fixed(tw), k)
             }
             heed(mut v, k.focus, v.id_at("shot", i))
         }
@@ -159,7 +158,7 @@ priv fn stage(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
 }
 
 priv fn does(mut v: ui.View<Msg>, e: Entry, k: Kit) {
-    let dot = v.style(ui.Style { bg: .Some(k.look.marrow) })
+    let dot = v.style(ui.Style { bg: .Some(k.look.faint) })
     v.col("does", ui.Box { gap: 12.0, max_w: PROSE_W }) { mut v =>
         v.text("label", "What it does", k.strong)
         for i in 0..e.does.len() {
