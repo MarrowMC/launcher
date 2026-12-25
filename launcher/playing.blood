@@ -42,6 +42,10 @@ priv fn pack_dir(home: str, id: str) -> str { "${home}/instances/${id}" }
 priv const STEPS_KEPT: u64 = 256
 priv const LOOK_NS: u64 = 100_000_000
 
+/// Whether the player stopped it, or the launcher is closing. The second lasts, however many steps
+/// ask: an order is gone once the step that is just ending has taken it, but its channel stays closed.
+priv fn is_to_stop(orders: std.sync.Channel<game.Order>) -> bool { orders.try_recv() is .Ok(_) || orders.is_closed() }
+
 /// Hands on the latest progress from `steps`, and cancels `off` once `stopped` returns true.
 priv fn pass_progress<T: Copy>(steps: std.sync.Channel<T>, off: std.tasks.CancelToken, host: u64, tell: std.sync.Sink<Word>, stopped: || -> bool, wrap: |T| -> Word)
     needs { std.tasks.Tasks, Bell } {
@@ -105,7 +109,7 @@ priv fn get_game(home: str, s: Start, p: Pick, orders: std.sync.Channel<game.Ord
     let into = steps.sink()
     let got: Result<game.Ready, game.Error> = scope {
         let off = std.tasks.scope_token()
-        let passer = fork { pass_progress(steps, off, s.host, tell, { => orders.try_recv() is .Ok(_) }, { p => if s.ahead > 0 { .Ahead { n: s.ahead, got: p } } else { .Getting(p) } }) }
+        let passer = fork { pass_progress(steps, off, s.host, tell, { => is_to_stop(orders) }, { p => if s.ahead > 0 { .Ahead { n: s.ahead, got: p } } else { .Getting(p) } }) }
         let r: Result<game.Ready, game.Error> = try get_both(home, s, p, on, into)
         into.close()
         let _ = passer.join()
@@ -226,6 +230,7 @@ priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, 
     if too_old_for(whole, mods, target) is .Some(w) { return w.clone() }
     if put_shaders(home, s, tell) is .Some(w) { return w.clone() }
     if put_packed(home, s, target) is .Some(w) { return w.clone() }
+    if orders.is_closed() { return .Closed }
     let pass = try { let_in(home, s.uuid)? } catch { e => return .NoPass(e) }
     play_as(home, whole, own, pick, mods, move pass, orders, tell)?
 }
@@ -424,6 +429,7 @@ pub fn run_games(home: str, starts: std.sync.Channel<Start>, orders: std.sync.Ch
     loop {
         let s = try { starts.recv()? } catch { std.sync.ChannelClosed {} => return }
         while orders.try_recv() is .Ok(_) {}
+        if orders.is_closed() { return }
         if s.ahead == 0 { scrub_packs(home, s.id) }
         let word: Word = if s.ahead > 0 { get_ahead(home, s, orders, tell) } else { try { play_one(home, s, orders, tell)? } catch {
             game.Error.Stopped => .Closed

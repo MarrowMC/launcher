@@ -121,6 +121,43 @@ test "leaving lets the game run on" {
     }
 }
 
+test "no game starts once the launcher is closing, and one that runs is left" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, Machine.Live, Kernel } {
+        let c = patient("closing")?
+        for left in [true, false] {
+            let orders = std.sync.Channel.new<Order>(1)
+            defer orders.release()
+            let news = std.sync.Channel.new<News>(8)
+            defer news.release()
+            let tell = news.sink()
+            defer tell.release()
+            // The step before took the order, or it is still there.
+            if left { let _ = orders.try_send(.Leave) }
+            orders.close()
+            let end = try play(c, orders, tell)
+            // Should it have started after all, it does not stay.
+            let began = news.try_recv()
+            if began is .Ok(.Started { pid }) { let _ = end_it(pid) }
+            assert end is .Err(.Stopped) && began is .Err(_)
+        }
+        let orders = std.sync.Channel.new<Order>(1)
+        defer orders.release()
+        let news = std.sync.Channel.new<News>(8)
+        defer news.release()
+        let tell = news.sink()
+        defer tell.release()
+        let pid = 0u32
+        let end: Result<End, Error> = scope {
+            let game = fork { play(c, orders, tell)? }
+            if news.recv_timeout(20_000_000_000) is .Ok(.Started { pid: p }) { pid = p }
+            orders.close()
+            game.join()
+        }
+        assert end_it(pid) && end is .Ok(.Left)
+        std.sys.Fs.remove_tree(c.dir)?
+    }
+}
+
 /// Waits until the game in `dir` no longer runs, for two seconds at most.
 priv fn soon_over(dir: str) -> bool needs { Machine, std.sys.Fs, std.sys.Clock } {
     for _ in 0..100 {

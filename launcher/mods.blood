@@ -112,7 +112,7 @@ priv fn plan_mods(home: str, s: Start, schema: store.Schema, marrow: str, last: 
     let wanted = [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in s.mods]
     let got: Result<store.Plan, store.Error> = scope {
         let off = std.tasks.scope_token()
-        let passer = fork { pass_progress(steps, off, s.host, tell, { => orders.try_recv() is .Ok(_) }, { p => .Bringing(p) }) }
+        let passer = fork { pass_progress(steps, off, s.host, tell, { => is_to_stop(orders) }, { p => .Bringing(p) }) }
         let r: Result<store.Plan, store.Error> = try store.plan(home, wanted, s.game, schema)
         into.close()
         let _ = passer.join()
@@ -192,7 +192,7 @@ priv fn bring_mods(home: str, s: Start, p: store.Plan, on: store.Core, orders: s
     let into = steps.sink()
     let got: Result<(), store.Error> = scope {
         let off = std.tasks.scope_token()
-        let passer = fork { pass_progress(steps, off, s.host, tell, { => orders.try_recv() is .Ok(_) }, { p => .Bringing(p) }) }
+        let passer = fork { pass_progress(steps, off, s.host, tell, { => is_to_stop(orders) }, { p => .Bringing(p) }) }
         let r: Result<(), store.Error> = try store.fetch(home, p, into)
         into.close()
         let _ = passer.join()
