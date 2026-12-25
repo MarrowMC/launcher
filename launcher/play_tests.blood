@@ -645,7 +645,12 @@ test "crash files of every pack lose the token, also those of a deleted one" {
             std.sys.Fs.make_dir_all(dir)?
             std.sys.write_text("${dir}/hs_err_pid5.log", "Main --accessToken abc --userType msa\n")?
         }
-        scrub_packs("h")
+        std.sys.Fs.symlink("h/other/p4", "h/instances/p5")?
+        std.sys.Fs.make_dir_all("h2")?
+        std.sys.Fs.symlink("h/other", "h2/instances")?
+        std.sys.Fs.symlink("h/other", "h2/removed")?
+        scrub_packs("h", "p2")
+        scrub_packs("h2", "p4")
         for dir in ["h/instances/p1", "h/instances/p2", "h/removed/p3"] { assert std.sys.Fs.read_text("${dir}/hs_err_pid5.log")? == "Main --accessToken *** --userType msa\n" }
         assert std.sys.Fs.read_text("h/other/p4/hs_err_pid5.log")?.contains("abc")
     }

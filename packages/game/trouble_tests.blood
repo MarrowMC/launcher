@@ -171,24 +171,100 @@ test "a crash file from any game loses whatever token its command line has" {
             ("Main --accessToken ${tok}", "Main --accessToken ${gone}")
             ("--accessToken ${tok} --accessToken ${tok}\n", "--accessToken ${gone} --accessToken ${gone}\n")
             ("--accessToken --userType msa --accessTokens many", "--accessToken --userType msa --accessTokens many")
+            ("--accessToken --accessToken ${tok}", "--accessToken --accessToken ${gone}")
+            ("--accessToken=--accessToken=${tok}", "--accessToken=--accessToken=${gone}")
+            ("Main --accesstoken ${tok}", "Main --accesstoken ${gone}")
+            ("(--accessToken ${tok})", "(--accessToken ${gone})")
+            ("\\\"--accessToken\\\", \\\"${tok}\\\"", "\\\"--accessToken\\\", \\\"${gone}\\\"")
+            ("Main --accessToken \"\" keep", "Main --accessToken \"\" keep")
+            ("[\"--accessToken\", \"\", \"keep\"]", "[\"--accessToken\", \"\", \"keep\"]")
+            ("Main --accessToken ***abc", "Main --accessToken ******")
+            ("accessToken=${tok}&x=1", "accessToken=${gone}&x=1")
+            ("access_token=${tok}", "access_token=${gone}")
+            ("{\"accessToken\": \"${tok}\", \"access_token\": \"\", \"user\": \"alice\"}", "{\"accessToken\": \"${gone}\", \"access_token\": \"\", \"user\": \"alice\"}")
+            ("getAccessToken=keep accessToken()Ljava/lang/String; accessTokens=keep", "getAccessToken=keep accessToken()Ljava/lang/String; accessTokens=keep")
+            ("Authorization: Bearer abc", "Authorization: Bearer ***")
+            ("Authorization: Basic keep", "Authorization: Basic keep")
+            ("Bearer ${tok}", "Bearer ${gone}")
+            ("Bearer 0123456789abcdef01234567", "Bearer ************************")
+            ("Torch Bearer 1.0", "Torch Bearer 1.0")
+            ("XBL3.0 x=1234;${tok}", "XBL3.0 *******${gone}")
         ] {
             std.sys.Fs.write("p/hs_err_pid5.log", std.bytes.of_str(line))?
             scrub_crashes("p")
             assert std.sys.Fs.read_text("p/hs_err_pid5.log")? == left
         }
         // Wherever it lies across the end of what is read at once.
-        for before in [READ_MAX - 30, READ_MAX - 20, READ_MAX - 14, READ_MAX - 5, READ_MAX] {
+        for before in [READ_MAX - 30, READ_MAX - 20, READ_MAX - 14, READ_MAX - 13, READ_MAX - 12, READ_MAX - 5, READ_MAX - 1, READ_MAX] {
             let x = std.text.repeat("x", before)
             std.sys.Fs.write("p/hs_err_pid5.log", std.bytes.of_str("${x}--accessToken ${tok} end"))?
             scrub_crashes("p")
             assert std.sys.Fs.read_text("p/hs_err_pid5.log")? == "${x}--accessToken ${gone} end"
         }
-        // No other file is touched, nor one behind a link.
-        let whole = "--accessToken ${tok}"
-        for path in ["p/notes.log", "p/hs_err_pid7.txt", "p/old/hs_err_pid8.log", "out.txt"] { std.sys.Fs.write(path, std.bytes.of_str(whole))? }
-        std.sys.Fs.symlink("out.txt", "p/hs_err_pid9.log")?
+        for before in [READ_MAX - 16, READ_MAX - 15, READ_MAX - 14, READ_MAX - 1] {
+            let qpad = std.text.repeat(" ", before)
+            std.sys.Fs.write("p/hs_err_pid5.log", std.bytes.of_str("${qpad}\"--accessToken\", \"${tok}\""))?
+            scrub_crashes("p")
+            assert std.sys.Fs.read_text("p/hs_err_pid5.log")? == "${qpad}\"--accessToken\", \"${gone}\""
+        }
+        for before in [READ_MAX - 19, READ_MAX - 14, READ_MAX - 12, READ_MAX - 6] {
+            let x = std.text.repeat(" ", before)
+            std.sys.Fs.write("p/hs_err_pid5.log", std.bytes.of_str("${x}Authorization: Bearer abc"))?
+            scrub_crashes("p")
+            assert std.sys.Fs.read_text("p/hs_err_pid5.log")? == "${x}Authorization: Bearer ***"
+        }
+        // Non-UTF-8 bytes stay untouched around a scrubbed token.
+        let raw: Vec<u8> = [0xffu8, 0xfeu8, ' ']
+        for b in std.bytes.of_str("--accessToken abc") { raw.push(b) }
+        raw.push(0x0au8)
+        raw.push(0x80u8)
+        std.sys.Fs.write("p/hs_err_pid5.log", raw)?
         scrub_crashes("p")
-        for path in ["p/notes.log", "p/hs_err_pid7.txt", "p/old/hs_err_pid8.log", "out.txt"] { assert std.sys.Fs.read_text(path)? == whole }
+        let want_raw: Vec<u8> = [0xffu8, 0xfeu8, ' ']
+        for b in std.bytes.of_str("--accessToken ***") { want_raw.push(b) }
+        want_raw.push(0x0au8)
+        want_raw.push(0x80u8)
+        assert std.sys.Fs.read("p/hs_err_pid5.log")? == want_raw
+        // Compiler replay logs and Minecraft crash reports are scrubbed too.
+        let whole = "--accessToken ${tok}"
+        let clean = "--accessToken ${gone}"
+        std.sys.Fs.make_dir_all("p/crash-reports")?
+        for path in ["p/replay_pid12.log", "p/crash-reports/crash-1.txt"] { std.sys.Fs.write(path, std.bytes.of_str(whole))? }
+        // No other file is touched, nor one behind a link or linked folder.
+        std.sys.Fs.make_dir_all("away")?
+        let untouched = ["p/notes.log", "p/hs_err_pid7.txt", "p/hs_err_pid.log", "p/hs_err_pid_notes.log", "p/replay_pid_notes.log", "p/crash-reports/notes.log", "p/old/hs_err_pid8.log", "out.txt", "away/hs_err_pid3.log", "away/crash-2.txt"]
+        for path in untouched { std.sys.Fs.write(path, std.bytes.of_str(whole))? }
+        std.sys.Fs.symlink("out.txt", "p/hs_err_pid9.log")?
+        std.sys.Fs.symlink("away", "linked")?
+        std.sys.Fs.make_dir_all("q")?
+        std.sys.Fs.symlink("away", "q/crash-reports")?
+        scrub_crashes("p")
+        scrub_crashes("linked")
+        scrub_crashes("q")
+        for path in ["p/replay_pid12.log", "p/crash-reports/crash-1.txt"] { assert std.sys.Fs.read_text(path)? == clean }
+        for path in untouched { assert std.sys.Fs.read_text(path)? == whole }
+    }
+}
+
+test "crash scrubbing stays within its file and byte budgets, newest first" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("b")?
+        let line = "--accessToken abc\n"
+        let big = "${std.text.repeat("x", 100)}--accessToken abc\n"
+        std.sys.Fs.write("b/hs_err_pid1.log", std.bytes.of_str(line))?
+        std.sys.Fs.write("b/hs_err_pid2.log", std.bytes.of_str(line))?
+        std.sys.Fs.write("b/hs_err_pid3.log", std.bytes.of_str(big))?
+        std.sys.Fs.set_times("b/hs_err_pid1.log", .Omit, .At { value: std.time.Timestamp { ns: 10 } })?
+        std.sys.Fs.set_times("b/hs_err_pid2.log", .Omit, .At { value: std.time.Timestamp { ns: 20 } })?
+        std.sys.Fs.set_times("b/hs_err_pid3.log", .Omit, .At { value: std.time.Timestamp { ns: 30 } })?
+        let files: u64 = 1
+        let bytes: u64 = 50
+        scrub_crashes_within("b", mut files, mut bytes)
+        assert files == 0 && bytes == 50 - line.len()
+        // The oversized newest file is skipped without starving the next newest; the oldest waits.
+        assert std.sys.Fs.read_text("b/hs_err_pid3.log")? == big
+        assert std.sys.Fs.read_text("b/hs_err_pid2.log")? == "--accessToken ***\n"
+        assert std.sys.Fs.read_text("b/hs_err_pid1.log")? == line
     }
 }
 
