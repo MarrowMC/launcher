@@ -29,6 +29,15 @@ priv fn ringed(mut v: ui.View<Msg>, id: ui.Id) {
     }
 }
 
+/// An account's own face, or the mark for one until that is here.
+priv fn player(mut v: ui.View<Msg>, key: str, s: State, uuid: str, side: f32, ink: ui.Color) {
+    let id = s.image(uuid, "@face")
+    if id == ui.ImageId.none() {
+        v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v => mark(mut v, "mark", .Account, ink) }
+    } else { v.image(key, ui.Size { w: side, h: side }, id) }
+    v.decorative()
+}
+
 /// Whoever is playing, by their own face, or the way to sign in.
 priv fn person(mut v: ui.View<Msg>, s: State, on: bool, k: Kit) {
     let .Some(i) = s.me() else { place(mut v, "account", .Account, "Sign in", on, k, .Account); return }
@@ -42,8 +51,7 @@ priv fn person(mut v: ui.View<Msg>, s: State, on: bool, k: Kit) {
         ringed(mut v, id)
         if on { v.row("open", ui.Box { h: .Fill, align: .Center }) { mut v => vessel(mut v, "vessel", k, 28.0) } }
         v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
-            v.image("block", ui.Size { w: 24.0, h: 24.0 }, s.image(a.uuid, "@face"))
-            v.decorative()
+            player(mut v, "block", s, a.uuid, 24.0, ink)
             v.text("name", if a.name.len() > 11 { "${a.name[0..10]}\u{2026}" } else { a.name.clone() }, st)
         }
     }

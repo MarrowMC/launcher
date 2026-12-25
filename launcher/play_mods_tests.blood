@@ -172,6 +172,43 @@ test "microphone trust stays separate from host access and tracks last-played ve
     }
 }
 
+test "Play reports outside and unknown capabilities from the exact version being played" {
+    provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/m/registry/v1/mods")?
+        let layer = "{\"kind\":\"clot-${store.this_system()}\",\"blake3\":\"${std.text.repeat("ab", 32)}\",\"size\":100,\"sdk_schema_hash\":\"${MARROW_HASH}\",\"urls\":[\"https://github.com/MarrowMC/registry/releases/download/x/b\"]}"
+        let v1 = "{\"version\":\"1.0.0\",\"caps\":[\".Fs\",\"FutureCap\"],\"needs_pc_access\":true,\"layers\":[${layer}]}"
+        let v2 = "{\"version\":\"2.0.0\",\"caps\":[\"NetRaw\"],\"needs_pc_access\":false,\"layers\":[${layer}]}"
+        let v3 = "{\"version\":\"3.0.0\",\"caps\":[],\"needs_pc_access\":true,\"layers\":[${layer}]}"
+        std.sys.Fs.write("/m/registry/v1/mods/ember.json", std.bytes.of_str("{\"schema\":1,\"id\":\"ember\",\"versions\":[${v1},${v2},${v3}]}"))?
+        let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], 1_000_000)
+        s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "A" }] }
+        s.play_pack(0)
+        for (ver, want) in [("1.0.0", "Ember can read and write your files and use FutureCap."), ("2.0.0", "Ember can use the internet."), ("3.0.0", "Ember can reach outside Minecraft.")] {
+            s.packs[0].items[0].version = ver.clone()
+            s.start()
+            let words = std.sync.Channel.new<Word>(16)
+            let orders = std.sync.Channel.new<game.Order>(1)
+            let tell = words.sink()
+            let got = look_up_mods("/m", s.starts[s.starts.len() - 1], store.Schema { hash: MARROW_HASH }, "0.3.3", orders, tell)
+            while words.try_recv() is .Ok(w) { s.hear(w) }
+            tell.release()
+            words.release()
+            orders.release()
+            assert got is .Not(.Wary(ids)) && ids == ["ember"]
+            if got is .Not(w) { s.hear(w) }
+            assert s.trouble is .Some(t) && t.said == want
+        }
+        // Local mods report canonical order plus unknown capabilities from the same lookup.
+        std.sys.Fs.make_dir_all("/dev/tool")?
+        std.sys.Fs.write("/dev/tool/marrow.blood", std.bytes.of_str("Mod { id: \"tool\" name: \"Tool\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [.NetRaw, .Fs, .FutureCap] }"))?
+        let tk = local_trust_key("/dev/tool")
+        let st = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "u", memory_mb: 2_048, mods: [Item { id: "tool", name: "Tool", version: "0.1.0", dir: "/dev/tool" }] }
+        let (own, could) = look_up_own_with(st)
+        assert own is .Not(.Wary(ids)) && ids == [tk.clone()]
+        assert could == [(tk, ["Fs", "NetRaw", "FutureCap"])]
+    }
+}
+
 priv struct FakeSite { priv files: Map<str, Vec<u8>> = Map.new(), priv open: Vec<Vec<u8>> = [] }
 
 priv shareable service FakeFiles {

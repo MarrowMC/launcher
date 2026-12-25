@@ -13,7 +13,22 @@ priv fn words(mut v: ui.View<Msg>, title: str, line: str, k: Kit, keys: |mut ui.
     }
 }
 
-priv fn bone(mut v: ui.View<Msg>, s: State) { stand(mut v, "bone", s.image("marrow", "@bone"), BONE_SIZE) }
+/// In a small window it stands further out, past the edge, so that no key lies on it.
+priv fn bone(mut v: ui.View<Msg>, s: State) {
+    let id = s.image("marrow", "@bone")
+    let out = std.num.clamp(BONE_FROM - page_w(s.win), 0.0, BONE_OUT)
+    if out == 0.0 || id == ui.ImageId.none() { stand(mut v, "bone", id, BONE_SIZE); return }
+    let arrive = v.style(ui.Style { fade_enter: true, clip_children: true })
+    v.row("art", ui.Box { h: .Fill, align: .End, justify: .End }) { mut v =>
+        v.col("bone", ui.Box { w: .Fixed(BONE_SIZE.w - out), align: .Start, style: arrive }) { mut v =>
+            v.image("print", BONE_SIZE, id)
+            v.decorative()
+        }
+    }
+}
+
+priv const BONE_FROM: f32 = 820.0
+priv const BONE_OUT: f32 = 108.0
 
 /// The other packs, a press away, along the foot of the page.
 priv fn others(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
@@ -79,8 +94,8 @@ priv fn about(s: State, p: Pack) -> str {
     }
     let wait = s.unready(p).len()
     let on = [i.id.clone() for i in p.items if i.on].len()
-    if wait > 0 { return "${count_in(p.items)}, ${if wait == on { if on == 1 { "" } else { "all " } } else { "${wait} " }}not ready yet." }
-    let mods = if p.items.is_empty() { "No mods yet" } else { count_in(p.items) }
+    if wait > 0 { return "${count_on(p.items)}, ${if wait == on { if on == 1 { "" } else { "all " } } else { "${wait} " }}not ready yet." }
+    let mods = if p.items.is_empty() { "No mods yet" } else { count_on(p.items) }
     "${mods}, ${if p.played == 0 { "never played" } else { "played ${ago(s.now, p.played)}" }}."
 }
 
@@ -94,7 +109,7 @@ priv fn doing(s: State, p: Playing) -> str {
         .Building => if s.smithing.is_empty() { "Building your mod." } else { "Building ${s.smithing}." }
         .Starting => "Starting Minecraft."
         .Running => { let m = (s.now - std.num.min(p.since, s.now)) / 60; if m == 0 { "Playing now." } else { "Playing for ${count_of(m, "minute", "minutes")}." } }
-        .Bringing => if p.got.step is .Waiting { "Waiting for another download." } else { "Getting mods. ${p.got.done / MB} of ${p.got.total / MB} MB." }
+        .Bringing => if p.got.step is .Waiting { "Waiting for another download." } else if p.got.total == 0 { "Getting mods." } else { "Getting mods. ${size_small(p.got.done)} of ${size_small(p.got.total)}." }
         .Getting => match p.got.step {
             .Downloading => "Getting Minecraft. ${p.got.done / MB} of ${p.got.total / MB} MB${if p.got.speed >= MB { ", ${p.got.speed / MB} MB/s" } else { "" }}."
             .Unpacking => "Unpacking Minecraft."
@@ -145,6 +160,9 @@ priv const READY_H: f32 = 208.0
 priv const READY_WORLDS_H: f32 = 400.0
 priv const OTHERS_H: f32 = 142.0
 
+/// The name, one line about the pack, what it runs on, and the air between them.
+priv const SAID_H: f32 = NAME_H + 12.0 + 20.0 + 12.0 + 18.0
+
 /// Where the pack's name stands. Only the window decides it, so that nothing under the pointer moves
 /// when a pack starts, stops, or turns out to have worlds.
 priv fn ready_top(win: ui.WindowInfo) -> f32 {
@@ -180,32 +198,48 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let p = s.packs[ix]
     let trouble: Option<Trouble> = match s.trouble { .Some(t) if t.id == p.id => .Some(Trouble { id: t.id.clone(), said: t.said.clone(), todo: t.todo.clone(), log: t.log.clone(), fix: t.fix.clone() }), _ => .None }
     let now: Option<Playing> = match s.playing { .Some(q) if q.id == p.id => .Some(Playing { id: q.id.clone(), at: q.at, got: q.got, since: q.since, stopping: q.stopping }), _ => .None }
-    let cure = match trouble { .Some(t) => s.cure(p, t.fix), .None => "" }
+    let cure = match trouble { .Some(t) => if wide(s.win) { s.cure(p, t.fix) } else { s.short_cure(p, t.fix) }, .None => "" }
+    let asks = trouble is .Some(t) && t.fix is .Allow(_) | .AllowCaps { .. }
+    let again = !cure.is_empty() && !asks && !(trouble is .Some(t) && t.fix is .Back { .. })
     let line = match now { .Some(q) => doing(s, q), .None => match trouble { .Some(t) => t.said.clone(), .None => about(s, p) } }
-    // A long name grows upward, so the keys below it stand where they always do.
     let long = is_long(s.win, p.name)
-    let top = ready_top(s.win) - (if long { NAME_LONG_H - NAME_H } else { 0.0 })
-    v.col("words", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: EDGE - REACH, top, right: EDGE - REACH, bottom: 0.0 } }) { mut v =>
+    let title_h = if long { NAME_LONG_H } else { NAME_H }
+    let said_h = ready_top(s.win) + SAID_H
+    let top_air = if s.framed { SILL_H } else { 24.0 }
+    // Keeps a long explanation scrollable below the title instead of pushing it off the top edge.
+    let say_max = std.num.max(said_h - top_air - title_h - 12.0 - 12.0 - 18.0, 20.0)
+    v.col("words", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: 0.0 } }) { mut v =>
         v.col("top", ui.Box { gap: 12.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
-            v.text_box("title", p.name, .Fixed(dark_w(s.win) + FAINT_W), .Fixed(if long { NAME_LONG_H } else { NAME_H }), if long { k.head } else { k.title })
-            v.col("say", ui.Box { gap: 8.0, max_w: ASIDE_W }) { mut v =>
+            // A long name and what went wrong grow upward, so the keys stand where they always do.
+            v.col("said", ui.Box { h: .Fixed(said_h), justify: .End, gap: 12.0 }) { mut v =>
+                v.text_box("title", p.name, .Fixed(dark_w(s.win) + FAINT_W), .Fixed(title_h), if long { k.head } else { k.title })
                 // Only trouble may take more than the one line.
-                if now is .None && trouble is .Some(_) { v.text("line", line, k.body) } else { v.text_box("line", line, .Fill, .Fixed(20.0), k.soft) }
-                if now is .None && trouble is .Some(t) { v.text("todo", t.todo, k.soft) }
-            }
-            v.col("room", ui.Box { h: .Fixed(18.0), justify: .Center }) { mut v =>
-                if now is .Some(q) && (q.at is .Getting || q.at is .Bringing || q.at is .Tools) && q.got.step is .Downloading { channel(mut v, q.got.share(), k) }
-                else if now is .None && trouble is .None && s.coming_to(p.id) is .Some(i) { channel(mut v, s.coming[i].share(), k) }
-                else if now is .Some(q) && q.at is .Running && !s.latest.is_empty() { v.text_box("latest", s.latest, .Fixed(ASIDE_W), .Fixed(18.0), k.small_lit) }
-                else { made_with(mut v, s, ix, k) }
+                if now is .None && trouble is .Some(t) {
+                    v.scroll(turn_key("say", s.trouble_turn), ui.Box { gap: 8.0, max_w: ASIDE_W, max_h: say_max }) { mut v =>
+                        v.text("line", line, k.body)
+                        v.text("todo", t.todo, k.soft)
+                    }
+                } else {
+                    v.col("say", ui.Box { gap: 8.0, max_w: ASIDE_W }) { mut v =>
+                        v.text_box("line", line, .Fill, .Fixed(20.0), k.soft)
+                    }
+                }
+                v.col("room", ui.Box { h: .Fixed(18.0), justify: .Center }) { mut v =>
+                    if now is .Some(q) && (q.at is .Getting || q.at is .Bringing || q.at is .Tools) && q.got.step is .Downloading { channel(mut v, q.got.share(), k) }
+                    else if now is .None && trouble is .None && s.coming_to(p.id) is .Some(i) { channel(mut v, s.coming[i].share(), k) }
+                    else if now is .Some(q) && q.at is .Running && !s.latest.is_empty() { v.text_box("latest", s.latest, .Fixed(ASIDE_W), .Fixed(18.0), k.small_lit) }
+                    else { made_with(mut v, s, ix, k) }
+                }
             }
             v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
                 if now is .Some(q) {
                     hero(mut v, "stop", if q.at is .Running { "Close game" } else { "Stop" }, true, k.quiet, .Stop)
-                } else if !cure.is_empty() { hero(mut v, "mend", cure, true, k.play, .Mend)
+                } else if !cure.is_empty() { hero(mut v, "mend", cure, true, if asks { k.quiet } else { k.play }, .Mend)
                 } else { hero(mut v, "play", if trouble is .Some(_) { "Try again" } else { "Play" }, true, k.play, .Play, .Some(.Play)) }
                 if now is .None && trouble is .Some(t) && t.fix is .Back { .. } { hero(mut v, "anyway", "Play anyway", false, k.quiet, .PlayAnyway) }
                 hero(mut v, "edit", "Edit pack", false, k.quiet, .EditPack)
+                // What would put it right may not be what they want, so the same again stays possible.
+                if now is .None && again { hero(mut v, "retry", "Try again", false, k.quiet, .Play) }
                 if now is .Some(q) && s.old_code && q.at is .Running && !q.stopping { hero(mut v, "again", "Restart game", false, k.quiet, .PlayAgain) }
                 if now is .None && trouble is .Some(t) && !t.log.is_empty() { hero(mut v, "log", "Open the log", false, k.quiet, .ReadLog) }
             }
@@ -242,7 +276,7 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             block(mut v, "block", s, p.art, ENTRY_ICON)
             v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
                 v.text("name", p.name, k.strong)
-                v.text_box("about", "${if p.items.is_empty() { "No mods yet" } else { count_in(p.items) }} on Minecraft ${p.game}", .Fill, .Fixed(20.0), k.soft)
+                v.text_box("about", "${if p.items.is_empty() { "No mods yet" } else { count_on(p.items) }} on Minecraft ${p.game}", .Fill, .Fixed(20.0), k.soft)
                 if s.runs(i) { v.text("now", "Being played now", k.small_lit) }
                 else {
                     v.row("past", ui.Box { gap: 10.0 }) { mut v =>

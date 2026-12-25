@@ -33,7 +33,7 @@ priv fn others_in(mut v: ui.View<Msg>, s: State, me: u64, k: Kit) {
                 let lit = v.style(ui.Style { bg: if i == me { .Some(k.look.marrow) } else { .None } })
                 v.col_at("who", i, ui.Box { w: .Hug, gap: 8.0, style: st }) { mut v =>
                     v.on_click(.PickAccount(i))
-                    v.image("face", ui.Size { w: ICON, h: ICON }, s.image(s.book.accounts[i].uuid, "@face"))
+                    player(mut v, "face", s, s.book.accounts[i].uuid, ICON, k.look.faint)
                     v.rect("lit", ui.Box { w: .Fixed(ICON), h: .Fixed(2.0), style: lit })
                 }
                 heed(mut v, k.focus, v.id_at("who", i))
@@ -41,6 +41,9 @@ priv fn others_in(mut v: ui.View<Msg>, s: State, me: u64, k: Kit) {
         }
     }
 }
+
+/// From this page width on the large face stands beside the longest name there can be.
+priv const HEAD_FROM: f32 = 960.0
 
 priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
     v.stack("account", ui.Box { h: .Fill, style: k.clip }) { mut v =>
@@ -52,7 +55,8 @@ priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
         if s.me() is .Some(i) && s.turned is .None {
             let a = s.book.accounts[i]
             v.row("body", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-                v.image("head", HEAD_SIZE, s.image(a.uuid, "@head"))
+                if page_w(s.win) >= HEAD_FROM { v.image("head", HEAD_SIZE, s.image(a.uuid, "@head")) }
+                else { v.image("head", ui.Size { w: HEAD_SIZE.w / 2.0, h: HEAD_SIZE.h / 2.0 }, s.image("${a.uuid}${SMALL_HEAD}", "@head")) }
                 v.decorative()
             }
             words(mut v, a.name, "This is who you play as.", k) { mut v =>

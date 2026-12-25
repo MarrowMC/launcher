@@ -193,7 +193,14 @@ priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, 
     needs { store.Direct, account.Secrets, account.Turns, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell }
     fails { game.Error } {
     // Cheapest first, so nobody waits for a download that could never have been played.
-    let own = match look_up_own(whole) { .All(all) => all.clone(), .Not(w) => return w.clone() }
+    let (looked, could) = look_up_own_with(whole)
+    let own = match looked {
+        .All(all) => all.clone()
+        .Not(w) => {
+            if w is .Wary(_) { let _ = tell.send(.Could(could)) }
+            return w.clone()
+        }
+    }
     let s = from_registry(whole)
     let pick = pick_marrow(home, s)?
     let target = if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() }

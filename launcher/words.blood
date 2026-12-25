@@ -27,6 +27,9 @@ pub enum Word {
     Settled { id: str, game: str, marrow: str, mods: Vec<(str, str)> }
     /// The Marrow a pack turned out to be played with.
     With { id: str, marrow: str }
+    /// What mods that need a yes could do outside Minecraft, by what a yes to them is kept under. It
+    /// comes right before the question.
+    Could(Vec<(str, Vec<str>)>)
     /// These mods may reach outside Minecraft, and the player has not said they may.
     Wary(Vec<str>)
     /// These worlds were last played with mods that this game would not have, and would lose what
@@ -125,6 +128,18 @@ pub fn State.cure(s: State, p: Pack, f: Fix) -> str {
         }
         .OldMarrow => if p.marrow_was.is_empty() { "" } else { "Play with Marrow ${p.marrow_was}" }
         .AsBefore => if p.worked.is_empty() { "" } else { "Play as it last worked" }
+    }
+}
+
+/// The same where there is little room. What it is about has been named above the key.
+pub fn State.short_cure(s: State, p: Pack, f: Fix) -> str {
+    let whole = s.cure(p, f)
+    if whole.is_empty() { return whole }
+    match f {
+        .Newest(_) => "Play with the newest"
+        .Back { mods, .. } if mods.len() == 1 => "Play with it"
+        .Without(ids) if ids.len() == 1 => "Play without it"
+        _ => whole
     }
 }
 
@@ -242,8 +257,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             if came { s.forward = true }
             s.entering = .None
             s.turned = .None
-            s.book = move book
-            s.want_faces()
+            s.know(move book)
             // Whoever signed in on the way to a game is still on the way to it.
             if came && s.bound is .Some(ix) && ix < s.packs.len() {
                 s.play_pack(ix)
@@ -330,6 +344,10 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.packs[i].use_marrow(marrow)
             s.touch(i)
         }
+        .Could(all) => {
+            s.could = Map.new()
+            for (key, caps) in all { s.could.insert(key.clone(), caps.clone()) }
+        }
         .Wary(ids) => {
             if s.playing is .Some(p) {
                 s.fail(Trouble { id: p.id.clone(), said: s.wary_words(p.id, ids), todo: "Allow that only for mods you trust. Marrow asks once for each.", log: "", fix: .Allow(ids.clone()) }, ASKS)
@@ -351,9 +369,9 @@ pub fn State.hear(mut s: State, move w: Word) {
         .AskCaps { gains, wary } => {
             if s.playing is .Some(p) {
                 let said = s.gains_words(gains)
-                // Only omit a microphone warning when `gains` already named `Mic` for that mod.
-                let rest = [id.clone() for id in wary if !(id.starts_with(HEARS) && gains.any({ g => g.id == mod_of(id) && g.caps.any({ c => is_mic_cap(c) }) }))]
-                if !rest.is_empty() { said.push(" ${s.wary_words(p.id, rest)}") }
+                // What is new in a mod has been named, and is not said of it twice.
+                let rest = s.wary_words(p.id, wary, gains)
+                if !rest.is_empty() { said.push(" ${rest}") }
                 let caps: Vec<str> = []
                 for g in gains { for c in g.caps { caps.push(gain_key(g.id, g.version, c)) } }
                 s.fail(Trouble { id: p.id.clone(), said, todo: "Allow this only if you trust the new access.", log: "", fix: .AllowCaps { trust: wary.clone(), caps } }, ASKS)
@@ -410,13 +428,74 @@ pub fn State.hear(mut s: State, move w: Word) {
     }
 }
 
-/// What the mods the player is asked about could do.
-priv fn State.wary_words(s: State, pack: str, ids: Vec<str>) -> str {
-    let out = [s.called(pack, id) for id in ids if !id.starts_with(HEARS)]
-    let ears = [s.called(pack, mod_of(id)) for id in ids if id.starts_with(HEARS)]
-    if ears.is_empty() { "${together(out)} can reach outside Minecraft." }
-    else if out.is_empty() { "${together(ears)} can hear your microphone." }
-    else { "${together(out)} can reach outside Minecraft, and ${together(ears)} can hear your microphone." }
+/// What reaches outside Minecraft.
+priv const REACHES: [str; 3] = ["Fs", "NetRaw", "Process"]
+
+/// A capability name without surrounding whitespace or an optional leading dot.
+priv fn bare_cap_name(cap: str) -> str {
+    let trimmed = cap.trim()
+    if trimmed.starts_with(".") { trimmed[1..].clone() } else { trimmed.clone() }
+}
+
+/// Whether a bare capability name is one of the known capabilities that reach outside Minecraft.
+priv fn is_reach(name: str) -> bool { REACHES.any({ r => r == name }) }
+
+/// Known outside-Minecraft capabilities in canonical order, plus any unrecognized capability so a
+/// future one is never dropped beside a known one.
+priv fn reach_from(caps: Vec<str>) -> Vec<str> {
+    let bare: Vec<str> = []
+    for raw in caps {
+        let name = bare_cap_name(raw)
+        if !name.is_empty() && !bare.contains(name) { bare.push(name) }
+    }
+    let out: Vec<str> = []
+    for c in REACHES { if bare.contains(c) { out.push(c.clone()) } }
+    for name in bare { if cap_label(name).is_empty() { out.push(name.clone()) } }
+    move out
+}
+
+/// What the exact version about to be played could do outside Minecraft, as Play reported it.
+/// Never falls back to the catalogue's latest version, so a missing report fails closed.
+priv fn State.reach_of(s: State, id: str) -> Vec<str> { s.could.lookup(id) ?? [] }
+
+/// What the mods the player is asked about could do, each by its name. Those that could do the same
+/// share a sentence. What `known` names already is left out.
+pub fn State.wary_words(s: State, pack: str, ids: Vec<str>, known: Vec<store.Gain> = []) -> str {
+    let keys: Vec<str> = []
+    for id in ids { if !keys.contains(mod_of(id)) { keys.push(mod_of(id)) } }
+    let groups: Vec<(str, Vec<str>)> = []
+    for key in keys {
+        let told: Vec<str> = []
+        for g in known {
+            if g.id != key { continue }
+            for c in g.caps {
+                let name = bare_cap_name(c)
+                if !name.is_empty() && !told.contains(name) { told.push(name) }
+            }
+        }
+        let deeds: Vec<str> = []
+        if ids.contains(key) {
+            let caps = s.reach_of(key)
+            if !caps.any({ c => is_reach(bare_cap_name(c)) }) { deeds.push("reach outside Minecraft") }
+            for c in caps {
+                let name = bare_cap_name(c)
+                if !name.is_empty() && told.contains(name) { continue }
+                let word = cap_words(c)
+                if !deeds.contains(word) { deeds.push(word) }
+            }
+        }
+        if ids.contains(hears(key)) && !told.contains("Mic") {
+            let word = cap_words("Mic")
+            if !deeds.contains(word) { deeds.push(word) }
+        }
+        if deeds.is_empty() { continue }
+        let does = either(deeds)
+        match groups.find_index({ g => g.0 == does }) {
+            .Some(i) => groups[i].1.push(s.called(pack, key))
+            .None => groups.push((does, [s.called(pack, key)]))
+        }
+    }
+    std.text.join(["${either(g.1)} can ${g.0}." for g in groups], " ")
 }
 
 /// Shortest pause between registry refreshes asked for by unknown links, in seconds.
@@ -579,6 +658,7 @@ pub fn State.start(mut s: State, move into: Into = .Menu) {
 pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     if ix >= s.packs.len() { return }
     s.trouble = .None
+    s.could = Map.new()
     s.unseen = false
     if s.notice is .Some(n) && n.leads { s.notice = .None }
     let .Some(who) = s.me() else {
@@ -601,8 +681,18 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted: s.packs[ix].trusted.clone(), trusted_at: s.packs[ix].trusted_at.clone(), approved, waived: s.packs[ix].waived.clone(), into })
 }
 
-/// Asks for every account's face, and for the one that plays at the size its page shows it.
+/// Takes in who has signed in, and asks for their faces.
+pub fn State.know(mut s: State, move book: account.Book) {
+    s.book = move book
+    s.want_faces()
+}
+
+/// Asks for every account's face, and for the one that plays at the sizes its page shows it.
 pub fn State.want_faces(mut s: State) {
     for a in s.book.accounts { s.want("${a.uuid}@face") }
-    if s.me() is .Some(i) { s.want("${s.book.accounts[i].uuid}@head") }
+    if s.me() is .Some(i) {
+        let who = s.book.accounts[i].uuid.clone()
+        s.want("${who}@head")
+        s.want("${who}${SMALL_HEAD}@head")
+    }
 }

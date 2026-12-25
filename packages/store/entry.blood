@@ -79,6 +79,19 @@ priv fn bare_cap(cap: str) -> str {
     if trimmed.starts_with(".") { trimmed[1..].clone() } else { trimmed.clone() }
 }
 
+/// Every capability that version asks for, deduplicated, trimmed, and without leading dots.
+priv fn entry_caps(e: Entry, version: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in e.versions {
+        if r.version != version { continue }
+        for c in r.caps {
+            let name = bare_cap(c)
+            if !name.is_empty() && !out.contains(name) { out.push(name) }
+        }
+    }
+    move out
+}
+
 /// Whether that version asks for a capability, ignoring surrounding whitespace and an optional
 /// leading dot on either side. One that is not known asks for nothing.
 priv fn entry_asks_for(e: Entry, version: str, cap: str) -> bool {

@@ -23,24 +23,32 @@ priv fn from_registry(s: Start) -> Start { Start { mods: [i.clone() for i in s.m
 priv fn stuck_on(id: str, a: game.Advice) -> Word { .Stuck { said: a.said.clone(), todo: a.todo.clone(), log: "", fix: .Without([id.clone()]) } }
 
 /// Reads the folders again, since much can have happened to them since the mods were added.
-priv fn look_up_own(s: Start) -> Own needs { std.sys.Fs } {
+priv fn look_up_own(s: Start) -> Own needs { std.sys.Fs } { look_up_own_with(s).0 }
+
+/// Reads the folders once and also returns what each untrusted mod could do outside Minecraft, by
+/// what a yes to it is kept under.
+priv fn look_up_own_with(s: Start) -> (Own, Vec<(str, Vec<str>)>) needs { std.sys.Fs } {
     let all: Vec<smith.Made> = []
     let wary: Vec<str> = []
+    let could: Vec<(str, Vec<str>)> = []
     for i in s.mods {
         if i.dir.is_empty() { continue }
         let there = [m.clone() for m in smith.look(i.dir) if m.id == i.id]
-        if there.is_empty() { return .Not(stuck_on(i.id, (smith.Error.Gone { dir: i.dir.clone() }).advice())) }
+        if there.is_empty() { return (.Not(stuck_on(i.id, (smith.Error.Gone { dir: i.dir.clone() }).advice())), []) }
         let m = there[0].clone()
         if !m.runs_on(s.game) {
             let on = if m.games.is_empty() { "does not say which Minecraft it is for" } else { "says it is for Minecraft ${m.games[m.games.len() - 1]}" }
-            return .Not(stuck_on(i.id, game.Advice { said: "${m.name} ${on}.", todo: "Once it runs on ${s.game}, add that to mc in its marrow.blood." }))
+            return (.Not(stuck_on(i.id, game.Advice { said: "${m.name} ${on}.", todo: "Once it runs on ${s.game}, add that to mc in its marrow.blood." })), [])
         }
         let key = local_trust_key(m.dir)
-        if !m.outside().is_empty() && !s.trusted.contains(key) { wary.push(key.clone()) }
+        if !m.outside().is_empty() && !s.trusted.contains(key) {
+            wary.push(key.clone())
+            could.push((key.clone(), reach_from(m.caps)))
+        }
         if m.caps.any({ c => is_mic_cap(c) }) && !s.trusted.contains(hears(key)) { wary.push(hears(key)) }
         all.push(m)
     }
-    if wary.is_empty() { .All(all) } else { .Not(.Wary(wary)) }
+    (if wary.is_empty() { .All(all) } else { .Not(.Wary(wary)) }, move could)
 }
 
 priv fn build_each(home: str, s: Start, marrow: str, mods: Vec<smith.Made>, into: std.sync.Sink<game.Progress>, tell: std.sync.Sink<Word>) -> Bench
