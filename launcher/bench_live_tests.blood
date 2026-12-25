@@ -217,7 +217,9 @@ test "a published pack is downloaded and plays" {
         let .Some(e) = page else { std.sys.Stdio.eprintln("the registry did not answer"); assert false; return }
         assert !(asked is .Silent) && e.known()
         let without = std.sys.Env.var("MARROW_WITHOUT") ?? ""
-        let asks = [store.Wanted { id: m.id.clone(), version: m.version.clone() } for m in e.mods if m.id != without]
+        // `MARROW_MODS` plays the newest of these instead of what is in the pack.
+        let named = std.sys.Env.var("MARROW_MODS") ?? ""
+        let asks = if named.is_empty() { [store.Wanted { id: m.id.clone(), version: m.version.clone() } for m in e.mods if m.id != without] } else { [store.Wanted { id: id.clone(), version: "" } for id in named.split(",")] }
         let ids = [m.id.clone() for m in asks]
         // A home that has played before knows an older answer.
         let _ = ask_registry(home, "runtime.json")
