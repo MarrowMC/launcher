@@ -94,12 +94,21 @@ priv fn get_both(home: str, s: Start, p: Pick, on: game.Platform, into: std.sync
     game.prepare(games_dir(home), s.game, on, other_games(), into)?
 }
 
+/// How often the sounds are begun again after closing the window broke them off.
+priv const REST_TRIES: u64 = 3
+
 /// Has the game's music and languages come while it is starting. Without a network the game goes
-/// without them, and the next time it is played this carries on.
+/// without them, and the next time it is played this carries on. Closing the window breaks off every
+/// request there is, and these are the ones the game still needs, so they are asked for again. A
+/// server that does not answer is not: then the launcher ends.
 priv fn get_rest(home: str, on: str) needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let steps = std.sync.Channel.new<game.Progress>(1)
     let into = steps.sink()
-    let _: Result<(), game.Error> = try game.finish(games_dir(home), on, other_games(), into)
+    for _ in 0..REST_TRIES {
+        let r: Result<(), game.Error> = try game.finish(games_dir(home), on, other_games(), into)
+        // When the game itself is over, nobody needs them now.
+        if !(r is .Err(.Stopped)) || std.tasks.scope_cancelled() { break }
+    }
     into.release()
     steps.release()
 }

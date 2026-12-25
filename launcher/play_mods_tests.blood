@@ -577,6 +577,55 @@ priv fn prepare_one(store_dir: str, on: game.Platform) -> bool needs { net.Net, 
     (try game.prepare(store_dir, "one", on, [], tell)) is .Ok(_)
 }
 
+priv shareable service Asks { fn asked() -> u64 }
+
+/// The network as it is when the window closes: the first `n` requests for sounds end with `why`.
+priv layer Broken(n: u64, why: net.Fault): net.Net, Asks needs { net.Net } {
+    let asks: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    fn open(req: net.Request) -> net.Reply fails { net.Fault } {
+        if req.url.contains("resources.download") && asks.fetch_add(1, .Relaxed) < n { fail why }
+        net.Net.open(req)?
+    }
+    fn read(id: u64, max: u64) -> Vec<u8> fails { net.Fault } { net.Net.read(id, max)? }
+    fn close(id: u64) { net.Net.close(id) }
+    fn asked() -> u64 { asks.load(.Relaxed) }
+}
+
+/// Fetches the sounds of a game that is ready, or is `over` already, and gives whether they came and
+/// how often they were asked for.
+priv fn sounds_after(over: bool) -> (bool, u64) needs { net.Net, FakeFiles, Asks, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let step = "a step"
+    let hash = std.enc.hex_str(std.crypto.sha1(step))
+    let store_dir = games_dir("/m")
+    let index = "{\"objects\":{\"minecraft/sounds/step.ogg\":{\"hash\":\"${hash}\",\"size\":${step.len()}}}}"
+    FakeFiles.put("https://resources.download.minecraft.net/${hash[0..2]}/${hash}", std.bytes.of_str(step))
+    let version = "{\"id\":\"one\",\"type\":\"release\",\"mainClass\":\"Main\",\"minecraftArguments\":\"\",\"javaVersion\":{\"component\":\"j\",\"majorVersion\":25},\"downloads\":{\"client\":{${serve_file("client-one", "client one")}}},\"assetIndex\":{\"id\":\"one\",${serve_file("index-one", index)}},\"libraries\":[]}"
+    for dir in ["versions/one", "assets/indexes"] { std.sys.Fs.make_dir_all("${store_dir}/${dir}")? }
+    std.sys.write_text("${store_dir}/versions/one/one.json", version)?
+    std.sys.write_text("${store_dir}/assets/indexes/one.json", index)?
+    scope {
+        if over { std.tasks.scope_token().cancel() }
+        get_rest("/m", "one")
+    }
+    (std.sys.Fs.exists("${store_dir}/assets/objects/${hash[0..2]}/${hash}")?, Asks.asked())
+}
+
+test "the game's sounds still come when closing the window broke them off" {
+    let cases: Vec<(u64, net.Fault, bool, u64)> = [
+        (0, .Cancelled, true, 1)
+        (1, .Cancelled, true, 2)
+        (2, .Cancelled, true, 3)
+        // It does not go on for ever, nor when the server is gone.
+        (99, .Cancelled, false, REST_TRIES)
+        (99, .Untrusted, false, 1)
+    ]
+    for (n, why, came, asks) in cases {
+        provide { FakeSite.Live, Broken(n, why), std.sys.MemFs, game.Machine.Plain, std.sys.Env.Empty, std.sys.Clock.Live, std.tasks.PoolTasks } { assert sounds_after(false)? == (came, asks) }
+    }
+    // Nor after the game is over.
+    provide { FakeSite.Live, Broken(1, .Cancelled), std.sys.MemFs, game.Machine.Plain, std.sys.Env.Empty, std.sys.Clock.Live, std.tasks.PoolTasks } { assert !sounds_after(true)?.0 && Asks.asked() <= 1 }
+}
+
 test "a crash over a missing or damaged game file has the next Play replace it" {
     provide { FakeSite.Live, std.sys.MemFs, game.Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let on = game.Platform { os: .Windows, cpu: .X64, release: "10.0.19045" }
