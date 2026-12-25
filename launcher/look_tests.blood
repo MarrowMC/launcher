@@ -58,6 +58,22 @@ test "warnings, errors and good news read on the page, on rows and on what float
     }
 }
 
+/// How `id` is painted, at rest and under the pointer.
+priv fn painted(w: ui.Scene<Msg>, id: ui.Id) -> ui.Style {
+    let .Some(n) = w.slab.v.decl.find(id) else { assert false; return ui.Style {} }
+    w.slab.shown.style[n.to_u64()]
+}
+
+test "the red words of Delete read on their key, at rest, under the pointer and under a press" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.show_pack(0)
+    s.tab = .Setup
+    let w = plain_scene(s)
+    let key = page_id().child(turn_key("setup", s.turn)).child("all").child("lines").child("delete").child("keys").child("key")
+    let (up, down) = (painted(w, key.child("up").child("top")), painted(w, key.child("down").child("top")))
+    for ground in [up.bg, up.hover_bg, down.bg] { assert ground is .Some(g) && contrast(s.look.danger, g) >= WORDS }
+}
+
 test "every picture and what stands for one has the same corners as a key" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, art: "dusk", items: [Item { id: "ember", name: "Ember", version: "1.0.0" }, Item { id: "own", name: "Own", version: "1", dir: "/me/dev/own" }] }], 1_000_000)
     s.show_pack(0)
