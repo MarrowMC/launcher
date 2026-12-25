@@ -214,3 +214,37 @@ test "a pack that names a mod or shader twice brings it once, as it named it fir
     let back = Shared.read(twice.bytes() ?? [])?
     assert back.mods == [SharedMod { i: "ember", v: "1" }, SharedMod { i: "rift", v: "1" }] && back.shaders.len() == 1
 }
+
+/// What the end of a page of sharing offers: a link, a picture, and words in place of a link.
+priv fn offers_of(items: Vec<Item>) -> (bool, bool, bool) {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: items.clone() }], 1_000_000)
+    s.play_pack(0)
+    s.go(.Share)
+    let row = page_id().child("share").child("all").child("keys")
+    let w = plain_scene(s)
+    tell_it(mut s, .CopyLink)
+    let link = w.rect_of(row.child("link")) is .Some(_)
+    assert s.to_copy is .Some(_) == link
+    (link, w.rect_of(row.child("save")) is .Some(_), w.rect_of(row.child("none")) is .Some(_))
+}
+
+priv fn one_item(id: str, on: bool = true, dir: str = "") -> Item { Item { id: id.clone(), name: id.clone(), version: "1", on, dir: dir.clone() } }
+
+test "a pack with nothing in it to share makes no picture, and one somebody else made of it is no pack" {
+    let none: Vec<Item> = []
+    for items in [none, [one_item("own", true, "/dev/own")], [one_item("${PACKED}mine")], [one_item("ember", false)]] { assert offers_of(items) == (false, false, true) }
+    // A shader alone has no page on the site, but its picture opens again as just that.
+    for id in ["shader/amber", "shader/~solstice"] {
+        assert offers_of([one_item(id)]) == (false, true, true)
+        let p = Pack { id: "p1", name: "A", game: GAME_LATEST, items: [one_item(id)] }
+        assert Shared.read(p.shared().bytes() ?? [])? == p.shared()
+    }
+    // As a launcher from before this wrote it.
+    let body = std.compress.deflate.deflate_level(std.bytes.of_str("{\"name\":\"a\",\"game\":\"26.4.1\",\"mods\":[]}").view_of(), 9u8)
+    let sum = std.hash.crc32(body.view_of())
+    let old: Vec<u8> = ['M', 'W', FORMAT, (body.len() >> 8).to_u8(), (body.len() & 0xff).to_u8()]
+    for by in [24u32, 16u32, 8u32, 0u32] { old.push(((sum >> by) & 0xffu32).to_u8()) }
+    for b in body { old.push(b) }
+    let read: Option<Shared> = try Shared.read(old)
+    assert read is .None
+}

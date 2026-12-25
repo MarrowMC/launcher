@@ -59,8 +59,9 @@ priv fn shared_name(name: str) -> str {
     if clean.len() <= NAME_MAX { clean } else { clean[0..clean.floor_char_boundary(NAME_MAX)].trim().clone() }
 }
 
-/// The pack as bytes, or nothing when it is too large to hand over this way.
+/// The pack as bytes, or nothing when there is nothing in it or it is too large to hand over this way.
 pub fn Shared.bytes(s: Shared) -> Option<Vec<u8>> {
+    if s.mods.is_empty() && s.shaders.is_empty() { return .None }
     let text = std.json.encode(s)
     let body = std.compress.deflate.deflate_level(std.bytes.of_str(text).view_of(), 9u8)
     if body.len() > BODY_MAX { return .None }
@@ -107,6 +108,8 @@ pub fn Shared.read(bytes: Vec<u8>) -> Shared fails { NotAPack } {
     let words = text.to_str() ?? fail NotAPack {}
     let s = std.json.decode<Shared>(words) ?? fail NotAPack {}
     if !tidy(s.name, NAME_MAX) || !tidy(s.game, 16) || s.mods.len() + s.shaders.len() > MODS_MAX { fail NotAPack {} }
+    // Like a link without mods. There is nothing to add, and nothing to say about it.
+    if s.mods.is_empty() && s.shaders.is_empty() { fail NotAPack {} }
     // A mod may have no version yet.
     for m in s.mods { if !is_id(m.i) || (!m.v.is_empty() && !tidy(m.v, 32)) { fail NotAPack {} } }
     for l in s.shaders { if !is_id(l.i) || (!l.v.is_empty() && !tidy(l.v, 32)) { fail NotAPack {} } }
