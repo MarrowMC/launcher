@@ -64,7 +64,7 @@ test "a double click on Added takes the mod out, once" {
     tell(mut s, .LeaveOut(ember))
     tell(mut s, .AddEntry(ember))
     assert !s.packs[0].has("ember")
-    tell(mut s, .Steady)
+    tell(mut s, .Steady(s.hurried))
     tell(mut s, .AddEntry(ember))
     assert s.packs[0].has("ember")
 }
@@ -209,6 +209,96 @@ test "a mod is on its way to a pack only when that pack waits for this very file
     assert t.standing(ember) == .Coming(0) && t.missing(0) == 0
 }
 
+test "a second press on Stop does nothing to what comes in its place" {
+    let s = one_pack()
+    s.stocked = true
+    let (ember, shrine) = (place_in(s, "ember"), place_in(s, "shrine"))
+    tell(mut s, .AddEntry(ember))
+    tell(mut s, .AddEntry(shrine))
+    tell(mut s, .Rested)
+    // Another download of the pack, the way out of it, and the pack's own Download.
+    tell(mut s, .CallOff(s.coming[0].n))
+    assert s.coming.len() == 1
+    tell(mut s, .CallOff(s.coming[0].n))
+    tell(mut s, .LeaveOut(ember))
+    tell(mut s, .GetPack(0))
+    assert s.coming.len() == 1 && s.packs[0].has("ember") && s.missing(0) == 1
+    tell(mut s, .Steady(s.hurried))
+    tell(mut s, .GetPack(0))
+    assert s.coming.len() == 2
+    tell(mut s, .LeaveOut(ember))
+    assert !s.packs[0].has("ember")
+}
+
+test "only the last press decides when a second one is meant again" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    s.packs[0].items = [item("shrine"), item("ember")]
+    tell(mut s, .LeaveOut(place_in(s, "shrine")))
+    let first = s.hurried
+    tell(mut s, .LeaveOut(ember))
+    tell(mut s, .Steady(first))
+    tell(mut s, .AddEntry(ember))
+    assert !s.packs[0].has("ember")
+    tell(mut s, .Steady(s.hurried))
+    tell(mut s, .AddEntry(ember))
+    assert s.packs[0].has("ember")
+}
+
+test "a second press on a pack's Add does not open it, and one that was deleted can be added again" {
+    let s = one_pack()
+    let at = place_in(s, "starter", true)
+    tell(mut s, .AddEntry(at))
+    s.found_out("starter", true, false)
+    let coming = s.coming[0].n
+    s.coming.clear()
+    assert s.standing(at) == .Made(1)
+    tell(mut s, .OpenPack(1))
+    assert s.page is .Browse
+    tell(mut s, .Steady(s.hurried))
+    tell(mut s, .OpenPack(1))
+    assert s.page is .Home
+    s.coming = [Coming { n: coming, name: "Starter", pack: s.packs[1].id.clone(), ids: ["rift", "pack/starter"] }]
+    assert s.standing(at) == .Coming(0)
+    tell(mut s, .DeletePack)
+    assert s.standing(at) == .Add
+}
+
+test "a suggested shader that nobody can have is not offered, and a second press on Add leaves it on" {
+    let s = shop([Pack { id: "p1", name: "A", game: GAME_LATEST, from: "workshop", from_at: "1.0.0", items: [item("jei"), Item { id: "shader/+Zed", name: "Zed", version: "" }] }])
+    s.show_pack(0)
+    let row = s.lines.len() - 1
+    assert s.lines[row] is .Offer
+    let offer = page_id().child("mods").child("list").index(row).child("offer")
+    let glow = s.look_for(s.packs[0]) ?? 99
+    let id = s.catalogue.entries[glow].id.clone()
+    assert plain_scene(s).rect_of(offer.child("add")) is .Some(_)
+    s.later.insert(id.clone(), "Not ready to play yet")
+    let w = plain_scene(s)
+    assert w.rect_of(offer.child("add")) is .None && w.rect_of(offer.child("waits")) is .Some(_)
+    s.later = Map.new()
+    tell(mut s, .AddLook(glow))
+    assert s.packs[0].has(id)
+    for i in 0..s.packs[0].items.len() { tell(mut s, .Toggle(i)); tell(mut s, .Remove(i)) }
+    assert s.packs[0].has(id) && s.packs[0].items.all({ i => i.on })
+    // Turned off, it is not said to be simply there, nor to be in use.
+    s.packs[0].items = [item("ember", "0.1.0", false)]
+    let t = one_pack()
+    t.packs[0].items = [item("ember", "0.1.0", false)]
+    assert version_words(t, t.catalogue.entries[place_in(t, "ember")]) == "Version 0.1.0 added (off)"
+}
+
+test "a second press on a row does nothing to the page that it opened" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    tell(mut s, .OpenMod(ember))
+    tell(mut s, .AddEntry(ember))
+    assert s.page is .Mod(_) && s.packs[0].items.is_empty()
+    tell(mut s, .Steady(s.hurried))
+    tell(mut s, .AddEntry(ember))
+    assert s.packs[0].has("ember")
+}
+
 test "which version is in use is not guessed when nobody has built the newest" {
     let s = one_pack()
     let ember = place_in(s, "ember")
@@ -263,6 +353,19 @@ test "a mod whose every version was taken back is not ready" {
     assert e.ready == .Some(false)
     let none = Listed { id: "new", name: "New" }.entry(GAME_LATEST, false) ?? assert false
     assert none.ready is .None
+}
+
+test "a second press of Enter on Add does not open the row that the arrows are on" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    tell(mut s, .Step(0))
+    tell(mut s, .AddEntry(ember))
+    tell(mut s, .OpenPointed)
+    assert s.page is .Browse
+    assert s.packs[0].has("ember") && s.coming.len() == 1
+    tell(mut s, .Steady(s.hurried))
+    tell(mut s, .OpenPointed)
+    assert s.page is .Mod(_)
 }
 
 test "every place that shows a published pack or a shader has the same key for it too" {

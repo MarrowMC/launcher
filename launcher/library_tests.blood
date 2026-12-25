@@ -133,6 +133,7 @@ test "a published pack is made and fetched where it is pressed, and then opens" 
     assert s.gets[0].mods.len() == s.packs[1].items.len() && about(s, s.packs[1]) == "Downloading Starter."
     arrive(mut s)
     assert s.standing(at) == .Made(1)
+    tell(mut s, .Steady(s.hurried))
     tell(mut s, .AddEntry(at))
     assert s.page is .Home && s.packs.len() == 2
 }
@@ -250,6 +251,7 @@ test "a published pack is made of what its newest version holds, which is found 
     // No answer: it says so, and the key can be pressed again.
     s.found_out("starter", true, false)
     assert s.coming.is_empty() && s.packs.len() == 1 && s.notice is .Some(n) && n.text.starts_with("Could not find out what is in")
+    tell(mut s, .Steady(s.hurried))
     tell(mut s, .AddEntry(at))
     // Stopped, so the answer comes to nobody.
     tell(mut s, .CallOff(s.coming[0].n))
@@ -260,6 +262,7 @@ test "a published pack is made of what its newest version holds, which is found 
     s.catalogue.tell(whole)
     s.found_out("starter", true, false)
     assert s.packs.len() == 1 && s.ungets.is_empty()
+    tell(mut s, .Steady(s.hurried))
     tell(mut s, .AddEntry(at))
     s.found_out("starter", true, false)
     assert s.packs.len() == 2 && s.packs[1].items.len() == 1 && s.packs[1].items[0].version == "7.7.7" && s.gets.len() == 1
@@ -834,6 +837,7 @@ test "what the player hides leaves the list, not the packs, and comes back" {
     tell(mut s, .Undo)
     assert shelved_names(s).contains("Probe") && s.settings.hidden.is_empty()
     // The folder takes all of them, and is not looked through from then on.
+    tell(mut s, .Steady(s.hurried))
     tell(mut s, .HideMade(at))
     s.errands.clear()
     tell(mut s, .HideIn("/home/user/dev/work"))
@@ -842,10 +846,10 @@ test "what the player hides leaves the list, not the packs, and comes back" {
     tell(mut s, .Unfold)
     assert shelved_names(s) == ["Vein", "Hidden", "hid 0"]
     assert s.errands.any({ e => e is .Seek { without, .. } && without == ["/home/user/dev/work"] })
-    tell(mut s, .Steady)
+    tell(mut s, .Steady(s.hurried))
     tell(mut s, .Unhide(0))
     assert s.settings.hidden.is_empty() && shelved_names(s).contains("Copy") && shelved_names(s).contains("Probe")
-    tell(mut s, .Steady)
+    tell(mut s, .Steady(s.hurried))
     // One alone in its folder has no others to hide.
     tell(mut s, .HideMade(s.made.find_index({ m => m.name == "Vein" }) ?? 0))
     assert s.notice is .Some(o) && o.around.is_empty() && o.undoes()
@@ -1028,7 +1032,7 @@ test "adding a hidden folder clears its mod ids, root around stays safe, and pac
     tell(mut s, .HideMade(999))
     tell(mut s, .Unhide(999))
     tell(mut s, .HideMade(0))
-    tell(mut s, .Steady)
+    tell(mut s, .Steady(s.hurried))
     tell(mut s, .Unhide(1))
     s.errands.clear()
     tell(mut s, .Undo)

@@ -246,7 +246,7 @@ test "a double click on Play plays" {
     send(mut s, .Play)
     send(mut s, .Stop)
     assert s.playing is .Some(p) && !p.stopping && !s.stop_game
-    send(mut s, .Steady)
+    send(mut s, .Steady(s.hurried))
     send(mut s, .Stop)
     assert s.stop_game
 }
@@ -352,7 +352,7 @@ test "a game goes from fetched to played to closed, and only one runs" {
     send(mut s, .PlayAt(1))
     assert s.starts.len() == 1 && said(s) == "New pack is being played. Close it first."
     send(mut s, .PlayAt(0))
-    send(mut s, .Steady)
+    send(mut s, .Steady(s.hurried))
     send(mut s, .Stop)
     assert s.stop_game
     s.hear(.Closed)
@@ -953,7 +953,7 @@ test "a mod that hears the microphone is asked about too, apart from what else i
     s.playing = .Some(Playing { id: "p1" })
     s.hear(.AskCaps { gains: [store.Gain { id: "vein", version: "2.0.0", caps: ["Mic"] }], wary: [hears("vein")] })
     assert s.trouble is .Some(t) && t.said == "${s.name_of("vein")} can now also hear your microphone."
-    send(mut s, .Steady)
+    send(mut s, .Steady(s.hurried))
     send(mut s, .Mend)
     assert s.packs[0].trusted == ["vein", "mic:vein"]
     // The `mic:` prefix never collides with a POSIX folder path ending in `:mic`.

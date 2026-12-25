@@ -22,25 +22,56 @@ priv fn say_hid(mut s: State, mut cmds: ui.Cmds<Msg>, move text: str, hid: str, 
     cmds.after(std.time.millis(NOTICE_MS), .Expire(s.serial))
 }
 
-/// Whether a row may leave its list now. The second press of a double click would take the next
-/// one, which has slid under the pointer.
-priv fn State.may_slide(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
-    if s.slid { return false }
-    s.slid = true
-    cmds.after(std.time.millis(HASTE_MS), .Steady)
-    true
+/// Begins the moment after a press in which a second one is not meant.
+priv fn State.hurry(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.hurried += 1
+    cmds.after(std.time.millis(HASTE_MS), .Steady(s.hurried))
 }
 
-/// Notes what a key just took out. The same key puts it back in, and a double click means neither.
+/// Notes that what is under the pointer is about to be another thing: a row leaves or joins its list,
+/// or another page opens. Until that is over, `Msg.lands` says what a press does not do.
+priv fn State.slides(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.slid = true
+    s.hurry(mut cmds)
+}
+
+/// Whether this is a press on one thing among others, which the second half of a double click must not
+/// do to whatever came under the pointer.
+priv fn Msg.lands(m: Msg) -> bool {
+    match m {
+        .OpenMod(_) | .OpenItem(_) | .OpenMade(_) | .OpenPack(_) => true
+        .AddEntry(_) | .AddLook(_) | .AddMade(_) | .AddPacked(_) | .UseRelease { .. } | .GetPack(_) => true
+        .LeaveOut(_) | .DropMade(_) | .DropPacked(_) | .Remove(_) | .Toggle(_) | .CallOff(_) => true
+        .LetGo(_) | .DropFolder(_) | .HideMade(_) | .Unhide(_) => true
+        .Update | .UpdateOne(_) | .Grow => true
+        _ => false
+    }
+}
+
+/// Notes what a key was just about, when the same key does something else next.
 pub fn State.leaves(mut s: State, what: str, mut cmds: ui.Cmds<Msg>) {
-    s.left = what.clone()
-    cmds.after(std.time.millis(HASTE_MS), .Steady)
+    s.spent = [what.clone()]
+    s.hurry(mut cmds)
+}
+
+/// Calls a download off by its key. In its place comes the key that takes the mod out, the one that
+/// sends for it again, or the next download of the same pack.
+priv fn State.halt(mut s: State, n: u64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(i) = s.coming.find_index({ c => c.n == n }) else { return }
+    let (pack, ids) = (s.coming[i].pack.clone(), s.coming[i].ids.clone())
+    if !pack.is_empty() {
+        if s.spent.contains(pack) { return }
+        ids.push(pack)
+    }
+    s.call_off(n)
+    s.spent = move ids
+    s.hurry(mut cmds)
 }
 
 /// For a moment, takes the second half of a double click for what it is.
 priv fn State.be_steady(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.hasty = true
-    cmds.after(std.time.millis(HASTE_MS), .Steady)
+    s.hurry(mut cmds)
 }
 
 /// Has typing go to a field that nobody pressed. It shows no caret until somebody presses it or
@@ -289,7 +320,7 @@ priv fn play_ready(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     // The answer can be there before the second half of a double click, which is not meant for what
     // stands in the key's place by then.
     s.hasty = true
-    cmds.after(std.time.millis(HASTE_MS), .Steady)
+    s.hurry(mut cmds)
 }
 
 /// Puts the shader that goes with a published pack into it.
@@ -401,7 +432,7 @@ priv fn play_seen(mut s: State, mut cmds: ui.Cmds<Msg>, move into: Into = .Menu)
 priv fn begin(mut s: State, move into: Into, mut cmds: ui.Cmds<Msg>) {
     s.start(move into)
     s.hasty = s.playing is .Some(_)
-    cmds.after(std.time.millis(HASTE_MS), .Steady)
+    s.hurry(mut cmds)
 }
 
 /// The page before this one, or the pack to play when there is none.
@@ -475,7 +506,7 @@ priv fn answer_notice(mut s: State, serial: u64, how: NoticeKey, mut cmds: ui.Cm
     let .Some(n) = s.said_as(serial) else { return }
     if (how is .Undo && !n.undoes()) || (how is .Retry && n.retry is .None) { return }
     s.answered_now = true
-    cmds.after(std.time.millis(HASTE_MS), .Steady)
+    s.hurry(mut cmds)
     if how is .Undo { undo(mut s, serial); return }
     s.unsay { o => o.serial == serial }
     if how is .Dismiss { return }
@@ -485,6 +516,7 @@ priv fn answer_notice(mut s: State, serial: u64, how: NoticeKey, mut cmds: ui.Cm
 }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.slid && msg.lands() { return }
     match move msg {
         .Window(info) => {
             let was = s.win
@@ -552,7 +584,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Rested => s.just = ""
         .Nothing => {}
-        .CallOff(n) => s.call_off(n)
+        .CallOff(n) => s.halt(n, mut cmds)
         .LetGo(id) => if is_packed(id) {
             let used = s.packs_with(id)
             if used > 0 {
@@ -564,13 +596,15 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 say(mut s, mut cmds, "${s.name_of(id)} is being played. Close the game first.")
                 return
             }
-            if s.may_slide(mut cmds) { s.errands.push(.LetGo(id.clone())) }
+            s.slides(mut cmds)
+            s.errands.push(.LetGo(id.clone()))
         }
         .AddFolder => s.choose_by(.Choose)
         .BringPack => s.choose_by(.ChoosePack)
-        .AddPacked(id) => if id != s.left && is_packed(id) && is_stem(stem_of(id)) && s.here(id) && !s.plays_packed(id) { add_packed(mut s, id, mut cmds) }
+        .AddPacked(id) => if !s.spent.contains(id) && is_packed(id) && is_stem(stem_of(id)) && s.here(id) && !s.plays_packed(id) { add_packed(mut s, id, mut cmds) }
         .DropPacked(id) => if is_packed(id) && s.at is .Some(ix) && s.packs[ix].index(id) is .Some(item) { s.leaves(id, mut cmds); remove(mut s, item, mut cmds) }
-        .DropFolder(i) => if i < s.settings.folders.len() && s.may_slide(mut cmds) {
+        .DropFolder(i) => if i < s.settings.folders.len() {
+            s.slides(mut cmds)
             let dir = s.settings.folders[i].clone()
             s.settings.folders.retain { f => f != dir }
             s.errands.push(.Settle(s.settings.clone()))
@@ -578,7 +612,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.take_made([m.clone() for m in s.made if !lies_in(m.dir, dir)])
             s.reseek_made()
         }
-        .HideMade(i) => if i < s.made.len() && s.may_slide(mut cmds) {
+        .HideMade(i) => if i < s.made.len() {
+            s.slides(mut cmds)
             let m = s.made[i].clone()
             if !s.hide(m.id) { say(mut s, mut cmds, TOO_MANY_HID.clone()); return }
             let (around, n) = s.around(m.dir) ?? ("", 0)
@@ -601,9 +636,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.unfolded = !s.unfolded
             s.repile(true)
         }
-        .Unhide(i) => if i < s.settings.hidden.len() && s.may_slide(mut cmds) { s.unhide(s.settings.hidden[i].clone()) }
+        .Unhide(i) => if i < s.settings.hidden.len() { s.slides(mut cmds); s.unhide(s.settings.hidden[i].clone()) }
         .OpenMade(i) => if i < s.made.len() { s.errands.push(.Reveal(s.made[i].dir.clone())) }
-        .AddMade(i) => if i < s.made.len() && s.made[i].dir != s.left { add_made(mut s, i, mut cmds) }
+        .AddMade(i) => if i < s.made.len() && !s.spent.contains(s.made[i].dir) { add_made(mut s, i, mut cmds) }
         .DropMade(i) => if i < s.made.len() && s.plays_made(i) && s.at is .Some(ix) && s.packs[ix].index(s.made[i].id) is .Some(item) { s.leaves(s.made[i].dir.clone(), mut cmds); remove(mut s, item, mut cmds) }
         .OpenItem(i) => if s.at is .Some(ix) && i < s.packs[ix].items.len() && !s.packs[ix].items[i].dir.is_empty() { s.errands.push(.Reveal(s.packs[ix].items[i].dir.clone())) }
         .MarrowTo(version) => if s.at is .Some(ix) {
@@ -654,7 +689,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .OpenFiles => if s.at is .Some(ix) { s.errands.push(.Reveal("${s.folder}/instances/${s.packs[ix].id}")) }
         .OpenFolder => s.errands.push(.Reveal(s.folder.clone()))
-        .Steady => { s.hasty = false; s.slid = false; s.answered_now = false; s.left = "" }
+        .Steady(n) => if n == s.hurried { s.hasty = false; s.slid = false; s.answered_now = false; s.added_now = false; s.spent.clear() }
         // The second half of a double click on Play lands here.
         .PlayAgain => if s.playing is .Some(p) && s.at is .Some(ix) && s.runs(ix) {
             s.again = p.id.clone()
@@ -709,10 +744,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 begin(mut s, into.clone(), mut cmds)
             }
         }
-        .Update => if s.at is .Some(ix) { update_mods(mut s, ix, "", mut cmds) }
-        .UpdateOne(entry) => if entry < s.catalogue.entries.len() && !s.catalogue.entries[entry].pack && s.at is .Some(ix) { update_mods(mut s, ix, s.catalogue.entries[entry].id.clone(), mut cmds) }
-        .AddLook(entry) => if entry < s.catalogue.entries.len() && is_shader(s.catalogue.entries[entry].id) && s.at is .Some(_) { add(mut s, entry, mut cmds) }
-        .Grow => grow(mut s, mut cmds)
+        .Update => if s.at is .Some(ix) && s.packs[ix].items.any({ i => s.update_of(s.packs[ix], i) is .Some(_) }) { s.slides(mut cmds); update_mods(mut s, ix, "", mut cmds) }
+        .UpdateOne(entry) => if entry < s.catalogue.entries.len() && !s.catalogue.entries[entry].pack && s.at is .Some(ix) { s.slides(mut cmds); update_mods(mut s, ix, s.catalogue.entries[entry].id.clone(), mut cmds) }
+        .AddLook(entry) => if entry < s.catalogue.entries.len() && is_shader(s.catalogue.entries[entry].id) && s.at is .Some(_) { s.slides(mut cmds); add(mut s, entry, mut cmds) }
+        .Grow => if s.at is .Some(ix) && s.grown_of(s.packs[ix]) is .Some(_) { s.slides(mut cmds); grow(mut s, mut cmds) }
         .Tidy => if !s.clearing { s.clearing = true; s.errands.push(.Tidy(s.idle())) }
         .Renew => s.renew_now()
         .Channel(to) => s.follow_channel(to)
@@ -724,7 +759,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.within.set("")
             s.remod(false)
         }
-        .PlayReady(entry) => play_ready(mut s, entry, mut cmds)
+        .PlayReady(entry) => if entry < s.catalogue.entries.len() && !s.spent.contains(id_of(s.catalogue.entries[entry].id, true)) { play_ready(mut s, entry, mut cmds) }
         .WithLook(on) => s.with_look = on
         .PlayAt(ix) => if ix < s.packs.len() {
             if s.playing is .None { s.spend_once() }
@@ -758,12 +793,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.search.select_all()
             s.attend(mut cmds, .Search)
         }
-        .OpenPack(ix) => if ix < s.packs.len() {
+        .OpenPack(ix) => if ix < s.packs.len() && !s.spent.contains(id_of(s.packs[ix].from, true)) {
             s.trail.clear()
             s.play_pack(ix)
         }
-        .OpenMod(entry) => if entry < s.catalogue.entries.len() { s.go(.Mod(entry)) }
-        .OpenPointed => if s.moved && s.cursor < s.found.len() { s.go(.Mod(s.found[s.cursor])) }
+        .OpenMod(entry) => if entry < s.catalogue.entries.len() { s.slides(mut cmds); s.go(.Mod(entry)) }
+        .OpenPointed => if s.moved && !s.added_now && s.cursor < s.found.len() { s.go(.Mod(s.found[s.cursor])) }
         .OpenMaker(entry) => if entry < s.catalogue.entries.len() { s.go(.Maker(entry)) }
         .Back => go_back(mut s, mut cmds)
         .NewPack => {
@@ -793,7 +828,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let _ = s.search.apply_change(change)
             s.typed(.Search, was)
         }
-        .GetPack(ix) => if ix < s.packs.len() && s.missing(ix) > 0 {
+        .GetPack(ix) => if ix < s.packs.len() && !s.spent.contains(s.packs[ix].id) && s.missing(ix) > 0 {
             s.just = if s.focus.is_none() { s.packs[ix].id.clone() } else { "" }
             s.fetch_missing(ix)
         }
@@ -934,7 +969,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // The keys of the pack that comes stand where Paste is, and the second half of a double
             // click on that is no answer to them.
             s.hasty = true
-            cmds.after(std.time.millis(HASTE_MS), .Steady)
+            s.hurry(mut cmds)
         }
         .ChoosePicture => s.choose_by(.ChoosePicture)
         .TryCode => {
@@ -1015,14 +1050,22 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.show_found()
         }
         .AddPointed => if s.moved && s.cursor < s.found.len() { add(mut s, s.found[s.cursor], mut cmds) }
-        .AddEntry(entry) => if entry < s.catalogue.entries.len() && s.catalogue.entries[entry].id != s.left { add(mut s, entry, mut cmds) }
+        .AddEntry(entry) => if entry < s.catalogue.entries.len() {
+            let name = id_of(s.catalogue.entries[entry].id, s.catalogue.entries[entry].pack)
+            if s.spent.contains(name) { return }
+            s.added_now = true
+            // A pack that is here at once has its key say Open under the same pointer.
+            if s.catalogue.entries[entry].pack { s.leaves(name, mut cmds) } else { s.hurry(mut cmds) }
+            add(mut s, entry, mut cmds)
+        }
         .Suggest(entry) => if entry < s.catalogue.entries.len() { suggest(mut s, entry, mut cmds) }
         .LeaveOut(entry) => if entry < s.catalogue.entries.len() {
             let id = s.catalogue.entries[entry].id.clone()
+            if s.spent.contains(id) { return }
             s.leaves(id, mut cmds)
             if s.at is .Some(ix) && s.packs[ix].index(id) is .Some(item) { remove(mut s, item, mut cmds) }
         }
-        .Remove(item) => if s.may_slide(mut cmds) { remove(mut s, item, mut cmds) }
+        .Remove(item) => { s.slides(mut cmds); remove(mut s, item, mut cmds) }
         .Toggle(item) => {
             let .Some(ix) = s.at else { return }
             if item >= s.packs[ix].items.len() { return }
