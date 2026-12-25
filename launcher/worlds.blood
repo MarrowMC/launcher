@@ -77,11 +77,17 @@ priv fn level_name(raw: [u8]) -> Option<str> {
     .None
 }
 
-/// What the world in `folder` is called, or its folder when it does not say.
+/// What the world in `folder` is called, or its folder when it does not say. Of two worlds with one
+/// name the second is only told apart by its folder, so then that is what it is called.
 priv fn world_name(saves: str, folder: str) -> str needs { std.sys.Fs } {
     let raw = std.sys.Fs.read_regular_bounded_nofollow("${saves}/${folder}/level.dat", LEVEL_MAX) ?? return folder.clone()
-    level_name(raw.view_of()) ?? folder.clone()
+    let name = level_name(raw.view_of()) ?? return folder.clone()
+    if is_second(name, folder) { folder.clone() } else { name }
 }
+
+/// Whether a folder is `New World (1)`, as the game calls the next one of that name, or
+/// `New World - Copy`, as a copy made by hand is called.
+priv fn is_second(name: str, folder: str) -> bool { folder.starts_with("${name} (") && folder.ends_with(")") || folder.starts_with("${name} - ") }
 
 /// Every world in the pack, by its folder.
 priv fn world_folders(home: str, pack: str) -> Vec<str> needs { std.sys.Fs } {
