@@ -76,13 +76,22 @@ pub fn Entry.hears(e: Entry) -> bool { e.asks.contains(ASKS_MIC) }
 /// What it asks for that reaches outside Minecraft, as capabilities.
 pub fn Entry.reach(e: Entry) -> Vec<str> { [c.clone() for c in REACHES if e.asks.contains(cap_label(c))] }
 
+/// Whether it can reach outside Minecraft, by its mark or by any permission it lists.
+pub fn Entry.outside(e: Entry) -> bool { e.reaches_out || !e.reach().is_empty() }
+
 /// What to know before anything else, in the words of its page. Empty for a mod that stays inside.
 pub fn Entry.warns(e: Entry) -> Vec<str> {
     let out: Vec<str> = []
-    if e.reaches_out { out.push(REACHES_OUT.clone()) }
+    if e.outside() { out.push(REACHES_OUT.clone()) }
     if e.hears() { out.push(HEARS_YOU.clone()) }
     move out
 }
+
+/// Permission lines that do not match any canonical capability label known here.
+priv fn unknown_asks(asks: [str]) -> Vec<str> { [a.clone() for a in asks if !CAP_ORDER.any({ c => cap_label(c) == a })] }
+
+/// The permissions that nobody here can say anything about.
+pub fn Entry.unknown(e: Entry) -> Vec<str> { unknown_asks(e.asks.view_of()) }
 
 /// Warning line for a mod that can reach outside Minecraft.
 pub const REACHES_OUT: str = "Can reach outside Minecraft"
