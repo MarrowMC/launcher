@@ -577,6 +577,82 @@ priv fn prepare_one(store_dir: str, on: game.Platform) -> bool needs { net.Net, 
     (try game.prepare(store_dir, "one", on, [], tell)) is .Ok(_)
 }
 
+priv shareable service Asks { fn asked() -> u64 }
+
+/// The network as it is when the window closes: the first `n` requests for sounds end with `why`.
+priv layer Broken(n: u64, why: net.Fault): net.Net, Asks needs { net.Net } {
+    let asks: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    fn open(req: net.Request) -> net.Reply fails { net.Fault } {
+        if req.url.contains("resources.download") && asks.fetch_add(1, .Relaxed) < n { fail why }
+        net.Net.open(req)?
+    }
+    fn read(id: u64, max: u64) -> Vec<u8> fails { net.Fault } { net.Net.read(id, max)? }
+    fn close(id: u64) { net.Net.close(id) }
+    fn asked() -> u64 { asks.load(.Relaxed) }
+}
+
+/// Closes the window while the sounds of a game are coming, as `main` does: another worker is cancelled
+/// in the same scope. The game's note then says `note`. Gives whether the sounds were there when the
+/// scope was over, whether they came after it, and how often they were asked for.
+priv fn sounds_after(note: str) -> (bool, bool, u64) needs { net.Net, FakeFiles, Asks, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let step = "a step"
+    let hash = std.enc.hex_str(std.crypto.sha1(step))
+    let store_dir = games_dir("/m")
+    let index = "{\"objects\":{\"minecraft/sounds/step.ogg\":{\"hash\":\"${hash}\",\"size\":${step.len()}}}}"
+    FakeFiles.put("https://resources.download.minecraft.net/${hash[0..2]}/${hash}", std.bytes.of_str(step))
+    let version = "{\"id\":\"one\",\"type\":\"release\",\"mainClass\":\"Main\",\"minecraftArguments\":\"\",\"javaVersion\":{\"component\":\"j\",\"majorVersion\":25},\"downloads\":{\"client\":{${serve_file("client-one", "client one")}}},\"assetIndex\":{\"id\":\"one\",${serve_file("index-one", index)}},\"libraries\":[]}"
+    for dir in ["versions/one", "assets/indexes"] { std.sys.Fs.make_dir_all("${store_dir}/${dir}")? }
+    std.sys.write_text("${store_dir}/versions/one/one.json", version)?
+    std.sys.write_text("${store_dir}/assets/indexes/one.json", index)?
+    std.sys.Fs.make_dir_all("/m/instances/p1")?
+    std.sys.write_text("/m/instances/p1/running.txt", note)?
+    let sound = "${store_dir}/assets/objects/${hash[0..2]}/${hash}"
+    scope {
+        let other = fork { () }
+        other.cancel()
+        get_rest("/m", "one")
+    }
+    let before = std.sys.Fs.exists(sound)?
+    get_rest_after("/m", "p1", "one")
+    (before, std.sys.Fs.exists(sound)?, Asks.asked())
+}
+
+test "the game's sounds still come when closing the window broke them off" {
+    let cases: Vec<(u64, net.Fault, str, bool, u64)> = [
+        (0, .Cancelled, "7 noon", true, 1)
+        // It does not go on for ever when the server is gone.
+        (99, .Untrusted, "7 noon", false, 1)
+        // Nor does anybody ask once the game is over.
+        (0, .Cancelled, "8 noon", false, 0)
+    ]
+    for (n, why, note, came, asks) in cases {
+        provide { FakeSite.Live, Broken(n, why), std.sys.MemFs, Noon, std.sys.Env.Empty, std.sys.Clock.Live, std.tasks.PoolTasks } { assert sounds_after(note)? == (false, came, asks) }
+    }
+    // Ending the game mid-download cancels the fresh scope; finishing while it runs does not.
+    provide { std.sys.MemFs, Noon, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/m/instances/p1")?
+        std.sys.write_text("/m/instances/p1/running.txt", "7 noon")?
+        let done = std.sync.Channel.new<()>(1)
+        let stop = done.sink()
+        stop.close()
+        let kept = scope {
+            watch_running("/m", "p1", done, std.tasks.scope_token(), 10_000_000)
+            std.tasks.scope_cancelled()
+        }
+        stop.release()
+        done.release()
+        assert !kept
+        std.sys.write_text("/m/instances/p1/running.txt", "8 noon")?
+        let open = std.sync.Channel.new<()>(1)
+        let halted = scope {
+            watch_running("/m", "p1", open, std.tasks.scope_token(), 10_000_000)
+            std.tasks.scope_cancelled()
+        }
+        open.release()
+        assert halted
+    }
+}
+
 test "a crash over a missing or damaged game file has the next Play replace it" {
     provide { FakeSite.Live, std.sys.MemFs, game.Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
         let on = game.Platform { os: .Windows, cpu: .X64, release: "10.0.19045" }
