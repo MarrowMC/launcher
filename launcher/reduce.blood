@@ -621,7 +621,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .HideIn(dir) => if !s.answered_now {
             s.answered_now = true
-            cmds.after(std.time.millis(HASTE_MS), .Steady)
+            s.hurry(mut cmds)
             // The one hidden before is in there too, so one Undo brings back all of them.
             let one = ""
             for n in s.on_show() { if !n.hid.is_empty() && s.made.any({ m => m.id == n.hid && lies_in(m.dir, dir) }) { one = n.hid.clone() } }
@@ -834,7 +834,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ShowNews => if !s.answered_now {
             s.answered_now = true
-            cmds.after(std.time.millis(HASTE_MS), .Steady)
+            s.hurry(mut cmds)
             s.show_news()
         }
         .Sill(what) => s.sills.push(what)
@@ -977,12 +977,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if read_link(text) is .Some(_) { s.follow(text) } else { s.misread = !text.is_empty() && s.offered is .None }
         }
         .TakeCode => {
-            if s.hasty { return }
+            if s.too_soon() { return }
             let .Some(shared) = std.mem.take(mut s.offered) else { return }
             take(mut s, shared, mut cmds)
         }
         .TakeAndPlay => {
-            if s.hasty { return }
+            if s.too_soon() { return }
             let .Some(peek) = s.offered else { return }
             if s.twin(peek) is .Some(_) || peek.items(s.catalogue).any({ i => s.catalogue.find(i.id) is .None }) { return }
             let .Some(shared) = std.mem.take(mut s.offered) else { return }
@@ -990,7 +990,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             play_seen(mut s, mut cmds)
         }
         .RenewCode => {
-            if s.hasty { return }
+            if s.too_soon() { return }
             let .Some(shared) = std.mem.take(mut s.offered) else { return }
             if s.twin(shared) is .Some(ix) { renew(mut s, ix, shared, mut cmds) }
         }
