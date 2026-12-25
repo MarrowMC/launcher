@@ -372,7 +372,12 @@ pub fn State.fetch_again(mut s: State, r: Retry) {
     let .Some(ix) = s.packs.find_index({ p => p.id == r.pack }) else { return }
     let left = [i.clone() for i in s.packs[ix].items if r.mods.any({ m => m.id == i.id })]
     // It was taken out since.
-    if left.is_empty() && !r.mods.is_empty() { s.note("${r.name} is no longer in ${s.packs[ix].name}."); return }
+    if left.is_empty() && !r.mods.is_empty() {
+        let of = s.packs[ix].name.clone()
+        let what = if r.name == of && r.mods.len() == 1 { s.name_of(r.mods[0].id) } else { r.name.clone() }
+        s.note(if what == of || what.is_empty() { "${if r.mods.len() == 1 { "That mod is" } else { "Those mods are" }} no longer in ${of}." } else { "${what} is no longer in ${of}." })
+        return
+    }
     s.fetch(ix, r.name, left, r.also)
 }
 
