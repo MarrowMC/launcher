@@ -200,18 +200,26 @@ priv fn hears(key: str) -> str { "${HEARS}${key}" }
 /// The key of the mod that an entry of `Pack.trusted` is about.
 priv fn mod_of(entry: str) -> str { if entry.starts_with(HEARS) { entry[HEARS.len()..].clone() } else { entry.clone() } }
 
+/// Whether `key` is what a yes to this mod is kept under. One of the player's own can have moved
+/// further into the folder it was added from, and is still that mod.
+priv fn Item.goes_by(i: Item, key: str) -> bool {
+    if i.dir.is_empty() { return i.id == key }
+    let own = local_trust_key(i.dir)
+    key == own || key.starts_with("${own}/")
+}
+
 /// The item that an entry of `Pack.trusted` is about, or nothing when it is no longer in the pack.
 pub fn Pack.item_of_trust(p: Pack, entry: str) -> Option<u64> {
     let about = mod_of(entry)
-    p.items.find_index({ i => if i.dir.is_empty() { i.id == about } else { local_trust_key(i.dir) == about } })
+    p.items.find_index({ i => i.goes_by(about) })
 }
 
 /// Drops every yes to a mod that is not in the pack, however it left. One that comes back is asked
 /// about again.
 pub fn Pack.forget_gone(mut p: Pack) {
     let ids = [i.id.clone() for i in p.items if i.dir.is_empty()]
-    let keys = [if i.dir.is_empty() { i.id.clone() } else { local_trust_key(i.dir) } for i in p.items]
-    p.trusted.retain { t => keys.contains(mod_of(t)) }
+    let held = p.items.clone()
+    p.trusted.retain { t => { let about = mod_of(t); held.any({ i => i.goes_by(about) }) } }
     p.trusted_at.retain { t => ids.contains(trusted_at_id(t)) }
     p.agreed.retain { t => ids.contains(trusted_at_id(t)) }
     p.lent.retain { t => ids.contains(lent_id(t)) }
