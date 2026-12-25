@@ -36,7 +36,7 @@ test "a sign-in that failed offers the way on that fits, and its page of help by
 test "only what is under way shows that it is" {
     let s = State.open(sample(), [], 1_000_000)
     s.enter(.Account)
-    let mark = account_words().child("say").child("waiting")
+    let mark = account_words().child("said").child("say").child("waiting")
     let steps: Vec<(Option<account.Step>, bool)> = [(.None, true), (.Some(.Xbox), true), (.Some(.Minecraft), true), (.Some(.Code { code: "ABCD", url: "https://www.microsoft.com/link" }), false), (.Some(.Browser { url: "https://login.live.com" }), false)]
     for (step, works) in steps {
         s.entering = .Some(Entering { way: .Code, step: step.clone() })
@@ -81,7 +81,7 @@ test "the large face lies on no name, key or other account, in any window" {
                 let face = head.x + head.w - head.h
                 assert head.y >= 0.0 && head.y + head.h <= height && head.x + head.w <= width
                 let out = w.rect_of(account_words().child("keys").child("out")) ?? assert false
-                let title = w.rect_of(account_words().child("title")) ?? assert false
+                let title = w.rect_of(account_words().child("said").child("title")) ?? assert false
                 assert out.x + out.w < face && title.x + title.w < face
                 // Whatever size it is set in, the whole name fits.
                 assert name_ems(name) * name_size(s.win, name) <= name_room(s.win)
@@ -90,6 +90,39 @@ test "the large face lies on no name, key or other account, in any window" {
                     assert head.y + head.h < row.y && out.y + out.h < row.y
                 }
             }
+        }
+    }
+}
+
+test "the keys of the account page stand as high whatever it says" {
+    let c: Vec<Pack> = [Pack { id: "p1", name: "A very long winter in the mountains with friends", game: GAME_LATEST }]
+    for (width, height) in WINDOWS {
+        let s = State.open(sample(), c.clone(), 1_000_000)
+        s.win = ui.WindowInfo { w: width, h: height, ..s.win }
+        s.enter(.Account)
+        let keys = account_words().child("keys")
+        let at = (plain_scene(s).rect_of(keys) ?? assert false).y
+        let steps: Vec<Option<account.Step>> = [.None, .Some(.Browser { url: "https://login.live.com" }), .Some(.Code { code: "ABCD", url: "https://www.microsoft.com/link" }), .Some(.Xbox), .Some(.Minecraft)]
+        for step in steps {
+            s.entering = .Some(Entering { way: .Browser, step: step.clone() })
+            assert (plain_scene(s).rect_of(keys) ?? assert false).y == at
+        }
+        s.entering = .None
+        for e in [account.Error.NotOwned, .NoKeychain, .Untrusted] {
+            s.turned = .Some(e)
+            assert (plain_scene(s).rect_of(keys) ?? assert false).y == at
+        }
+        s.turned = .None
+        // A pack waits for the sign-in. Its long name grows upward, and stays below Back.
+        s.bound = "p1"
+        let w = plain_scene(s)
+        let back = w.rect_of(page_id().child("account").child("out").child("back")) ?? assert false
+        let name = w.rect_of(account_words().child("said").child("name")) ?? assert false
+        assert (w.rect_of(keys) ?? assert false).y == at && name.y >= back.y + back.h
+        s.unbind()
+        for name in ["Al", "Captain_Redstone", "WWWWWWWWWWWWWWWW"] {
+            s.know(signed_in([name.clone(), "Alder"]))
+            assert (plain_scene(s).rect_of(keys) ?? assert false).y == at
         }
     }
 }
