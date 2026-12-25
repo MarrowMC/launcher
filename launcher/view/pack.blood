@@ -22,7 +22,7 @@ priv fn switch(mut v: ui.View<Msg>, key: str, what: str, on: bool, k: Kit, move 
 /// What one of the player's own mods says of itself, or else where it is, or what is wrong with it.
 priv fn own_line(mut v: ui.View<Msg>, s: State, dir: str, k: Kit) {
     match s.broken.lookup(dir) {
-        .Some(why) => v.text_box("why", why, .Fill, .Fixed(20.0), k.code_danger)
+        .Some(why) => v.text_box("why", shorter(why, (words_w(s.win, ITEM_END) / CODE_LETTER).to_u64(), true), .Fill, .Fixed(20.0), k.code_danger)
         .None => {
             let about = match s.made_at(dir) { .Some(at) => s.made[at].about.clone(), .None => "" }
             if about.is_empty() { v.text_box("dir", folder_words(dir, s.user), .Fill, .Fixed(20.0), k.code) } else { line_about(mut v, about, words_w(s.win, ITEM_END), k.soft) }
@@ -41,6 +41,17 @@ priv const SWITCH_W: f32 = 40.0
 /// The key that takes the newer version of one mod.
 priv const NEWER_W: f32 = 76.0
 
+/// Which of several shaders the pack plays with, when its own row has to say something else.
+priv fn plays_with(s: State, p: Pack) -> str {
+    let on = [i for i in 0..p.items.len() if p.items[i].on && is_shader(p.items[i].id)]
+    if on.len() < 2 { return "" }
+    let one = s.wears(p)
+    let at = on.find_index({ i => p.items[i].id == one }) ?? return ""
+    let it = p.items[on[at]]
+    let lost = is_packed(it.id) && s.stocked && !s.here(it.id)
+    if lost || s.to_come(it) || !s.waits_for(it.id).is_empty() { "Plays with ${it.name}" } else { "" }
+}
+
 /// What a row of a pack says at its end: how far it is, what keeps it, or its version.
 priv fn how_it_is(mut v: ui.View<Msg>, s: State, p: Pack, it: Item, k: Kit) {
     let why = if it.on && it.dir.is_empty() { s.waits_for(it.id) } else { "" }
@@ -51,8 +62,16 @@ priv fn how_it_is(mut v: ui.View<Msg>, s: State, p: Pack, it: Item, k: Kit) {
     else if is_packed(it.id) && s.stocked && !s.here(it.id) { v.text_box("version", "File is missing", .Hug, .Fixed(19.0), k.small) }
     else if s.to_come(it) { v.text_box("version", if on_way is .Some(_) { "Downloading" } else { "Not downloaded" }, .Hug, .Fixed(19.0), k.small) }
     else if is_shader(it.id) && s.wears(p) == it.id { v.text_box("version", "In use", .Hug, .Fixed(19.0), k.strong) }
-    else if s.update_of(p, it) is .Some(next) { v.text_box("version", "${it.version} to ${next}", .Hug, .Fixed(19.0), k.link) }
+    else if s.update_of(p, it) is .Some(next) { v.text_box("version", "${it.version} to ${next}", .Hug, .Fixed(19.0), if it.on { k.link } else { k.strong }) }
     else { v.text_box("version", if is_built_in(it.id) { "Built in" } else { it.version.clone() }, .Hug, .Fixed(19.0), k.soft) }
+}
+
+/// The picture of something in a pack: its own, or the one the registry has, or else its first letter.
+priv fn item_face(mut v: ui.View<Msg>, key: str, s: State, it: Item, side: f32, k: Kit) {
+    let face = if it.dir.is_empty() { "" } else { s.own_art(it.dir) }
+    if !face.is_empty() && s.image(face, "@icon") != ui.ImageId.none() { block(mut v, key, s, face, side) }
+    else if s.catalogue.find(it.id) is .Some(at) { icon(mut v, key, s, s.catalogue.entries[at], side, k) }
+    else { letter(mut v, key, it.name, side, k) }
 }
 
 priv fn item_of(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, lit: Kit) {
@@ -61,14 +80,13 @@ priv fn item_of(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, lit: Kit) {
     let known = s.catalogue.find(it.id)
     let own = !it.dir.is_empty()
     let packed = is_packed(it.id)
-    let face = if own { s.own_art(it.dir) } else { "" }
     let newer = s.update_of(p, it) is .Some(_) && s.coming_for(p, it) is .None
     let ground = row_st(mut v, "mod", i, k)
     v.row_at("mod", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
         if own { v.on_click(.OpenItem(i)) } else if known is .Some(at) { v.on_click(.OpenMod(at)) } else { felt(mut v) }
         v.row("what", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
             faded(mut v, !it.on, k) { mut v =>
-                if !face.is_empty() { block(mut v, "block", s, face, ICON) } else if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else if own || packed { letter(mut v, "block", it.name, ICON, k) } else { block(mut v, "block", s, "", ICON) }
+                item_face(mut v, "block", s, it, ICON, k)
             }
             v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
                 let after = if own { "Local" } else { match known { .Some(at) => "${if is_shader(it.id) { "shader by" } else { "by" }} ${s.catalogue.entries[at].author}", .None => "" } }
@@ -108,19 +126,15 @@ priv fn growth(mut v: ui.View<Msg>, above: Option<bool>, here: bool, below: Opti
     v.decorative()
 }
 
-priv fn brought(mut v: ui.View<Msg>, s: State, ids: Vec<str>, k: Kit) {
+/// How many of `count` pictures to show where `most` have room and a number after them. One more
+/// takes no more room than saying that there is one more.
+priv fn in_row(count: u64, most: u64) -> u64 { if count == most + 1 { count } else { std.num.min(count, most) } }
+
+priv fn brought(mut v: ui.View<Msg>, s: State, items: Vec<Item>, k: Kit) {
     v.row("brought", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-        let shown: u64 = 0
-        // One more takes no more room than saying that there is one more.
-        let most = if ids.len() == BROUGHT + 1 { BROUGHT + 1 } else { BROUGHT }
-        for i in 0..ids.len() {
-            if shown == most { break }
-            if s.catalogue.find(ids[i]) is .Some(at) {
-                v.row_at("mod", i, ui.Box { w: .Hug }) { mut v => icon(mut v, "block", s, s.catalogue.entries[at], 28.0, k) }
-                shown += 1
-            }
-        }
-        if ids.len() > shown && shown >= BROUGHT { v.text("more", "+${ids.len() - shown}", k.small) }
+        let shown = in_row(items.len(), BROUGHT)
+        for i in 0..shown { v.row_at("mod", i, ui.Box { w: .Hug }) { mut v => item_face(mut v, "block", s, items[i], 28.0, k) } }
+        if items.len() > shown { v.text("more", "+${items.len() - shown}", k.small) }
     }
 }
 
@@ -154,7 +168,7 @@ priv fn version_row(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
             v.text("at", "${count_on(e.items)}, ${ago(s.now, e.at)}", k.small)
         }
         let roomy = wide(s.win)
-        away(mut v, "Duplicate", if roomy { BROUGHT_W } else { COPY_W }, k, .CopyVersion(e.n)) { mut v => if roomy { brought(mut v, s, ids, k) } }
+        away(mut v, "Duplicate", if roomy { BROUGHT_W } else { COPY_W }, k, .CopyVersion(e.n)) { mut v => if roomy { brought(mut v, s, [it.clone() for it in e.items if ids.contains(it.id)], k) } }
         if using && s.draft.is_empty() {
             v.row("now", ui.Box { w: .Fixed(RESTORE_W), h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v => v.text("words", "In use", k.soft) }
         } else { press(mut v, "back", "Restore", .Fixed(RESTORE_W), KEY_H, k.quiet, .GoBack(e.n)) }
@@ -227,9 +241,10 @@ priv fn pictures(mut v: ui.View<Msg>, key: str, s: State, p: Pack, all: Vec<str>
     }
 }
 
-/// A line of the pack's settings. In a wide window it is low enough for all of them to be seen at once.
+/// A line of the pack's settings. In a wide window it is low enough for all of them to be seen at once,
+/// and it grows with its words.
 priv fn low_line(mut v: ui.View<Msg>, s: State, key: str, what: str, how: str, k: Kit, keys: |mut ui.View<Msg>| -> ()) {
-    v.row(key, ui.Box { h: .Fixed(if wide(s.win) { 60.0 } else { 84.0 }), align: .Center, gap: 24.0 }) { mut v =>
+    v.row(key, ui.Box { min_h: if wide(s.win) { 60.0 } else { SETTING_H }, align: .Center, gap: 24.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
         v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
             v.text("what", what, k.strong)
             v.text_box("how", how, .Fill, .Hug, k.soft)
@@ -396,7 +411,12 @@ priv fn mods(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
                     v.row_ix(row, ui.Box { h: .Fixed(s.line_h(row)), pad: ui.Insets.xy(EDGE - REACH, 0.0) }) { mut v =>
                         match s.lines[row] {
                             .Of(i) => if i < p.items.len() { item_of(mut v, s, p, i, k) }
-                            .Shaders(n) => v.row("shaders", ui.Box { h: .Fixed(SHADERS_H), align: .End, pad: ui.Insets { left: REACH, top: 0.0, right: REACH, bottom: 10.0 } }) { mut v => v.text("words", if n == 0 { "Shaders" } else { "Shaders ${n}" }, k.strong) }
+                            .Shaders(n) => v.row("shaders", ui.Box { h: .Fixed(SHADERS_H), align: .End, pad: ui.Insets { left: REACH, top: 0.0, right: REACH, bottom: 10.0 } }) { mut v =>
+                                v.text("words", if n == 0 { "Shaders" } else { "Shaders ${n}" }, k.strong)
+                                v.spacer("air", .Fill, .Fixed(1.0))
+                                let one = plays_with(s, p)
+                                if !one.is_empty() { v.text("one", one, k.small) }
+                            }
                             .Offer => if s.look_for(p) is .Some(at) { suggested(mut v, s, at, k) }
                         }
                     }
