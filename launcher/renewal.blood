@@ -123,6 +123,9 @@ pub fn State.version(_s: State) -> str { VERSION.clone() }
 pub fn State.channel(s: State) -> renew.Channel { s.settings.follows() }
 pub fn State.update_ready(s: State) -> Option<str> { match s.renewal.status { .Ready { version } => .Some(version.clone()), _ => .None } }
 
+/// How far the next launcher is.
+priv fn fetching_words(version: str, done: u64, total: u64) -> str { "Downloading ${version}.${so_far(game.Progress { step: .Downloading, done, total })}" }
+
 /// What the launcher is doing about itself, in a line.
 priv fn State.renewal_words(s: State) -> str {
     match s.renewal.can {
@@ -136,7 +139,7 @@ priv fn State.renewal_words(s: State) -> str {
         .Idle => "Marrow looks for new versions by itself."
         .Looking => "Looking for a new version."
         .Newest => "This is the newest version."
-        .Fetching { version, done, total } => "Downloading ${version}, ${size_of(done)} of ${size_of(total)}."
+        .Fetching { version, done, total } => fetching_words(version, done, total)
         .Ready { version } => if s.playing is .None { "${version} is ready. Installs on close." } else { "${version} is ready. Installs when you close Marrow after playing." }
         .Older { version, can } => if can { "Newer than the latest stable version, ${version}. Marrow waits for the next one." } else { "Newer than the latest stable version, ${version}, which cannot read your files." }
         .Locked => "Marrow may not change its own folder. Update it the way you installed it."
