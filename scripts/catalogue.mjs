@@ -40,7 +40,7 @@ const packs = CATALOG_PACKS.map((p) => { art(p.banner); const { schema, owners, 
 // Those inside Bloodstream come first, in its own order. Their pictures stay on the site, and the
 // launcher fetches them like those of any new shader.
 const listed = readdirSync(`${registry}/shaders`).filter((f) => f.endsWith(".json")).map((f) => read(`${registry}/shaders/${f}`))
-const inside = listed.filter((e) => e.kind === "signature").sort((a, b) => a.preset - b.preset)
+const inside = listed.filter((e) => e.kind === "signature").sort((a, b) => (a.preset ?? Number.MAX_SAFE_INTEGER) - (b.preset ?? Number.MAX_SAFE_INTEGER))
 const looks = listed.filter((e) => e.kind !== "signature")
 for (const e of looks) for (const src of [e.before, e.after]) if (src) art({ src })
 const shaders = [...inside, ...looks].map(({ schema, owners, preset, category, ...e }) => e)

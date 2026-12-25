@@ -117,6 +117,14 @@ priv fn get_only(mut s: State, entry: u64) {
 priv fn get_entry(mut s: State, entry: u64) {
     let id = s.catalogue.entries[entry].id.clone()
     if s.target() is .Some(ix) && s.packs[ix].has(id) {
+        if is_built_in(id) {
+            let from = s.catalogue.entries[entry].version()
+            let fits_marrow = s.packs[ix].marrow.is_empty() || !newer(game.SHADER_PACKS_FROM, s.packs[ix].marrow)
+            let want = [i.clone() for i in s.packs[ix].items if fits_marrow && i.id == BLOODSTREAM && i.on && i.dir.is_empty() && (i.version.is_empty() || !newer(from, i.version))]
+            if !want.is_empty() { s.pressed(entry); s.fetch(.Some(ix), s.catalogue.entries[entry].name.clone(), want); return }
+            get_only(mut s, entry)
+            return
+        }
         let needs = s.with_needs(entry)
         s.pressed(entry)
         s.fetch(.Some(ix), s.catalogue.entries[entry].name.clone(), [i.clone() for i in s.packs[ix].items if needs.any({ n => n.id == i.id }) && (i.id == id || s.to_come(i))])
@@ -161,11 +169,11 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = fals
     let before = s.packs[ix].clone()
     let added = s.packs[ix].add(s.catalogue, entry)
     let raised = if is_built_in(s.catalogue.entries[entry].id) { s.packs[ix].raise_bloodstream(s.catalogue, s.catalogue.entries[entry].version()) } else { "" }
+    let woken: Vec<str> = if added.is_empty() && raised.is_empty() { [] } else { s.packs[ix].wake(s.catalogue, s.catalogue.entries[entry].id) }
     s.pressed(entry)
     let needs = s.with_needs(entry)
     s.fetch(.Some(ix), s.catalogue.entries[entry].name.clone(), [i.clone() for i in s.packs[ix].items if needs.any({ n => n.id == i.id }) && (added.contains(i.id) || !raised.is_empty() || !s.here(i.id))])
     if added.is_empty() && raised.is_empty() { return }
-    let woken = s.packs[ix].wake(s.catalogue, s.catalogue.entries[entry].id)
     if is_shader(s.catalogue.entries[entry].id) { say_shader(mut s, mut cmds, ix, entry, added, woken, move before, raised); return }
     s.touch(ix)
     s.remod(true)

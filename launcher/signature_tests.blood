@@ -185,8 +185,50 @@ test "a shared pack brings its Signature Shader along, as a code and as a link" 
         assert [i.id.clone() for i in items] == [BLOODSTREAM, SOLSTICE] && items[1].name == "Solstice"
         assert p.link().ends_with("mods=bloodstream&shader=solstice")
         let .Some(Link.Shared(l)) = read_link(p.link()) else { assert false; return }
-        assert [i.id.clone() for i in l.items(s.catalogue)] == [BLOODSTREAM, SOLSTICE]
+        let linked = l.items(s.catalogue)
+        assert [i.id.clone() for i in linked] == [BLOODSTREAM, SOLSTICE] && linked[1].version == game.PRESETS_FROM
         assert read_link("https://marrowmc.com/shaders/solstice/") == .Some(Link.Shader("solstice"))
+        // An unversioned Signature Shader in a pack still refuses Bloodstream before 0.0.2.
+        let bare = Item { id: SOLSTICE, name: "Solstice", version: "" }
+        assert too_old_for(shader_start([bare]), planned("0.0.1"), "0.3.6") is .Some(w) && w is .Stuck { said, .. } && said == "Solstice needs Bloodstream 0.0.2 or newer, and this pack has 0.0.1."
+    }
+}
+
+test "Signature Shader edge cases: unbuilt or disabled Bloodstream, page Download, and pack detail" {
+    provide { std.sys.SystemFs } {
+        // An unbuilt Bloodstream is not chosen over a pack's working older one.
+        let unbuilt = sig_shop()
+        let bs_at = at_of(unbuilt, BLOODSTREAM)
+        unbuilt.catalogue.entries[bs_at].ready = .Some(false)
+        unbuilt.packs[0].items = [Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.1" }]
+        assert unbuilt.packs[0].raise_bloodstream(unbuilt.catalogue, game.PRESETS_FROM).is_empty() && blood_in(unbuilt) == "0.0.1"
+
+        // A disabled older Bloodstream is turned on and fetched when a Signature Shader is added.
+        let off = sig_shop()
+        off.packs[0].items = [Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.1", on: false }]
+        off.take_stock([blood_at("0.0.1")])
+        tell_it(mut off, .AddEntry(at_of(off, SOLSTICE)))
+        assert off.packs[0].items[0].on && blood_in(off) == "0.0.2"
+        assert off.gets.len() == 1 && off.gets[0].mods.len() == 1 && off.gets[0].mods[0].id == BLOODSTREAM && off.gets[0].mods[0].version == "0.0.2"
+
+        // Download on a Signature Shader's page still fetches Bloodstream when only 0.0.1 is cached.
+        let get = sig_shop()
+        get.packs[0].items = [sun(), Item { id: BLOODSTREAM, name: "Bloodstream", version: "" }]
+        get.take_stock([blood_at("0.0.1")])
+        tell_it(mut get, .GetEntry(at_of(get, SOLSTICE)))
+        assert get.gets.len() == 1 && get.gets[0].pack == get.packs[0].id && get.gets[0].mods[0].id == BLOODSTREAM && get.gets[0].mods[0].version == ""
+        let pinned = sig_shop()
+        pinned.packs[0].items = [sun(), Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.1" }]
+        pinned.take_stock([blood_at("0.0.1")])
+        tell_it(mut pinned, .GetEntry(at_of(pinned, SOLSTICE)))
+        assert pinned.gets.len() == 1 && pinned.gets[0].pack.is_empty() && pinned.gets[0].mods[0].id == BLOODSTREAM
+
+        // A pack's own detail page keeps a suggested Signature Shader's built-in id.
+        let c = shipped_with()
+        let .Some(pack_at) = c.find("marrow-starter", true) else { assert false; return }
+        let detail = Entry { suggests: "shader/solstice", ..c.entries[pack_at].clone() }
+        c.tell(detail)
+        assert c.entries[pack_at].suggests == SOLSTICE && c.holding(SOLSTICE).contains(pack_at)
     }
 }
 

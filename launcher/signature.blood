@@ -28,7 +28,7 @@ pub fn Pack.raise_bloodstream(mut p: Pack, c: Catalogue, from: str) -> str {
     let .Some(i) = p.index(BLOODSTREAM) else { return "" }
     let .Some(at) = c.find(BLOODSTREAM) else { return "" }
     let (it, to) = (p.items[i].clone(), c.entries[at].version())
-    if !it.dir.is_empty() || it.version.is_empty() || !newer(from, it.version) || newer(from, to) { return "" }
+    if !it.dir.is_empty() || it.version.is_empty() || c.entries[at].ready == .Some(false) || !newer(from, it.version) || newer(from, to) { return "" }
     if !p.marrow.is_empty() && newer(game.SHADER_PACKS_FROM, p.marrow) { return "" }
     p.items[i].version = to.clone()
     p.items[i].past = ""
@@ -48,9 +48,10 @@ priv fn too_old_for(s: Start, mods: store.Plan, marrow: str) -> Option<Word> {
     let own = s.mods.find_index({ m => m.id == BLOODSTREAM && !m.dir.is_empty() })
     let has = match own { .Some(i) => s.mods[i].version.clone(), .None => match mods.mods.find_index({ m => m.mod.id == BLOODSTREAM }) { .Some(i) => mods.mods[i].mod.version.clone(), .None => "" } }
     if has.is_empty() { return .None }
-    let .Some(at) = on.find_index({ i => newer(i.version, has) }) else { return .None }
+    let .Some(at) = on.find_index({ i => newer(if i.version.is_empty() { game.PRESETS_FROM } else { i.version }, has) }) else { return .None }
     let name = on[at].name.clone()
-    let said = "${name} needs Bloodstream ${on[at].version} or newer, and this pack has ${has}."
+    let need = if on[at].version.is_empty() { game.PRESETS_FROM.clone() } else { on[at].version.clone() }
+    let said = "${name} needs Bloodstream ${need} or newer, and this pack has ${has}."
     if own is .Some(_) { return .Some(.Stuck { said, todo: "Update your own Bloodstream, or play without it.", log: "", fix: without }) }
     .Some(.Stuck { said, todo: "Play with the newest Bloodstream, or turn ${name} off.", log: "", fix: .Newest([BLOODSTREAM.clone()]) })
 }
