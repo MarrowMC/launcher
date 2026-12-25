@@ -236,6 +236,59 @@ test "a version that nobody has built is not offered, and is not the one in use"
     assert w.rect_of(way.child("waits")) is .Some(_) && w.rect_of(way.child("use")) is .None
 }
 
+test "a pack with the player's own copy of a mod is not told that the mod is not ready" {
+    let s = one_pack()
+    let at = place_in(s, "ember")
+    s.catalogue.entries[at].ready = .Some(false)
+    assert s.waits(at)
+    s.packs[0].items = [Item { id: "ember", name: "Ember", version: "1", dir: "/me/dev/Ember" }]
+    assert !kin(s, s.catalogue.entries[at], true).contains("not ready") && why_waits(s, at).is_empty()
+}
+
+test "a shader that needs Bloodstream is not ready before Bloodstream is" {
+    let s = shop(one())
+    let all = [i for i in 0..s.catalogue.entries.len() if is_shader(s.catalogue.entries[i].id) && !is_built_in(s.catalogue.entries[i].id)]
+    s.catalogue.entries[all[0]].needs = [BLOODSTREAM.clone()]
+    assert s.standing(all[0]) == .Add
+    s.later.insert(BLOODSTREAM.clone(), "Not ready to play yet")
+    assert s.standing(all[0]) == .Waits && !why_waits(s, all[0]).is_empty()
+    let starter = place_in(s, "workshop", true)
+    s.catalogue.entries[starter].suggests = s.catalogue.entries[all[0]].id.clone()
+    assert s.suggested(starter) is .None
+}
+
+test "a mod whose every version was taken back is not ready" {
+    let l = Listed { id: "gone", name: "Gone", versions: [ListedVersion { version: "1.0.0", yanked: true }] }
+    let e = l.entry(GAME_LATEST, false) ?? assert false
+    assert e.ready == .Some(false)
+    let none = Listed { id: "new", name: "New" }.entry(GAME_LATEST, false) ?? assert false
+    assert none.ready is .None
+}
+
+test "every place that shows a published pack or a shader has the same key for it too" {
+    let bad = ""
+    for (how, key) in [("none", "add"), ("made", "open"), ("coming", "busy"), ("sought", "busy"), ("unbuilt", "waits")] {
+        let s = one_pack()
+        let at = place_in(s, "starter", true)
+        if how == "made" || how == "coming" { s.packs.push(Pack { id: "p2", name: "Starter", game: GAME_LATEST, from: "starter" }) }
+        if how == "coming" { s.coming = [Coming { n: 7, name: "Starter", pack: "p2", ids: ["rift", "pack/starter"] }] }
+        if how == "sought" { s.seek(at) }
+        if how == "unbuilt" { s.catalogue.entries[at].ready = .Some(false) }
+        for got in keys_of(s, at) { if got != key { bad = "${bad}pack ${how}: '${got}', " } }
+    }
+    for (how, key) in [("none", "add"), ("on", "held"), ("off", "held"), ("coming", "busy"), ("unbuilt", "waits"), ("own", "add")] {
+        let s = shop(one())
+        s.at = .Some(0)
+        let at = place_in(s, AMBER)
+        if how == "on" || how == "off" || how == "coming" { s.packs[0].items = [Item { id: AMBER.clone(), name: "Amber Dusk", version: "0.0.1", on: how != "off" }] }
+        if how == "coming" { s.coming = [Coming { n: 7, name: "Amber Dusk", pack: "p1", ids: [AMBER.clone()], mods: [store.Wanted { id: AMBER.clone(), version: "0.0.1" }] }] }
+        if how == "unbuilt" || how == "own" { s.later.insert(BLOODSTREAM.clone(), "Not ready to play yet") }
+        if how == "own" { s.packs[0].items = [Item { id: BLOODSTREAM.clone(), name: "Bloodstream", version: "1", dir: "/me/dev/Bloodstream" }] }
+        for got in keys_of(s, at) { if got != key { bad = "${bad}shader ${how}: '${got}', " } }
+    }
+    assert bad == ""
+}
+
 test "a pack says when the file of a shader pack is gone, which no download brings back" {
     let s = one_pack()
     s.packs[0].items = [Item { id: "shader/+Zed", name: "Zed", version: "" }]
