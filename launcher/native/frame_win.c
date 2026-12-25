@@ -65,7 +65,7 @@ static LRESULT part_at(HWND w, LPARAM at) {
 
 static LPARAM inside(HWND w, LPARAM at) {
     POINT p = { GET_X_LPARAM(at), GET_Y_LPARAM(at) };
-    ScreenToClient(w, &p);
+    if (!ScreenToClient(w, &p)) return MAKELPARAM(-1, -1);
     return MAKELPARAM(p.x, p.y);
 }
 
@@ -102,7 +102,8 @@ static LRESULT CALLBACK framed(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (on_key) {
                 on_key = FALSE;
-                CallWindowProcW(under, w, WM_MOUSEMOVE, 0, inside(w, lp));
+                // Moving onto the top resize edge still sits inside the key's rect, so clear hover.
+                CallWindowProcW(under, w, WM_MOUSEMOVE, 0, MAKELPARAM(-1, -1));
             }
             break;
         // Blood says nothing to the page when the pointer leaves it, and a key would stay lit. So the
@@ -110,7 +111,7 @@ static LRESULT CALLBACK framed(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         // any move after it. While it is on the middle key, that is no part of the page to Windows,
         // which says at once that it has left.
         case WM_MOUSELEAVE:
-            if (!on_key) CallWindowProcW(under, w, WM_MOUSEMOVE, 0, MAKELPARAM(-1, -1));
+            if (!on_key && GetCapture() != w) CallWindowProcW(under, w, WM_MOUSEMOVE, 0, MAKELPARAM(-1, -1));
             break;
         case WM_NCMOUSELEAVE:
             if (on_key) {
@@ -155,6 +156,10 @@ static LRESULT CALLBACK framed(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_NCDESTROY: {
             WNDPROC old = under;
             held = NULL;
+            under = NULL;
+            seen = FALSE;
+            on_key = FALSE;
+            if (!old) return DefWindowProcW(w, msg, wp, lp);
             SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)old);
             return CallWindowProcW(old, w, msg, wp, lp);
         }
@@ -167,8 +172,8 @@ static LRESULT CALLBACK born(int code, WPARAM wp, LPARAM lp) {
         wchar_t name[32];
         HWND w = (HWND)wp;
         if (GetClassNameW(w, name, 32) > 0 && wcscmp(name, L"BloodUiWindowClass") == 0 && has_title(w)) {
-            held = w;
-            under = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)framed);
+            WNDPROC prev = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)framed);
+            if (prev) { held = w; under = prev; }
         }
     }
     return CallNextHookEx(birth, code, wp, lp);
@@ -189,7 +194,7 @@ uint32_t marrow_frame_done(void) {
     return held != NULL && under != NULL;
 }
 
-void marrow_frame_zoom(float by) { zoom = by; }
+void marrow_frame_zoom(float by) { if (by > 0.0f) zoom = by; }
 
 uint32_t marrow_frame_is_full(void) { return held && IsZoomed(held); }
 
@@ -203,14 +208,14 @@ void marrow_frame_do(uint32_t what) {
 // The window's place, to put it back to after its scale changed and Blood sized it for a title.
 void marrow_frame_keep(int32_t *at) {
     RECT r = { 0, 0, 0, 0 };
-    if (held) GetWindowRect(held, &r);
+    if (held && !IsIconic(held)) GetWindowRect(held, &r);
     at[0] = r.left; at[1] = r.top; at[2] = r.right; at[3] = r.bottom;
 }
 
 // Puts it back, and says how large the page is then, in points.
 void marrow_frame_put(const int32_t *at, float *page) {
     RECT c = { 0, 0, 0, 0 };
-    if (!held) return;
+    if (!held || IsIconic(held) || at[2] <= at[0] || at[3] <= at[1]) return;
     SetWindowPos(held, NULL, at[0], at[1], at[2] - at[0], at[3] - at[1], SWP_NOZORDER | SWP_NOACTIVATE);
     GetClientRect(held, &c);
     page[0] = (float)c.right / scale_of(held);

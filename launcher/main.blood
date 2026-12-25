@@ -130,7 +130,9 @@ priv fn fit(mut r: ui.app.Runner<Win, Msg>, mut s: State) needs { ui.WindowHost,
         took = w.set_ui_scale((fits * 1_000.0).to_u64())
         if took && s.framed {
             let (w_now, h_now) = frame_put(stood, fits)
-            let _ = w.post_event(ui.engine.EV_RESIZE, 0, ((w_now + 0.5).to_i32()) * 16, ((h_now + 0.5).to_i32()) * 16)
+            if w_now > 0.0 && h_now > 0.0 {
+                let _ = w.post_event(ui.engine.EV_RESIZE, 0, ((w_now + 0.5).to_i32()) * 16, ((h_now + 0.5).to_i32()) * 16)
+            }
         } else if took {
             w.set_logical_size(w_pt, h_pt)
             let _ = w.post_event(ui.engine.EV_RESIZE, 0, (w_pt * 16).to_i32(), (h_pt * 16).to_i32())
@@ -238,7 +240,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
     let turned = opened
     let rolled = opened
     let was_front = true
-    if a.shot.is_empty() && !a.proof && !a.time { frame_begin() }
+    if a.shot.is_empty() && a.card.is_empty() && !a.proof && !a.time { frame_begin() }
+    defer { let _ = frame_done() }
     let noticed: u64 = 0
     let noticed_at = opened
     while r.next(mut s, shell, draw, update) {

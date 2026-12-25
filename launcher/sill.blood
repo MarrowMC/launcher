@@ -6,7 +6,7 @@ namespace launcher
 /// What a key at the top of the window does to it.
 @derive(Copy, Eq, Show) pub enum Sill { Away, Full, Shut }
 
-fn Sill.code(what: Sill) -> u32 { match what { .Away => 0u32, .Full => 1u32, .Shut => 2u32 } }
+priv fn Sill.code(what: Sill) -> u32 { match what { .Away => 0u32, .Full => 1u32, .Shut => 2u32 } }
 
 /// Windows' side of it, in `native/frame_win.c`.
 pub shareable extern service Frame {
@@ -20,26 +20,27 @@ pub shareable extern service Frame {
 }
 
 /// Before the window opens.
-pub fn frame_begin() needs { Frame } { if std.os.windows() { Frame.begin(SILL_H, SILL_KEY_W) } }
+pub fn frame_begin() needs { Frame } { if std.os.target() is .Windows { Frame.begin(SILL_H, SILL_KEY_W) } }
 
 /// Once it is open: whether the page has to draw the keys.
 pub fn frame_done() -> bool needs { Frame } {
-    if !std.os.windows() { return false }
+    if !(std.os.target() is .Windows) { return false }
     Frame.done() != 0
 }
 
 /// Whether the window is as large as the screen.
 pub fn frame_full() -> bool needs { Frame } {
-    if !std.os.windows() { return false }
+    if !(std.os.target() is .Windows) { return false }
     Frame.is_full() != 0
 }
 
-pub fn frame_act(what: Sill) needs { Frame } { if std.os.windows() { Frame.act(what.code()) } }
+/// Asks Windows to do what a key at the top of the window stands for.
+pub fn frame_act(what: Sill) needs { Frame } { if std.os.target() is .Windows { Frame.act(what.code()) } }
 
 /// Where the window stands, for `frame_put`.
 pub fn frame_keep() -> [i32; 4] needs { Frame } {
     let at = [0i32, 0i32, 0i32, 0i32]
-    if std.os.windows() { Frame.keep(mut at) }
+    if std.os.target() is .Windows { Frame.keep(mut at) }
     at
 }
 
@@ -47,6 +48,6 @@ pub fn frame_keep() -> [i32; 4] needs { Frame } {
 /// many points the page has then.
 pub fn frame_put(at: [i32; 4], zoom: f32) -> (f32, f32) needs { Frame } {
     let page = [0.0f32, 0.0f32]
-    if std.os.windows() { Frame.zoom(zoom); Frame.put(at, mut page) }
+    if std.os.target() is .Windows { Frame.zoom(zoom); Frame.put(at, mut page) }
     (page[0], page[1])
 }
