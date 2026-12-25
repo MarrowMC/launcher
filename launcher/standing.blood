@@ -15,6 +15,8 @@ pub struct Coming {
     pub ids: Vec<str>
     /// The versions of them that were sent for.
     pub mods: Vec<store.Wanted> = []
+    /// Which versions those are that were sent for as the newest, once that is known.
+    pub found: Vec<store.Wanted> = []
     /// What a published pack holds is being found out first.
     pub seeks: bool = false
     pub done: u64 = 0
@@ -83,24 +85,24 @@ pub fn State.coming_with(s: State, id: str) -> Option<u64> {
     .None
 }
 
-/// Whether this very version of `id` is on its way, to whichever pack. Another one is another file,
-/// and one not chosen yet only matches the same Minecraft and Marrow.
-priv fn State.comes(s: State, id: str, version: str, game: str, marrow: str) -> bool {
-    s.coming.any({ c => c.ids.contains(id) && !c.mods.any({ w => w.id == id && (w.version != version || (version.is_empty() && (c.game != game || c.marrow != marrow))) }) })
-}
-
 /// The download that brings `it` to `p`, if there is one. What is off or here already waits for
 /// none, and another version that is on its way to another pack is another file.
 pub fn State.coming_for(s: State, p: Pack, it: Item) -> Option<u64> {
     if !it.on || !it.dir.is_empty() || s.here_at(it.id, it.version) { return .None }
+    s.sent_with(p, it)
+}
+
+/// The download that `it` was sent for with, for this pack or for one that wants the same file.
+priv fn State.sent_with(s: State, p: Pack, it: Item) -> Option<u64> {
     s.coming.find_index({ c => c.ids.contains(it.id) && c.mods.all({ w => w.id != it.id || c.brings(w.version, p, it) }) })
 }
 
-/// Whether version `sent` of this download is the one that `p` has of `it`. One sent for as the newest
-/// may have got its number since.
+/// Whether version `sent` of this download is the one that `p` has of `it`. What was sent for as the
+/// newest has its number as soon as that is known.
 priv fn Coming.brings(c: Coming, sent: str, p: Pack, it: Item) -> bool {
     if !sent.is_empty() { return sent == it.version }
-    c.pack == p.id || (it.version.is_empty() && c.game == p.game && c.marrow == p.marrow)
+    if it.version.is_empty() { return c.pack == p.id || (c.game == p.game && c.marrow == p.marrow) }
+    c.found.any({ f => f.id == it.id && f.version == it.version })
 }
 
 /// What is on its way to a pack.
@@ -154,7 +156,7 @@ pub fn State.seek(mut s: State, entry: u64) {
 /// Sends for these. `also` is the published pack they make up.
 pub fn State.fetch(mut s: State, ix: u64, name: str, items: Vec<Item>, also: str = "") {
     let (pack, game, marrow) = (s.packs[ix].id.clone(), s.packs[ix].game.clone(), s.packs[ix].marrow.clone())
-    let new = [i.clone() for i in items if i.on && i.dir.is_empty() && !is_packed(i.id) && !is_built_in(i.id) && !s.comes(i.id, i.version, game, marrow)]
+    let new = [i.clone() for i in items if i.on && i.dir.is_empty() && !is_packed(i.id) && !is_built_in(i.id) && s.sent_with(s.packs[ix], i) is .None]
     if new.is_empty() { return }
     let ids = [i.id.clone() for i in new]
     if !also.is_empty() { ids.push(also.clone()) }
