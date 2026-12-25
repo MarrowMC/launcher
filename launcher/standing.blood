@@ -135,6 +135,15 @@ pub fn State.standing(s: State, entry: u64) -> Standing {
     if s.waits(entry) { .Waits } else { .Add }
 }
 
+/// Whether the pack that things go to has this on, and its files are neither here nor on their way.
+pub fn State.lies_elsewhere(s: State, entry: u64) -> bool {
+    let .Some(at) = s.at else { return false }
+    let e = s.catalogue.entries[entry]
+    if e.pack { return false }
+    let .Some(i) = s.packs[at].index(e.id) else { return false }
+    s.to_come(s.packs[at].items[i]) && s.coming_for(s.packs[at], s.packs[at].items[i]) is .None
+}
+
 /// The version of `id` in the pack that things go to.
 pub fn State.used_here(s: State, id: str) -> Option<str> {
     let p = s.packs[s.at?]
