@@ -136,6 +136,7 @@ test "microphone trust stays separate from host access and tracks last-played ve
         s.play_pack(0)
         // A leading-dot `.Mic` cap asks for `mic:echo`, and host-access trust alone does not cover it.
         s.packs[0].trusted = ["echo"]
+        s.packs[0].trusted_at = ["echo@1.0.0"]
         s.start()
         assert looked_up(s) is .Some(.Wary(ids)) && ids == ["mic:echo"]
         // Microphone trust alone lets 1.0.0 through and records `echo@1.0.0` (never `mic:echo@1.0.0`).
@@ -169,6 +170,96 @@ test "microphone trust stays separate from host access and tracks last-played ve
         assert look_up_own(start_mic) is .Not(.Wary(ids)) && ids == [vk.clone()]
         let start_both = Start { trusted: [vk.clone(), hears(vk)], ..start_none }
         assert look_up_own(start_both) is .All(_)
+    }
+}
+
+/// What Play says about the pack that was started last, all of it heard by the window.
+priv fn heard_up(mut s: State) needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } {
+    let words = std.sync.Channel.new<Word>(64)
+    let orders = std.sync.Channel.new<game.Order>(1)
+    let tell = words.sink()
+    let got = look_up_mods("/m", s.starts[s.starts.len() - 1], store.Schema { hash: MARROW_HASH }, "0.3.3", orders, tell)
+    while words.try_recv() is .Ok(w) { s.hear(w) }
+    tell.release()
+    words.release()
+    orders.release()
+    if got is .Not(w) { s.hear(w) }
+}
+
+/// What the player reads then, or nothing when the game goes on.
+priv fn asked_now(mut s: State) -> str needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } {
+    s.start()
+    heard_up(mut s)
+    // The moment of a double click is over.
+    s.hasty = false
+    match s.trouble { .Some(t) => t.said.clone(), .None => "" }
+}
+
+/// A pack with one mod of the registry at 1.0.0, and what the registry says of that.
+priv fn one_mod(id: str, name: str, releases: str) -> State needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("/m/registry/v1/mods") ?? assert false
+    if !releases.is_empty() { tell_of(id, releases) }
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: id.clone(), name: name.clone(), version: "1.0.0" }] }], 1_000_000)
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "A" }] }
+    s.play_pack(0)
+    move s
+}
+
+priv fn tell_of(id: str, releases: str) needs { std.sys.Fs } {
+    std.sys.Fs.write("/m/registry/v1/mods/${id}.json", std.bytes.of_str("{\"schema\":1,\"id\":\"${id}\",\"versions\":[${releases}]}")) ?? assert false
+}
+
+test "a yes is for the version it was asked about, also when an update comes before the first game" {
+    provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
+        let (one, two) = (release_of("1.0.0", "\"Fs\",\"Hud\""), release_of("2.0.0", "\"Fs\",\"Hud\",\"Process\""))
+        for once in [false, true] {
+            let s = one_mod("ember", "Ember", "${one},${two}")
+            assert asked_now(mut s) == "Ember can read and write your files."
+            tell_it(mut s, if once { Msg.AllowOnce } else { Msg.Mend })
+            heard_up(mut s)
+            assert s.trouble is .None && s.playing is .Some(_)
+            // It never gets as far as a game, and then there is an update.
+            if once { s.hear(.Missed { worlds: ["Home"], mods: [Absent { id: "rift" }], keys: ["rift@Home"], into: .Menu }) } else { s.hear(.Turned(.Offline)) }
+            s.packs[0].items[0].version = "2.0.0"
+            assert asked_now(mut s) == "Ember can now also start other programs."
+            tell_it(mut s, if once { Msg.AllowOnce } else { Msg.Mend })
+            heard_up(mut s)
+            assert s.trouble is .None
+        }
+    }
+}
+
+test "a yes is for what the version asked for then, whatever the registry says of it later" {
+    provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
+        let s = one_mod("ember", "Ember", release_of("1.0.0", "\"Fs\",\"Hud\""))
+        let _ = asked_now(mut s)
+        tell_it(mut s, .Mend)
+        heard_up(mut s)
+        s.hear(.Pinned { id: "p1", mods: [("ember", "1.0.0")] })
+        s.hear(.Closed)
+        s.packs[0] = std.json.decode<Pack>(std.json.encode(s.packs[0]))?
+        assert asked_now(mut s).is_empty()
+        s.hear(.Closed)
+        tell_of("ember", release_of("1.0.0", "\"Fs\",\"Hud\",\"NetRaw\""))
+        assert asked_now(mut s) == "Ember can now also use the internet."
+        tell_it(mut s, .Mend)
+        s.hear(.Pinned { id: "p1", mods: [("ember", "1.0.0")] })
+        s.hear(.Closed)
+        assert asked_now(mut s).is_empty()
+    }
+}
+
+test "a yes that an older launcher saved without its version is asked for once more" {
+    provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
+        let s = one_mod("ember", "Ember", release_of("1.0.0", "\"Fs\""))
+        s.packs[0] = std.json.decode<Pack>("{\"id\":\"p1\",\"name\":\"A\",\"game\":\"${GAME_LATEST}\",\"items\":[{\"id\":\"ember\",\"name\":\"Ember\",\"version\":\"1.0.0\"}],\"trusted\":[\"ember\"]}")?
+        assert !asked_now(mut s).is_empty()
+        tell_it(mut s, .Mend)
+        heard_up(mut s)
+        assert s.trouble is .None
+        s.hear(.Pinned { id: "p1", mods: [("ember", "1.0.0")] })
+        s.hear(.Closed)
+        assert asked_now(mut s).is_empty()
     }
 }
 

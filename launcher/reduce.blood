@@ -282,7 +282,7 @@ pub fn State.starter(s: State) -> Option<u64> {
 priv fn play_ready(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     if entry >= s.catalogue.entries.len() || !s.catalogue.entries[entry].pack { return }
     let id = s.catalogue.entries[entry].id.clone()
-    if s.packs.find_index({ p => p.from == id }) is .Some(ix) { if s.playing is .None { s.once.clear() }; s.play_pack(ix); play(mut s, mut cmds); return }
+    if s.packs.find_index({ p => p.from == id }) is .Some(ix) { if s.playing is .None { s.spend_once() }; s.play_pack(ix); play(mut s, mut cmds); return }
     add(mut s, entry, mut cmds)
     let name = id_of(id, true)
     if !s.coming.any({ c => c.seeks && c.ids.contains(name) }) { return }
@@ -367,7 +367,7 @@ priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.trouble is .Some(t) && t.id == gone.id { s.unseen = false; s.unsay { n => n.leads } }
     s.unsay { n => n.retry is .Some(r) && r.pack == gone.id }
     if s.bound == gone.id { s.wander() }
-    if s.once_for == gone.id { s.once.clear() }
+    if s.once_for == gone.id { s.spend_once() }
     s.trail.clear()
     s.tab = .Mods
     s.at = .None
@@ -730,7 +730,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayReady(entry) => play_ready(mut s, entry, mut cmds)
         .WithLook(on) => s.with_look = on
         .PlayAt(ix) => if ix < s.packs.len() {
-            if s.playing is .None { s.once.clear() }
+            if s.playing is .None { s.spend_once() }
             s.trail.clear()
             s.play_pack(ix)
             play(mut s, mut cmds)
@@ -1051,10 +1051,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Undo => if s.undoable() is .Some(serial) { undo(mut s, serial) }
         .Answer(serial, how) => answer_notice(mut s, serial, how, mut cmds)
         .Expire(serial) => if s.fading().contains(serial) { s.unsay { o => o.serial == serial } }
-        .Play => { if s.playing is .None { s.once.clear() }; play_seen(mut s, mut cmds) }
-        .EnterWorld(folder) => if is_save(folder) { if s.playing is .None { s.once.clear() }; play_seen(mut s, mut cmds, .World(folder)) }
+        .Play => { if s.playing is .None { s.spend_once() }; play_seen(mut s, mut cmds) }
+        .EnterWorld(folder) => if is_save(folder) { if s.playing is .None { s.spend_once() }; play_seen(mut s, mut cmds, .World(folder)) }
         .CopyWorld(i) => s.copy_world(i)
         .UseRelease { entry, i } => s.choose(entry, i)
-        .Enter(i) => if i < s.worlds.len() && s.playing is .None { s.once.clear(); begin(mut s, s.worlds[i].way(), mut cmds) }
+        .Enter(i) => if i < s.worlds.len() && s.playing is .None { s.spend_once(); begin(mut s, s.worlds[i].way(), mut cmds) }
     }
 }
