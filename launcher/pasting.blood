@@ -91,13 +91,17 @@ priv fn State.paste_in(mut s: State, f: Field, text: str) {
         .Code => s.pasted.paste(text)
     }
     s.typed(f, was)
+    if f is .Code { s.misread = s.offered is .None && !s.pasted.value.trim().is_empty() }
 }
 
 /// Takes in what was copied, while the keyboard is on `on`.
 pub fn State.pasted_text(mut s: State, text: str, on: ui.Id) {
     // Without text there may be a file or a picture.
-    if text.trim().is_empty() { s.errands.push(.Held); return }
+    let asked = s.page is .Open && s.offered is .None
+    if text.trim().is_empty() { s.errands.push(.Held { asked }); return }
+    // The page for it has one field, and its Paste key takes the keyboard from that.
     let at = s.field_at(on)
+    if at is .None && asked { at = .Some(.Code) }
     let shared: Result<Shared, NotAPack> = try read_code(text)
     // Words with a link among them are what somebody writes, not where they want to go.
     let words = text.trim().contains(" ") && at is .Some(_)

@@ -4,8 +4,8 @@ namespace launcher
 @derive(std.Json, Eq) pub struct Settings {
     /// Memory for Minecraft. 0 lets Marrow choose from what the computer has.
     pub memory_mb: u64 = 0
-    /// The launcher that opens `marrow://` links, or nothing. It is a path, so a launcher that has
-    /// moved knows it has to ask again.
+    /// The launcher that opens `marrow://` links, or nothing once the player has turned that off. It
+    /// is a path, so a launcher that has moved knows it has to take them again.
     pub links: str = ""
     /// `stable` or `nightly`, or nothing until the player has chosen.
     pub channel: str = ""
@@ -49,6 +49,9 @@ priv const GB: u64 = 1_024
 priv const MEMORIES: [u64; 9] = [2_048, 3_072, 4_096, 5_120, 6_144, 8_192, 10_240, 12_288, 16_384]
 
 priv fn settings_path(home: str) -> str { "${home}/launcher.json" }
+
+/// Whether nothing was ever kept here, as on the very first start.
+pub fn is_unsettled(home: str) -> bool needs { std.sys.Fs } { !(std.sys.Fs.exists(settings_path(home)) ?? true) }
 
 pub fn read_settings(home: str) -> Settings needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read_regular_bounded(settings_path(home), SETTINGS_MAX) ?? return Settings {}

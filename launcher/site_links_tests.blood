@@ -1,0 +1,107 @@
+namespace launcher
+
+/// A computer whose registry and `xdg-mime` keep what opens the links in the file `holder`.
+priv layer LinkPc: std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let a = cmd.args
+        let held = std.sys.Fs.read_text("holder") ?? ""
+        let ok = true
+        let said = ""
+        if cmd.program.ends_with("reg.exe") {
+            match a[0] {
+                "query" => ok = if a[2] == "/ve" { !held.is_empty() } else { held == a[3] }
+                "add" => if a[1].ends_with("command") { std.sys.write_text("holder", a[4])? }
+                _ => std.sys.Fs.remove("holder")?
+            }
+        } else if a[0] == "query" { said = "${held}\n" } else { std.sys.write_text("holder", a[1])? }
+        // As on a real computer, what nobody asked for is not there.
+        std.sys.Output { status: std.sys.Exit.Code { code: if ok { 0 } else { 1 } }, stdout: if cmd.stdout is .Capture { said } else { "" }, stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/new/marrow" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ESRCH } }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+priv fn named_pc() needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("SystemRoot", "C:\\Windows")
+    std.sys.Env.Test.set("HOME", "/home/user")
+    std.sys.Env.Test.unset("XDG_DATA_HOME")
+}
+
+test "the first start takes the links when nobody opens them, and turning them off lets go" {
+    provide { std.sys.MemFs, std.sys.Env.Test, LinkPc } {
+        named_pc()
+        assert windows_holder("/new/marrow") == .Nobody
+        assert windows_hold("/new/marrow") && windows_holder("/new/marrow") == .Me
+        assert std.sys.Fs.read_text("holder")? == "\"\\new\\marrow\" \"%1\""
+        assert windows_holder("/old/marrow") == .Other
+        std.sys.Fs.remove("holder")?
+        assert linux_holder("/new/marrow") == .Nobody
+        assert linux_hold("/new/marrow") && linux_holder("/new/marrow") == .Me && linux_holder("/old/marrow") == .Other
+        assert linux_drop() && linux_holder("/new/marrow") == .Nobody
+        std.sys.Fs.remove("holder")?
+        if can_open_links() {
+            assert meet_links("") is .Linked { to: .Here, .. }
+            assert turn_links(false) is .Linked { to: .Nowhere, .. }
+            assert links_holder("/new/marrow") == .Nobody
+        }
+    }
+}
+
+test "on Linux too the links of another launcher are seen, and stay with it" {
+    provide { std.sys.MemFs, std.sys.Env.Test, LinkPc } {
+        named_pc()
+        std.sys.write_text("holder", "other.desktop")?
+        assert linux_holder("/new/marrow") == .Other
+        assert linux_hold("/old/marrow") && linux_holder("/new/marrow") == .Other && linux_holder("/old/marrow") == .Me
+    }
+}
+
+test "links that another launcher opens are left to it until the player asks" {
+    if !can_open_links() { return }
+    provide { std.sys.MemFs, std.sys.Env.Test, LinkPc } {
+        named_pc()
+        std.sys.Fs.make_dir_all("/old")?
+        std.sys.write_text("/old/marrow", "")?
+        assert hold_links("/old/marrow")
+        for had in ["", "/old/marrow", "/new/marrow"] {
+            assert meet_links(had) is .Linked { to: .Elsewhere, .. }
+            assert links_holder("/old/marrow") == .Me
+        }
+        // Letting go of what one does not have takes nothing from the other.
+        assert turn_links(false) is .Linked { to: .Nowhere, .. } && links_holder("/old/marrow") == .Me
+        assert turn_links(true) is .Linked { to: .Here, .. } && links_holder("/new/marrow") == .Me
+        // A launcher that was moved takes along the links it had.
+        assert hold_links("/old/marrow")
+        std.sys.Fs.remove("/old/marrow")?
+        assert meet_links("") is .Linked { to: .Elsewhere, .. }
+        assert meet_links("/old/marrow") is .Linked { to: .Here, .. } && links_holder("/new/marrow") == .Me
+    }
+}
+
+test "links open here from the first start, and stay off for whoever turned them off" {
+    provide { std.sys.MemFs } {
+        assert is_unsettled("h")
+        let s = State.open(sample(), [], 1_000_000)
+        s.program = "/new/marrow"
+        s.meet_links(true)
+        assert s.errands.len() == 1 && s.errands[0] is .MeetLinks { .. }
+        s.errands.clear()
+        s.take_links(.Here, "")
+        assert s.linked() && s.errands[0] is .Settle(kept) && kept.links == "/new/marrow"
+        update(mut s, .Links(false), mut ui.Cmds.new<Msg>())
+        assert !s.linked() && write_settings("h", s.settings) && !is_unsettled("h")
+        s.errands.clear()
+        s.settings = read_settings("h")
+        s.meet_links(is_unsettled("h"))
+        assert s.errands.is_empty()
+        // Whoever has them on sees that another launcher took them, and keeps the wish.
+        s.settings.links = "/new/marrow"
+        s.meet_links(false)
+        assert s.errands.len() == 1
+        s.take_links(.Elsewhere, "")
+        assert !s.linked() && s.settings.links == "/new/marrow"
+    }
+}

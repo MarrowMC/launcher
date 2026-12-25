@@ -1,0 +1,43 @@
+namespace launcher
+
+test "Ctrl and comma opens Settings from any page" {
+    let s = State.open(sample(), [], 1_000_000)
+    for page in [Page.Home, Page.Browse, Page.Packs, Page.Account] {
+        s.enter(page)
+        let w = plain_scene(s)
+        w.input_with(mut s, .Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } }, paint, react)
+        assert s.page is .Settings
+    }
+}
+
+test "Enter in the note of a version saves it, and only there" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1" }] }], 1_000_000)
+    s.at = .Some(0)
+    tell_it(mut s, .EditPack)
+    tell_it(mut s, .Show(.Versions))
+    assert !s.draft.is_empty()
+    let w = plain_scene(s)
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert s.packs[0].versions.is_empty()
+    w.input_with(mut s, .Focus { id: note_id() }, paint, react)
+    w.input_with(mut s, .Commit { text: "With fire" }, paint, react)
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert s.packs[0].versions.len() == 1 && s.packs[0].versions[0].note == "With fire" && s.note.value.is_empty()
+}
+
+test "a key with only a mark on it says what it does" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.framed = true
+    s.program = "/marrow"
+    s.settings.links = "/marrow"
+    s.enter(.Settings)
+    let w = plain_scene(s)
+    let rows = page_id().child("settings").child("all")
+    let less = w.a11y.speak(rows.child("memory").child("keys").child("less"))
+    assert less.contains("Less memory")
+    assert w.a11y.speak(sill_id("shut")).contains("Close")
+    if can_open_links() {
+        let links = w.a11y.speak(rows.child("links").child("keys").child("on"))
+        assert links.contains("Open links from marrowmc.com here") && links.contains("checked")
+    }
+}

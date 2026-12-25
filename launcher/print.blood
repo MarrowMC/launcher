@@ -29,7 +29,8 @@ priv fn white(light: [f32]) -> f32 {
 }
 
 /// Prints `src` a texel to a dot, `dot` pixels wide. It falls away into the dark toward its lower
-/// left, along the bone's own slant, which is where the words stand.
+/// left, along the bone's own slant, which is where the words stand. Nothing is printed where `src`
+/// has nothing, so the page itself shows there.
 pub fn print(src: image.Image, dot: u64, live: bool) -> image.Image {
     let (w, h) = (src.w.to_u64(), src.h.to_u64())
     let light = [src.pixels[i * 4].to_f32() * 0.00118 + src.pixels[i * 4 + 1].to_f32() * 0.00231 + src.pixels[i * 4 + 2].to_f32() * 0.00043 for i in 0..w * h]
@@ -40,6 +41,7 @@ pub fn print(src: image.Image, dot: u64, live: bool) -> image.Image {
         let slant = (1.0 - y.to_f32() / h.to_f32()) * 0.42
         for x in 0..w {
             let i = y * w + x
+            if src.pixels[i * 4 + 3] == 0u8 { continue }
             let at = order(x, y)
             let across = x.to_f32() / w.to_f32()
             let shown = ease(0.30, 0.86, across * 0.92 + slant) * ease(0.0, 0.3, across) * (0.7 + 0.6 * light[i])

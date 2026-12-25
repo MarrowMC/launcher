@@ -1,0 +1,165 @@
+/// Who opens the `marrow://` links of Marrow's site on this computer, and how this launcher becomes
+/// the one that does. Only Windows and Linux let a program say so while it runs.
+namespace launcher
+
+/// Whether this system can be told to open the links here at all.
+pub fn can_open_links() -> bool { !std.os.macos() }
+
+/// Where links open, as far as this launcher knows.
+@derive(Copy, Eq, Show) pub enum LinksGo { Here, Elsewhere, Nowhere }
+
+/// Who opens them now. `Unsure` is when the system did not say, and then nothing is changed.
+@derive(Copy, Eq, Show) priv enum Holder { Nobody, Me, Other, Unsure }
+
+/// Takes the links on the first start, or again after this launcher has moved. Whoever turned them
+/// off is not asked about them again, and those of another launcher are left alone.
+priv fn meet_links(had: str) -> News needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !can_open_links() { return .Say("") }
+    let me = std.sys.Process.self_path() ?? return .Say("")
+    match links_holder(me) {
+        .Me => .Linked { to: .Here, why: "" }
+        .Nobody => .Linked { to: if hold_links(me) { .Here } else { .Nowhere }, why: "" }
+        .Other => {
+            // When the launcher that had them for this player is gone from where it was, this is it.
+            let moved = !had.is_empty() && had != me && !(std.sys.Fs.exists(had) ?? true)
+            .Linked { to: if !moved { .Elsewhere } else if hold_links(me) { .Here } else { .Nowhere }, why: "" }
+        }
+        .Unsure => .Say("")
+    }
+}
+
+/// Does what the player asked for in Settings, which is also the one way to take the links from
+/// another launcher.
+priv fn turn_links(on: bool) -> News needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let me = std.sys.Process.self_path() ?? ""
+    let done = !me.is_empty() && can_open_links() && (if on { hold_links(me) } else { drop_links(me) })
+    .Linked { to: if on == done { .Here } else { .Nowhere }, why: if done { "" } else { "The system did not let Marrow change who opens its links." } }
+}
+
+priv fn links_holder(me: str) -> Holder needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.os.windows() { windows_holder(me) } else { linux_holder(me) }
+}
+
+priv fn hold_links(me: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.os.windows() { windows_hold(me) } else { linux_hold(me) }
+}
+
+/// Lets go of the links, unless another launcher has them by now.
+priv fn drop_links(me: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match links_holder(me) {
+        .Me => if std.os.windows() { registry(["delete", LINKS_KEY, "/f"]) is .Some(true) } else { linux_drop() }
+        .Nobody | .Other => true
+        .Unsure => false
+    }
+}
+
+priv const LINKS_KEY: str = "HKCU\\Software\\Classes\\marrow"
+/// The same for everybody on the computer and this player together, as Windows reads it.
+priv const LINKS_READ: str = "HKCR\\marrow\\shell\\open\\command"
+
+priv fn windows_command(me: str) -> str { "\"${me.replace("/", "\\")}\" \"%1\"" }
+
+/// Windows is asked whether it is this very launcher, instead of for the path, which it would write
+/// in letters that depend on the computer.
+priv fn windows_holder(me: str) -> Holder needs { std.sys.Env, std.sys.Process } {
+    match registry(["query", LINKS_READ, "/ve"]) {
+        .None => .Unsure
+        .Some(false) => .Nobody
+        .Some(true) => match registry(["query", LINKS_READ, "/f", windows_command(me), "/d", "/e"]) {
+            .None => .Unsure
+            .Some(mine) => if mine { .Me } else { .Other }
+        }
+    }
+}
+
+priv fn windows_hold(me: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    registry(["add", LINKS_KEY, "/ve", "/d", "URL:Marrow", "/f"]) is .Some(true)
+        && registry(["add", LINKS_KEY, "/v", "URL Protocol", "/d", "", "/f"]) is .Some(true)
+        && registry(["add", "${LINKS_KEY}\\shell\\open\\command", "/ve", "/d", windows_command(me), "/f"]) is .Some(true)
+}
+
+/// Whether the registry did or has what was asked, or nothing when it could not be asked.
+priv fn registry(args: Vec<str>) -> Option<bool> needs { std.sys.Env, std.sys.Process } {
+    let all: Vec<str> = [game.windows_program("reg.exe") ?? return .None]
+    for a in args { all.push(a.clone()) }
+    let out = std.sys.Process.run_status(std.sys.argv_command(all)) ?? return .None
+    .Some(out.status is .Code { code: 0 })
+}
+
+priv const LINKS_FILE: str = "marrow-links.desktop"
+priv const LINKS_KIND: str = "x-scheme-handler/marrow"
+
+/// A path as one word of a `.desktop` file's `Exec`, or nothing when it is empty or holds a control
+/// byte that could break or inject a line. What a shell would read as its own is escaped once for
+/// the word and once more for the file. A plain path stays bare, because the `xdg-open` of small
+/// desktops cannot read a quoted one.
+priv fn exec_word(path: str) -> Option<str> {
+    if path.is_empty() { return .None }
+    let odd = false
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b < ' ' || b == 0x7fu8 { return .None }
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '.' || b == '-' || b == '_'
+        if !plain { odd = true }
+    }
+    if !odd { return .Some(path.clone()) }
+    let word = path.replace("\\", "\\\\\\\\")
+    for c in ["\"", "`", "$$"] { word = word.replace(c, "\\\\${c}") }
+    .Some("\"${word.replace("%", "%%")}\"")
+}
+
+/// Where a program of this player's says what it opens.
+priv fn linux_file() -> Option<str> needs { std.sys.Env } {
+    let user = std.sys.Env.var_non_empty("HOME") ?? return .None
+    .Some("${xdg_dir("XDG_DATA_HOME", "${user}/.local/share")}/applications/${LINKS_FILE}")
+}
+
+/// All copies of Marrow go by one file name, so what is in the file says which of them it is.
+priv fn linux_holder(me: str) -> Holder needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cmd = std.sys.argv_command(["xdg-mime", "query", "default", LINKS_KIND])
+    // What a program prints is dropped unless it is asked for, and here it is the answer.
+    cmd.stdout = .Capture
+    let out = std.sys.Process.run_status(cmd) ?? return .Unsure
+    if !(out.status is .Code { code: 0 }) { return .Unsure }
+    let name = out.stdout.trim()
+    if name.is_empty() { return .Nobody }
+    if name != LINKS_FILE { return .Other }
+    let text = std.sys.Fs.read_text(linux_file() ?? return .Unsure) ?? return .Nobody
+    let .Some(exec) = exec_word(me) else { return .Other }
+    if text.lines().contains("Exec=${exec} %u") { .Me } else { .Other }
+}
+
+priv fn linux_hold(me: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let file = linux_file() ?? return false
+    let .Some(exec) = exec_word(me) else { return false }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        std.sys.Fs.write_atomic(file, "[Desktop Entry]\nType=Application\nName=Marrow\nExec=${exec} %u\nNoDisplay=true\nMimeType=${LINKS_KIND};\n")?
+        std.sys.Process.run_status(std.sys.argv_command(["xdg-mime", "default", LINKS_FILE, LINKS_KIND]))?.status is .Code { code: 0 }
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn linux_drop() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let file = linux_file() ?? return false
+    try { if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// As the launcher starts: on the very first start, or when links are to open here.
+pub fn State.meet_links(mut s: State, first: bool) {
+    if first || !s.settings.links.is_empty() { s.errands.push(.MeetLinks { had: s.settings.links.clone() }) }
+}
+
+/// Whether links open in this launcher.
+pub fn State.linked(s: State) -> bool { !s.settings.links.is_empty() && s.settings.links == s.program && !s.links_away }
+
+/// Takes in what became of the links. Those that another launcher took stay wished for, and are
+/// only no longer said to open here.
+pub fn State.take_links(mut s: State, to: LinksGo, why: str) {
+    s.links_away = to is .Elsewhere
+    let links = if to is .Here { s.program.clone() } else { "" }
+    if !s.links_away && links != s.settings.links {
+        s.settings.links = links
+        s.errands.push(.Settle(s.settings.clone()))
+    }
+    s.note(why.clone())
+}

@@ -2,7 +2,8 @@
 namespace launcher
 
 /// A channel with a slide in it. It holds marrow when on.
-priv fn switch(mut v: ui.View<Msg>, key: str, on: bool, k: Kit, move msg: Msg) {
+/// `what` it is that is on or off, for whoever hears the page instead of seeing it.
+priv fn switch(mut v: ui.View<Msg>, key: str, what: str, on: bool, k: Kit, move msg: Msg) {
     let l = k.look
     let channel = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY, bg: .Some(if on { l.marrow_side } else { l.floor }), hover_bg: .Some(if on { l.marrow_press } else { l.key }) })
     let slide = v.style(ui.Style { radius: 3.0, animate: true, bg: .Some(if on { l.bone_hover } else { l.faint }) })
@@ -10,6 +11,7 @@ priv fn switch(mut v: ui.View<Msg>, key: str, on: bool, k: Kit, move msg: Msg) {
         v.on_click(move msg)
         v.rect("slide", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: slide })
     }
+    v.describe(if on { ui.CHECKED } else { 0u8 }, what)
     heed(mut v, k.focus, v.scope_id().child(key))
 }
 
@@ -56,7 +58,7 @@ priv fn item_of(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
             }
         }
         away(mut v, "Remove", OUT_W, k, .Remove(i), !own && known is .None)
-        switch(mut v, "on", it.on, k, .Toggle(i))
+        switch(mut v, "on", it.name, it.on, k, .Toggle(i))
     }
     heed(mut v, k.focus, v.id_at("mod", i))
 }
@@ -138,6 +140,7 @@ priv fn draft(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
         let roomy = wide(s.win)
         well(mut v, "note", .Fixed(if roomy { 264.0 } else { 216.0 }), PLAY_H, k) { mut v =>
             v.text_field("text", "Say what is new", s.note, ui.FieldSpec { h: .Fixed(24.0), style: bare }) { move c => .Note(move c) }
+            v.on_key(.Enter, ui.Mods {}, .SaveVersion)
         }
         press(mut v, "save", if roomy { "Save version ${p.next_version()}" } else { "Save" }, .Hug, PLAY_H, k.bone, .SaveVersion, .Some(.Plus))
     }

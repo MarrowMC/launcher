@@ -1,0 +1,41 @@
+namespace launcher
+
+priv fn settings_rows() -> ui.Id { page_id().child("settings").child("all") }
+
+test "a line in Settings grows with its words, and stays where it is when its key goes" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.ram_mb = 32_768
+    s.user = "/home/user"
+    s.folder = "/home/user/.local/share/marrow"
+    small_window(mut s)
+    s.enter(.Settings)
+    let long = "/mnt/games/a-folder-with-a-very-long-name-that-goes-on/and-one-in-it-that-is-just-as-long/and-a-third-one/so-that-it-takes-three-lines/of-a-small-window-to-say-it/all-of-it"
+    s.spare = store.Spare { files: 3, bytes: 90_000_000 }
+    let w = plain_scene(s)
+    let folder = w.rect_of(settings_rows().child("folder")) ?? assert false
+    assert folder.h == 84.0
+    // Deleting what no pack uses leaves the line, and all below stays under the pointer.
+    s.spare = store.Spare { files: 0, bytes: 0 }
+    let after = plain_scene(s)
+    assert after.rect_of(settings_rows().child("folder")) == .Some(folder)
+    assert after.rect_of(settings_rows().child("spare").child("keys").child("tidy")) is .None
+    s.folder = long
+    let t = plain_scene(s)
+    let tall = t.rect_of(settings_rows().child("folder")) ?? assert false
+    let how = t.rect_of(settings_rows().child("folder").child("words").child("how")) ?? assert false
+    assert tall.h > 84.0 && how.y >= tall.y && how.y + how.h <= tall.y + tall.h
+}
+
+test "the two channels are as wide as each other, and picking one moves neither" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.renewal.can = .Yes
+    s.settings.channel = "stable"
+    s.enter(.Settings)
+    let ways = settings_rows().child("channel").child("keys").child("ways")
+    let w = plain_scene(s)
+    let (a, b) = (w.rect_of(ways.child("stable")) ?? assert false, w.rect_of(ways.child("nightly")) ?? assert false)
+    assert a.w == b.w && a.x + a.w == b.x && a.y == b.y
+    tell_it(mut s, .Channel(.Nightly))
+    let t = plain_scene(s)
+    assert s.channel() is .Nightly && t.rect_of(ways.child("stable")) == .Some(a) && t.rect_of(ways.child("nightly")) == .Some(b)
+}

@@ -5,40 +5,118 @@ namespace launcher
 /// Microsoft's page for typing a code, as it is shown.
 priv fn plain(url: str) -> str { url.replace("https://", "").replace("www.", "") }
 
-priv fn entering(mut v: ui.View<Msg>, s: State, e: Entering, k: Kit) {
-    match e.step {
-        .None => words(mut v, "One moment.", "Asking Microsoft to let you in.", k) { mut v =>
-            hero(mut v, "stop", "Cancel", false, k.quiet, .StayOut)
+/// How a line under the title is meant.
+@derive(Copy, Eq) priv enum Tone { Calm, Working, Warn, Danger }
+
+/// A turn of the mark that something is under way, slow enough not to press anybody.
+priv const WAIT_TURN: f32 = 2.6
+priv const WAIT_SIDE: f32 = 16.0
+
+priv fn waiting(mut v: ui.View<Msg>, ink: ui.Color) {
+    v.canvas_static("waiting", ui.Size { w: WAIT_SIDE, h: WAIT_SIDE }) { mut c =>
+        c.arc(at(WAIT_SIDE / 2.0, WAIT_SIDE / 2.0), WAIT_SIDE / 2.0 - 1.5, 0.0, TURN * 0.7, ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND, drift: .Spin { rad_per_s: WAIT_TURN } })
+    }
+    v.decorative()
+}
+
+/// What the page says and the keys under it, in the dark on the left, as on Play.
+priv fn say_who(mut v: ui.View<Msg>, title: str, title_st: ui.StyleId, line: str, tone: Tone, k: Kit, keys: |mut ui.View<Msg>| -> ()) {
+    let ink = match tone { .Calm | .Working => k.soft, .Warn => v.style(type_st(FACE_TEXT, PT_BODY, k.look.warn)), .Danger => v.style(type_st(FACE_TEXT, PT_BODY, k.look.danger)) }
+    v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+        v.text("title", title, title_st)
+        v.row("say", ui.Box { max_w: ASIDE_W, align: .Center, gap: 10.0 }) { mut v =>
+            if tone is .Working { waiting(mut v, k.look.soft) }
+            v.text("line", line, ink)
         }
-        .Some(.Browser { url }) => words(mut v, "Check your browser.", "Sign in there, and this page moves on by itself.", k) { mut v =>
-            hero(mut v, "again", "Open it again", false, k.quiet, .Visit(url.clone()))
-            hero(mut v, "code", "Use a code instead", false, k.quiet, .SignIn(.Code))
-            hero(mut v, "stop", "Cancel", false, k.quiet, .StayOut)
-        }
-        .Some(.Code { code, url }) => words(mut v, code, "Type this at ${plain(url)}, on this computer or your phone.", k) { mut v =>
-            hero(mut v, "take", "Copy and open", true, k.bone, .TakeKey)
-            hero(mut v, "stop", "Cancel", false, k.quiet, .StayOut)
-        }
-        .Some(.Xbox) => words(mut v, "Almost there.", "Xbox is checking your account.", k) { mut v => hero(mut v, "stop", "Cancel", false, k.quiet, .StayOut) }
-        .Some(.Minecraft) => words(mut v, "Almost there.", "Minecraft is looking you up.", k) { mut v => hero(mut v, "stop", "Cancel", false, k.quiet, .StayOut) }
+        v.spacer("air", .Fixed(1.0), .Fixed(16.0))
+        v.row("keys", ui.Box { gap: 12.0 }) { mut v => keys(mut v) }
     }
 }
 
-/// Everyone who has signed in, along the foot of the page, as packs are on Play.
+/// Wide enough for its words to have air on both sides.
+priv const TAKE_W: f32 = 212.0
+
+priv fn stay_out(mut v: ui.View<Msg>, k: Kit) { hero(mut v, "stop", "Cancel", false, k.quiet, .StayOut) }
+
+priv fn entering(mut v: ui.View<Msg>, s: State, e: Entering, k: Kit) {
+    match e.step {
+        .None => say_who(mut v, "One moment.", k.title, "Asking Microsoft to let you in.", .Working, k) { mut v => stay_out(mut v, k) }
+        .Some(.Browser { url }) => say_who(mut v, "Check your browser.", k.title, "Sign in there, and this page moves on by itself.", .Calm, k) { mut v =>
+            hero(mut v, "again", "Open it again", false, k.quiet, .Visit(url.clone()))
+            hero(mut v, "code", "Use a code instead", false, k.quiet, .SignIn(.Code))
+            stay_out(mut v, k)
+        }
+        // Every sign of it is as wide, and none looks like another.
+        .Some(.Code { code, url }) => say_who(mut v, code, v.style(type_st(FACE_CODE, PT_TITLE, k.look.bone)), "Type this at ${plain(url)}, on this computer or your phone.", .Calm, k) { mut v =>
+            let large = v.style(type_st(FACE_STRONG, PT_HERO, k.bone.ink))
+            cap(mut v, "take", .Fixed(TAKE_W), HERO_H, .Center, 0.0, k.bone, .TakeKey) { mut v => v.text("words", "Copy and open", large) }
+            stay_out(mut v, k)
+        }
+        .Some(.Xbox) => say_who(mut v, "Almost there.", k.title, "Xbox is checking your account.", .Working, k) { mut v => stay_out(mut v, k) }
+        .Some(.Minecraft) => say_who(mut v, "Almost there.", k.title, "Minecraft is looking you up.", .Working, k) { mut v => stay_out(mut v, k) }
+    }
+}
+
+/// The widest a name under a face gets, which is most names in full.
+priv const SIGNED_W: f32 = 112.0
+priv const SIGNED_GAP: f32 = 12.0
+
+/// How wide each of `n` names may be, so that all of them have a place.
+priv fn signed_w(win: ui.WindowInfo, n: u64) -> f32 { std.f32.floor(std.num.min((page_w(win) - 2.0 * EDGE + SIGNED_GAP) / n.to_f32() - SIGNED_GAP, SIGNED_W)) }
+
+/// Everyone who has signed in, along the foot of the page, as packs are on Play, and by name.
 priv fn others_in(mut v: ui.View<Msg>, s: State, me: u64, k: Kit) {
     v.col("others", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: TOP } }) { mut v =>
-        v.row("line", ui.Box { gap: 12.0 }) { mut v =>
-            for i in 0..std.num.min(s.book.accounts.len(), OTHERS_MAX) {
+        let n = std.num.min(s.book.accounts.len(), OTHERS_MAX)
+        let w = signed_w(s.win, n)
+        v.row("line", ui.Box { gap: SIGNED_GAP }) { mut v =>
+            for i in 0..n {
                 let st = choice_st(mut v, "who", i, i == me, 0.45)
                 let lit = v.style(ui.Style { bg: if i == me { .Some(k.look.marrow) } else { .None } })
-                v.col_at("who", i, ui.Box { w: .Hug, gap: 8.0, style: st }) { mut v =>
+                v.col_at("who", i, ui.Box { w: .Fixed(w), gap: 8.0, style: st }) { mut v =>
                     v.on_click(.PickAccount(i))
                     player(mut v, "face", s, s.book.accounts[i].uuid, ICON, k.look.faint)
                     v.rect("lit", ui.Box { w: .Fixed(ICON), h: .Fixed(2.0), style: lit })
+                    v.text_box("name", s.book.accounts[i].name, .Fill, .Fixed(18.0), if i == me { k.small_lit } else { k.link_small })
                 }
                 heed(mut v, k.focus, v.id_at("who", i))
             }
         }
+    }
+}
+
+/// What the bright key says after a sign-in that came to nothing: another account when there is
+/// nothing to be done about this one here.
+priv fn again_words(e: account.Error) -> str {
+    match e {
+        .NotOwned | .Banned | .Country | .Child | .Guardian => "Try another account"
+        .NoXbox | .Terms | .AgeCheck | .NoName | .SignInAgain => "Sign in again"
+        _ => "Try again"
+    }
+}
+
+/// What the key to the page that helps says, when there is one.
+priv fn help_words(e: account.Error) -> str {
+    match e {
+        .NotOwned => "Get Minecraft"
+        .NoName => "Pick a name"
+        .NoXbox => "Make a profile"
+        .Terms => "Read the terms"
+        .Child | .Guardian => "Family settings"
+        .AgeCheck => "How to check"
+        .Banned => "See why"
+        .Country => "See countries"
+        .Busy => "Server status"
+        _ => "Get help"
+    }
+}
+
+/// Why nobody was let in, and the ways on from there.
+priv fn turned_away(mut v: ui.View<Msg>, s: State, e: account.Error, k: Kit) {
+    // What is about the account stays so. The rest passes.
+    say_who(mut v, "Sign in to play.", k.title, account.words(e), if e.is_final() { .Danger } else { .Warn }, k) { mut v =>
+        hero(mut v, "sign", again_words(e), true, k.bone, .SignIn(s.way))
+        if account.help(e) is .Some(url) { hero(mut v, "help", help_words(e), false, k.quiet, .Visit(url.clone())) }
     }
 }
 
@@ -61,7 +139,8 @@ priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
             }
             // A long name is set smaller where it would run into the face.
             let room = page_w(s.win) - 2.0 * EDGE - HEAD_SIZE.w / 2.0
-            words(mut v, a.name, "This is who you play as.", k, page_w(s.win) < HEAD_FROM && a.name.len().to_f32() * NAME_LETTER > room) { mut v =>
+            let small = page_w(s.win) < HEAD_FROM && a.name.len().to_f32() * NAME_LETTER > room
+            say_who(mut v, a.name, if small { k.head } else { k.title }, "This is who you play as.", .Calm, k) { mut v =>
                 hero(mut v, "add", "Add an account", false, k.quiet, .SignIn(s.way), .Some(.Plus))
                 hero(mut v, "out", "Sign out", false, k.quiet, .SignOut)
             }
@@ -69,11 +148,8 @@ priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
             return
         }
         bone(mut v, s)
-        let line = match s.turned { .Some(e) => account.words(e), .None => if s.way is .Code { "Use the Microsoft account you own Minecraft with. You get a short code for their page." } else { "Use the Microsoft account you own Minecraft with. It opens in your browser." } }
-        let help: Option<str> = match s.turned { .Some(e) => account.help(e), .None => .None }
-        words(mut v, "Sign in to play.", line, k) { mut v =>
-            hero(mut v, "sign", if s.turned is .Some(_) { "Try again" } else { "Sign in" }, true, k.bone, .SignIn(s.way))
-            if help is .Some(url) { hero(mut v, "help", "Fix this", false, k.quiet, .Visit(url.clone())) }
-        }
+        if s.turned is .Some(e) { turned_away(mut v, s, e, k); return }
+        let line = if s.way is .Code { "Use the Microsoft account you own Minecraft with. You get a short code for their page." } else { "Use the Microsoft account you own Minecraft with. It opens in your browser." }
+        say_who(mut v, "Sign in to play.", k.title, line, .Calm, k) { mut v => hero(mut v, "sign", "Sign in", true, k.bone, .SignIn(s.way)) }
     }
 }

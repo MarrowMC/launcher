@@ -301,7 +301,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         let errands = std.mem.take(mut s.errands)
         for errand in move errands {
             let is_refresh = errand is .Refresh
-            let is_choose = errand is .Choose | .ChoosePack
+            let is_choose = errand is .Choose | .ChoosePack | .ChoosePicture
             let is_bring = errand is .BringWorld { .. }
             if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek { .. } || is_refresh) {
                 if is_refresh { s.refreshing = false }
@@ -359,6 +359,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 }
                 .Dropped { id, stock, error } => s.dropped(id, stock, error)
                 .Kept(stock) => s.take_stock(stock)
+                .Linked { to, why } => s.take_links(to, why)
                 .Chose { dir, names, ids } => s.chose(dir, names, ids)
                 .Brought { id, stock, chosen } => s.brought(id, stock, mut ui.Cmds.new<Msg>(), chosen)
                 .ChoseNone(text) => { s.choosing = false; s.note(text.clone()) }
@@ -373,8 +374,9 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     s.take_stock(stock)
                     s.note("Deleted ${size_small(bytes)}.")
                 }
-                .Handed(shared) => {
-                    s.show_offer(shared)
+                .Handed { pack, chosen } => {
+                    if chosen { s.choosing = false }
+                    s.show_offer(pack)
                     s.go(.Open)
                 }
                 .Found(cards) => {
@@ -452,6 +454,7 @@ pub fn main() -> u8 {
         s.user = user_dir()
         s.settings.folders = clean_folders(s.settings.folders, s.user)
         s.program = std.sys.Process.self_path() ?? ""
+        if live { s.meet_links(is_unsettled(root)) }
         if a.card.is_empty() && !a.proof { forget_packed(root); s.take_stock(whole_stock(root)) }
         let book: Option<account.Book> = try account.read_book(root)
         if book is .Some(b) { s.know(b) }
