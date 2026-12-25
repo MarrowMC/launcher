@@ -256,6 +256,20 @@ test "whoever does not own the game stops getting it" {
     assert s.ahead is .None && s.stop_game && s.starts.is_empty() && s.page is .Account
 }
 
+test "going back from signing in keeps what another pack has come to wait for" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "1.0.0")] }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    s.stocked = true
+    tell_it(mut s, .PlayAt(0))
+    assert s.page is .Account && s.coming.len() == 1
+    let sent = s.coming[0].n
+    // Meanwhile the other pack gets the same mod, which is on its way already.
+    s.packs[1].items.push(item("ember", "1.0.0"))
+    s.fetch_missing(1)
+    assert s.coming.len() == 1
+    tell_it(mut s, .Back)
+    assert s.ahead is .None && s.stop_game && s.coming.len() == 1 && s.coming[0].n == sent && s.ungets.is_empty()
+}
+
 test "one press on the first page makes the pack, with its shader, and goes on to playing" {
     let c = sample()
     let at = c.find("starter", true) ?? 99
