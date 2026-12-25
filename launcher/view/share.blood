@@ -27,7 +27,7 @@ priv fn card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
             v.row("words", ui.Box { h: .Fill, align: .End, gap: 16.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 12.0 } }) { mut v =>
                 v.col("who", ui.Box { gap: 4.0, style: k.clip }) { mut v =>
                     v.text("name", p.name, k.head)
-                    v.text("facts", "Minecraft ${p.game}   ${mods_and_shaders(p.mods.len(), p.shaders.len())}", k.link_small)
+                    v.text("facts", "Minecraft ${p.game} · ${mods_and_shaders(p.mods.len(), p.shaders.len())}", k.link_small)
                 }
                 v.text("from", "marrowmc.com", k.small)
             }
@@ -45,6 +45,23 @@ priv fn card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
     }
 }
 
+/// The card on a page, with a fine edge around it, since its foot is almost as dark as the page. The
+/// saved picture has none.
+priv fn framed_card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
+    let edge = v.style(ui.Style { bg: .Some(k.look.raised_edge) })
+    v.col("framed", ui.Box { w: .Fixed(CARD_W + 2.0), pad: ui.Insets.xy(1.0, 1.0), style: edge }) { mut v => card(mut v, s, p, k) }
+}
+
+/// What of a pack stays out of what is shared, and why.
+priv fn left_out(p: Pack) -> Vec<str> {
+    let out: Vec<str> = []
+    let own = [i.name.clone() for i in p.items if i.on && (!i.dir.is_empty() || is_packed(i.id))]
+    if !own.is_empty() { out.push("${together(own)} ${if own.len() == 1 { "is only on this computer, so it stays" } else { "are only on this computer, so they stay" }} out of what you share.") }
+    let off = [i.name.clone() for i in p.items if !i.on]
+    if !off.is_empty() { out.push("${together(off)} ${if off.len() == 1 { "is off, so it is" } else { "are off, so they are" }} left out.") }
+    move out
+}
+
 priv fn share_page(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let linked = s.packs[ix].has_link()
     v.scroll("share", ui.Box { h: .Fill }) { mut v =>
@@ -54,10 +71,10 @@ priv fn share_page(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 v.text("title", "Share ${s.packs[ix].name}", k.head)
                 let how = if linked { "The link opens in any browser, and as a pack in Marrow. Marrow reads the picture too: its red cells are the mods." } else { "Marrow reads the picture and makes the pack from it: its red cells are the mods." }
                 if linked || !s.code.is_empty() { v.text("how", how, k.soft) }
-                let own = [i.name.clone() for i in s.packs[ix].items if i.on && (!i.dir.is_empty() || is_packed(i.id))]
-                if !own.is_empty() { v.text("own", "${together(own)} ${if own.len() == 1 { "is only on this computer, so it stays" } else { "are only on this computer, so they stay" }} out of what you share.", k.soft) }
+                let out = left_out(s.packs[ix])
+                for i in 0..out.len() { v.row_at("out", i, ui.Box {}) { mut v => v.text("words", out[i], k.soft) } }
                 let shaders = [i.clone() for i in s.packs[ix].items if i.on && is_shader(i.id) && !is_packed(i.id)]
-                if linked && shaders.len() > 1 { v.text("shaders", "A link has room for one shader, so it takes the first, ${shaders[0].name}.${if s.code.is_empty() { "" } else { " The picture holds them all." }}", k.soft) }
+                if linked && shaders.len() > 1 { v.text("shaders", "Marrow opens the link with ${if shaders.len() == 2 { "both" } else { "all ${shaders.len()}" }} shaders. The page in a browser shows only ${shaders[0].name}.", k.soft) }
             }
             v.row("keys", ui.Box { h: .Fixed(PLAY_H), align: .Center, gap: 12.0 }) { mut v =>
                 if !linked { v.row("none", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v => v.text("words", "A link needs a mod from the catalogue.", k.soft) } }
@@ -67,7 +84,7 @@ priv fn share_page(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                     press(mut v, "save", "Save picture", .Hug, PLAY_H, k.quiet, .SaveCard)
                 }
             }
-            if !s.code.is_empty() { card(mut v, s, s.packs[ix].shared(), k) }
+            if !s.code.is_empty() { framed_card(mut v, s, s.packs[ix].shared(), k) }
         }
     }
 }
@@ -78,7 +95,7 @@ priv fn found_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
         block(mut v, "block", s, c.art, 36.0)
         v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
             v.text("name", c.name, k.strong)
-            v.text("facts", "Minecraft ${c.game}   ${mods_and_shaders(c.mods.len(), c.shaders.len())}", k.small)
+            v.text("facts", "Minecraft ${c.game} · ${mods_and_shaders(c.mods.len(), c.shaders.len())}", k.small)
         }
         press(mut v, "take", "Add", .Fixed(64.0), KEY_H, k.quiet, .TakeFound(i))
     }
@@ -91,15 +108,16 @@ priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
     let what = match mine { .Some(ix) => changes(s.packs[ix].items, s.packs[ix].after(shared, s.catalogue)), .None => "" }
     // It is the same pack once more when the player's came from somebody too, or holds the same.
     let again = what.is_empty() || (mine is .Some(ix) && s.packs[ix].is_shared())
-    let lost: u64 = 0
-    for m in shared.mods { if s.catalogue.find(m.i) is .None { lost += 1 } }
+    let items = shared.items(s.catalogue)
+    let unknown = [i.id.clone() for i in items if s.catalogue.find(i.id) is .None]
+    let lost = unknown.len()
+    let kinds = if unknown.any({ id => is_shader(id) }) { "mods and shaders" } else { "mods" }
     v.col("head", ui.Box { gap: 8.0, max_w: CARD_W }) { mut v =>
         v.text("title", shared.name, k.head)
         let line = if mine is .None { "Somebody shared this pack with you." } else if what.is_empty() { "You have this pack, just as it is here." } else if again { "You have this pack, and this one is different. ${what}" } else { "You have another pack of this name. Bringing yours up to this one means: ${what}" }
         v.text("how", line, k.soft)
-        if lost > 0 { v.text("lost", "${count_of(lost, "of its mods is", "of its mods are")} not in the catalogue, and will not play yet.", k.soft) }
+        if lost > 0 { v.text("lost", "${count_of(lost, "of its ${kinds} is", "of its ${kinds} are")} not in the catalogue, and will not play yet.", k.soft) }
     }
-    let items = shared.items(s.catalogue)
     let got = pack_asks(s, [PartOf { id: i.id.clone(), version: i.version.clone() } for i in items])
     if got.known || !got.warns.is_empty() || !got.notes.is_empty() {
         v.col("dangers", ui.Box { gap: 4.0, max_w: CARD_W }) { mut v =>
@@ -110,25 +128,28 @@ priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
     }
     v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
         match mine {
-            .None => press(mut v, "take", "Add pack", .Hug, PLAY_H, k.bone, .TakeCode, .Some(.Plus))
+            .None => {
+                // One that lacks a mod or a shader cannot be played yet.
+                if lost == 0 { press(mut v, "play", "Add and play", .Hug, PLAY_H, k.bone, .TakeAndPlay, .Some(.Play)) }
+                press(mut v, "take", "Add pack", .Hug, PLAY_H, if lost == 0 { k.quiet } else { k.bone }, .TakeCode, .Some(.Plus))
+            }
             .Some(ix) => {
-                // Two packs that only share a name are two packs, so the one key that changes nothing
-                // the player made comes first.
-                if !again { press(mut v, "take", "Add as a new pack", .Hug, PLAY_H, k.bone, .TakeCode) }
+                // Each stands where it always does. Two packs that only share a name are two packs, so
+                // then the bright one is the one that changes nothing the player made.
+                press(mut v, "take", "Add as new", .Hug, PLAY_H, if again { k.quiet } else { k.bone }, .TakeCode)
                 if what.is_empty() { press(mut v, "show", "Show mine", .Hug, PLAY_H, k.bone, .OpenPack(ix)) } else { press(mut v, "renew", "Update mine", .Hug, PLAY_H, if again { k.bone } else { k.quiet }, .RenewCode) }
-                if again { press(mut v, "take", "Add as a new pack", .Hug, PLAY_H, k.quiet, .TakeCode) }
             }
         }
     }
     // What it brings stands beside its card where there is room, and otherwise before it.
-    if page_w(s.win) - 2.0 * EDGE >= CARD_W + BRINGS_GAP + SIDE_W {
+    if page_w(s.win) - 2.0 * EDGE >= CARD_W + 2.0 + BRINGS_GAP + SIDE_W {
         v.row("whole", ui.Box { gap: BRINGS_GAP }) { mut v =>
-            card(mut v, s, shared, k)
+            framed_card(mut v, s, shared, k)
             brings_list(mut v, s, items, SIDE_W, k)
         }
     } else {
         brings_list(mut v, s, items, CARD_W, k)
-        card(mut v, s, shared, k)
+        framed_card(mut v, s, shared, k)
     }
 }
 
@@ -141,10 +162,12 @@ priv fn brings_list(mut v: ui.View<Msg>, s: State, items: Vec<Item>, w: f32, k: 
         for i in 0..items.len() {
             let known = s.catalogue.find(items[i].id)
             let about = match known { .Some(at) => noted_at(s.catalogue.entries[at], items[i].version), .None => "Not in the catalogue" }
+            // One that nobody knows is called by its id, and that without what the launcher puts before it.
+            let name = if known is .None && is_shader(items[i].id) { bare_id(items[i].id) } else { items[i].name.clone() }
             v.row_at("item", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], CARD_ICON, k) } else { letter(mut v, "block", items[i].name, CARD_ICON, k) }
+                if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], CARD_ICON, k) } else { letter(mut v, "block", name, CARD_ICON, k) }
                 v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
-                    v.text("name", items[i].name, k.strong)
+                    v.text("name", name, k.strong)
                     if !about.is_empty() { v.text("about", about, k.small_lit) }
                 }
             }
@@ -161,8 +184,14 @@ priv fn ask(mut v: ui.View<Msg>, s: State, k: Kit) {
     let bare = field(mut v, s.pasted, k, s.hushed)
     well(mut v, "find", .Fixed(CARD_W), PLAY_H, k, { mut v =>
         v.text_field("code", "Paste it here", s.pasted, ui.FieldSpec { h: .Fixed(24.0), style: bare }) { move c => .Code(move c) }
+        v.on_key(.Enter, ui.Mods {}, .TryCode)
     }, if s.hushed { .Some(.Code) } else { .None })
-    if !s.pasted.value.is_empty() { v.text("not", "That is not a link to a Marrow pack. Copy it again, all of it.", k.soft) }
+    v.row("keys", ui.Box { h: .Fixed(PLAY_H), max_w: CARD_W, align: .Center, gap: 12.0 }) { mut v =>
+        press(mut v, "paste", "Paste", .Hug, PLAY_H, k.bone, .PasteCode)
+        press(mut v, "choose", "Choose picture", .Hug, PLAY_H, k.quiet, .ChoosePicture)
+        // Beside the keys, so that nothing moves when it comes.
+        if s.misread { v.row("not", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("words", "That is not a link to a Marrow pack. Copy it again, all of it.", k.soft) } }
+    }
     if s.cards.is_empty() { return }
     v.col("found", ui.Box { w: .Fixed(CARD_W), gap: 4.0 }) { mut v =>
         v.text("label", "In Downloads", k.small)

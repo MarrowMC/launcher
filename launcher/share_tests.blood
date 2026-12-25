@@ -1,0 +1,119 @@
+namespace launcher
+
+test "what stays out of a shared pack is said, with the reason" {
+    let p = Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1" }, Item { id: "rift", name: "Rift", version: "1", on: false }] }
+    assert left_out(p) == ["Rift is off, so it is left out."]
+    p.items.push(Item { id: "own", name: "Own", version: "1", dir: "/dev/own" })
+    p.items.push(Item { id: "jei", name: "JEI", version: "1", on: false })
+    assert left_out(p) == ["Own is only on this computer, so it stays out of what you share.", "Rift and JEI are off, so they are left out."]
+    p.items = [p.items[0].clone()]
+    assert left_out(p).is_empty()
+    // A fine edge stands around the picture on the page.
+    let s = State.open(sample(), [p.clone()], 1_000_000)
+    s.show_pack(0)
+    s.go(.Share)
+    let w = plain_scene(s)
+    let framed = page_id().child("share").child("all").child("framed")
+    let edge = w.rect_of(framed) ?? assert false
+    let inside = w.rect_of(framed.child("card")) ?? assert false
+    assert inside.x == edge.x + 1.0 && inside.y == edge.y + 1.0 && inside.w + 2.0 == edge.w && inside.h + 2.0 == edge.h
+}
+
+priv fn open_keys() -> ui.Id { page_id().child("open").child("all").child("keys") }
+
+/// The same on the page of a pack that somebody shared.
+priv fn offer_keys(s: State) -> ui.Id { page_id().child(turn_key("offer", s.offer_turn)).child("all").child("keys") }
+
+test "what is typed is only called wrong at its end, and then nothing moves" {
+    let s = State.open(sample(), [], 1_000_000)
+    tell_it(mut s, .OpenShared)
+    let choose = plain_scene(s).rect_of(open_keys().child("choose")) ?? assert false
+    let w = ui.Scene.open<Msg>(1024, s.win.w, s.win.h)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Focus { id: code_id() }, paint, react)
+    w.input_with(mut s, .Commit { text: "h" }, paint, react)
+    assert s.pasted.value == "h" && !s.misread && w.rect_of(open_keys().child("not")) is .None
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert s.misread
+    w.invalidate()
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    assert w.rect_of(open_keys().child("not")) is .Some(_) && w.rect_of(open_keys().child("choose")) == .Some(choose)
+    w.input_with(mut s, .Commit { text: "i" }, paint, react)
+    assert !s.misread
+    // What is pasted is whole, wherever the keyboard was on this page.
+    s.pasted.set("")
+    s.pasted_text("no link", open_keys().child("paste"))
+    assert s.pasted.value == "no link" && s.misread && s.notice is .None
+    // A link typed by hand opens with Enter as well.
+    s.pasted.set("https://marrowmc.com/packs/shared/?name=Winter&mods=ember")
+    tell_it(mut s, .TryCode)
+    assert s.offered is .Some(p) && p.name == "Winter"
+}
+
+test "a picture is chosen from anywhere, in the one window there is for that" {
+    let s = State.open(sample(), [], 1_000_000)
+    tell_it(mut s, .OpenShared)
+    tell_it(mut s, .ChoosePicture)
+    tell_it(mut s, .ChoosePicture)
+    tell_it(mut s, .BringPack)
+    let asked = [1u64 for e in s.errands if e is .ChoosePicture]
+    assert s.choosing && asked.len() == 1 && !s.errands.any({ e => e is .ChoosePack })
+    assert Sought.files(.Picture) == "*.png" && Sought.files(.ShaderPack) == "*.zip"
+    assert handed(.None, true) is .ChoseNone(why) && why.contains("no Marrow pack")
+    assert handed(.Some(Shared { name: "A", game: GAME_LATEST }), true) is .Handed { chosen: true, .. }
+    // An empty clipboard is said to be empty, but only here.
+    s.errands.clear()
+    s.pasted_text("", open_keys().child("paste"))
+    assert s.errands[0] is .Held { asked: true }
+}
+
+test "a shared pack is added and played in one press, by way of the account" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.follow("https://marrowmc.com/packs/shared/?name=Winter&mods=ember")
+    assert plain_scene(s).rect_of(offer_keys(s).child("play")) is .Some(_)
+    tell_it(mut s, .TakeAndPlay)
+    assert s.packs.len() == 1 && s.page is .Account && s.bound == .Some(0)
+    let t = State.open(sample(), [], 1_000_000)
+    t.know(me_book())
+    t.follow("https://marrowmc.com/packs/shared/?name=Winter&mods=ember")
+    tell_it(mut t, .TakeAndPlay)
+    assert t.starts.len() == 1 && t.playing is .Some(p) && p.id == t.packs[0].id
+    // Add and play never pre-trusts mods or bypasses the capability prompt or hasty guard.
+    assert t.starts[0].trusted.is_empty() && t.starts[0].approved.is_empty() && t.hasty
+    t.hear(.Wary(["ember", hears("ember")]))
+    tell_it(mut t, .Mend)
+    assert t.packs[0].trusted.is_empty() && t.trouble is .Some(_)
+    tell_it(mut t, .Steady)
+    tell_it(mut t, .Mend)
+    assert t.packs[0].trusted == ["ember", hears("ember")] && t.trouble is .None
+    // One with a mod nobody knows cannot be played yet, nor one with such a shader.
+    for lacks in ["mods=ember,nobody-has-it", "mods=ember&shader=nobody-has-it"] {
+        t.follow("https://marrowmc.com/packs/shared/?name=Other&${lacks}")
+        let w = plain_scene(t)
+        assert w.rect_of(offer_keys(t).child("play")) is .None && w.rect_of(offer_keys(t).child("take")) is .Some(_)
+        let before = t.packs.len()
+        tell_it(mut t, .TakeAndPlay)
+        assert t.packs.len() == before && t.offered is .Some(_)
+    }
+    // Non-local picture paths are rejected before reading.
+    provide { std.sys.MemFs } {
+        assert read_chosen_picture("\\\\server\\share\\card.png") is .ChoseNone(why) && why == NOT_LOCAL
+        assert read_chosen_picture("relative.png") is .ChoseNone(_)
+    }
+}
+
+test "the keys to add as new and to update stand in the same places, whoever made the pack" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "Winter", game: GAME_LATEST, items: [Item { id: "rift", name: "Rift", version: "1" }] }], 1_000_000)
+    let seen: Vec<ui.Rect> = []
+    for theirs in [false, true] {
+        if theirs { s.packs[0].given = ["rift"] }
+        s.follow("https://marrowmc.com/packs/shared/?name=Winter&mods=ember")
+        assert s.packs[0].is_shared() == theirs
+        let w = plain_scene(s)
+        let (take, renew) = (w.rect_of(offer_keys(s).child("take")) ?? assert false, w.rect_of(offer_keys(s).child("renew")) ?? assert false)
+        assert take.x + take.w < renew.x
+        seen.push(ui.Rect { ..take })
+        seen.push(ui.Rect { ..renew })
+    }
+    assert seen[0].x == seen[2].x && seen[1].x == seen[3].x && seen[1].w == seen[3].w
+}

@@ -62,9 +62,10 @@ priv fn scale_for(w: f32, h: f32) -> u64 {
     (std.num.clamp(fits, 1.0, SCALE_MAX) * 1_000.0).to_u64()
 }
 
-priv fn read_args() -> Args needs { std.sys.Env } {
+priv fn read_args() -> Args needs { std.sys.Env } { parse_args(std.os.args()) }
+
+priv fn parse_args(args: Vec<str>) -> Args {
     let a = Args {}
-    let args = std.os.args()
     let i: u64 = 0
     while i < args.len() {
         let value = args.get_cloned(i + 1) ?? ""
@@ -88,11 +89,16 @@ priv fn read_args() -> Args needs { std.sys.Env } {
             "--get" => { a.get = move value; 2 }
             "--time" => { a.time = true; 1 }
             "--proof" => { a.proof = true; 1 }
+            // URL-scheme handlers pass `--` before the URI so an unencoded quote cannot inject flags.
+            "--" => {
+                if args.len() == i + 2 && (value.starts_with(HANDLED) || value.starts_with(SITE)) { a.link = move value }
+                break
+            }
             other => {
                 if other.starts_with(HANDLED) || other.starts_with(SITE) { a.link = other.clone() }
                 // A picture dropped on the launcher's icon, or opened with it. The system gives
                 // the whole path, which the window that is open already can read too.
-                if other.ends_with(".png") && (other.starts_with("/") || other[1..].starts_with(":")) { a.link = other.clone() }
+                if other.ends_with(".png") && (other.starts_with("/") || other.byte(1) == ':') { a.link = other.clone() }
                 1
             }
         }
@@ -301,7 +307,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         let errands = std.mem.take(mut s.errands)
         for errand in move errands {
             let is_refresh = errand is .Refresh
-            let is_choose = errand is .Choose | .ChoosePack
+            let is_choose = errand is .Choose | .ChoosePack | .ChoosePicture
             let is_bring = errand is .BringWorld { .. }
             if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek { .. } || is_refresh) {
                 if is_refresh { s.refreshing = false }
@@ -359,6 +365,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 }
                 .Dropped { id, stock, error } => s.dropped(id, stock, error)
                 .Kept(stock) => s.take_stock(stock)
+                .Linked { to, why } => s.take_links(to, why)
                 .Chose { dir, names, ids } => s.chose(dir, names, ids)
                 .Brought { id, stock, chosen } => s.brought(id, stock, mut ui.Cmds.new<Msg>(), chosen)
                 .ChoseNone(text) => { s.choosing = false; s.note(text.clone()) }
@@ -373,8 +380,9 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     s.take_stock(stock)
                     s.note("Deleted ${size_small(bytes)}.")
                 }
-                .Handed(shared) => {
-                    s.show_offer(shared)
+                .Handed { pack, chosen } => {
+                    if chosen { s.choosing = false }
+                    s.show_offer(pack)
                     s.go(.Open)
                 }
                 .Found(cards) => {
@@ -452,6 +460,7 @@ pub fn main() -> u8 {
         s.user = user_dir()
         s.settings.folders = clean_folders(s.settings.folders, s.user)
         s.program = std.sys.Process.self_path() ?? ""
+        if live { s.meet_links(is_unsettled(root)) }
         if a.card.is_empty() && !a.proof { forget_packed(root); s.take_stock(whole_stock(root)) }
         let book: Option<account.Book> = try account.read_book(root)
         if book is .Some(b) { s.know(b) }

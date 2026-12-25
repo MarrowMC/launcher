@@ -123,7 +123,7 @@ test "versions and copies of a pack hold its shaders" {
 /// What a launcher from before shaders knows of a shared pack.
 @derive(std.Json) priv struct OldShared { priv name: str, priv mods: Vec<SharedMod> = [] }
 
-test "a picture carries shaders, an older launcher passes them over, and a link holds the first" {
+test "a picture carries shaders, an older launcher passes them over, and a link holds them too" {
     let s = shop(one())
     tell_it(mut s, .AddEntry(at_of(s, AMBER)))
     let p = s.packs[0].clone()
@@ -134,11 +134,23 @@ test "a picture carries shaders, an older launcher passes them over, and a link 
     let old = std.json.decode<OldShared>(std.json.encode(shared))?
     assert old.name == "A" && old.mods.len() == 1
     p.items.push(Item { id: "shader/sly", name: "Sly", version: "" })
-    assert p.link() == "https://marrowmc.com/packs/shared/?name=A&mods=bloodstream&shader=amber-dusk"
     let .Some(Link.Shared(l)) = read_link(p.link()) else { assert false; return }
-    assert [i.id.clone() for i in l.items(s.catalogue)] == ["bloodstream", AMBER]
-    // What a link has no room for is not taken away.
-    assert [i.id.clone() for i in p.after(l, s.catalogue)].contains("shader/sly")
+    // The link says what the picture does. The site shows the one in `shader`.
+    assert [m.i.clone() for m in l.shaders] == [m.i.clone() for m in p.shared().shaders] && l.shaders.len() == 2
+    assert p.link().starts_with("https://marrowmc.com/packs/shared/?name=A&mods=bloodstream&shader=amber-dusk&shaders=")
+    p.items.pop()?
+    assert p.link() == "https://marrowmc.com/packs/shared/?name=A&mods=bloodstream&shader=amber-dusk"
+    let .Some(Link.Shared(first)) = read_link(p.link()) else { assert false; return }
+    assert [i.id.clone() for i in first.items(s.catalogue)] == ["bloodstream", AMBER]
+    let .Some(Link.Shared(odd)) = read_link("https://marrowmc.com/packs/shared/?name=A&mods=jei&shader=sly&shaders=sly,../x,sly,dusk#top") else { assert false; return }
+    assert [m.i.clone() for m in odd.shaders] == ["sly", "dusk"]
+    // Empty or disjoint `shaders` never drops a valid single `shader`, and `shader` stays a single id.
+    let .Some(Link.Shared(empty_list)) = read_link("marrow://install/shared?name=A&mods=jei&shader=sly&shaders=") else { assert false; return }
+    assert [m.i.clone() for m in empty_list.shaders] == ["sly"]
+    let .Some(Link.Shared(both)) = read_link("marrow://install/shared?name=A&mods=jei&shader=sly&shaders=dusk%2Camber") else { assert false; return }
+    assert [m.i.clone() for m in both.shaders] == ["dusk", "amber", "sly"]
+    let .Some(Link.Shared(comma_one)) = read_link("marrow://install/shared?name=A&mods=jei&shader=sly,dusk") else { assert false; return }
+    assert comma_one.shaders.is_empty()
     let .Some(Link.Shared(plain)) = read_link("https://marrowmc.com/packs/shared/?name=A&mods=jei&shader=../x") else { assert false; return }
     assert plain.shaders.is_empty()
     let evil = shared.clone()

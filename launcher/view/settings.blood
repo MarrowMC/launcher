@@ -2,11 +2,13 @@
 /// its keys at the end.
 namespace launcher
 
+/// A line is at least this tall, and grows with its words.
+priv const SETTING_H: f32 = 84.0
+
 priv fn setting(mut v: ui.View<Msg>, key: str, what: str, how: str, k: Kit, keys: |mut ui.View<Msg>| -> ()) {
-    v.row(key, ui.Box { h: .Fixed(84.0), align: .Center, gap: 24.0 }) { mut v =>
+    v.row(key, ui.Box { min_h: SETTING_H, align: .Center, gap: 24.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
         v.col("words", ui.Box { gap: 4.0, style: k.clip }) { mut v =>
             v.text("what", what, k.strong)
-            // The line has room for two of these, so in a small window none is cut.
             v.text_box("how", how, .Fill, .Hug, k.soft)
         }
         v.row("keys", ui.Box { w: .Hug, align: .Center, gap: 12.0 }) { mut v => keys(mut v) }
@@ -14,15 +16,17 @@ priv fn setting(mut v: ui.View<Msg>, key: str, what: str, how: str, k: Kit, keys
     hair_h(mut v, "${key}-end", k)
 }
 
-priv fn step_key(mut v: ui.View<Msg>, key: str, m: Mark, k: Kit, move msg: Msg) {
+/// A key with only a mark on it. `what` it does is for whoever hears the page instead of seeing it.
+priv fn step_key(mut v: ui.View<Msg>, key: str, what: str, m: Mark, k: Kit, move msg: Msg) {
     cap(mut v, key, .Fixed(KEY_H), KEY_H, .Center, 0.0, k.quiet, move msg) { mut v => mark(mut v, "mark", m, k.look.text) }
+    v.describe(0u8, what)
 }
 
 /// Less, how much it is now, and more.
 priv fn memory_keys(mut v: ui.View<Msg>, now: u64, k: Kit, less: Msg, more: Msg) {
-    step_key(mut v, "less", .Less, k, less.clone())
+    step_key(mut v, "less", "Less memory", .Less, k, less.clone())
     v.row("now", ui.Box { w: .Fixed(56.0), justify: .Center }) { mut v => v.text("words", gigabytes(now), k.strong) }
-    step_key(mut v, "more", .Plus, k, more.clone())
+    step_key(mut v, "more", "More memory", .Plus, k, more.clone())
 }
 
 priv fn settings_page(mut v: ui.View<Msg>, s: State, k: Kit) {
@@ -33,16 +37,25 @@ priv fn settings_page(mut v: ui.View<Msg>, s: State, k: Kit) {
             let own = s.settings.memory_mb > 0
             let how = if own { "You chose this. Marrow would use ${gigabytes(usual)}." } else { "Marrow chose this for a computer with ${gigabytes((s.ram_mb + 512) / 1_024 * 1_024)}." }
             setting(mut v, "memory", "Memory for Minecraft", how, k) { mut v =>
-                if own { press(mut v, "usual", "Let Marrow choose", .Hug, KEY_H, k.quiet, .MemoryUsual) }
+                if own { press(mut v, "usual", "Reset", .Hug, KEY_H, k.quiet, .MemoryUsual) }
                 memory_keys(mut v, if own { s.settings.memory_mb } else { usual }, k, .Memory(false), .Memory(true))
             }
-            let linked = !s.settings.links.is_empty() && s.settings.links == s.program
-            setting(mut v, "links", "Open links from marrowmc.com here", "Install on the site opens the mod or pack in this window. Nothing is added until you say so.", k) { mut v => switch(mut v, "on", linked, k, .Links(!linked)) }
+            if can_open_links() {
+                let linked = s.linked()
+                let what = if s.links_away { "They open in another program now. Turn this on to have them open here." } else { "Install on the site opens the mod or pack in this window. Nothing is added until you say so." }
+                setting(mut v, "links", "Open links from marrowmc.com here", what, k) { mut v => switch(mut v, "on", "Open links from marrowmc.com here", linked, k, .Links(!linked)) }
+            }
             // Its line is always there, so nothing below it moves when it is pressed.
             let unused = s.idle_bytes()
-            setting(mut v, "spare", "Unused cache", if unused == 0 { "Nothing to clear. Every download is in a pack." } else { "${size_small(unused)} of downloads that no pack uses. They can be downloaded again." }, k) { mut v => if unused > 0 { press(mut v, "tidy", "Clear", .Hug, KEY_H, k.quiet, .Tidy) } }
-            setting(mut v, "folder", "Your files", s.folder, k) { mut v => press(mut v, "open", "Open folder", .Hug, KEY_H, k.quiet, .OpenFolder) }
+            setting(mut v, "spare", "Unused cache", if unused == 0 { "Nothing to clear. Every download is in a pack." } else { "${size_small(unused)} of downloads that no pack uses." }, k) { mut v => if unused > 0 { press(mut v, "tidy", "Clear", .Hug, KEY_H, k.quiet, .Tidy) } }
+            setting(mut v, "folder", "Your files", own_folder(s), k) { mut v => press(mut v, "open", "Open folder", .Hug, KEY_H, k.quiet, .OpenFolder) }
             renewal_rows(mut v, s, k)
         }
     }
+}
+
+/// Where everything is kept, from the player's own folder on, or else as this computer writes it.
+priv fn own_folder(s: State) -> str {
+    let short = folder_words(plain_dir(s.folder), s.user)
+    if short.starts_with("~") { short } else { s.folder.clone() }
 }

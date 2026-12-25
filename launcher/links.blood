@@ -19,7 +19,8 @@ pub fn read_link(text: str) -> Option<Link> {
         end += 1
     }
     let url = text[start..end]
-    let path = url[(if url.starts_with(HANDLED) { HANDLED.len() } else { SITE.len() })..].clone()
+    let raw_path = url[(if url.starts_with(HANDLED) { HANDLED.len() } else { SITE.len() })..].clone()
+    let path = raw_path[0..raw_path.find("#") ?? raw_path.len()].clone()
     let ask = path.find("?") ?? path.len()
     let query = if ask < path.len() { path[ask + 1..].clone() } else { "" }
     let head = path[0..ask].clone()
@@ -41,25 +42,34 @@ pub fn read_link(text: str) -> Option<Link> {
     }
 }
 
+/// The ids in a list with commas, each of them once.
+priv fn named_in(list: str, most: u64) -> Vec<SharedMod> {
+    let out: Vec<SharedMod> = []
+    for id in list.split(",") {
+        if out.len() >= most { break }
+        if is_id(id) && !out.any({ m => m.i == id }) { out.push(SharedMod { i: "${id}", v: "" }) }
+    }
+    move out
+}
+
 priv fn shared_link(query: str) -> Option<Link> {
     let name = (std.url.query_param(query, "name") ?? "").trim().clone()
-    let list = std.url.query_param(query, "mods") ?? ""
-    let mods: Vec<SharedMod> = []
-    for id in list.split(",") {
-        if mods.len() == MODS_MAX { break }
-        if is_id(id) && !mods.any({ m => m.i == id }) { mods.push(SharedMod { i: "${id}", v: "" }) }
-    }
+    let mods = named_in(std.url.query_param(query, "mods") ?? "", MODS_MAX)
     if mods.is_empty() { return .None }
-    let shader = std.url.query_param(query, "shader") ?? ""
-    let shaders: Vec<SharedMod> = if is_id(shader) { [SharedMod { i: "${shader}", v: "" }] } else { [] }
+    // Keep the ordered `shaders` list first, then a valid single `shader` (deduplicated).
+    let room = MODS_MAX - mods.len()
+    let shaders = named_in(std.url.query_param(query, "shaders") ?? "", room)
+    let one = std.url.query_param(query, "shader") ?? ""
+    if shaders.len() < room && is_id(one) && !shaders.any({ m => m.i == one }) { shaders.push(SharedMod { i: "${one}", v: "" }) }
     .Some(Link.Shared(Shared { name: if tidy(name, NAME_MAX) { name } else { "Shared pack" }, game: GAME_LATEST.clone(), mods, shaders }))
 }
 
 /// Whether that page would open as a pack again. One without mods from the catalogue does not.
 pub fn Pack.has_link(p: Pack) -> bool { read_link(p.link()) is .Some(.Shared(_)) }
 
-/// The pack as a page on Marrow's site. It names the mods that are on and the first shader, since
-/// the site reads one, and nothing else about it.
+/// The pack as a page on Marrow's site. It names the mods and shaders that are on, and nothing else
+/// about it. The site reads one shader, so that one stands alone in `shader`, and `shaders` has all
+/// of them for the launcher.
 pub fn Pack.link(p: Pack) -> str {
     let named = ""
     std.url.push_with_query(mut named, "${SITE}packs/shared/", "name", p.name)
@@ -69,5 +79,8 @@ pub fn Pack.link(p: Pack) -> str {
     if shaders.is_empty() { return move out }
     let whole = ""
     std.url.push_with_query(mut whole, out, "shader", shaders[0])
-    move whole
+    if shaders.len() == 1 { return move whole }
+    let all = ""
+    std.url.push_with_query(mut all, whole, "shaders", std.text.join(shaders, ","))
+    move all
 }

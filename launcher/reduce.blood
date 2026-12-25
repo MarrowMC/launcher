@@ -56,6 +56,13 @@ priv fn pack_id(s: State) -> str {
     }
 }
 
+/// Has the system's own window ask for a folder or a file. There is one such window at a time.
+priv fn State.choose_by(mut s: State, move how: Errand) {
+    if s.choosing || s.errands.any({ e => e is .Choose | .ChoosePack | .ChoosePicture }) { return }
+    s.choosing = true
+    s.errands.push(move how)
+}
+
 priv fn make_pack(mut s: State) -> u64 {
     s.keep_new(Pack { id: pack_id(s), name: fresh_name(s.packs, "New pack"), game: GAME_LATEST, art: WORLDS[s.packs.len() % WORLDS.len()].clone() })
 }
@@ -477,8 +484,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             if s.may_slide(mut cmds) { s.errands.push(.LetGo(id.clone())) }
         }
-        .AddFolder => if !s.choosing && !s.errands.any({ e => e is .Choose | .ChoosePack }) { s.choosing = true; s.errands.push(.Choose) }
-        .BringPack => if !s.choosing && !s.errands.any({ e => e is .Choose | .ChoosePack }) { s.choosing = true; s.errands.push(.ChoosePack) }
+        .AddFolder => s.choose_by(.Choose)
+        .BringPack => s.choose_by(.ChoosePack)
         .AddPacked(id) => if id != s.left && is_packed(id) && is_stem(stem_of(id)) && s.here(id) && !s.plays_packed(id) { add_packed(mut s, id, mut cmds) }
         .DropPacked(id) => if is_packed(id) && s.at is .Some(ix) && s.packs[ix].index(id) is .Some(item) { s.leaves(id, mut cmds); remove(mut s, item, mut cmds) }
         .DropFolder(i) => if i < s.settings.folders.len() && s.may_slide(mut cmds) {
@@ -528,8 +535,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.settings.memory_mb = 0
             s.errands.push(.Settle(s.settings.clone()))
         }
-        .Links(on) => {
+        .Links(on) => if can_open_links() {
             s.settings.links = if on { s.program.clone() } else { "" }
+            s.links_away = false
             s.errands.push(.Link(on))
             s.errands.push(.Settle(s.settings.clone()))
         }
@@ -775,19 +783,33 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenShared => {
             s.offered = .None
             s.pasted.set("")
+            s.misread = false
             s.go(.Open)
             s.attend(mut cmds, .Code)
         }
         .Code(change) => {
             s.hushed = false
+            s.misread = false
             let was = s.pasted.value.clone()
             let _ = s.pasted.apply_change(change)
             s.typed(.Code, was)
         }
         .PasteCode => s.to_paste = true
+        .ChoosePicture => s.choose_by(.ChoosePicture)
+        .TryCode => {
+            let text = s.pasted.value.trim().clone()
+            if read_link(text) is .Some(_) { s.follow(text) } else { s.misread = !text.is_empty() && s.offered is .None }
+        }
         .TakeCode => {
             let .Some(shared) = std.mem.take(mut s.offered) else { return }
             take(mut s, shared, mut cmds)
+        }
+        .TakeAndPlay => {
+            let .Some(peek) = s.offered else { return }
+            if s.twin(peek) is .Some(_) || peek.items(s.catalogue).any({ i => s.catalogue.find(i.id) is .None }) { return }
+            let .Some(shared) = std.mem.take(mut s.offered) else { return }
+            take(mut s, shared, mut cmds)
+            play_seen(mut s, mut cmds)
         }
         .RenewCode => {
             let .Some(shared) = std.mem.take(mut s.offered) else { return }

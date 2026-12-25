@@ -1,0 +1,60 @@
+namespace launcher
+
+priv fn account_words() -> ui.Id { page_id().child("account").child("words") }
+
+test "a face has nothing printed beside it, so the page has no seam there" {
+    let white = image.Image { w: 40u32, h: 40u32, pixels: [255u8 for _ in 0u64..6_400] }
+    let i = print(beside(white, 24), 2, true)
+    let across = i.w.to_u64()
+    let printed: u64 = 0
+    for y in 0..i.h.to_u64() {
+        for x in 0..across {
+            let seen = i.pixels[(y * across + x) * 4 + 3] > 0u8
+            if x < 48 { assert !seen } else if seen { printed += 1 }
+        }
+    }
+    assert printed > 0
+}
+
+test "a sign-in that failed offers the way on that fits, and its page of help by name" {
+    let s = State.open(sample(), [], 1_000_000)
+    assert again_words(.NotOwned) == "Try another account" && help_words(.NotOwned) == "Get Minecraft"
+    assert again_words(.NoName) == "Sign in again" && again_words(.Offline) == "Try again"
+    let all: Vec<account.Error> = [.NoXbox, .Terms, .Child, .Guardian, .Country, .AgeCheck, .Banned, .NotOwned, .NoName, .Busy, .Offline, .Expired, .NoKeychain]
+    small_window(mut s)
+    s.enter(.Account)
+    for e in all {
+        // Nobody is sent to a page without being told what for.
+        assert (account.help(e) is .Some(_)) == (help_words(e) != "Get help")
+        s.turned = .Some(e)
+        let w = plain_scene(s)
+        let sign = w.rect_of(account_words().child("keys").child("sign")) ?? assert false
+        assert sign.y + sign.h < s.win.h && (w.rect_of(account_words().child("keys").child("help")) is .Some(_)) == (account.help(e) is .Some(_))
+    }
+}
+
+test "only what is under way shows that it is" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.enter(.Account)
+    let mark = account_words().child("say").child("waiting")
+    let steps: Vec<(Option<account.Step>, bool)> = [(.None, true), (.Some(.Xbox), true), (.Some(.Minecraft), true), (.Some(.Code { code: "ABCD", url: "https://www.microsoft.com/link" }), false), (.Some(.Browser { url: "https://login.live.com" }), false)]
+    for (step, works) in steps {
+        s.entering = .Some(Entering { way: .Code, step: step.clone() })
+        assert (plain_scene(s).rect_of(mark) is .Some(_)) == works
+    }
+}
+
+test "everyone who signed in has a name under their face, and all of them have room" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.know(account.Book { chosen: "u0", accounts: [account.Account { uuid: "u${i}", name: "Player_Number_${i}" } for i in 0..9] })
+    small_window(mut s)
+    s.enter(.Account)
+    let w = plain_scene(s)
+    let line = page_id().child("account").child("others").child("line").child("who")
+    for i in 0u64..9 {
+        let r = w.rect_of(line.index(i).child("name")) ?? assert false
+        assert r.w > 40.0 && r.x + r.w <= s.win.w - EDGE + 0.5 && r.y + r.h < s.win.h
+    }
+    let keys = w.rect_of(account_words().child("keys").child("out")) ?? assert false
+    assert keys.y + keys.h < (w.rect_of(line.index(0)) ?? assert false).y
+}

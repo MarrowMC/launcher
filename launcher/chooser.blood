@@ -47,13 +47,15 @@ priv const IN_PROCESS: u32 = 1u32
 priv const CANCELLED: i32 = -2_147_023_673i32
 priv const FOLDER_LEN_MAX: u64 = 4_096
 
-/// What to choose: the folder a mod is in, or a shader pack.
-@derive(Copy, Eq, Show) pub enum Sought { Folder, ShaderPack }
+/// What to choose: the folder a mod is in, a shader pack, or the picture of a shared pack.
+@derive(Copy, Eq, Show) pub enum Sought { Folder, ShaderPack, Picture }
 
-priv fn Sought.title(w: Sought) -> str { match w { .Folder => "Choose the folder your mod is in", .ShaderPack => "Choose a shader pack" } }
-priv fn Sought.key(w: Sought) -> str { match w { .Folder => "Add folder", .ShaderPack => "Add shader pack" } }
-priv const PACK_KIND: str = "Shader packs (*.zip)"
-priv const PACK_FILES: str = "*.zip"
+priv fn Sought.title(w: Sought) -> str { match w { .Folder => "Choose the folder your mod is in", .ShaderPack => "Choose a shader pack", .Picture => "Choose the picture of a pack" } }
+priv fn Sought.key(w: Sought) -> str { match w { .Folder => "Add folder", .ShaderPack => "Add shader pack", .Picture => "Open picture" } }
+/// The only files the window shows, in words.
+pub fn Sought.kind(w: Sought) -> str { match w { .Folder => "", .ShaderPack => "Shader packs (*.zip)", .Picture => "Pictures (*.png)" } }
+/// The same as a pattern.
+pub fn Sought.files(w: Sought) -> str { match w { .Folder => "", .ShaderPack => "*.zip", .Picture => "*.png" } }
 
 /// The most folders of a player's own that are kept in `launcher.json`.
 pub const FOLDERS_KEPT: u64 = 64
@@ -108,15 +110,15 @@ priv fn put_words(mut into: Vec<u8>, text: str) {
     for unit in wide_words(text) { into.push((unit & 0xffu16).to_u8()); into.push((unit >> 8).to_u8()) }
 }
 
-/// Has the window show only `.zip` files: a list of one, two addresses long, and the words they lead
+/// Has the window show only one kind of file: a list of one, two addresses long, and the words they lead
 /// to right after it. Returns what to free once the window is closed.
-priv fn only_zips(box: u64) -> u64 needs { Chooser } {
+priv fn only_files(box: u64, what: Sought) -> u64 needs { Chooser } {
     let f = slot(box, AT_SET_KINDS)
     if f == 0 { return 0 }
     let words: Vec<u8> = []
-    put_words(mut words, PACK_KIND)
+    put_words(mut words, what.kind())
     let second = words.len()
-    put_words(mut words, PACK_FILES)
+    put_words(mut words, what.files())
     let at = Chooser.room(0u32, 16 + words.len())
     if at == 0 { return 0 }
     let all: Vec<u8> = []
@@ -139,7 +141,7 @@ priv fn choose_here(what: Sought) -> Chosen needs { Chooser } {
     let (f_how, f_title, f_key, f_show, f_result) = (slot(box, AT_SET_HOW), slot(box, AT_SET_TITLE), slot(box, AT_SET_KEY), slot(box, AT_SHOW), slot(box, AT_RESULT))
     if f_how == 0 || f_title == 0 || f_key == 0 || f_show == 0 || f_result == 0 { return .NoWindow }
     if Chooser.set_how(f_how, box, if what is .Folder { FOLDERS_ONLY } else { ONE_FILE }) != 0i32 { return .NoWindow }
-    if what is .ShaderPack { kinds = only_zips(box) }
+    if !(what is .Folder) { kinds = only_files(box, what) }
     let title = wide_words(what.title())
     let ok = wide_words(what.key())
     let _ = Chooser.set_words(f_title, box, title.view_of())
@@ -181,6 +183,11 @@ priv fn read_choice(got: std.sys.Output, mac: bool) -> Option<Chosen> {
     }
 }
 
+/// Asks for one file on a Mac, of these `types`.
+priv fn mac_file(types: str, title: str) -> Vec<str> {
+    ["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose file of type ${types} with prompt (item 1 of argv))", "-e", "end run", "--", title.clone()]
+}
+
 /// Shows the window and waits until it is closed. Belongs on a worker.
 pub fn choose(what: Sought) -> Chosen needs { Chooser, std.sys.Process } {
     if std.os.target() is .Windows { return choose_here(what) }
@@ -188,9 +195,10 @@ pub fn choose(what: Sought) -> Chosen needs { Chooser, std.sys.Process } {
     let title = what.title()
     let ways: Vec<Vec<str>> = match (what, mac) {
         (.Folder, true) => [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose folder with prompt (item 1 of argv))", "-e", "end run", "--", title]]
-        (.ShaderPack, true) => [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose file of type {\"public.zip-archive\", \"zip\"} with prompt (item 1 of argv))", "-e", "end run", "--", title]]
+        (.ShaderPack, true) => [mac_file("{\"public.zip-archive\", \"zip\"}", title)]
+        (.Picture, true) => [mac_file("{\"public.png\", \"png\"}", title)]
         (.Folder, false) => [["zenity", "--file-selection", "--directory", "--title=${title}"], ["kdialog", "--title", title, "--getexistingdirectory"]]
-        (.ShaderPack, false) => [["zenity", "--file-selection", "--file-filter=${PACK_KIND} | ${PACK_FILES}", "--title=${title}"], ["kdialog", "--title", title, "--getopenfilename", ".", PACK_FILES]]
+        (_, false) => [["zenity", "--file-selection", "--file-filter=${what.kind()} | ${what.files()}", "--title=${title}"], ["kdialog", "--title", title, "--getopenfilename", ".", what.files()]]
     }
     for way in ways {
         let cmd = std.sys.argv_command(way.clone())

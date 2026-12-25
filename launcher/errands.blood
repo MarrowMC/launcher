@@ -7,8 +7,9 @@ pub enum Errand {
     Card { code: str, name: str, art: str }
     /// Draw the same card, ready to paste into a chat.
     Copy { code: str, art: str }
-    /// Look for a pack in a picture that was copied, or in the picture at a path.
-    Held
+    /// Look for a pack in a picture that was copied, or in the picture at a path. `asked` when the
+    /// player is on the page for that, and is told when nothing was copied.
+    Held { asked: bool }
     Picture(str)
     /// Look for the worlds in this pack.
     Worlds(str)
@@ -27,6 +28,9 @@ pub enum Errand {
     Settle(Settings)
     /// Have the system open `marrow://` links here, or no longer.
     Link(bool)
+    /// See who opens them as the launcher starts, and take them when nobody does. `had` is the
+    /// launcher that opened them last, or nothing on the very first start.
+    MeetLinks { had: str }
     /// Add up the files no pack uses any more, or delete them, and these mods and shaders with them.
     Weigh
     Tidy(Vec<str>)
@@ -41,6 +45,8 @@ pub enum Errand {
     Choose
     /// Let the player choose a shader pack, and keep it in the library.
     ChoosePack
+    /// Let the player choose the picture of a pack, to open it.
+    ChoosePicture
     /// Ask the registry what is new, or for one entry in full.
     Refresh
     Detail { id: str, pack: bool }
@@ -48,8 +54,8 @@ pub enum Errand {
 
 pub enum News {
     Say(str)
-    /// The pack in a picture somebody pasted or opened.
-    Handed(Shared)
+    /// The pack in a picture somebody pasted, opened or chose.
+    Handed { pack: Shared, chosen: bool }
     Found(Vec<Shared>)
     Lives { id: str, worlds: Vec<World> }
     /// All worlds in a pack, and those found elsewhere on this computer.
@@ -63,6 +69,8 @@ pub enum News {
     Tidied { bytes: u64, stock: Vec<store.Stock> }
     /// Outcome of taking away the shader pack `id`; `error` is empty when it succeeded.
     Dropped { id: str, stock: Vec<store.Stock>, error: str }
+    /// Whether links open here now, or in another program, and what went wrong.
+    Linked { to: LinksGo, why: str }
     /// What is in the library now.
     Kept(Vec<store.Stock>)
     /// Local mods found by a scan, or `.None` when the scan was cancelled.
@@ -217,14 +225,14 @@ priv fn copy_card(home: str, code: str, art: str) -> bool needs { std.sys.Clock,
     copy_png(bytes.view_of())
 }
 
-/// The pack in what was copied: a picture out of a chat, or a picture's file. Nothing is said when
-/// no picture was copied at all.
-priv fn copied(home: str) -> News needs { std.sys.Clock, std.sys.Fs, Clip } {
+/// The pack in what was copied: a picture out of a chat, or a picture's file. When no picture was
+/// copied at all, only who `asked` hears of it.
+priv fn copied(home: str, asked: bool) -> News needs { std.sys.Clock, std.sys.Fs, Clip } {
     if copied_file() is .Some(path) {
         if path.ends_with(".png") { return handed(read_file(path)) }
         if game.has_zip_ext(path) { return keep(home, path, false) }
     }
-    match copied_png(CARD_MAX) { .Some(bytes) => handed(read_picture(bytes)), .None => .Say("") }
+    match copied_png(CARD_MAX) { .Some(bytes) => handed(read_picture(bytes)), .None => .Say(if asked { "There is nothing to paste. Copy the link or the picture first." } else { "" }) }
 }
 
 /// Brings a shader pack into the library.
@@ -235,9 +243,13 @@ priv fn keep(home: str, path: str, chosen: bool) -> News needs { std.sys.Fs } {
     }
 }
 
-priv fn handed(found: Option<Shared>) -> News {
-    match found { .Some(s) => .Handed(s.clone()), .None => .Say("There is no Marrow pack in that picture. Ask for the original, or for the link.") }
+priv fn handed(found: Option<Shared>, chosen: bool = false) -> News {
+    let none = "There is no Marrow pack in that picture. Ask for the original, or for the link."
+    match found { .Some(s) => .Handed { pack: s.clone(), chosen }, .None => if chosen { .ChoseNone(none) } else { .Say(none) } }
 }
+
+/// Why no window to choose a file in came up.
+priv fn no_window() -> str { if std.os.target() is .Linux { "This desktop has no window to choose a file in. Install zenity or kdialog, and try again." } else { "Could not open a window to choose a file." } }
 
 priv fn save_card(dir: str, code: str, name: str, art: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir)?
@@ -252,8 +264,18 @@ priv fn save_card(dir: str, code: str, name: str, art: str) -> str needs { std.s
 }
 
 priv fn read_file(path: str) -> Option<Shared> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded(path, CARD_MAX) ?? return .None
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, CARD_MAX) ?? return .None
     read_picture(bytes.view_of())
+}
+
+/// Validates a picture chosen in the system dialog as a local, non-symlink regular file before reading.
+priv fn read_chosen_picture(path: str) -> News needs { std.sys.Fs } {
+    let (clean, st) = match check_chosen_file(path, "Choose a .png picture file.") {
+        .Ok(ok) => ok
+        .Err(why) => return .ChoseNone(why)
+    }
+    if st.len > CARD_MAX { return .ChoseNone("That picture is too large to be a Marrow pack.") }
+    handed(read_file(clean), true)
 }
 
 priv fn read_picture(bytes: [u8]) -> Option<Shared> {
@@ -377,7 +399,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             }
             .Shots(id) => .Took { id: id.clone(), shots: find_shots(home, id) }
             .Copy { code, art } => .Say(if copy_card(home, code, art) { "Picture copied. Paste it into a chat." } else { "Could not copy the picture. Save it instead." })
-            .Held => copied(home)
+            .Held { asked } => copied(home, asked)
             .Picture(path) => handed(read_file(path))
             .Find => .Found(find_cards(dir))
             .Visit(url) => {
@@ -389,7 +411,8 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 .Say("")
             }
             .Settle(s) => .Say(if write_settings(home, s) { "" } else { "Could not save your settings. Check free disk space." })
-            .Link(on) => .Say(if open_links(on) { "" } else { "The system did not let Marrow open its links." })
+            .Link(on) => turn_links(on)
+            .MeetLinks { had } => meet_links(had)
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
             .Tidy(ids) => try { .Tidied { bytes: clear_cache(home, ids)?, stock: whole_stock(home) } } catch { e => { let _ = done.send(.Kept(whole_stock(home))); let a = e.advice(); .Say("${a.said} ${a.todo}") } }
             .Seek { own, known, without } => {
@@ -400,7 +423,12 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .ChoosePack => match choose(.ShaderPack) {
                 .Dir(path) => keep(home, path, true)
                 .Nothing => .ChoseNone("")
-                .NoWindow => .ChoseNone(if std.os.target() is .Linux { "This desktop has no window to choose a file in. Install zenity or kdialog, and try again." } else { "Could not open a window to choose a file." })
+                .NoWindow => .ChoseNone(no_window())
+            }
+            .ChoosePicture => match choose(.Picture) {
+                .Dir(path) => read_chosen_picture(path)
+                .Nothing => .ChoseNone("")
+                .NoWindow => .ChoseNone(no_window())
             }
             .Choose => match choose(.Folder) {
                 .Dir(raw) => {
@@ -451,53 +479,4 @@ priv fn clear_cache(home: str, ids: Vec<str>) -> u64 needs { std.sys.Clock, std.
         } else { freed += store.let_go(home, id)? }
     }
     freed + store.tidy(home)?.bytes
-}
-
-/// A path as one word of a `.desktop` file's `Exec`, or nothing when it is empty or holds a control
-/// byte that could break or inject a line. What a shell would read as its own is escaped once for
-/// the word and once more for the file. A plain path stays bare, because the `xdg-open` of small
-/// desktops cannot read a quoted one.
-priv fn exec_word(path: str) -> Option<str> {
-    if path.is_empty() { return .None }
-    let odd = false
-    for i in 0..path.len() {
-        let b = path.byte(i)
-        if b < ' ' || b == 0x7fu8 { return .None }
-        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '.' || b == '-' || b == '_'
-        if !plain { odd = true }
-    }
-    if !odd { return .Some(path.clone()) }
-    let word = path.replace("\\", "\\\\\\\\")
-    for c in ["\"", "`", "$$"] { word = word.replace(c, "\\\\${c}") }
-    .Some("\"${word.replace("%", "%%")}\"")
-}
-
-/// Has Windows or Linux hand `marrow://` links to this program, for this player only. On a Mac the
-/// app says so itself.
-priv fn open_links(on: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    if std.os.macos() { return true }
-    let me = std.sys.Process.self_path() ?? return false
-    if std.os.windows() {
-        let key: str = "HKCU\\Software\\Classes\\marrow"
-        if !on { return registry(["delete", key, "/f"]) }
-        return registry(["add", key.clone(), "/ve", "/d", "URL:Marrow", "/f"]) && registry(["add", key.clone(), "/v", "URL Protocol", "/d", "", "/f"])
-            && registry(["add", "${key}\\shell\\open\\command", "/ve", "/d", "\"${me.replace("/", "\\")}\" \"%1\"", "/f"])
-    }
-    let user = std.sys.Env.var_non_empty("HOME") ?? return false
-    let dir = "${xdg_dir("XDG_DATA_HOME", "${user}/.local/share")}/applications"
-    let file = "${dir}/marrow-links.desktop"
-    try {
-        if !on { if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }; return true }
-        let .Some(exec) = exec_word(me) else { return false }
-        std.sys.Fs.make_dir_all(dir)?
-        std.sys.Fs.write_atomic(file, "[Desktop Entry]\nType=Application\nName=Marrow\nExec=${exec} %u\nNoDisplay=true\nMimeType=x-scheme-handler/marrow;\n")?
-        std.sys.Process.run_status(std.sys.argv_command(["xdg-mime", "default", "marrow-links.desktop", "x-scheme-handler/marrow"]))?.status is .Code { code: 0 }
-    } catch { std.sys.IoError { .. } => false }
-}
-
-priv fn registry(args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process } {
-    let all: Vec<str> = [game.windows_program("reg.exe") ?? return false]
-    for a in args { all.push(a.clone()) }
-    let out = std.sys.Process.run_status(std.sys.argv_command(all)) ?? return false
-    out.status is .Code { code: 0 }
 }
