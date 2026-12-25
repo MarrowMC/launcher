@@ -142,3 +142,15 @@ test "without a keychain a player hears so before they sign in" {
         assert r == .Err(.NoKeychain) && Script.heard().is_empty()
     }
 }
+
+test "giving up during the last request keeps neither tokens nor the account" {
+    provide { Secrets.Memory, Turns.Live, Play.Live, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Random.Live, std.sys.MemFs, std.tasks.PoolTasks } {
+        Script.say("/devicecode", 200, TICKET)
+        Script.say("/token", 200, tokens(1))
+        say_rest(1)
+        // Cancel only once all 7 requests (including the final profile lookup) have completed.
+        let r: Result<Account, Error> = try sign_in(nobody(), HOME, .Code, { _ => () }, { => Script.heard().len() >= 7 })
+        assert r == .Err(.Cancelled) && Script.heard().len() == 7
+        assert Secrets.read(ALEX)? is .None && read_book(HOME)?.accounts.is_empty()
+    }
+}

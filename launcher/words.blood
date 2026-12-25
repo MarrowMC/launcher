@@ -3,11 +3,13 @@
 namespace launcher
 
 pub enum Word {
-    /// Everyone who has signed in, as it is now.
-    Known(account.Book)
-    Entering(account.Step)
-    /// Signing in came to nothing, or an account could not be changed. Says nothing about a game.
-    Turned(account.Error)
+    /// Everyone who has signed in, as it is now. `n` is the number of the sign-in that this comes of,
+    /// or 0 when an account was changed.
+    Known { n: u64, book: account.Book }
+    Entering { n: u64, step: account.Step }
+    /// Signing in came to nothing, or an account could not be changed, with the same number. Says
+    /// nothing about a game.
+    Turned { n: u64, why: account.Error }
     /// Nobody was let in to the game that was about to start.
     NoPass(account.Error)
     Getting(game.Progress)
@@ -354,8 +356,8 @@ pub fn State.asked_of(s: State, p: Pack, f: Fix) -> Vec<str> {
     move out
 }
 
-/// A sign-in under way. `step` is empty until Microsoft has been asked.
-pub struct Entering { pub way: account.Way, pub step: Option<account.Step> = .None }
+/// A sign-in under way, and which one it is. `step` is empty until Microsoft has been asked.
+pub struct Entering { pub n: u64 = 0, pub way: account.Way, pub step: Option<account.Step> = .None }
 
 /// The account that plays, if anyone has signed in.
 pub fn State.me(s: State) -> Option<u64> { s.book.index(s.book.chosen) }
@@ -403,14 +405,17 @@ pub fn State.hear(mut s: State, move w: Word) {
         }
         .Stocked(all) => s.take_stock(all)
         .Without(ids) => for id in ids { if s.later.lookup(id) is .None { s.later.insert(id.clone(), later_words(.NoBuild)) } }
-        .Known(book) => {
-            let came = s.entering is .Some(_)
+        .Known { n, book } => {
+            let came = s.is_entering(n)
+            s.know(move book)
+            if s.me() is .Some(i) { s.renew_face(s.book.accounts[i].uuid.clone()) }
+            // An account was changed, or a sign-in that was called off came through after all. The one
+            // under way goes on.
+            if !came && s.entering is .Some(_) { return }
             // They are still looking at the browser.
             if came { s.forward = true }
             s.entering = .None
             s.turned = .None
-            s.know(move book)
-            if s.me() is .Some(i) { s.renew_face(s.book.accounts[i].uuid.clone()) }
             // Whoever signed in on the way to a game is still on the way to it. What has arrived for
             // it is kept, and playing carries on from there.
             let to = s.packs.find_index({ p => p.id == s.bound })
@@ -423,31 +428,36 @@ pub fn State.hear(mut s: State, move w: Word) {
                 s.start(into)
             }
         }
-        .Entering(step) => {
+        .Entering { n, step } => if n > 0 && s.entering is .Some(e) && e.n == n {
             if step is .Browser { url } { s.errands.push(.Visit(url.clone())) }
-            if s.entering is .Some(e) { s.entering = .Some(Entering { way: e.way, step: .Some(step) }) }
+            s.entering = .Some(Entering { n, way: e.way, step: .Some(step) })
         }
-        .Turned(e) => {
+        .Turned { n, why: e } => {
             // The page already moved on when the player called it off, perhaps to the next try. A game
             // that runs meanwhile goes on in any case.
-            if !(e is .Cancelled) {
-                if s.playing is .None { s.spend_once() }
-                s.turned_away(e, .None)
-            }
+            if e is .Cancelled || (n > 0 && !s.is_entering(n)) { return }
+            // An account could not be changed, which is no reason to end the sign-in under way.
+            if n == 0 && s.entering is .Some(_) { s.note(account.words(e), true); return }
+            if s.playing is .None { s.spend_once() }
+            s.turned_away(e, .None)
         }
         .NoPass(e) => {
             s.spend_once()
-            // Nothing is wrong with the account, so there is nobody to sign in again.
-            if s.me() is .Some(_) && s.entering is .None && (e is .Offline | .Busy) && s.playing is .Some(p) {
+            // Nothing is wrong with the account, so there is nobody to sign in again. Whoever signs in
+            // to another one meanwhile stays with that.
+            let fine = s.me() is .Some(_) && e is .Offline | .Busy
+            if (fine || s.entering is .Some(_)) && !(e is .Cancelled) && s.playing is .Some(p) {
                 let id = p.id.clone()
                 s.playing = .None
-                s.fail(Trouble { id, said: account.words(e), todo: "You are still signed in.", log: "", fix: .Elsewhere }, "could not be started.")
+                s.fail(Trouble { id, said: account.words(e), todo: if fine { "You are still signed in." } else { "" }, log: "", fix: .Elsewhere }, "could not be started.")
                 s.want_print()
                 return
             }
             let wanted: Option<u64> = match s.playing { .Some(p) => s.packs.find_index({ q => q.id == p.id }), .None => .None }
             s.playing = .None
-            if e is .Cancelled { s.entering = .None; s.turned = .None; s.want_print() } else { s.turned_away(e, wanted) }
+            if e is .Cancelled { s.turned = .None; s.want_print() }
+            else if s.entering is .Some(_) { s.note(account.words(e), true) }
+            else { s.turned_away(e, wanted) }
         }
         .Getting(p) => s.advance(.Getting, p)
         .Ahead { n, got } => if s.ahead is .Some(a) && a.n == n { s.ahead = .Some(Ahead { n, got, gets: a.gets }) }
@@ -855,9 +865,15 @@ pub fn State.wander(mut s: State) {
     if s.playing is .None { s.spend_once() }
 }
 
+/// Whether the sign-in under way is the one with number `n` (0 is an account change, never a sign-in).
+priv fn State.is_entering(s: State, n: u64) -> bool { n > 0 && s.entering is .Some(e) && e.n == n }
+
+/// Has the sign-in under way stop, if there is one.
+pub fn State.call_off_entering(mut s: State) { if s.entering is .Some(e) { s.stop_entering = std.num.max(s.stop_entering, e.n) } }
+
 /// Calls a sign-in off, and the game it was for.
 pub fn State.stay_out(mut s: State) {
-    if s.entering is .Some(_) { s.stop_entering = true }
+    s.call_off_entering()
     s.entering = .None
     s.stop_ahead(false)
     s.unbind()

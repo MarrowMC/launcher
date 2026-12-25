@@ -217,14 +217,14 @@ test "whoever has an account can always get back to it from one that was not let
         tell_it(mut s, .Account)
         let back = account_words().child("keys").child("stop")
         for e in [account.Error.NotOwned, .Child, .Guardian, .Terms, .NoXbox] {
-            s.hear(.Turned(e))
+            s.hear(.Turned { n: s.sign_ins, why: e })
             assert plain_scene(s).rect_of(back) is .Some(r) && r.x + r.w <= s.win.w - EDGE
         }
         tell_it(mut s, .StayOut)
         assert s.turned is .None && s.page is .Account
         s.hasty = false
         // Leaving the page is another way.
-        s.hear(.Turned(.Offline))
+        s.hear(.Turned { n: s.sign_ins, why: .Offline })
         assert s.turned is .Some(_)
         tell_it(mut s, .Home)
         tell_it(mut s, .Account)
@@ -243,7 +243,7 @@ test "the second half of a double click neither begins a sign-in, nor opens a pa
     tell_it(mut s, .SignIn(.Browser))
     assert s.knocks.len() == 1
     // The browser opens fast, and its key stands where the other one was.
-    s.hear(.Entering(.Browser { url: "https://x" }))
+    s.hear(.Entering { n: s.sign_ins, step: .Browser { url: "https://x" } })
     s.errands.clear()
     tell_it(mut s, .Visit("https://x"))
     tell_it(mut s, .SignIn(.Code))
@@ -285,7 +285,7 @@ test "what becomes of a sign-in says nothing about the game that runs" {
         s.go(.Account)
         tell_it(mut s, .SignIn(.Browser))
         if e is .Cancelled { tell_it(mut s, .StayOut) }
-        s.hear(.Turned(e))
+        s.hear(.Turned { n: s.sign_ins, why: e })
         assert s.playing is .Some(p) && p.at is .Running && !s.stop_game && s.bound.is_empty() && s.trouble is .None
         assert s.turned is .None == (e is .Cancelled)
         // The same from the game itself ends it.
@@ -297,7 +297,7 @@ test "what becomes of a sign-in says nothing about the game that runs" {
     idle.once_for = "p1"
     idle.once = ["ember"]
     idle.once_asked = [Asked { id: "ember", version: "1.0.0", caps: ["Fs"] }]
-    idle.hear(.Turned(.NotOwned))
+    idle.hear(.Turned { n: idle.sign_ins, why: .NotOwned })
     assert idle.once.is_empty() && idle.once_asked.is_empty()
 }
 
@@ -479,15 +479,15 @@ test "signing in for a pack says which, and going back forgets both" {
     tell_it(mut s, .SignIn(.Browser))
     let on = plain_scene(s)
     on.input_with(mut s, .Activate { id: out }, paint, react)
-    assert s.page is .Home && s.bound.is_empty() && s.entering is .None && s.stop_entering
+    assert s.page is .Home && s.bound.is_empty() && s.entering is .None && s.stop_entering > 0
     // It goes by the pack and not by its place, and another pack is not played instead.
-    s.stop_entering = false
+    s.stop_entering = 0
     tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .Play)
     tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .SignIn(.Browser))
     let _ = s.packs.remove(0)?
-    s.hear(.Known(me_book()))
+    s.hear(.Known { n: s.sign_ins, book: me_book() })
     assert s.starts.len() == 1 && s.starts[0].id == "p2" && s.bound.is_empty()
     // Cancel goes back too. Without a pack it stays on the page.
     let t = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
@@ -531,7 +531,7 @@ test "what anybody may download comes while the player signs in, and stops with 
     // Once they are in, the pack is played, and its mods go on coming.
     tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .SignIn(.Browser))
-    s.hear(.Known(me_book()))
+    s.hear(.Known { n: s.sign_ins, book: me_book() })
     assert s.stop_game && s.ahead is .None && s.starts.len() == 1 && s.starts[0].ahead == 0 && s.starts[0].uuid == "u" && s.coming.len() == 1
 }
 
@@ -546,8 +546,8 @@ test "a game does not start behind the back of whoever left the sign-in page" {
         tell_it(mut s, way.clone())
         let page = s.page
         // Nothing comes for that game any more, but they can still finish signing in.
-        assert s.bound.is_empty() && s.ahead is .None && s.stop_game && s.ungets == [sent] && s.entering is .Some(_) && !s.stop_entering
-        s.hear(.Known(me_book()))
+        assert s.bound.is_empty() && s.ahead is .None && s.stop_game && s.ungets == [sent] && s.entering is .Some(_) && s.stop_entering == 0
+        s.hear(.Known { n: s.sign_ins, book: me_book() })
         assert s.me() is .Some(_) && s.starts.is_empty() && s.playing is .None && s.page == page
     }
 }
@@ -565,11 +565,11 @@ test "whoever has to sign in again to play is told for which pack, and plays it 
     assert w.rect_of(title) is .Some(_) && w.rect_of(page_id().child("account").child("out").child("back")) is .Some(_)
     // Another try that fails still says it.
     tell_it(mut s, .SignIn(.Browser))
-    s.hear(.Turned(.Expired))
+    s.hear(.Turned { n: s.sign_ins, why: .Expired })
     assert sign_words(s) == "Sign in to play Long winter" && plain_scene(s).rect_of(title) is .Some(_)
     tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .SignIn(.Browser))
-    s.hear(.Known(me_book()))
+    s.hear(.Known { n: s.sign_ins, book: me_book() })
     assert s.starts.len() == 1 && s.starts[0].id == "p1" && s.bound.is_empty() && sign_words(s) == "Sign in to play."
 }
 
@@ -579,11 +579,11 @@ test "whoever does not own the game stops getting it" {
     tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .SignIn(.Browser))
     assert s.entering is .Some(_)
-    s.hear(.Turned(.Offline))
+    s.hear(.Turned { n: s.sign_ins, why: .Offline })
     assert s.ahead is .Some(_) && !s.stop_game
     tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .SignIn(.Browser))
-    s.hear(.Turned(.NotOwned))
+    s.hear(.Turned { n: s.sign_ins, why: .NotOwned })
     assert s.ahead is .None && s.stop_game && s.starts.is_empty() && s.page is .Account
 }
 
@@ -1140,7 +1140,7 @@ test "revoked local trust stays revoked across Undo, once grants stay separate a
     kw.input_with(mut kc, .Down { x: sign.x + 20.0, y: sign.y + 20.0 }, paint, react)
     kw.input_with(mut kc, .Up { x: sign.x + 20.0, y: sign.y + 20.0 }, paint, react)
     assert kc.entering is .Some(_)
-    k.hear(.Known(me_book()))
+    k.hear(.Known { n: k.sign_ins, book: me_book() })
     assert k.starts.is_empty() && k.ungets == [sent] && k.coming.is_empty()
     // is_still follows s.lines (past the Shaders heading) and non-opening version/other-world rows.
     let p = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), Item { id: "shader/+BSL_v10", name: "BSL", version: "" }] }], 1_000_000)

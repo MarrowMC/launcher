@@ -7,7 +7,8 @@ namespace launcher
 priv const CLIENT: str = account.STAND_IN
 
 pub enum Knock {
-    In(account.Way)
+    /// A sign-in with a number of its own, one more than the last. All that comes of it carries that.
+    In { n: u64, way: account.Way }
     /// Makes an account the one that plays.
     Pick(str)
     Out(str)
@@ -70,18 +71,28 @@ priv fn keep_skins(home: str, all: Vec<account.Account>) -> Vec<str> needs { net
     came
 }
 
-priv fn answer(home: str, k: Knocked, stops: std.sync.Channel<()>, tell: std.sync.Sink<Word>) -> account.Book
+/// Whether the sign-in `n` was called off. `over` is the last one that was, and is kept from one
+/// sign-in to the next, since a stop can be heard before its own turn. The player has one at a time,
+/// so whoever calls one off is done with all before it.
+priv fn called_off(stops: std.sync.Channel<u64>, mut over: u64, n: u64) -> bool {
+    loop {
+        let .Ok(m) = stops.try_recv() else { return over >= n }
+        over = std.num.max(over, m)
+    }
+}
+
+priv fn answer(home: str, k: Knocked, stops: std.sync.Channel<u64>, mut over: u64, tell: std.sync.Sink<Word>) -> account.Book
     needs { account.Secrets, account.Turns, net.Net, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.tasks.Tasks, Bell } fails { account.Error } {
     match k.knock {
-        .In(way) => {
-            // A stop meant for the last sign-in says nothing about this one.
-            while stops.try_recv() is .Ok(_) {}
+        .In { n, way } => {
+            // It may have been called off while the one before it was still under way.
+            if called_off(stops, mut over, n) { fail .Cancelled }
             let host = k.host
             let a = account.sign_in(client(), home, way, { step =>
-                let _ = tell.send(.Entering(step.clone()))
+                let _ = tell.send(.Entering { n, step: step.clone() })
                 ring(host)
-            }, { => stops.try_recv() is .Ok(_) })?
-            let _ = keep_skin(home, a)
+            }, { => called_off(stops, mut over, n) })?
+            if !called_off(stops, mut over, n) { let _ = keep_skin(home, a) }
         }
         .Pick(uuid) => account.choose(home, uuid)?
         .Out(uuid) => {
@@ -92,12 +103,14 @@ priv fn answer(home: str, k: Knocked, stops: std.sync.Channel<()>, tell: std.syn
     account.read_book(home)?
 }
 
-pub fn keep_door(home: str, knocks: std.sync.Channel<Knocked>, stops: std.sync.Channel<()>, tell: std.sync.Sink<Word>)
+pub fn keep_door(home: str, knocks: std.sync.Channel<Knocked>, stops: std.sync.Channel<u64>, tell: std.sync.Sink<Word>)
     needs { account.Secrets, account.Turns, net.Net, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random, std.tasks.Tasks, Bell } {
+    let over: u64 = 0
     loop {
         let k = try { knocks.recv()? } catch { std.sync.ChannelClosed {} => return }
         let host = k.host
-        let word: Word = try { .Known(answer(home, k, stops, tell)?) } catch { e => .Turned(e) }
+        let n = if k.knock is .In { n, .. } { n } else { 0 }
+        let word: Word = try { .Known { n, book: answer(home, k, stops, mut over, tell)? } } catch { why => .Turned { n, why } }
         if tell.send(move word) is .Err(_) { return }
         ring(host)
     }

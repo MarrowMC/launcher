@@ -350,9 +350,9 @@ test "Play asks who you are first, and carries on once it knows" {
     assert s.page is .Account && s.playing is .None && s.starts.is_empty()
     send(mut s, .SignIn(.Browser))
     assert s.knocks.len() == 1 && s.entering is .Some(_)
-    s.hear(.Entering(.Browser { url: "https://login" }))
+    s.hear(.Entering { n: s.sign_ins, step: .Browser { url: "https://login" } })
     assert s.errands[s.errands.len() - 1] is .Visit(_)
-    s.hear(.Known(alex()))
+    s.hear(.Known { n: s.sign_ins, book: alex() })
     assert s.page is .Home && s.playing is .Some(_) && s.starts.len() == 1 && s.starts[0].uuid == "a1"
     assert s.starts[0].into == .World("Winter Harbour") && s.bound_for is .Menu
 }
@@ -365,13 +365,13 @@ test "calling a sign-in off, or being turned away, does not start a game later" 
     send(mut s, .SignIn(.Browser))
     send(mut s, .Steady(s.hurried))
     send(mut s, .StayOut)
-    s.hear(.Turned(.Cancelled))
-    assert s.stop_entering && s.entering is .None && s.turned is .None
+    s.hear(.Turned { n: s.sign_ins, why: .Cancelled })
+    assert s.stop_entering > 0 && s.entering is .None && s.turned is .None
     send(mut s, .Steady(s.hurried))
     send(mut s, .SignIn(.Browser))
-    s.hear(.Turned(.NotOwned))
+    s.hear(.Turned { n: s.sign_ins, why: .NotOwned })
     assert s.turned == .Some(.NotOwned)
-    s.hear(.Known(alex()))
+    s.hear(.Known { n: s.sign_ins, book: alex() })
     assert s.playing is .None && s.starts.is_empty()
 }
 

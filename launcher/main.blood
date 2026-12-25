@@ -239,7 +239,7 @@ priv fn thin(mut r: ui.app.Runner<Win, Msg>, mut s: State, kind: str, most: u64)
 /// The ways to the two long workers.
 priv struct Long {
     priv knocks: std.sync.Sink<Knocked>
-    priv stops: std.sync.Sink<()>
+    priv stops: std.sync.Sink<u64>
     priv starts: std.sync.Sink<Start>
     priv orders: std.sync.Sink<game.Order>
     /// The window, once there is one.
@@ -425,7 +425,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             r.invalidate(.Main)
         }
         let knocks = std.mem.take(mut s.knocks)
-        if std.mem.replace(mut s.stop_entering, false) { let _ = long.stops.try_send(()) }
+        let over = std.mem.replace(mut s.stop_entering, 0)
+        if over > 0 { let _ = long.stops.send(over) }
         for knock in move knocks { let _ = long.knocks.send(Knocked { host, knock }) }
         if std.mem.replace(mut s.stop_game, false) { let _ = long.orders.try_send(.Stop) }
         for start in std.mem.take(mut s.aheads) { let _ = long.starts.send(Start { host, ..start.clone() }) }
@@ -582,7 +583,7 @@ pub fn main() -> u8 {
         let far_tx = far.sink()
         let saves = downloads()
         let knocks = std.sync.Channel.new<Knocked>(0)
-        let stops = std.sync.Channel.new<()>(1)
+        let stops = std.sync.Channel.new<u64>(0)
         let starts = std.sync.Channel.new<Start>(0)
         let orders = std.sync.Channel.new<game.Order>(4)
         let words = std.sync.Channel.new<Word>(0)
@@ -616,7 +617,7 @@ pub fn main() -> u8 {
             let result = window_loop(a, mut s, tx, failed, asks_tx, ready, chores_tx, news, long, words, began)
             tx.close()
             chores_tx.close()
-            let _ = long.stops.try_send(())
+            let _ = long.stops.send(std.u64.MAX)
             // A running game goes on alone.
             let _ = long.orders.try_send(.Leave)
             long.hosts.close()
