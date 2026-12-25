@@ -128,13 +128,13 @@ test "what was allowed for one game is new again for the next" {
 }
 
 test "what was allowed for one game is over when nobody was let in to play it" {
-    for e in [account.Error.Offline, account.Error.SignInAgain] {
+    for e in [account.Error.Offline, .SignInAgain] {
         let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
         s.start()
         s.hear(.Wary(["ember"]))
         tell_it(mut s, .AllowOnce)
         assert s.starts[1].trusted == ["ember"]
-        s.hear(.Turned(e.clone()))
+        s.hear(.Turned(e))
         s.start()
         assert s.starts.len() == 3 && s.starts[2].trusted.is_empty()
     }
@@ -209,7 +209,7 @@ test "a question that has only just come up is not answered by a press meant for
         // Neither does the keyboard, whether the key was reached with it or not.
         let w = plain_scene(s)
         w.input_with(mut s, .Key { key: .Enter }, paint, react)
-        w.input_with(mut s, .Key { key: .Char { ch: ' ' } }, paint, react)
+        w.input_with(mut s, .Key { key: .Space }, paint, react)
         for key in ["mend", "once", "without", "anyway"] { if w.rect_of(keys.child(key)) is .Some(_) { w.input_with(mut s, .Activate { id: keys.child(key) }, paint, react) } }
         assert s.starts.is_empty() && s.packs[0].trusted.is_empty() && s.packs[0].waived.is_empty() && s.packs[0].items.len() == 1 && s.packs[0].items[0].on
         assert s.lands(1_500_000_000) && !s.lands(1_600_000_000)
@@ -220,6 +220,34 @@ test "a question that has only just come up is not answered by a press meant for
         s.hear(.Stuck { said: "x", todo: "y", log: "", fix: .MoreMemory })
         assert !s.lands(2_000_000_000)
     }
+}
+
+test "the keyboard reaches each answer to a question in turn, and Space gives the one it is on" {
+    let keys = play_top().child("keys")
+    let all = ["mend", "once", "without"]
+    for at in 0..all.len() {
+        let key = all[at].clone()
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+        s.playing = .Some(Playing { id: "p1" })
+        s.hear(.Wary(["ember"]))
+        let w = plain_scene(s)
+        w.input_with(mut s, .Focus { id: keys.child("mend") }, paint, react)
+        for _ in 0..at { w.input_with(mut s, .Key { key: .Tab }, paint, react) }
+        assert w.focused() == keys.child(key)
+        w.input_with(mut s, .Key { key: .Space }, paint, react)
+        assert s.starts.len() == 1 && s.packs[0].trusted.contains("ember") == (key == "mend") && s.starts[0].trusted.contains("ember") == (key != "without") && s.packs[0].items[0].on == (key != "without")
+    }
+}
+
+test "a question about one pack is not answered from the page of another" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] }, Pack { id: "p2", name: "B", game: GAME_LATEST, items: [item("ember")] }], 1_000_000)
+    s.book = me_book()
+    s.play_pack(0)
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary(["ember"]))
+    s.play_pack(1)
+    for m in [Msg.Mend, Msg.AllowOnce, Msg.PlayWithout] { tell_it(mut s, m.clone()) }
+    assert s.starts.is_empty() && s.once.is_empty() && !s.packs.any({ p => !p.trusted.is_empty() || !p.items[0].on })
 }
 
 test "a pack can be played without the mods that ask, and without what leans on them" {
