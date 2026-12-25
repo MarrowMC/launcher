@@ -581,6 +581,22 @@ test "a shared pack names what it brings and which of it reaches out or listens"
     assert w.rect_of(page_id().child("who").child(turn_key("warns", s.turn)).child("warn").index(0)) is .Some(r) && r.y + r.h < s.win.h
 }
 
+priv fn late_row(s: State, i: u64) -> ui.Id { page_id().child(turn_key("offer", s.offer_turn)).child("all").child("brings").child("item").index(i).child("words").child("later") }
+
+test "a shared pack says which of its mods cannot be played yet, and only those" {
+    let s = State.open(sample(), [], 1_000_000)
+    small_window(mut s)
+    let at = s.catalogue.find("ember") ?? 99
+    s.catalogue.entries[at].ready = .Some(false)
+    let now = s.catalogue.entries[at].version()
+    s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: "ember", v: now.clone() }, SharedMod { i: "rift", v: "0.2.0" }] })
+    s.go(.Open)
+    assert plain_scene(s).rect_of(late_row(s, 0)) is .Some(_) && plain_scene(s).rect_of(late_row(s, 1)) is .None
+    // Of an older version nothing is known, and nothing is said.
+    s.show_offer(Shared { name: "Theirs", game: GAME_LATEST, mods: [SharedMod { i: "ember", v: "0.0.0" }] })
+    assert plain_scene(s).rect_of(late_row(s, 0)) is .None
+}
+
 test "a shared pack is only called harmless when all that it brings is known" {
     let s = State.open(sample(), [], 1_000_000)
     let at = s.catalogue.find("ember") ?? 99
