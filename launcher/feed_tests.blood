@@ -122,7 +122,15 @@ test "a pack stays at the version anybody can play until the mods of its next on
     assert done.entries[0].version() == "0.0.8" && done.entries[0].mods[0].version == "0.0.5" && done.entries[0].known()
     if duo_page(false) is .Some(e) { done.tell(e) }
     assert done.entries[0].version() == "0.0.8" && done.entries[0].mods[0].version == "0.0.5"
-    // One that was taken back is not kept.
+    // A cached page older than the held version does not forget which newer one is unbuilt.
+    let old_json = "{\"schema\":1,\"id\":\"duo\",\"name\":\"Duo\",\"mc\":\"26.4.1\",\"versions\":[${duo_version("0.0.6", "0.0.3", false)}]}"
+    let .Told { entry: cached, more: true } = told(old_json, "duo", true, true) else { assert false; return }
+    let via_cache = still.clone()
+    via_cache.tell(cached)
+    assert via_cache.entries[0].version() == "0.0.7" && via_cache.entries[0].ready == .Some(true) && !via_cache.entries[0].known()
+    if duo_page(false) is .Some(e) { via_cache.tell(e) }
+    assert via_cache.entries[0].version() == "0.0.7" && via_cache.entries[0].ready == .Some(true) && via_cache.entries[0].mods[0].version == "0.0.4"
+    // One that was taken back is not kept, and the unbuilt version stays marked unready.
     if duo_page(true) is .Some(e) { still.tell(e) }
-    assert still.entries[0].version() == "0.0.8"
+    assert still.entries[0].version() == "0.0.8" && still.entries[0].ready == .Some(false)
 }

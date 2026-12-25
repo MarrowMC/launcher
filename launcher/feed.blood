@@ -276,12 +276,22 @@ pub fn Entry.over(e: Entry, was: Entry) -> Entry {
     }
     // A pack's page does not say what is built. As long as the index has not said otherwise, it stays
     // at the version before, with the mods of that one.
-    if e.pack && !e.releases.is_empty() && !was.unbuilt.is_empty() && !e.held(was.version()).is_empty() {
-        n.unbuilt = was.unbuilt.clone()
-        n.latest = was.version()
-        n.ready = was.ready
-        n.mods = e.held(was.version())
-        n.count = n.mods.len()
+    if e.pack && !e.releases.is_empty() && !was.unbuilt.is_empty() {
+        let held = e.held(was.version())
+        if !held.is_empty() {
+            n.unbuilt = was.unbuilt.clone()
+            n.latest = was.version()
+            n.ready = was.ready
+            n.count = held.len()
+            n.mods = move held
+        } else if e.latest.is_empty() {
+            // A cached page older than the index must not forget which newer version is unbuilt.
+            n.unbuilt = was.unbuilt.clone()
+            n.latest = was.version()
+            n.ready = was.ready
+        } else if n.ready is .None && n.version() == was.unbuilt {
+            n.ready = .Some(false)
+        }
     }
     if n.games[0].is_empty() { n.games = was.games.clone() }
     if n.ready is .None && n.version() == was.version() { n.ready = was.ready }
