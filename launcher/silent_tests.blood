@@ -129,8 +129,15 @@ test "undo takes back only what it stands beside" {
     // What happened to the pack meanwhile stays.
     s.packs[0].played = 77
     s.packs[0].name = "Renamed"
+    tell_it(mut s, .Picture("coast"))
     tell_it(mut s, .Undo)
-    assert s.packs[0].items.len() == 2 && s.packs[0].played == 77 && s.packs[0].name == "Renamed"
+    assert s.packs[0].items.len() == 2 && s.packs[0].played == 77 && s.packs[0].name == "Renamed" && s.packs[0].art == "coast"
+    // Also when a mod was added and the picture changed before Undo.
+    let jei = s.catalogue.find("jei") ?? 99
+    tell_it(mut s, .AddEntry(jei))
+    tell_it(mut s, .Picture("violet"))
+    tell_it(mut s, .Undo)
+    assert !s.packs[0].has("jei") && s.packs[0].art == "violet"
     // A switch pressed after it would be taken back too, so there is no Undo any more.
     tell_it(mut s, .Remove(1))
     tell_it(mut s, .Toggle(0))
