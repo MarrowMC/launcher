@@ -3,7 +3,7 @@
 namespace launcher
 
 /// Who we are to Microsoft. This is not Marrow's own ID yet, so a build with it is for testing only.
-/// `MARROW_CLIENT` takes its place.
+/// `MARROW_CLIENT` takes its place in development builds (`BUILD == 0`).
 priv const CLIENT: str = account.STAND_IN
 
 pub enum Knock {
@@ -16,10 +16,36 @@ pub enum Knock {
 /// A knock, and the window to wake with every answer.
 pub struct Knocked { pub host: u64, pub knock: Knock }
 
-priv fn client() -> account.Client needs { std.sys.Env } { account.Client { id: std.sys.Env.var_non_empty("MARROW_CLIENT") ?? CLIENT } }
+priv fn client_for(build: u64, override_id: Option<str>) -> account.Client {
+    let id = match override_id {
+        .Some(v) if build == 0 => v.clone()
+        _ => CLIENT.clone()
+    }
+    account.Client { id }
+}
+
+priv fn client() -> account.Client needs { std.sys.Env } {
+    client_for(BUILD, if BUILD == 0 { std.sys.Env.var_non_empty("MARROW_CLIENT") } else { .None })
+}
 
 /// The way in that this build has.
 priv fn way_in() -> account.Way needs { std.sys.Env } { if client().stands_in() { .Code } else { .Browser } }
+
+/// Whether `uuid` is a 32-digit hex UUID or a 36-character hyphenated `8-4-4-4-12` UUID.
+priv fn is_uuid(uuid: str) -> bool {
+    if uuid.len() == 32 {
+        for i in 0..32 { if std.enc.hex_nibble(uuid.byte(i)) is .None { return false } }
+        return true
+    }
+    if uuid.len() != 36 { return false }
+    for i in 0..36 {
+        let b = uuid.byte(i)
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (b == '-') { return false }
+        if !dash && std.enc.hex_nibble(b) is .None { return false }
+    }
+    true
+}
 
 /// Where an account's skin is kept, which its face is cut from.
 priv fn skin_path(home: str, uuid: str) -> str { "${home}/skins/${uuid}.png" }
@@ -27,7 +53,7 @@ priv fn skin_path(home: str, uuid: str) -> str { "${home}/skins/${uuid}.png" }
 /// A face is only for looking at, so nobody is kept out for want of one.
 /// Says whether it is here now.
 priv fn keep_skin(home: str, a: account.Account) -> bool needs { net.Net, std.sys.Fs } {
-    if a.skin.is_empty() { return false }
+    if !is_uuid(a.uuid) || a.skin.is_empty() { return false }
     let png: Vec<u8> = account.fetch_texture(a.skin) ?? return false
     let _ = account.face(png.view_of(), 1) ?? return false
     std.sys.Fs.make_dir_all("${home}/skins") ?? return false
@@ -38,9 +64,9 @@ priv fn keep_skin(home: str, a: account.Account) -> bool needs { net.Net, std.sy
 /// Fetches the skins of `all` once more, and says whose came. Whoever signed out meanwhile leaves
 /// none behind.
 priv fn keep_skins(home: str, all: Vec<account.Account>) -> Vec<str> needs { net.Net, std.sys.Fs } {
-    let came = [a.uuid.clone() for a in all if keep_skin(home, a)]
+    let came = [a.uuid.clone() for a in all if is_uuid(a.uuid) && keep_skin(home, a)]
     let book = account.read_book(home) ?? return came
-    for id in came { if book.index(id) is .None { std.sys.Fs.remove(skin_path(home, id)) ?? () } }
+    for id in came { if is_uuid(id) && book.index(id) is .None { std.sys.Fs.remove(skin_path(home, id)) ?? () } }
     came
 }
 
@@ -60,7 +86,7 @@ priv fn answer(home: str, k: Knocked, stops: std.sync.Channel<()>, tell: std.syn
         .Pick(uuid) => account.choose(home, uuid)?
         .Out(uuid) => {
             account.sign_out(home, uuid)?
-            std.sys.Fs.remove(skin_path(home, uuid)) ?? ()
+            if is_uuid(uuid) { std.sys.Fs.remove(skin_path(home, uuid)) ?? () }
         }
     }
     account.read_book(home)?

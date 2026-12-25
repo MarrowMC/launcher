@@ -151,14 +151,20 @@ test "a skin is read only from a file of its own that is no larger than one can 
         let dirs = Dirs { art: "/a", kept: "/k", home: "/m" }
         std.sys.Fs.make_dir_all("/m/skins")?
         let png = image.png_encode(image.Image { w: 64, h: 64, pixels: [200u8 for _ in 0u64..16_384] })?
-        std.sys.Fs.write("/m/skins/good.png", png)?
-        std.sys.Fs.write("/m/skins/cut.png", [b for b in png[0..png.len() / 2]])?
-        std.sys.Fs.write("/m/skins/none.png", [])?
-        std.sys.Fs.write("/m/skins/huge.png", [0u8 for _ in 0..account.SKIN_BYTES + 1])?
-        std.sys.Fs.symlink("/m/skins/good.png", "/m/skins/link.png")?
+        let good = std.text.repeat("a", 32)
+        let cut = std.text.repeat("b", 32)
+        let none = std.text.repeat("c", 32)
+        let huge = std.text.repeat("d", 32)
+        let link = std.text.repeat("e", 32)
+        let missing = std.text.repeat("f", 32)
+        std.sys.Fs.write("/m/skins/${good}.png", png)?
+        std.sys.Fs.write("/m/skins/${cut}.png", [b for b in png[0..png.len() / 2]])?
+        std.sys.Fs.write("/m/skins/${none}.png", [])?
+        std.sys.Fs.write("/m/skins/${huge}.png", [0u8 for _ in 0..account.SKIN_BYTES + 1])?
+        std.sys.Fs.symlink("/m/skins/${good}.png", "/m/skins/${link}.png")?
         for kind in ["@face", "@head", ":small@head"] {
-            assert picture_or_world(dirs, Ask { key: "good${kind}", dot: 1, host: 0 }) is .Some(_)
-            for bad in ["cut", "none", "huge", "link", "missing"] { assert picture_or_world(dirs, Ask { key: "${bad}${kind}", dot: 1, host: 0 }) is .None }
+            assert picture_or_world(dirs, Ask { key: "${good}${kind}", dot: 1, host: 0 }) is .Some(_)
+            for bad in [cut.clone(), none.clone(), huge.clone(), link.clone(), missing.clone()] { assert picture_or_world(dirs, Ask { key: "${bad}${kind}", dot: 1, host: 0 }) is .None }
         }
     }
 }
