@@ -134,16 +134,36 @@ priv fn ensure_real_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError 
 
 priv fn packed_dir(home: str) -> str { "${home}/library/shaderpacks" }
 
-/// The name these bytes are kept under: `stem`, or that with a number when another file has it. Two
-/// files can come out with one name, since only plain letters stay. Nothing when there is no way.
-priv fn free_stem(dir: str, stem: str, bytes: std.bytes.Bytes) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// The exact on-disk stem of a `.zip` matching `name` (exact first, then ignoring ASCII case on
+/// case-insensitive filesystems), or nothing if `kept_packed` would not list it.
+priv fn kept_stem(dir: str, name: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let want = "${name}.zip"
+    let folded: Option<str> = .None
+    for f in std.sys.Fs.list(dir)? {
+        if !(f.kind is .File) || !f.name.ends_with(".zip") { continue }
+        let s = f.name[0..f.name.len() - 4].clone()
+        if !is_stem(s) { continue }
+        if f.name == want { return .Some(s) }
+        if folded is .None && f.name.eq_ignore_ascii_case(want) { folded = .Some(s) }
+    }
+    folded
+}
+
+/// The name these bytes are kept under and whether that exact file is already there: `stem`, or
+/// that with a number when another file has it. Two files can come out with one name, since only
+/// plain letters stay. Nothing when there is no way.
+priv fn free_stem(dir: str, stem: str, bytes: std.bytes.Bytes) -> Option<(str, bool)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !is_stem(stem) { return .None }
     for n in 1..SAME_NAME_MAX {
         let tail = if n == 1 { "" } else { " (${n})" }
         let name = "${stem[0..std.num.min(stem.len(), game.SHADER_STEM_MAX - tail.len())]}${tail}"
+        if !is_stem(name) { return .None }
         let kept = "${dir}/${name}.zip"
-        let .Some(old) = entry_stat(kept)? else { return .Some(name) }
+        let .Some(old) = entry_stat(kept)? else { return .Some((name, false)) }
         if !(old.kind is .File) { return .None }
-        if old.len == bytes.len() && std.sys.Fs.read_regular_bounded_nofollow(kept, game.SHADER_PACK_MAX)?.view_of() == bytes.view_of() { return .Some(name) }
+        if old.len == bytes.len() && std.sys.Fs.read_regular_bounded_nofollow(kept, game.SHADER_PACK_MAX)?.view_of() == bytes.view_of() {
+            if kept_stem(dir, name)? is .Some(actual) { return .Some((actual, true)) }
+        }
     }
     .None
 }
@@ -170,11 +190,16 @@ priv fn keep_packed(home: str, path: str) -> Result<str, str> needs { std.sys.Fs
         })
     }
     let dir = packed_dir(home)
-    let name = try {
+    let name: Option<str> = try {
+        ensure_real_dir(library_dir(home))?
         ensure_real_dir(dir)?
-        let free = free_stem(dir, stem, bytes)?
-        if free is .Some(n) { std.sys.Fs.write_atomic("${dir}/${n}.zip", bytes.view_of())? }
-        free
+        match free_stem(dir, stem, bytes)? {
+            .Some((n, here)) => {
+                if !here { std.sys.Fs.write_atomic("${dir}/${n}.zip", bytes.view_of())? }
+                .Some(n)
+            }
+            .None => .None
+        }
     } catch { std.sys.IoError { .. } => .None }
     let .Some(n) = name else { return .Err("Could not copy that file. Check free disk space.") }
     .Ok("${PACKED}${n}")

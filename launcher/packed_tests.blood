@@ -141,6 +141,36 @@ test "two shader packs whose files have one name are both kept" {
         std.sys.Fs.write("${root}/b/${long}.zip", other)?
         assert keep_packed(home, "${root}/a/${long}.zip") is .Ok(_)
         assert keep_packed(home, "${root}/b/${long}.zip") is .Ok(id) && id.ends_with("x (2)") && is_stem(stem_of(id))
+        // A symlink at the target name is refused without overwriting it or its target.
+        std.sys.Fs.write("${root}/a/LinkTarget.zip", tiny())?
+        std.sys.Fs.symlink("${root}/a/LinkTarget.zip", "${packed_dir(home)}/Sly.zip")?
+        std.sys.Fs.write("${root}/b/Sly.zip", other)?
+        assert keep_packed(home, "${root}/b/Sly.zip") is .Err(_)
+        assert std.sys.Fs.lstat("${packed_dir(home)}/Sly.zip")?.kind is .Symlink
+        assert std.sys.Fs.read("${root}/a/LinkTarget.zip")? == tiny()
+    }
+    // On a case-insensitive filesystem, re-importing identical bytes under different case keeps the
+    // existing stem casing and id, while different bytes get a numbered name.
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let t = std.r#test.TempDir.with_prefix("marrow-packed-case")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let base = t.path().replace("\\", "/")
+        let home = "${base}/home"
+        std.sys.Fs.make_dir_all("${base}/a")?
+        std.sys.Fs.make_dir_all("${base}/b")?
+        std.sys.Fs.make_dir_all("${base}/c")?
+        let other = tiny()
+        other[47] = 'w'
+        std.sys.Fs.write("${base}/a/BSL_v10.zip", tiny())?
+        std.sys.Fs.write("${base}/b/bsl_v10.zip", tiny())?
+        std.sys.Fs.write("${base}/c/bsl_v10.zip", other)?
+        assert keep_packed(home, "${base}/a/BSL_v10.zip") == .Ok(BSL)
+        if entry_stat("${packed_dir(home)}/bsl_v10.zip")? is .Some(_) {
+            assert keep_packed(home, "${base}/b/bsl_v10.zip") == .Ok(BSL)
+            assert [k.id.clone() for k in kept_packed(home)] == [BSL]
+            assert keep_packed(home, "${base}/c/bsl_v10.zip") == .Ok("shader/+bsl_v10 (2)")
+            assert std.sys.Fs.read("${packed_dir(home)}/BSL_v10.zip")? == tiny()
+        }
     }
 }
 
@@ -152,10 +182,16 @@ test "removing, forgetting, and regaining a shader pack never follow or overwrit
         std.sys.Fs.make_dir_all("${out}/shaderpacks-removed")?
         std.sys.write_text("${out}/shaderpacks/BSL_v10.zip", "keep-sp")?
         std.sys.write_text("${out}/shaderpacks-removed/BSL_v10.zip", "keep-gone")?
-        // A symlinked `library` parent is refused by drop, forget, and regain.
+        // A symlinked `library` parent is refused by import, drop, forget, and regain.
+        let src = "${root}/src"
+        std.sys.Fs.make_dir_all(src)?
+        std.sys.Fs.write("${src}/BSL_v10.zip", tiny())?
+        std.sys.Fs.write("${src}/Sly.zip", tiny())?
         let lib_sym = "${root}/libsym"
         std.sys.Fs.make_dir_all(lib_sym)?
         std.sys.Fs.symlink(out, "${lib_sym}/library")?
+        assert keep_packed(lib_sym, "${src}/BSL_v10.zip") is .Err(_)
+        assert entry_stat("${out}/shaderpacks/BSL_v10 (2).zip")?.is_none()
         forget_packed(lib_sym)
         assert (try drop_packed(lib_sym, BSL)) is .Err(_)
         assert (try regain_packed(lib_sym, BSL)) is .Err(_)

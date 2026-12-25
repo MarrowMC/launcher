@@ -294,7 +294,8 @@ priv fn State.outlasts(s: State, o: Notice, n: Notice) -> bool {
     if (o.leads && n.leads) || (o.news && n.news) { return false }
     if o.text == n.text && !o.undoes() && (!s.stays(o) || s.stays(n)) && (!o.leads || n.leads) && (!o.news || n.news) && (o.raises.is_empty() || o.raises == n.raises) && covers_retry(o.retry, n.retry) { return false }
     if o.before is .Some(a) && n.before is .Some(b) && a.id == b.id { return false }
-    if (!o.hid.is_empty() && o.hid == n.hid) || (!o.back.is_empty() && o.back == n.back) || (!o.raises.is_empty() && o.raises == n.raises) { return false }
+    let same_back = !o.back.is_empty() && (if std.os.windows() || std.os.macos() { o.back.eq_ignore_ascii_case(n.back) } else { o.back == n.back })
+    if (!o.hid.is_empty() && o.hid == n.hid) || same_back || (!o.raises.is_empty() && o.raises == n.raises) { return false }
     s.stays(o) || o.undoes()
 }
 
