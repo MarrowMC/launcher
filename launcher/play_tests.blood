@@ -309,7 +309,7 @@ test "signing in for a pack says which, and going back forgets both" {
     assert s.page is .Home && s.bound.is_empty() && s.entering is .None && s.stop_entering
     // It goes by the pack and not by its place, and another pack is not played instead.
     s.stop_entering = false
-    tell_it(mut s, .Steady)
+    tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .Play)
     tell_it(mut s, .SignIn(.Browser))
     let _ = s.packs.remove(0)?
@@ -319,13 +319,13 @@ test "signing in for a pack says which, and going back forgets both" {
     let t = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
     tell_it(mut t, .Play)
     tell_it(mut t, .SignIn(.Browser))
-    tell_it(mut t, .Steady)
+    tell_it(mut t, .Steady(t.hurried))
     tell_it(mut t, .StayOut)
     assert t.page is .Home && t.bound.is_empty()
     tell_it(mut t, .Account)
-    tell_it(mut t, .Steady)
+    tell_it(mut t, .Steady(t.hurried))
     tell_it(mut t, .SignIn(.Browser))
-    tell_it(mut t, .Steady)
+    tell_it(mut t, .Steady(t.hurried))
     tell_it(mut t, .StayOut)
     assert t.page is .Account && t.entering is .None && plain_scene(t).rect_of(out) is .None
 }
@@ -389,7 +389,7 @@ test "whoever has to sign in again to play is told for which pack, and plays it 
     tell_it(mut s, .SignIn(.Browser))
     s.hear(.Turned(.Expired))
     assert sign_words(s) == "Sign in to play Long winter" && plain_scene(s).rect_of(title) is .Some(_)
-    tell_it(mut s, .Steady)
+    tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .SignIn(.Browser))
     s.hear(.Known(me_book()))
     assert s.starts.len() == 1 && s.starts[0].id == "p1" && s.bound.is_empty() && sign_words(s) == "Sign in to play."
@@ -401,7 +401,7 @@ test "whoever does not own the game stops getting it" {
     tell_it(mut s, .SignIn(.Browser))
     s.hear(.Turned(.Offline))
     assert s.ahead is .Some(_) && !s.stop_game
-    tell_it(mut s, .Steady)
+    tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .SignIn(.Browser))
     s.hear(.Turned(.NotOwned))
     assert s.ahead is .None && s.stop_game && s.starts.is_empty() && s.page is .Account
@@ -449,7 +449,7 @@ test "one press on the first page makes the pack, with its shader, and goes on t
             w.input_with(mut s, .Activate { id: keys.child("start") }, paint, react)
             // It is looked up first, and the key says so in its own place.
             assert s.packs.is_empty() && s.coming.len() == 1 && s.hasty
-            tell_it(mut s, .Steady)
+            tell_it(mut s, .Steady(s.hurried))
             let on = plain_scene(s)
             assert was.0 is .Some(_) && on.rect_of(keys.child("busy")) == was.0 && on.rect_of(keys.child("new")) == was.1
             s.found_out("starter", true, false)
@@ -586,7 +586,7 @@ test "a second press on the first page's key stops nothing, and opens no browser
     s.found_out("starter", true, false)
     tell_it(mut s, .Stop)
     assert s.starts.len() == 1 && !s.stop_game && s.playing is .Some(p) && !p.stopping
-    tell_it(mut s, .Steady)
+    tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .Stop)
     assert s.stop_game
     // Signed out, that half lands on Sign in, and opens no browser.
@@ -597,7 +597,7 @@ test "a second press on the first page's key stops nothing, and opens no browser
     let door = plain_scene(out)
     door.input_with(mut out, .Activate { id: sign }, paint, react)
     assert out.page is .Account && out.entering is .None && out.knocks.is_empty()
-    tell_it(mut out, .Steady)
+    tell_it(mut out, .Steady(out.hurried))
     door.input_with(mut out, .Activate { id: sign }, paint, react)
     assert out.entering is .Some(_) && out.knocks.len() == 1
 }
