@@ -17,6 +17,28 @@ pub fn Pack.use_marrow(mut p: Pack, version: str) {
     p.marrow = version.clone()
 }
 
+/// Gives what a pack has as the newest the versions in `had`. Undo keeps the pack as it was, and
+/// nobody asks it to take these back, or the Marrow the pack was first played with, so they go
+/// there too. A version the player picked is what Undo takes back.
+pub fn State.pin(mut s: State, ix: u64, had: Map<str, str>) {
+    let open: Map<str, str> = Map.new()
+    for i in s.packs[ix].items { if i.dir.is_empty() && i.version.is_empty() && had.lookup(i.id) is .Some(v) { open.insert(i.id.clone(), v) } }
+    s.packs[ix].pin(had)
+    let p = s.packs[ix].clone()
+    if s.notice is .Some(n) { s.notice = .Some(n.pinned(p, open)) }
+    s.older = [n.pinned(p, open) for n in s.older]
+}
+
+/// The notice with the pack it keeps pinned as `p` is now.
+priv fn Notice.pinned(n: Notice, p: Pack, had: Map<str, str>) -> Notice {
+    let .Some(was) = n.before else { return n.clone() }
+    if was.id != p.id || was.game != p.game || (!was.marrow.is_empty() && was.marrow != p.marrow) { return n.clone() }
+    let kept = was.clone()
+    kept.pin(had)
+    kept.marrow = p.marrow.clone()
+    Notice { before: .Some(move kept), ..n.clone() }
+}
+
 /// What runs a pack, in one line. Which Marrow that is depends on its mods until it is played.
 priv fn runs_on(p: Pack) -> str { if p.marrow.is_empty() { "Minecraft ${p.game}" } else { "Minecraft ${p.game} with Marrow ${p.marrow}" } }
 

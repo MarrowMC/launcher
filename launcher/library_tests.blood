@@ -71,6 +71,29 @@ test "a mod whose version is chosen while it is on its way is not sent for twice
     assert s.coming.len() == 2
 }
 
+test "Undo after a game keeps the versions and the Marrow that the game was played with" {
+    let s = one_pack()
+    s.packs[0].items = [Item { id: "ember", name: "Ember", version: "" }, Item { id: "rift", name: "Rift", version: "" }, Item { id: "shrine", name: "Shrine", version: "" }]
+    s.packs[0].versions = []
+    let before = s.packs[0].clone()
+    s.packs[0].items = [Item { id: "ember", name: "Ember", version: "" }, Item { id: "rift", name: "Rift", version: "0.9.0" }]
+    s.notice = .Some(Notice { serial: 5, text: "Took out Shrine.", before: .Some(move before) })
+    s.hear(.With { id: "p1", marrow: "0.3.7" })
+    s.hear(.Pinned { id: "p1", mods: [("ember", "1.0.0"), ("rift", "0.9.0")] })
+    tell(mut s, .Undo)
+    assert s.packs[0].marrow == "0.3.7" && s.packs[0].marrow_was.is_empty()
+    // What the player picked is taken back, and what the game pinned is not.
+    assert [i.version.clone() for i in s.packs[0].items] == ["1.0.0", "", ""]
+    // Going back to another Marrow stays going back to it.
+    let old = Pack { marrow: "0.3.6", items: [Item { id: "ember", name: "Ember", version: "" }], ..s.packs[0].clone() }
+    s.packs[0].items = [Item { id: "ember", name: "Ember", version: "" }]
+    s.notice = .Some(Notice { serial: 6, text: "A plays with Marrow 0.3.7 from now on.", before: .Some(move old) })
+    s.hear(.Pinned { id: "p1", mods: [("ember", "2.0.0")] })
+    assert s.packs[0].items[0].version == "2.0.0"
+    tell(mut s, .Undo)
+    assert s.packs[0].marrow == "0.3.6" && s.packs[0].items[0].version.is_empty()
+}
+
 test "a mod nobody has built yet says so, stays in the pack, and is no failure" {
     let s = one_pack()
     let rift = s.catalogue.find("rift") ?? 99
