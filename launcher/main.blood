@@ -248,6 +248,8 @@ priv struct Long {
     priv wishes: std.sync.Sink<renew.Order>
     priv gets: std.sync.Sink<Get>
     priv ungets: std.sync.Sink<u64>
+    /// What an errand that clears leaves alone after all, by the number it has.
+    priv spares: std.sync.Sink<(u64, str)>
 }
 
 priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: std.sync.Channel<str>, asks: std.sync.Sink<Ask>, ready: std.sync.Channel<Picture>, chores: std.sync.Sink<Sent>, news: std.sync.Channel<News>, long: Long, words: std.sync.Channel<Word>, began: u64) -> u8
@@ -325,13 +327,14 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             if text.starts_with(LOST) { s.undelete(text[LOST.len()..].clone()) } else { s.note(text) }
             r.invalidate(.Main)
         }
+        for id in s.spared() { let _ = long.spares.send((s.clears, id.clone())) }
         let errands = std.mem.take(mut s.errands)
         for errand in move errands {
             let is_refresh = errand is .Refresh
             let is_choose = errand is .Choose | .ChoosePack | .ChoosePicture
             let is_link = errand is .Link(_) | .MeetLinks { .. }
             let is_bring = errand is .BringWorld { .. }
-            let is_tidy = errand is .Tidy(_)
+            let is_tidy = errand is .Tidy { .. }
             if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek { .. } || is_refresh) {
                 if is_refresh { s.refreshing = false }
                 continue
@@ -575,7 +578,8 @@ pub fn main() -> u8 {
         let wishes = std.sync.Channel.new<renew.Order>(0)
         let gets = std.sync.Channel.new<Get>(0)
         let ungets = std.sync.Channel.new<u64>(0)
-        let long = Long { knocks: knocks.sink(), stops: stops.sink(), starts: starts.sink(), orders: orders.sink(), hosts: hosts.sink(), drawn: drawn.sink(), wishes: wishes.sink(), gets: gets.sink(), ungets: ungets.sink() }
+        let spares = std.sync.Channel.new<(u64, str)>(0)
+        let long = Long { knocks: knocks.sink(), stops: stops.sink(), starts: starts.sink(), orders: orders.sink(), hosts: hosts.sink(), drawn: drawn.sink(), wishes: wishes.sink(), gets: gets.sink(), ungets: ungets.sink(), spares: spares.sink() }
         let (can, follows) = (s.renewal.can, s.settings.follows())
         let code: u8 = scope(max_concurrency = 18) {
             let door = fork { keep_door(root, knocks, stops, words_tx) }
@@ -586,8 +590,8 @@ pub fn main() -> u8 {
             let one_only = fork { if live { keep_one(root, hosts, words_tx) } }
             let renewer = fork { if live { run_renewal(here, can, follows, drawn, wishes, words_tx) } }
             // Only the errand workers hold `Chooser` (whose Windows COM vtable calls need `std.Unsafe` to wire).
-            let runner = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, news_tx) } } }
-            let second = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, news_tx) } } }
+            let runner = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, spares, news_tx) } } }
+            let second = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, spares, news_tx) } } }
             let fetcher = fork { paint_pictures(dirs, far, far_tx, true, ready_tx) }
             let keeper = fork { keep_packs(root, jobs, failed_tx) }
             let one = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }
@@ -626,7 +630,7 @@ pub fn main() -> u8 {
             let _ = fetcher.join()
             result
         }
-        let Long { knocks: a_tx, stops: b_tx, starts: c_tx, orders: d_tx, hosts: e_tx, drawn: f_tx, wishes: g_tx, gets: h_tx, ungets: i_tx } = move long
+        let Long { knocks: a_tx, stops: b_tx, starts: c_tx, orders: d_tx, hosts: e_tx, drawn: f_tx, wishes: g_tx, gets: h_tx, ungets: i_tx, spares: j_tx } = move long
         a_tx.release()
         b_tx.release()
         c_tx.release()
@@ -636,6 +640,8 @@ pub fn main() -> u8 {
         g_tx.release()
         h_tx.release()
         i_tx.release()
+        j_tx.release()
+        let _ = std.sync.Channel.into_vec(move spares)
         let _ = std.sync.Channel.into_vec(move gets)
         let _ = std.sync.Channel.into_vec(move ungets)
         let _ = std.sync.Channel.into_vec(move drawn)

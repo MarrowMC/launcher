@@ -769,7 +769,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .UpdateOne(entry) => if entry < s.catalogue.entries.len() && !s.catalogue.entries[entry].pack && s.at is .Some(ix) { s.slides(mut cmds); update_mods(mut s, ix, s.catalogue.entries[entry].id.clone(), mut cmds) }
         .AddLook(entry) => if entry < s.catalogue.entries.len() && is_shader(s.catalogue.entries[entry].id) && s.at is .Some(_) { s.slides(mut cmds); add(mut s, entry, mut cmds) }
         .Grow => if s.at is .Some(ix) && s.grown_of(s.packs[ix]) is .Some(_) { s.slides(mut cmds); grow(mut s, mut cmds) }
-        .Tidy => if !s.clearing { s.clearing = true; s.errands.push(.Tidy(s.idle())) }
+        .Tidy => if !s.clearing {
+            s.clearing = true
+            s.clears += 1
+            s.to_clear = s.idle()
+            s.errands.push(.Tidy { n: s.clears, ids: s.to_clear.clone() })
+        }
         .Renew => s.renew_now()
         .Channel(to) => s.follow_channel(to)
         .EditPack => if s.at is .Some(_) { s.go(.Pack) }

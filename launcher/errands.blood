@@ -37,7 +37,7 @@ pub enum Errand {
     MeetLinks { had: str }
     /// Add up the files no pack uses any more, or delete them, and these mods and shaders with them.
     Weigh
-    Tidy(Vec<str>)
+    Tidy { n: u64, ids: Vec<str> }
     /// Take away a shader pack the player brought.
     LetGo(str)
     /// Put back a shader pack of the player's own that was removed just now.
@@ -601,8 +601,8 @@ priv fn detail(home: str, id: str, pack: bool, host: u64, done: std.sync.Sink<Ne
 }
 
 /// Carries out errands one at a time. Several of these share one queue, so a slow server holds up
-/// nothing else.
-pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, game.Machine, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Chooser, Clip } {
+/// nothing else. `spares` names what one that clears must leave alone after all.
+pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: std.sync.Channel<(u64, str)>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, game.Machine, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Chooser, Clip } {
     loop {
         let Sent { host, errand } = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
         let news: News = match errand {
@@ -642,8 +642,12 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Link(on) => turn_links(on)
             .MeetLinks { had } => meet_links(had)
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
-            .Tidy(ids) => {
-                let r: Result<u64, store.Error> = try { clear_cache(home, ids)? }
+            .Tidy { n, ids } => {
+                let spared: Set<str> = Set.new()
+                let r: Result<u64, store.Error> = try { clear_cache(home, ids) { id =>
+                    loop { let .Ok(o) = spares.try_recv() else { break }; if o.0 == n { let _ = spared.insert(o.1.clone()) } }
+                    spared.contains(id)
+                }? }
                 let (bytes, error) = match r { .Ok(n) => (n, ""), .Err(e) => { let a = e.advice(); (0u64, "${a.said} ${a.todo}") } }
                 .Tidied { bytes, stock: whole_stock(home), error }
             }
@@ -698,14 +702,15 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
 
 /// Deletes these mods and shaders and every file no pack uses, and says how much that freed. As long
 /// as the lock of any pack cannot be read, nothing goes at all: it may name what looks unused. The
-/// player's own shader packs are not touched, since nobody can download those again.
-priv fn clear_cache(home: str, ids: Vec<str>) -> u64 needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
+/// player's own shader packs are not touched, since nobody can download those again. Right before
+/// each one `is_wanted` says whether a pack was given it meanwhile, and then it stays.
+priv fn clear_cache(home: str, ids: Vec<str>, is_wanted: (str) -> bool from { is_wanted }) -> u64 needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
     let _ = store.unused(home)?
     let looks = kept_looks(home)
     let freed: u64 = 0
     let seen: Set<str> = Set.new()
     for id in ids {
-        if is_packed(id) || is_built_in(id) || !seen.insert(id.clone()) { continue }
+        if is_packed(id) || is_built_in(id) || !seen.insert(id.clone()) || is_wanted(id) { continue }
         if is_shader(id) {
             drop_look(home, id)?
             for l in looks { if l.id == id { freed += l.bytes } }
