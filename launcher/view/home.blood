@@ -391,6 +391,12 @@ priv fn first(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
 /// Room for the word that says what a press on the row does, where no pictures stand in its place.
 priv const EDIT_W: f32 = 52.0
 
+/// What is on in a pack. Which Minecraft it is on says something only when another pack is on another one.
+pub fn State.pack_words(s: State, i: u64) -> str {
+    let p = s.packs[i]
+    "${if p.items.is_empty() { "No mods yet" } else { count_on(p.items) }}${if s.packs.any({ q => q.game != p.game }) { " · ${p.game}" } else { "" }}"
+}
+
 /// A pack as a row: a press changes it, and its one key plays it.
 priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let p = s.packs[i]
@@ -401,9 +407,7 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             block(mut v, "block", s, p.art, ENTRY_ICON)
             v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
                 v.text("name", p.name, k.strong)
-                // Which Minecraft it is on says something only when another pack is on another one.
-                let on = if s.packs.any({ q => q.game != p.game }) { " on Minecraft ${p.game}" } else { "" }
-                v.text_box("about", "${if p.items.is_empty() { "No mods yet" } else { count_on(p.items) }}${on}", .Fill, .Fixed(20.0), k.soft)
+                v.text_box("about", s.pack_words(i), .Fill, .Fixed(20.0), k.soft)
                 if s.runs(i) { v.text("now", "Running", k.small_lit) }
                 else {
                     v.row("past", ui.Box { gap: 10.0 }) { mut v =>

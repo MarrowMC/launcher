@@ -541,6 +541,14 @@ test "a small window keeps no empty place in a row of packs, and a version's pic
     assert strip.x + strip.w == room.x + room.w && now.x - strip.x - strip.w == 16.0
 }
 
+test "a row of packs names its Minecraft only when they are not all on the same one" {
+    let ember = Item { id: "ember", name: "Ember", version: "1.0.0" }
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [ember, Item { id: "rift", name: "Rift", version: "1.0.0", on: false }] }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    assert s.pack_words(0) == "1 mod" && s.pack_words(1) == "No mods yet"
+    s.packs[1].game = "26.4.0"
+    assert s.pack_words(0) == "1 mod · ${GAME_LATEST}" && s.pack_words(1) == "No mods yet · 26.4.0"
+}
+
 test "a search that finds nothing here leads to where it does" {
     let s = State.open(Catalogue.from(looks()), [], 1_000_000)
     s.show_browse()
