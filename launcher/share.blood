@@ -88,6 +88,12 @@ priv fn is_id(text: str) -> bool {
     true
 }
 
+/// Each of these once, as it was named first. A pack holds one version of a mod.
+priv fn once_each(all: Vec<SharedMod>) -> Vec<SharedMod> {
+    let seen: Set<str> = Set.new()
+    [m.clone() for m in all if seen.insert(m.i.clone())]
+}
+
 /// Reads a pack from bytes a stranger may have made. Anything past its end is ignored.
 pub fn Shared.read(bytes: Vec<u8>) -> Shared fails { NotAPack } {
     if bytes.len() < HEAD || bytes[0] != 'M' || bytes[1] != 'W' || bytes[2] != FORMAT { fail NotAPack {} }
@@ -104,6 +110,8 @@ pub fn Shared.read(bytes: Vec<u8>) -> Shared fails { NotAPack } {
     // A mod may have no version yet.
     for m in s.mods { if !is_id(m.i) || (!m.v.is_empty() && !tidy(m.v, 32)) { fail NotAPack {} } }
     for l in s.shaders { if !is_id(l.i) || (!l.v.is_empty() && !tidy(l.v, 32)) { fail NotAPack {} } }
+    s.mods = once_each(s.mods)
+    s.shaders = once_each(s.shaders)
     // A published pack's picture has a name of its own on Marrow's site, the only place one comes from.
     if !is_id(s.art) { s.art = WORLDS[0].clone() }
     move s
