@@ -2,21 +2,32 @@
 namespace launcher
 
 /// What was said last stands above what still stood, so nothing that stood there moves for it.
-priv fn notices(mut v: ui.View<Msg>, all: Vec<Notice>, k: Kit) {
+priv fn notices(mut v: ui.View<Msg>, all: Vec<Notice>, k: Kit, win: ui.WindowInfo) {
+    let n = std.num.max(all.len(), 1).to_f32()
+    // They share what is below the keys of the window, each with air above and below its words.
+    let most = std.f32.floor((win.h - 2.0 * NOTICE_AIR - SILL_H - (n - 1.0) * NOTICE_GAP) / n) - 16.0
     // Over the page alone: the places at the side can always be pressed.
     v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .End, gap: NOTICE_GAP, pad: ui.Insets { left: RAIL_W + NOTICE_AIR, top: NOTICE_AIR, right: NOTICE_AIR, bottom: NOTICE_AIR }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
-        for n in all { notice(mut v, n, k) }
+        for n in all { notice(mut v, n, k, most) }
     }
 }
 
+/// Letters that surely fit a line of a notice beside its keys.
+priv const NOTICE_LETTERS: u64 = 28
+priv const NOTICE_LINE: f32 = 21.0
+
 /// One of them, with its own keys. What went wrong and what asks for a look are told by their ink.
-priv fn notice(mut v: ui.View<Msg>, n: Notice, k: Kit) {
+priv fn notice(mut v: ui.View<Msg>, n: Notice, k: Kit, most: f32) {
     // Only what is all words and keys may fade out: pictures and marks are gone at once.
     let float = v.style(ui.Style { fade_exit: true, ..floating(k, 4.0) })
     let ink = if n.leads || n.retry is .Some(_) { k.danger } else if n.sticky { k.warn } else { k.body }
     let keyed = n.undoes() || n.sticky || n.news || !n.around.is_empty() || n.leads || n.retry is .Some(_)
     v.row_at("float", n.serial, ui.Box { w: .Hug, max_w: NOTICE_W, min_h: NOTICE_H, align: .Center, gap: 8.0, pad: ui.Insets { left: 16.0, top: 8.0, right: if keyed { 8.0 } else { 16.0 }, bottom: 8.0 }, style: float }) { mut v =>
-        v.row("words", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: if keyed { 8.0 } else { 0.0 }, bottom: 0.0 } }) { mut v => v.text("text", n.text, ink) }
+        let air = ui.Insets { left: 0.0, top: 0.0, right: if keyed { 8.0 } else { 0.0 }, bottom: 0.0 }
+        // Only one that may not fit rolls, so that the wheel over any other still moves the page.
+        if (n.text.len() / NOTICE_LETTERS + 1).to_f32() * NOTICE_LINE > most {
+            v.scroll("words", ui.Box { max_h: most, pad: air }) { mut v => v.text("text", n.text, ink) }
+        } else { v.row("words", ui.Box { w: .Hug, pad: air }) { mut v => v.text("text", n.text, ink) } }
         if n.undoes() { press(mut v, "undo", "Undo", .Hug, KEY_H, k.quiet, .Answer(n.serial, .Undo)) }
         if !n.around.is_empty() { press(mut v, "around", "Hide all ${n.around_n} in ${last_step(n.around)}", .Hug, KEY_H, k.quiet, .HideIn(n.around.clone())) }
         if n.news { press(mut v, "news", "Show", .Hug, KEY_H, k.quiet, .ShowNews) }
@@ -93,7 +104,7 @@ pub fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
         if s.large && s.pictured() is .Some(entry) { large(mut v, s, entry, k) }
         if s.framed { sill(mut v, s, k) }
         let said = s.on_show()
-        if !said.is_empty() { notices(mut v, said, k) }
+        if !said.is_empty() { notices(mut v, said, k, s.win) }
     }
 }
 
