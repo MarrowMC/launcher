@@ -419,6 +419,8 @@ pub struct State {
     pub fitting: [u64; 4] = [0, 0, 0, 0]
     /// Whether Play was pressed only just now.
     pub hasty: bool = false
+    /// When skins that did not come may be sent for again, in seconds.
+    pub faces_at: u64 = 0
     /// Something just left a list, and the row after it slid under the pointer.
     pub slid: bool = false
     /// What was taken out of a pack a moment ago: an id, or the folder of one's own mod.
@@ -999,6 +1001,18 @@ pub fn State.want(mut s: State, move key: str) {
         return
     }
     if !s.wanted.contains(key) { s.wanted.push(move key) }
+}
+
+/// Keeps a picture that is ready, and hands back the one it takes the place of.
+pub fn State.hold(mut s: State, move key: str, id: ui.ImageId) -> ui.ImageId {
+    for i in 0..s.held.len() {
+        if s.held[i].key != key { continue }
+        let was = s.held[i].id
+        s.held[i].id = id
+        return was
+    }
+    s.held.push(Held { key, id })
+    ui.ImageId.none()
 }
 
 /// Pixels to a point.

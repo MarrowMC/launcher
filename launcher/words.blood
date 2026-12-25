@@ -317,6 +317,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.entering = .None
             s.turned = .None
             s.know(move book)
+            if s.me() is .Some(i) { s.renew_face(s.book.accounts[i].uuid.clone()) }
             // Whoever signed in on the way to a game is still on the way to it. What has arrived for
             // it is kept, and playing carries on from there.
             let to = s.packs.find_index({ p => p.id == s.bound })
@@ -843,9 +844,26 @@ pub fn State.know(mut s: State, move book: account.Book) {
 /// Asks for every account's face, and for the one that plays at the sizes its page shows it.
 pub fn State.want_faces(mut s: State) {
     for a in s.book.accounts { s.want("${a.uuid}@face") }
-    if s.me() is .Some(i) {
-        let who = s.book.accounts[i].uuid.clone()
-        s.want("${who}@head")
-        s.want("${who}${SMALL_HEAD}@head")
-    }
+    if s.me() is .Some(i) { for key in faces_of(s.book.accounts[i].uuid) { s.want(key.clone()) } }
+}
+
+/// Every picture of an account.
+priv fn faces_of(uuid: str) -> Vec<str> { ["${uuid}@face", "${uuid}@head", "${uuid}${SMALL_HEAD}@head"] }
+
+/// Asks for those again, also where there was no face before: the skin on disk may be another now.
+pub fn State.renew_face(mut s: State, uuid: str) {
+    if s.book.index(uuid) is .None { return }
+    for key in faces_of(uuid) { if !s.wanted.contains(key) { s.wanted.push(key.clone()) } }
+}
+
+/// How long a skin that did not come is left alone, unless the connection was gone meanwhile.
+priv const FACES_REST_S: u64 = 600
+
+/// Sends for the skins of those who turned out to have no face here. `back` when the connection is.
+pub fn State.seek_faces(mut s: State, now: u64, back: bool) {
+    if !back && now < s.faces_at { return }
+    let all = [a.clone() for a in s.book.accounts if !a.skin.is_empty() && s.held.any({ h => h.key == "${a.uuid}@face" && h.id == ui.ImageId.none() })]
+    if all.is_empty() { return }
+    s.faces_at = now + FACES_REST_S
+    s.errands.push(.Faces(all))
 }

@@ -37,6 +37,12 @@ pub fn State.leaves(mut s: State, what: str, mut cmds: ui.Cmds<Msg>) {
     cmds.after(std.time.millis(HASTE_MS), .Steady)
 }
 
+/// For a moment, takes the second half of a double click for what it is.
+priv fn State.be_steady(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.hasty = true
+    cmds.after(std.time.millis(HASTE_MS), .Steady)
+}
+
 /// Has typing go to a field that nobody pressed. It shows no caret until somebody presses it or
 /// writes in it.
 priv fn State.attend(mut s: State, mut cmds: ui.Cmds<Msg>, f: Field) {
@@ -497,6 +503,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.enter(.Account)
         }
         .SignIn(way) => {
+            // The second half of a double click on Cancel lands here, and that of one on this on Cancel.
+            if s.hasty && s.entering is .None { return }
+            s.be_steady(mut cmds)
             // Asking for a code gives up on the browser.
             if s.entering is .Some(_) { s.stop_entering = true }
             s.turned = .None
@@ -504,10 +513,16 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.knocks.push(.In(way))
         }
         .StayOut => {
+            if s.hasty { return }
+            s.be_steady(mut cmds)
             // Whoever came from a pack goes back to it.
             if s.bound.is_empty() || !(s.page is .Account) { s.stay_out() } else { go_back(mut s, mut cmds) }
         }
-        .SignOut => if s.me() is .Some(i) { s.knocks.push(.Out(s.book.accounts[i].uuid.clone())) }
+        // Whoever is left stands there next, and stays.
+        .SignOut => if !s.hasty && s.me() is .Some(i) {
+            s.be_steady(mut cmds)
+            s.knocks.push(.Out(s.book.accounts[i].uuid.clone()))
+        }
         .PickAccount(i) => if i < s.book.accounts.len() { s.knocks.push(.Pick(s.book.accounts[i].uuid.clone())) }
         .TakeKey => if s.entering is .Some(e) && e.step is .Some(.Code { code, url }) {
             s.to_copy = .Some(code.clone())

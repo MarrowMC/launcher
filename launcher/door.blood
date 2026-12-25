@@ -25,12 +25,23 @@ priv fn way_in() -> account.Way needs { std.sys.Env } { if client().stands_in() 
 priv fn skin_path(home: str, uuid: str) -> str { "${home}/skins/${uuid}.png" }
 
 /// A face is only for looking at, so nobody is kept out for want of one.
-priv fn keep_skin(home: str, a: account.Account) needs { net.Net, std.sys.Fs } {
-    if a.skin.is_empty() { return }
-    let png: Vec<u8> = account.fetch_texture(a.skin) ?? []
-    if png.is_empty() { return }
-    std.sys.Fs.make_dir_all("${home}/skins") ?? return
-    std.sys.Fs.write_atomic(skin_path(home, a.uuid), png.view_of()) ?? return
+/// Says whether it is here now.
+priv fn keep_skin(home: str, a: account.Account) -> bool needs { net.Net, std.sys.Fs } {
+    if a.skin.is_empty() { return false }
+    let png: Vec<u8> = account.fetch_texture(a.skin) ?? return false
+    let _ = account.face(png.view_of(), 1) ?? return false
+    std.sys.Fs.make_dir_all("${home}/skins") ?? return false
+    std.sys.Fs.write_atomic(skin_path(home, a.uuid), png.view_of()) ?? return false
+    true
+}
+
+/// Fetches the skins of `all` once more, and says whose came. Whoever signed out meanwhile leaves
+/// none behind.
+priv fn keep_skins(home: str, all: Vec<account.Account>) -> Vec<str> needs { net.Net, std.sys.Fs } {
+    let came = [a.uuid.clone() for a in all if keep_skin(home, a)]
+    let book = account.read_book(home) ?? return came
+    for id in came { if book.index(id) is .None { std.sys.Fs.remove(skin_path(home, id)) ?? () } }
+    came
 }
 
 priv fn answer(home: str, k: Knocked, stops: std.sync.Channel<()>, tell: std.sync.Sink<Word>) -> account.Book
@@ -44,7 +55,7 @@ priv fn answer(home: str, k: Knocked, stops: std.sync.Channel<()>, tell: std.syn
                 let _ = tell.send(.Entering(step.clone()))
                 ring(host)
             }, { => stops.try_recv() is .Ok(_) })?
-            keep_skin(home, a)
+            let _ = keep_skin(home, a)
         }
         .Pick(uuid) => account.choose(home, uuid)?
         .Out(uuid) => {

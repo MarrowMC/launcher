@@ -36,7 +36,7 @@ test "a sign-in that failed offers the way on that fits, and its page of help by
 test "only what is under way shows that it is" {
     let s = State.open(sample(), [], 1_000_000)
     s.enter(.Account)
-    let mark = account_words().child("say").child("waiting")
+    let mark = account_words().child("said").child("say").child("waiting")
     let steps: Vec<(Option<account.Step>, bool)> = [(.None, true), (.Some(.Xbox), true), (.Some(.Minecraft), true), (.Some(.Code { code: "ABCD", url: "https://www.microsoft.com/link" }), false), (.Some(.Browser { url: "https://login.live.com" }), false)]
     for (step, works) in steps {
         s.entering = .Some(Entering { way: .Code, step: step.clone() })
@@ -57,4 +57,151 @@ test "everyone who signed in has a name under their face, and all of them have r
     }
     let keys = w.rect_of(account_words().child("keys").child("out")) ?? assert false
     assert keys.y + keys.h < (w.rect_of(line.index(0)) ?? assert false).y
+}
+
+/// Everyone in `names`, the first of whom plays.
+priv fn signed_in(names: Vec<str>) -> account.Book { account.Book { chosen: "u0", accounts: [account.Account { uuid: "u${i}", name: names[i].clone() } for i in 0..names.len()] } }
+
+priv const WINDOWS: [(f32, f32); 12] = [(800.0, 540.0), (800.0, 600.0), (900.0, 560.0), (1000.0, 620.0), (1047.0, 740.0), (1048.0, 540.0), (1048.0, 711.0), (1048.0, 712.0), (1160.0, 540.0), (1160.0, 740.0), (1700.0, 540.0), (1760.0, 1040.0)]
+
+test "the large face lies on no name, key or other account, in any window" {
+    let page = page_id().child("account")
+    for (width, height) in WINDOWS {
+        for others in 0u64..10 {
+            for name in ["Al", "Echo_Ridge", "Captain_Redstone", "WWWWWWWWWWWWWWWW"] {
+                let s = State.open(sample(), [], 1_000_000)
+                s.win = ui.WindowInfo { w: width, h: height, ..s.win }
+                let all: Vec<str> = [name.clone()]
+                for i in 0..others { all.push("Player_Number_${i}") }
+                s.know(signed_in(all))
+                s.enter(.Account)
+                let w = plain_scene(s)
+                let head = w.rect_of(page.child("body").child("head")) ?? assert false
+                // The face is at the right of its picture, as wide as it is tall.
+                let face = head.x + head.w - head.h
+                assert head.y >= 0.0 && head.y + head.h <= height && head.x + head.w <= width
+                let out = w.rect_of(account_words().child("keys").child("out")) ?? assert false
+                let title = w.rect_of(account_words().child("said").child("title")) ?? assert false
+                assert out.x + out.w < face && title.x + title.w < face
+                // Whatever size it is set in, the whole name fits.
+                assert name_ems(name) * name_size(s.win, name) <= name_room(s.win)
+                if others > 0 {
+                    let row = w.rect_of(page.child("others").child("line")) ?? assert false
+                    assert head.y + head.h < row.y && out.y + out.h < row.y
+                }
+            }
+        }
+    }
+}
+
+test "the keys of the account page stand as high whatever it says" {
+    let c: Vec<Pack> = [Pack { id: "p1", name: "A very long winter in the mountains with friends", game: GAME_LATEST }]
+    for (width, height) in WINDOWS {
+        let s = State.open(sample(), c.clone(), 1_000_000)
+        s.win = ui.WindowInfo { w: width, h: height, ..s.win }
+        s.enter(.Account)
+        let keys = account_words().child("keys")
+        let at = (plain_scene(s).rect_of(keys) ?? assert false).y
+        let steps: Vec<Option<account.Step>> = [.None, .Some(.Browser { url: "https://login.live.com" }), .Some(.Code { code: "ABCD", url: "https://www.microsoft.com/link" }), .Some(.Xbox), .Some(.Minecraft)]
+        for step in steps {
+            s.entering = .Some(Entering { way: .Browser, step: step.clone() })
+            assert (plain_scene(s).rect_of(keys) ?? assert false).y == at
+        }
+        s.entering = .None
+        for e in [account.Error.NotOwned, .NoKeychain, .Untrusted] {
+            s.turned = .Some(e)
+            assert (plain_scene(s).rect_of(keys) ?? assert false).y == at
+        }
+        s.turned = .None
+        // A pack waits for the sign-in. Its long name grows upward, and stays below Back.
+        s.bound = "p1"
+        let w = plain_scene(s)
+        let back = w.rect_of(page_id().child("account").child("out").child("back")) ?? assert false
+        let name = w.rect_of(account_words().child("said").child("name")) ?? assert false
+        assert (w.rect_of(keys) ?? assert false).y == at && name.y >= back.y + back.h
+        s.unbind()
+        for name in ["Al", "Captain_Redstone", "WWWWWWWWWWWWWWWW"] {
+            s.know(signed_in([name.clone(), "Alder"]))
+            assert (plain_scene(s).rect_of(keys) ?? assert false).y == at
+        }
+    }
+}
+
+test "a double click neither calls off the sign-in it began, nor begins another, nor signs two out" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.enter(.Account)
+    tell_it(mut s, .SignIn(.Browser))
+    tell_it(mut s, .StayOut)
+    assert s.entering is .Some(_) && !s.stop_entering
+    tell_it(mut s, .Steady)
+    tell_it(mut s, .StayOut)
+    tell_it(mut s, .SignIn(.Browser))
+    assert s.entering is .None && s.stop_entering && s.knocks.len() == 1
+    tell_it(mut s, .Steady)
+    s.know(signed_in(["Al", "Alder"]))
+    s.knocks.clear()
+    tell_it(mut s, .SignOut)
+    s.hear(.Known(account.Book { chosen: "u1", accounts: [account.Account { uuid: "u1", name: "Alder" }] }))
+    tell_it(mut s, .SignOut)
+    assert s.knocks.len() == 1
+}
+
+test "a skin is read only from a file of its own that is no larger than one can be" {
+    provide { std.sys.MemFs } {
+        let dirs = Dirs { art: "/a", kept: "/k", home: "/m" }
+        std.sys.Fs.make_dir_all("/m/skins")?
+        let png = image.png_encode(image.Image { w: 64, h: 64, pixels: [200u8 for _ in 0u64..16_384] })?
+        std.sys.Fs.write("/m/skins/good.png", png)?
+        std.sys.Fs.write("/m/skins/cut.png", [b for b in png[0..png.len() / 2]])?
+        std.sys.Fs.write("/m/skins/none.png", [])?
+        std.sys.Fs.write("/m/skins/huge.png", [0u8 for _ in 0..account.SKIN_BYTES + 1])?
+        std.sys.Fs.symlink("/m/skins/good.png", "/m/skins/link.png")?
+        for kind in ["@face", "@head", ":small@head"] {
+            assert picture_or_world(dirs, Ask { key: "good${kind}", dot: 1, host: 0 }) is .Some(_)
+            for bad in ["cut", "none", "huge", "link", "missing"] { assert picture_or_world(dirs, Ask { key: "${bad}${kind}", dot: 1, host: 0 }) is .None }
+        }
+    }
+}
+
+test "a face that was not there is looked for again after a sign-in, and a new one takes the old one's place" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.know(signed_in(["Al"]))
+    s.wanted.clear()
+    for key in ["u0@face", "u0@head", "u0:small@head"] { assert s.hold(key.clone(), ui.ImageId.none()) == ui.ImageId.none() }
+    let held = s.held.len()
+    s.hear(.Known(signed_in(["Al"])))
+    for key in ["u0@face", "u0@head", "u0:small@head"] { assert s.wanted.contains(key) }
+    let _ = s.hold("u0@face", ui.ImageId.none())
+    assert s.held.len() == held
+}
+
+test "a skin that did not come is sent for again when the registry answers, now and then" {
+    let s = State.open(sample(), [], 1_000_000)
+    let url = "http://textures.minecraft.net/texture/ab12"
+    s.know(account.Book { chosen: "u0", accounts: [account.Account { uuid: "u0", name: "Al", skin: url.clone() }, account.Account { uuid: "u1", name: "Bo", skin: url.clone() }, account.Account { uuid: "u2", name: "Cy" }] })
+    s.errands.clear()
+    // Nobody knows yet whether the faces are here.
+    s.answered(true, 1_000)
+    assert s.errands.is_empty()
+    // The first is still being looked for.
+    for id in ["u1", "u2"] { let _ = s.hold("${id}@face", ui.ImageId.none()) }
+    s.answered(true, 1_120)
+    assert s.errands.len() == 1 && s.errands[0] is .Faces(all) && all.len() == 1 && all[0].uuid == "u1"
+    s.errands.clear()
+    s.answered(true, 1_240)
+    s.answered(false, 1_300)
+    assert s.errands.is_empty()
+    // The connection was gone and is back, so it is tried at once. After that it rests again.
+    s.answered(true, 1_310)
+    assert s.errands.any({ e => e is .Faces(_) })
+    s.errands.clear()
+    s.answered(true, 1_900)
+    assert s.errands.is_empty()
+    s.answered(true, 1_910)
+    assert s.errands.len() == 1
+    // One that came is asked for as a picture, and of nobody who has signed out.
+    s.wanted.clear()
+    s.renew_face("u1")
+    s.renew_face("gone")
+    assert s.wanted.contains("u1@face") && !s.wanted.any({ k => k.starts_with("gone") })
 }

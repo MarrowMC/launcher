@@ -19,17 +19,26 @@ priv fn waiting(mut v: ui.View<Msg>, ink: ui.Color) {
     v.decorative()
 }
 
-/// What the page says and the keys under it, in the dark on the left, as on Play.
-priv fn say_who(mut v: ui.View<Msg>, title: str, title_st: ui.StyleId, line: str, tone: Tone, k: Kit, small: bool = false, keys: |mut ui.View<Msg>| -> ()) {
+/// A title, one line under it, and the air down to the keys.
+priv const WHO_SAID_H: f32 = NAME_H + 12.0 + 20.0 + 40.0
+
+/// Where the keys stand. Only the window decides it, so none moves when the page says something else.
+priv fn who_keys(win: ui.WindowInfo) -> f32 { std.f32.floor((win.h - WHO_SAID_H - HERO_H) / 2.0) + WHO_SAID_H }
+
+/// What the page says and the keys under it, in the dark on the left, as on Play. More words grow
+/// upward. `one_line` is how wide and tall a title is that must stay on one.
+priv fn say_who(mut v: ui.View<Msg>, win: ui.WindowInfo, title: str, title_st: ui.StyleId, line: str, tone: Tone, k: Kit, small: bool = false, one_line: Option<ui.Size> = .None, keys: |mut ui.View<Msg>| -> ()) {
     let ink = match tone { .Calm | .Working => k.soft, .Warn => v.style(type_st(FACE_TEXT, PT_BODY, k.look.warn)), .Danger => v.style(type_st(FACE_TEXT, PT_BODY, k.look.danger)) }
-    v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-        // Set small, it is as wide as the keys under it, and goes on in a second line.
-        if small { v.col("name", ui.Box { max_w: SMALL_TITLE_W }) { mut v => v.text("title", title, title_st) } } else { v.text("title", title, title_st) }
-        v.row("say", ui.Box { max_w: ASIDE_W, align: .Center, gap: 10.0 }) { mut v =>
-            if tone is .Working { waiting(mut v, k.look.soft) }
-            v.text("line", line, ink)
+    v.col("words", ui.Box { h: .Fill, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+        v.col("said", ui.Box { h: .Fixed(who_keys(win)), justify: .End, gap: 12.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 40.0 } }) { mut v =>
+            // Set small, it is as wide as the keys under it, and goes on in a second line.
+            if one_line is .Some(room) { v.text_box("title", title, .Fixed(room.w), .Fixed(room.h), title_st) }
+            else if small { v.col("name", ui.Box { max_w: SMALL_TITLE_W }) { mut v => v.text("title", title, title_st) } } else { v.text("title", title, title_st) }
+            v.row("say", ui.Box { max_w: ASIDE_W, align: .Center, gap: 10.0 }) { mut v =>
+                if tone is .Working { waiting(mut v, k.look.soft) }
+                v.text("line", line, ink)
+            }
         }
-        v.spacer("air", .Fixed(1.0), .Fixed(16.0))
         v.row("keys", ui.Box { gap: 12.0 }) { mut v => keys(mut v) }
     }
 }
@@ -41,20 +50,20 @@ priv fn stay_out(mut v: ui.View<Msg>, k: Kit) { hero(mut v, "stop", "Cancel", fa
 
 priv fn entering(mut v: ui.View<Msg>, s: State, e: Entering, k: Kit) {
     match e.step {
-        .None => say_who(mut v, "One moment.", k.title, "Asking Microsoft to let you in.", .Working, k) { mut v => stay_out(mut v, k) }
-        .Some(.Browser { url }) => say_who(mut v, "Check your browser.", k.title, "Sign in there, and this page moves on by itself.", .Calm, k) { mut v =>
+        .None => say_who(mut v, s.win, "One moment.", k.title, "Asking Microsoft to let you in.", .Working, k) { mut v => stay_out(mut v, k) }
+        .Some(.Browser { url }) => say_who(mut v, s.win, "Check your browser.", k.title, "Sign in there, and this page moves on by itself.", .Calm, k) { mut v =>
             hero(mut v, "again", "Reopen browser", false, k.quiet, .Visit(url.clone()))
             hero(mut v, "code", "Use a code instead", false, k.quiet, .SignIn(.Code))
             stay_out(mut v, k)
         }
         // Every sign of it is as wide, and none looks like another.
-        .Some(.Code { code, url }) => say_who(mut v, code, v.style(type_st(FACE_CODE, PT_TITLE, k.look.bone)), "Type this at ${plain(url)}, on this computer or your phone.", .Calm, k) { mut v =>
+        .Some(.Code { code, url }) => say_who(mut v, s.win, code, v.style(type_st(FACE_CODE, PT_TITLE, k.look.bone)), "Type this at ${plain(url)}, on this computer or your phone.", .Calm, k) { mut v =>
             let large = v.style(type_st(FACE_STRONG, PT_HERO, k.bone.ink))
             cap(mut v, "take", .Fixed(TAKE_W), HERO_H, .Center, 0.0, k.bone, .TakeKey) { mut v => v.text("words", "Copy and open", large) }
             stay_out(mut v, k)
         }
-        .Some(.Xbox) => say_who(mut v, "Almost there.", k.title, "Xbox is checking your account.", .Working, k) { mut v => stay_out(mut v, k) }
-        .Some(.Minecraft) => say_who(mut v, "Almost there.", k.title, "Minecraft is looking you up.", .Working, k) { mut v => stay_out(mut v, k) }
+        .Some(.Xbox) => say_who(mut v, s.win, "Almost there.", k.title, "Xbox is checking your account.", .Working, k) { mut v => stay_out(mut v, k) }
+        .Some(.Minecraft) => say_who(mut v, s.win, "Almost there.", k.title, "Minecraft is looking you up.", .Working, k) { mut v => stay_out(mut v, k) }
     }
 }
 
@@ -121,14 +130,39 @@ priv fn sign_words(s: State) -> str {
 priv fn turned_away(mut v: ui.View<Msg>, s: State, e: account.Error, k: Kit) {
     let bound = !s.bound_name().is_empty()
     // What is about the account stays so. The rest passes.
-    say_who(mut v, sign_words(s), if bound { k.head } else { k.title }, account.words(e), if e.is_final() { .Danger } else { .Warn }, k, bound) { mut v =>
+    say_who(mut v, s.win, sign_words(s), if bound { k.head } else { k.title }, account.words(e), if e.is_final() { .Danger } else { .Warn }, k, bound) { mut v =>
         hero(mut v, "sign", again_words(e), true, k.bone, .SignIn(s.way))
         if account.help(e) is .Some(url) { hero(mut v, "help", help_words(e), false, k.quiet, .Visit(url.clone())) }
     }
 }
 
-/// From this page width on the large face stands beside the longest name there can be.
+/// From this page width and window height on, the large face is clear of the keys and of the row of
+/// accounts at the foot.
 priv const HEAD_FROM: f32 = 960.0
+priv const HEAD_TALL: f32 = 712.0
+
+priv fn is_head_large(win: ui.WindowInfo) -> bool { page_w(win) >= HEAD_FROM && win.h >= HEAD_TALL }
+
+/// How wide the page is between its edge and the face, with some air before that. The face is as wide
+/// as it is tall, and the rest of its picture is dark.
+priv fn name_room(win: ui.WindowInfo) -> f32 { page_w(win) - 2.0 * EDGE - HEAD_SIZE.h * (if is_head_large(win) { 1.0 } else { 0.5 }) - 16.0 }
+
+/// At most how wide a name is, in parts of the size it is set in. No letter of Geist is wider than
+/// what is counted for it here, and what is not a plain letter counts by its bytes.
+priv fn name_ems(name: str) -> f32 {
+    let ems = 0.0
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        ems += if b == 'W' { 1.0 } else if b == 'M' || b == 'm' || b == 'w' { 0.92 } else if b == 'i' || b == 'l' || b == 'j' || b == 't' || b == 'f' || b == 'r' || b == 'I' { 0.42 } else if b >= 'A' && b <= 'Z' { 0.78 } else if b < 128u8 { 0.68 } else { 0.5 }
+    }
+    ems
+}
+
+/// The largest size at which a whole name has room beside the face.
+priv fn name_size(win: ui.WindowInfo, name: str) -> f32 {
+    for pt in [PT_TITLE, PT_HEAD] { if name_ems(name) * pt <= name_room(win) { return pt } }
+    PT_HERO
+}
 
 priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
     v.stack("account", ui.Box { h: .Fill, style: k.clip }) { mut v =>
@@ -141,14 +175,14 @@ priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
         if s.me() is .Some(i) && s.turned is .None {
             let a = s.book.accounts[i]
             v.row("body", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-                if page_w(s.win) >= HEAD_FROM { v.image("head", HEAD_SIZE, s.image(a.uuid, "@head")) }
+                if is_head_large(s.win) { v.image("head", HEAD_SIZE, s.image(a.uuid, "@head")) }
                 else { v.image("head", ui.Size { w: HEAD_SIZE.w / 2.0, h: HEAD_SIZE.h / 2.0 }, s.image("${a.uuid}${SMALL_HEAD}", "@head")) }
                 v.decorative()
             }
-            // A long name is set smaller where it would run into the face.
-            let room = page_w(s.win) - 2.0 * EDGE - HEAD_SIZE.w / 2.0
-            let small = page_w(s.win) < HEAD_FROM && a.name.len().to_f32() * NAME_LETTER > room
-            say_who(mut v, a.name, if small { k.head } else { k.title }, "Active account", .Calm, k) { mut v =>
+            // A long name, or one of wide letters, is set smaller where it would run into the face.
+            let pt = name_size(s.win, a.name)
+            let tall: f32 = if pt == PT_TITLE { NAME_H } else if pt == PT_HEAD { NAME_SMALL_H } else { 24.0 }
+            say_who(mut v, s.win, a.name, v.style(type_st(FACE_STRONG, pt, k.look.bone)), "Active account", .Calm, k, false, .Some(ui.Size { w: name_room(s.win), h: tall })) { mut v =>
                 hero(mut v, "add", "Add account", false, k.quiet, .SignIn(s.way), .Some(.Plus))
                 hero(mut v, "out", "Sign out", false, k.quiet, .SignOut)
             }
@@ -159,7 +193,7 @@ priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
         if s.turned is .Some(e) { turned_away(mut v, s, e, k); to_pack(mut v, s, k); return }
         let line = if s.way is .Code { "Use the Microsoft account you own Minecraft with. You get a short code for their page." } else { "Use the Microsoft account you own Minecraft with. It opens in your browser." }
         let bound = !s.bound_name().is_empty()
-        say_who(mut v, sign_words(s), if bound { k.head } else { k.title }, line, .Calm, k, bound) { mut v => hero(mut v, "sign", "Sign in", true, k.bone, .SignIn(s.way)) }
+        say_who(mut v, s.win, sign_words(s), if bound { k.head } else { k.title }, line, .Calm, k, bound) { mut v => hero(mut v, "sign", "Sign in", true, k.bone, .SignIn(s.way)) }
         to_pack(mut v, s, k)
     }
 }
