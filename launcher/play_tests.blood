@@ -420,6 +420,15 @@ test "a first Play that failed or was called off leaves nothing behind for a lat
         s.found_out("starter", true, false)
         assert s.packs.len() == 1 && !s.packs[0].has(GLOW) && s.starts.is_empty()
     }
+    // A pack that turns out unready or for another Minecraft also clears begins.
+    for unready in [true, false] {
+        let s = State.open(c.clone(), [], 1_000_000)
+        s.know(me_book())
+        tell_it(mut s, .PlayReady(at))
+        if unready { s.catalogue.entries[at].ready = .Some(false) } else { s.catalogue.entries[at].games = ["27.1"] }
+        s.found_out("starter", true, false)
+        assert s.packs.is_empty() && s.begins.is_empty() && s.starts.is_empty()
+    }
 }
 
 test "the first pack that could not be looked up is played by Try again, with its shader" {
