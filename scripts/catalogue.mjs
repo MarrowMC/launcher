@@ -46,7 +46,7 @@ const builds = (versions) => {
   // One mod can have several files for a system, each for another Marrow.
   return each.length ? [...new Set(each.reduce((all, one) => all.filter((b) => one.includes(b))))].sort() : []
 }
-const packs = CATALOG_PACKS.map((p) => { art(p.banner); const { schema, owners, ...e } = read(`${registry}/packs/${p.id}.json`); return { ...e, builds: builds(e.versions), about: p.overview } })
+const packs = CATALOG_PACKS.map((p) => { if (ours(p.banner)) art(p.banner); const { schema, owners, ...e } = read(`${registry}/packs/${p.id}.json`); return { ...e, builds: builds(e.versions), about: p.overview } })
 // Those inside Bloodstream come first, in its own order. Their pictures stay on the site, and the
 // launcher fetches them like those of any new shader.
 const listed = readdirSync(`${registry}/shaders`).filter((f) => f.endsWith(".json")).map((f) => read(`${registry}/shaders/${f}`))
