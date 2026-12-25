@@ -244,11 +244,21 @@ priv fn picks(mut v: ui.View<Msg>, s: State, k: Kit) {
 
 /// A field to look for something in, with the glass before it and, once there are words, a key that
 /// takes them out again. `tail` is left free at its end.
-priv fn finder(mut v: ui.View<Msg>, key: str, name: str, hint: str, f: Field, text: ui.TextField, w: ui.Sizing, h: f32, k: Kit, change: |move ui.FieldChange| -> Msg, hushed: Option<Field> = .None, tail: f32 = 0.0) {
+priv fn finder(mut v: ui.View<Msg>, key: str, name: str, hint: str, f: Field, text: ui.TextField, w: ui.Sizing, h: f32, k: Kit, change: |move ui.FieldChange| -> Msg, hushed: Option<Field> = .None, tail: f32 = 0.0, row: i64 = 0) {
     let bare = field(mut v, text, k, hushed is .Some(_))
     well(mut v, key, w, h, k, { mut v =>
         mark(mut v, "mark", .Find, k.look.faint)
         v.text_field(name, hint, text, ui.FieldSpec { h: .Fixed(24.0), style: bare }, change)
+        field_keys(mut v, k)
+        if row > 0 {
+            // Focused single-line fields claim Left/Right, and Up/Down on macOS, ahead of `v.key`.
+            v.on_key(.Down, ui.Mods {}, .Step(row))
+            v.on_key(.Up, ui.Mods {}, .Step(-row))
+            if row > 1 && text.value.is_empty() {
+                v.on_key(.Right, ui.Mods {}, .Step(1))
+                v.on_key(.Left, ui.Mods {}, .Step(-1))
+            }
+        }
         let room = tail + (if text.value.is_empty() { 0.0 } else { CLEAR_W })
         if room > 0.0 { v.spacer("room", .Fixed(room), .Fixed(1.0)) }
     }, hushed, if text.value.is_empty() { .None } else { .Some(f) }, tail)
@@ -291,7 +301,7 @@ priv fn browse(mut v: ui.View<Msg>, s: State, k: Kit) {
         // All of the player's own is here anyway.
         let tail: f32 = if s.sort is .Local { 0.0 } else { HERE_W }
         v.stack("line", ui.Box { h: .Fixed(PLAY_H) }) { mut v =>
-            finder(mut v, "find", "search", match s.sort { .Mods => "Search mods", .Packs => "Search packs", .Shaders => "Search shaders", .Local => "Search local mods" }, .Search, s.search, .Fill, PLAY_H, k, { move c => .Search(move c) }, if s.hushed { .Some(.Search) } else { .None }, tail)
+            finder(mut v, "find", "search", match s.sort { .Mods => "Search mods", .Packs => "Search packs", .Shaders => "Search shaders", .Local => "Search local mods" }, .Search, s.search, .Fill, PLAY_H, k, { move c => .Search(move c) }, if s.hushed { .Some(.Search) } else { .None }, tail, row)
             if tail > 0.0 { v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: LIP, right: 8.0, bottom: 0.0 } }) { mut v => here_key(mut v, s, k) } }
         }
         // Closer together where the window is small, so that the line fits with numbers in it too.
