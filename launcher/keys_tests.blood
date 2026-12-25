@@ -41,3 +41,35 @@ test "a key with only a mark on it says what it does" {
         assert links.contains("Open links from marrowmc.com here") && links.contains("checked")
     }
 }
+
+test "focused search keeps Back, yields arrows to the pack menu, and keeps sideways arrows for words" {
+    let s = State.open(Catalogue.from(looks()), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    s.at = .Some(0)
+    tell_it(mut s, .Browse)
+    s.sort = .Shaders
+    s.refind()
+    let w = plain_scene(s)
+    let sh = ui.FakeShell {}
+    w.input_with(mut s, .Focus { id: search_id() }, paint, react)
+    // While the pack menu is open above Browse, Down moves the menu, not the list behind it.
+    tell_it(mut s, .Into)
+    let before = s.choice
+    assert s.into && before < s.choices.len()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, paint, react)
+    assert s.choice == before + 1 && !s.moved
+    tell_it(mut s, .Into)
+    // Once there are words in search, Right stays in the field instead of moving the cursor.
+    s.search.set("a")
+    s.cursor = 0
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, paint, react)
+    assert s.cursor == 0
+    // Off macOS, Alt+Left still navigates back while a field holds focus.
+    if !std.os.macos() {
+        w.input_with(mut s, .Key { key: .Left, mods: ui.Mods { opt: true } }, paint, react)
+        assert s.page is .Home
+    }
+}

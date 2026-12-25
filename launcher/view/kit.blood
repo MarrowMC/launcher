@@ -47,6 +47,8 @@ pub struct Kit {
     pub play: Face
     /// What the keyboard is on.
     pub focus: ui.Id
+    /// Whether Ctrl+Z takes back the notice's deed rather than a field's edit.
+    pub undo: bool = false
 }
 
 priv fn face(mut v: ui.View<Msg>, focus: ui.Id, top: ui.Color, hover: ui.Color, press: ui.Color, side: ui.Color, words: ui.Color, mark: ui.Color) -> Face {
@@ -93,12 +95,14 @@ priv fn type_st(face: u8, pt: f32, ink: ui.Color) -> ui.Style {
     ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink) }
 }
 
-pub fn Kit.new(mut v: ui.View<Msg>, l: Look, focus: ui.Id) -> Kit {
+/// Builds the frame's shared styles and keyboard flags.
+pub fn Kit.new(mut v: ui.View<Msg>, l: Look, focus: ui.Id, undo: bool = false) -> Kit {
     let link = ui.Style { hover_color: .Some(l.bone_hover), inherit_hover: true, ..type_st(FACE_STRONG, PT_BODY, l.text) }
     let link_small = ui.Style { hover_color: .Some(l.bone_hover), inherit_hover: true, ..type_st(FACE_TEXT, PT_SMALL, l.soft) }
     Kit {
         look: l
         focus
+        undo
         title: v.style(type_st(FACE_STRONG, PT_TITLE, l.bone))
         head: v.style(type_st(FACE_STRONG, PT_HEAD, l.bone))
         body: v.style(type_st(FACE_TEXT, PT_BODY, l.text))
@@ -288,6 +292,14 @@ priv fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside
 priv fn field(mut v: ui.View<Msg>, f: ui.TextField, k: Kit, hushed: bool = false) -> ui.StyleId {
     let ink = if f.value.is_empty() { k.look.faint } else { k.look.text }
     v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(k.look.floor), caret_ink: .Some(if hushed { clear() } else { k.look.marrow_mark }), ..type_st(FACE_TEXT, PT_BODY, ink) })
+}
+
+/// Window keys that still win while a text field has the keyboard. Blood 0.0.23 lets a focused
+/// single-line field claim editing chords ahead of `v.key`, so each field attaches them here.
+priv fn field_keys(mut v: ui.View<Msg>, k: Kit) {
+    v.on_key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .PasteCode)
+    if !std.os.macos() { v.on_key(.Left, ui.Mods { opt: true }, .Back) }
+    if k.undo { v.on_key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }
 }
 
 /// The line under the one that is chosen, as wide as that is. It is bone, since crimson is for Play and

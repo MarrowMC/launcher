@@ -4,7 +4,7 @@ NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR 
 
 | What | Where | Licence |
 | --- | --- | --- |
-| [Blood](https://github.com/anomalyco/blood) v0.0.22 (standard library, `pkg/abi`, `pkg/image`, `pkg/semver`, `pkg/tar`, `pkg/ui` and its subpackages, `pkg/zip`), not in this repository | Compiled into the launcher binary (locked in `package.lock`) | MIT, Copyright (c) 2026 Anomaly (text below; see also Blood's [THIRD-PARTY-NOTICES.md](https://github.com/anomalyco/blood/blob/v0.0.22/THIRD-PARTY-NOTICES.md) and [UNICODE-LICENSE.txt](https://github.com/anomalyco/blood/blob/v0.0.22/UNICODE-LICENSE.txt)) |
+| [Blood](https://github.com/anomalyco/blood) v0.0.23 (standard library, `pkg/abi`, `pkg/image`, `pkg/semver`, `pkg/tar`, `pkg/ui` and its subpackages, `pkg/zip`), not in this repository | Compiled into the launcher binary (locked in `package.lock`) | MIT, Copyright (c) 2026 Anomaly (text below; see also Blood's [THIRD-PARTY-NOTICES.md](https://github.com/anomalyco/blood/blob/v0.0.23/THIRD-PARTY-NOTICES.md) and [UNICODE-LICENSE.txt](https://github.com/anomalyco/blood/blob/v0.0.23/UNICODE-LICENSE.txt)) |
 | Geist and Geist Mono | `fonts/` in packed releases (`launcher/fonts/` in this repository) | SIL Open Font License 1.1, in `fonts/OFL.txt` (`launcher/fonts/OFL.txt` in this repository) |
 | Captures from [MarrowMC/marrow](https://github.com/MarrowMC/marrow), and the icons cut from them | `art/` in packed releases (`launcher/art/` in this repository) | MIT for MarrowMC's captures only, in `art/LICENSE` (`launcher/art/LICENSE` in this repository); underlying Minecraft visuals belong to Mojang/Microsoft |
 | [wgpu-native](https://github.com/gfx-rs/wgpu-native) 29.0.1.1, not in this repository | `lib/libwgpu_native.so` in the finished folder for Linux, put there by `scripts/pack.sh` | MIT or Apache-2.0, taken under MIT, in `licences/wgpu-native.txt` and beside the library as `lib/libwgpu_native.LICENSE.txt` |
@@ -12,7 +12,7 @@ NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR 
 
 On macOS app bundles, `fonts/`, `art/`, `LICENSE` and `THIRD_PARTY_NOTICES.md` live inside `Marrow.app/Contents/Resources/`.
 
-## Blood v0.0.22
+## Blood v0.0.23
 
 ```text
 MIT License
@@ -38,11 +38,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-Components incorporated in Blood v0.0.22's standard library, `pkg/image` and `pkg/ui` carry these
-upstream notices (the MIT License permission text under `## Blood v0.0.22` above applies to each
+Components incorporated in Blood v0.0.23's standard library, `pkg/image` and `pkg/ui` carry these
+upstream notices (the MIT License permission text under `## Blood v0.0.23` above applies to each
 MIT-listed subcomponent below, with the copyright holder and year named in its entry; the full
-Unicode License V3 and Zstandard BSD texts are reproduced below, and Blood's full upstream
-`THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` are linked in the table above):
+Unicode License V3, Zstandard BSD and wlr-protocols HPND-sell-variant texts are reproduced below, and
+Blood's full upstream `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` are linked in the table
+above):
 
 - **Unicode character and IDNA data** (`std/unicode.blood`, `std/url/idna/data.blood`): Copyright © 1991-2026 Unicode, Inc. Unicode License V3 (text below).
 - **Zstandard** (`std/compress/deflate/encode/`): Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved. BSD License (text below).
@@ -52,6 +53,7 @@ Unicode License V3 and Zstandard BSD texts are reproduced below, and Blood's ful
 - **Dragonbox** (`std/text/f32.blood`, `std/text/f64.blood`): Copyright 2020-2025 Junekey Jeon. Apache License 2.0 with LLVM Exceptions.
 - **image-rs** (`pkg/image/`): Copyright (c) PistonDevelopers and image-rs contributors. MIT or Apache-2.0, taken under MIT.
 - **wayland-protocols** (`pkg/ui/linux/third_party/`, Linux): `xdg-shell` (Copyright (c) 2008-2013 Kristian Høgsberg; 2013 Rafael Antognolli; 2013 Jasper St. Pierre; 2010-2013 Intel Corporation; 2015-2017 Samsung Electronics Co., Ltd; 2015-2017 Red Hat Inc.), `xdg-decoration-unstable-v1` (Copyright (c) 2018 Simon Ser), `cursor-shape-v1` (Copyright 2018 The Chromium Authors; 2023 Simon Ser). MIT License.
+- **wlr-protocols** (`pkg/ui/linux/protocols/`, Linux): `wlr-layer-shell` (Copyright © 2017 Drew DeVault). HPND-sell-variant (text below).
 
 ### Unicode License V3
 
@@ -130,4 +132,31 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### HPND-sell-variant (wlr-protocols)
+
+```text
+Copyright © 2017 Drew DeVault
+
+Permission to use, copy, modify, distribute, and sell this
+software and its documentation for any purpose is hereby granted
+without fee, provided that the above copyright notice appear in
+all copies and that both that copyright notice and this permission
+notice appear in supporting documentation, and that the name of
+the copyright holders not be used in advertising or publicity
+pertaining to distribution of the software without specific,
+written prior permission.  The copyright holders make no
+representations about the suitability of this software for any
+purpose.  It is provided "as is" without express or implied
+warranty.
+
+THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
+SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
+SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
 ```
