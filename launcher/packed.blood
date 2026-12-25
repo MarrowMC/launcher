@@ -338,6 +338,23 @@ priv fn place_packed(home: str, dir: str, on: Vec<str>) -> str needs { std.sys.F
 
 priv fn look_of(id: str) -> game.Look { if is_packed(id) { .Packed(stem_of(id)) } else if is_built_in(id) { .Preset(bare_id(id)) } else { .Listed(bare_id(id)) } }
 
+/// The shader that the game starts with when these are `on`, after it had `was` among those in `had`.
+priv fn next_look(on: Vec<str>, had: Vec<str>, was: game.Look) -> game.Look {
+    let now = was.clone()
+    if had.any({ id => look_of(id).same(was) }) && !on.any({ id => look_of(id).same(was) }) { now = if on.is_empty() { .Other } else { look_of(on[on.len() - 1]) } }
+    for id in on { if !had.contains(id) { now = look_of(id) } }
+    move now
+}
+
+/// The id of the shader that `p` starts with, or nothing when it has none on or nobody looked yet.
+pub fn State.wears(s: State, p: Pack) -> str {
+    if s.worn_for != p.id { return "" }
+    let on = [i.id.clone() for i in p.items if i.on && is_shader(i.id) && is_valid_shader_id(i.id)]
+    let next = next_look(on, s.worn_among, s.worn)
+    for id in on { if look_of(id).same(next) { return id.clone() } }
+    ""
+}
+
 /// Has the game start with a shader that is new in the pack. After that whatever was chosen in the
 /// game stands, until that shader is taken away.
 priv fn settle_look(dir: str, on: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -347,9 +364,7 @@ priv fn settle_look(dir: str, on: Vec<str>) needs { std.sys.Fs } fails { std.sys
     if on.is_empty() && had.is_empty() { return }
     let text = read_choice_text(dir)?
     let was = game.chosen_look(text)
-    let now = was.clone()
-    if had.any({ id => look_of(id).same(was) }) && !on.any({ id => look_of(id).same(was) }) { now = if on.is_empty() { .Other } else { look_of(on[on.len() - 1]) } }
-    for id in on { if !had.contains(id) { now = look_of(id) } }
+    let now = next_look(on, had, was)
     if now != was {
         let .Some(next) = game.choose_look(text, now) else { fail std.sys.IoError { kind: .Invalid, path: choice_path(dir) } }
         ensure_real_dir("${dir}/config")?

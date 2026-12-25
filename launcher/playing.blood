@@ -5,6 +5,9 @@ namespace launcher
 /// A pack to play, and as whom.
 pub struct Start {
     pub host: u64
+    /// Not 0 when only Marrow and Minecraft are to come, while the player signs in. Every word about
+    /// that carries this number, so that nobody listens to one that is over.
+    pub ahead: u64 = 0
     pub id: str
     pub game: str
     /// The Marrow it keeps to, or nothing before it is first played.
@@ -18,6 +21,8 @@ pub struct Start {
     priv trusted_at: Vec<str> = []
     /// Newly requested `id@version:cap` tokens the player approved for this run.
     pub approved: Vec<str> = []
+    /// What was allowed for the last game only, as `id:Cap`.
+    pub lent: Vec<str> = []
     /// Mods its worlds may be opened without, as `id@folder`.
     pub waived: Vec<str> = []
     /// Every shader the pack has, on or off.
@@ -98,7 +103,7 @@ priv fn get_game(home: str, s: Start, p: Pick, orders: std.sync.Channel<game.Ord
     let into = steps.sink()
     let got: Result<game.Ready, game.Error> = scope {
         let off = std.tasks.scope_token()
-        let passer = fork { pass_progress(steps, off, s.host, tell, { => orders.try_recv() is .Ok(_) }, { p => .Getting(p) }) }
+        let passer = fork { pass_progress(steps, off, s.host, tell, { => orders.try_recv() is .Ok(_) }, { p => if s.ahead > 0 { .Ahead { n: s.ahead, got: p } } else { .Getting(p) } }) }
         let r: Result<game.Ready, game.Error> = try get_both(home, s, p, on, into)
         into.close()
         let _ = passer.join()
@@ -354,18 +359,28 @@ priv fn spoiled(home: str, whole: Start, mods: Vec<store.Mod>, dir: str) -> Opti
     .Some(.Stuck { said: "The download of ${together(whole.names(bad))} was damaged on this computer.", todo: "Press Play again. The launcher downloads it again.", log: game.output_path(dir), fix: .Elsewhere })
 }
 
+/// Has what anybody may download come for a pack, without starting anything. What went wrong is not
+/// said: whoever plays the pack afterwards meets it again, and then it matters.
+priv fn get_ahead(home: str, s: Start, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Word
+    needs { store.Direct, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Bell } {
+    let public = from_registry(s)
+    // Whatever is wrong is said when the pack is played, which does all of this again.
+    let here = match try pick_marrow(home, public) { .Ok(m) => (try get_game(home, public, m, orders, tell)) is .Ok(_), .Err(_) => false }
+    .AheadOver { n: s.ahead, here }
+}
+
 pub fn run_games(home: str, starts: std.sync.Channel<Start>, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>)
     needs { store.Direct, account.Secrets, account.Turns, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
     loop {
         let s = try { starts.recv()? } catch { std.sync.ChannelClosed {} => return }
         while orders.try_recv() is .Ok(_) {}
-        let word: Word = try { play_one(home, s, orders, tell)? } catch {
+        let word: Word = if s.ahead > 0 { get_ahead(home, s, orders, tell) } else { try { play_one(home, s, orders, tell)? } catch {
             game.Error.Stopped => .Closed
             e => {
                 let a = if e is .NoMarrow { no_marrow(home, s.game) } else { e.advice() }
                 .Stuck { said: a.said.clone(), todo: a.todo.clone(), log: "", fix: .Nothing }
             }
-        }
+        } }
         if tell.send(move word) is .Err(_) { return }
         ring(s.host)
     }

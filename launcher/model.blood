@@ -11,6 +11,10 @@ namespace launcher
 /// The parts of a pack's page.
 @derive(Copy, Eq, Show) pub enum Tab { Mods, Worlds, Versions, Setup }
 
+/// A row of a pack's list: one of its items, the heading over its shaders with how many there are,
+/// or the shader that its maker suggests and it does not have.
+@derive(Copy, Eq, Show) pub enum Line { Of(u64), Shaders(u64), Offer }
+
 pub enum Msg {
     Window(ui.WindowInfo)
     Home
@@ -33,8 +37,9 @@ pub enum Msg {
     PackMemoryUsual
     /// The open pack plays with this Marrow from now on.
     MarrowTo(str)
-    /// The open pack's own settings.
+    /// The open pack's own settings, and its worlds.
     PackSetup
+    PackWorlds
     /// The pointer left what it just added, and a second press on that.
     Rested
     Nothing
@@ -43,6 +48,9 @@ pub enum Msg {
     OpenFolder
     /// Makes a pack the one to play.
     OpenPack(u64)
+    /// Makes a pack of this published one and plays it, with the shader it goes with or without.
+    PlayReady(u64)
+    WithLook(bool)
     EditPack
     EditAt(u64)
     PlayAt(u64)
@@ -193,13 +201,23 @@ pub enum Msg {
     Stop
     Steady
     ReadLog
+    /// Copies the log, to send to whoever can help.
+    CopyLog
     /// Does what stood in the way of the pack, and plays it.
     Mend
+    /// Lets the mods that ask do it in this game, and asks again before the next.
+    AllowOnce
+    /// Turns the mods that ask off, and plays.
+    PlayWithout
     /// Play without what the worlds were made with.
     PlayAnyway
+    /// Allows what is at that place in `granted`, or takes it back.
+    Grant(u64)
     /// Takes the newer versions of the open pack's mods, or of one entry in the pack things go to.
     Update
     UpdateOne(u64)
+    /// Adds a shader to the open pack.
+    AddLook(u64)
     /// Takes the newer version of the published pack that the open one was made from.
     Grow
     Tidy
@@ -374,6 +392,12 @@ pub struct State {
     /// The open pack's mods that answer its own search, by name, and the window onto them.
     pub within: ui.TextField = ui.TextField {}
     pub inside: Vec<u64> = []
+    /// The rows of that list: mods, and under a heading of their own the shaders.
+    pub lines: Vec<Line> = []
+    /// The shader the pack `worn_for` was last played with, and those that were on then.
+    pub worn_for: str = ""
+    pub worn: game.Look = .Other
+    pub worn_among: Vec<str> = []
     /// Every pack by when it was last played, the ones its search fits, and where that list stands.
     /// How far a mouse wheel still has to roll the page.
     pub roll: f32 = 0.0
@@ -444,6 +468,10 @@ pub struct State {
     pub again: str = ""
     /// Newly requested `id@version:cap` tokens approved by the player, by pack id.
     pub approved: Map<str, Vec<str>> = Map.new()
+    /// What the player allows only the next game of the pack `once_for`: keys as in `Pack.trusted`,
+    /// and tokens as in `approved`.
+    pub once: Vec<str> = []
+    pub once_for: str = ""
     /// Mods nobody can play yet and why, those looked up already, and the Marrow that is for.
     pub later: Map<str, str> = Map.new()
     pub looked: Set<str> = Set.new()
@@ -478,6 +506,10 @@ pub struct State {
     pub serial: u64 = 0
     /// Ids of packs that differ from what is on disk, and of those deleted.
     pub unsaved: Vec<str> = []
+    /// Whether the first pack comes with the shader its maker suggests, and the published pack that
+    /// is played as soon as it is made, or nothing.
+    pub with_look: bool = true
+    pub begins: str = ""
     /// The pack that the note and the search in it are about, by its id.
     pub about: str = ""
     pub deleted: Vec<str> = []
@@ -499,6 +531,10 @@ pub struct State {
     pub copied: Map<str, str> = Map.new()
     /// The open pack's newest screenshots, as pictures.
     pub took: Vec<str> = []
+    /// What mods in the pack `granted_for` were allowed, keys as in `Pack.trusted`. One that is taken
+    /// back stays here until the page is left, so that a second press gives it again.
+    pub granted: Vec<str> = []
+    pub granted_for: str = ""
     /// The open pack as shared, and how many bytes it takes. Empty when it is too large.
     pub code: str = ""
     pub code_len: u64 = 0
@@ -533,7 +569,7 @@ pub struct State {
     /// Set when this process only draws a card.
     pub card: Option<Shared> = .None
     /// Everyone who has signed in, a sign-in under way, and why the last one failed. `bound` is the
-    /// pack somebody wanted to play when they were asked to sign in.
+    /// id of the pack somebody wanted to play when they were asked to sign in, or nothing.
     pub book: account.Book = account.Book {}
     pub entering: Option<Entering> = .None
     /// Whether the arrow keys chose in the list of packs. Its cursor only shows then.
@@ -541,8 +577,12 @@ pub struct State {
     /// The way in that this build has.
     pub way: account.Way = .Browser
     pub turned: Option<account.Error> = .None
-    pub bound: Option<u64> = .None
+    pub bound: str = ""
     pub bound_for: Into = .Menu
+    /// What comes for it meanwhile, how often something was asked for so, and work for that worker.
+    pub ahead: Option<Ahead> = .None
+    pub asks_ahead: u64 = 0
+    pub aheads: Vec<Start> = []
     /// What the keyboard is on, or none while the player uses the mouse.
     pub focus: ui.Id = ui.Id.none()
     /// The last thing that had been said when something was typed in a field.
@@ -680,6 +720,7 @@ pub fn State.play_pack(mut s: State, ix: u64) {
 }
 
 pub fn State.show_pack(mut s: State, ix: u64) {
+    if !(s.page is .Pack) || !(s.tab is .Setup) || s.granted_for != s.packs[ix].id { s.granted.clear() }
     s.late = .None
     s.at = .Some(ix)
     s.page = .Pack
@@ -693,8 +734,13 @@ pub fn State.show_pack(mut s: State, ix: u64) {
     s.draft = s.packs[ix].draft()
     s.remod(false)
     s.look_over(ix)
-    if s.tab is .Worlds { s.seek_saves() }
+    if s.look_for(s.packs[ix]) is .Some(at) { s.want("${s.catalogue.entries[at].art}@icon") }
+    if s.tab is .Mods && s.packs[ix].items.any({ i => is_shader(i.id) }) { s.errands.push(.Worn(s.packs[ix].id.clone())) }
+    // The tab says how many worlds there are, whichever one is open.
+    if s.tab is .Worlds || s.saved_for != s.packs[ix].id { s.seek_saves() }
     if s.tab is .Setup {
+        s.granted_for = s.packs[ix].id.clone()
+        for t in s.packs[ix].trusted { if !s.granted.contains(t) && s.packs[ix].item_of_trust(t) is .Some(_) { s.granted.push(t.clone()) } }
         s.took.clear()
         s.errands.push(.Shots(s.packs[ix].id.clone()))
         for art in WORLDS { s.want("${art}@card") }
@@ -816,7 +862,7 @@ pub fn State.renew(mut s: State, fresh: Vec<Entry>) {
     let keep_turn = s.turn
     s.page = moved_page(was, s.catalogue, s.page) ?? .Browse
     s.refind_there()
-    if (s.page is .Pack || s.page is .Home) && s.at is .Some(ix) { s.look_over(ix) }
+    if (s.page is .Pack || s.page is .Home) && s.at is .Some(ix) { s.look_over(ix); s.remod(true) }
     let page = s.page
     // Whoever looks at a page keeps the picture they are on, large or not, and whatever is open.
     s.turn = keep_turn
@@ -1111,6 +1157,24 @@ pub fn State.refit(mut s: State) {
     if s.into { s.open_choices() }
 }
 
+priv const SHADERS_H: f32 = 52.0
+
+/// How tall a row of the pack's list is, with the air after the last one.
+pub fn State.line_h(s: State, row: u64) -> f32 { (if s.lines[row] is .Shaders(_) { SHADERS_H } else { LINE_H }) + (if row + 1 == s.lines.len() { FOOT } else { 0.0 }) }
+
+/// The shader that the maker of a published pack suggests, when `p` was made from that and lacks it.
+pub fn State.look_for(s: State, p: Pack) -> Option<u64> {
+    if p.from.is_empty() { return .None }
+    let from = s.catalogue.find(p.from, true)?
+    let at = s.catalogue.find(s.catalogue.entries[from].suggests)?
+    if p.has(s.catalogue.entries[at].id) || !s.catalogue.entries[at].runs_on(p.game) { .None } else { .Some(at) }
+}
+
+/// This many items no longer fit in one look, so there is a field to find one.
+priv const FIND_FROM: u64 = 8
+
+pub fn State.finds_within(s: State) -> bool { s.at is .Some(ix) && (s.packs[ix].items.len() >= FIND_FROM || !s.within.value.is_empty()) }
+
 /// Lays the open pack's rows out again after its mods or its search change, staying where it was
 /// if `keep`.
 pub fn State.remod(mut s: State, keep: bool) {
@@ -1122,7 +1186,14 @@ pub fn State.remod(mut s: State, keep: bool) {
     // Shaders stand together, after the mods.
     let last = [is_shader(i.id) for i in s.packs[ix].items]
     s.inside.sort_by { (a: u64, b: u64) -> std.Ordering => if last[a] == last[b] { names[a].cmp(names[b]) } else if last[b] { .Less } else { .Greater } }
-    s.mods = rows_for(s.inside.len(), LINE_H, list_height(s.win))
+    let shaders = [i for i in s.inside if last[i]]
+    s.lines = [Line.Of(i) for i in s.inside if !last[i]]
+    let offers = part.is_empty() && s.look_for(s.packs[ix]) is .Some(_)
+    if !shaders.is_empty() || offers { s.lines.push(.Shaders(shaders.len())) }
+    for i in shaders { s.lines.push(.Of(i)) }
+    if offers { s.lines.push(.Offer) }
+    let heights = [ui.engine.units(s.line_h(row)) for row in 0..s.lines.len()]
+    s.mods = ui.VList.from(s.lines.len(), 0, heights, [false for _ in s.lines], std.num.max(s.win.h - PACK_HEAD_H, LINE_H), ENTRY_H)
     if keep { let _ = s.mods.scroll_to(was) }
     let ids = [i.id.clone() for i in s.packs[ix].items]
     for id in ids { s.want_icon(id) }
@@ -1209,4 +1280,4 @@ pub fn within_id() -> ui.Id { page_id().child("head").child("tabs").child("withi
 pub fn sought_id() -> ui.Id { page_id().child("head").child("air").child("sought").child("well").child("cut").child("floor").child("find") }
 pub fn note_id() -> ui.Id { page_id().child("versions").child("all").child("draft").child("note").child("cut").child("floor").child("text") }
 pub fn code_id() -> ui.Id { page_id().child("open").child("all").child("find").child("cut").child("floor").child("code") }
-pub fn name_id() -> ui.Id { page_id().child("head").child("line").child("name") }
+pub fn name_id() -> ui.Id { page_id().child("head").child("line").child("title").child("name") }

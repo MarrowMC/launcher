@@ -272,10 +272,15 @@ priv fn browse(mut v: ui.View<Msg>, s: State, k: Kit) {
                 tab(mut v, key, if s.sort == sort || s.search.value.is_empty() || n == 0 { name.clone() } else { "${name} ${n}" }, s.sort == sort, k, .List(sort))
             }
             v.space()
+            // Where things go is only read as long as there is nothing to choose, and then stands
+            // before what the tab can do, so that this keeps the end of the line.
+            let goes = !(s.sort is .Packs)
+            let choice = s.at_choice() is .Some(_)
+            if goes && !choice { into(mut v, s, k) }
             if s.sort is .Shaders { beside_tabs(mut v, "Import .zip", k, .BringPack) }
             // Whoever makes mods finds the way in here, until there is a tab for them.
             else if s.sort is .Local || (s.sort is .Mods && !s.has_local()) { beside_tabs(mut v, "Add folder", k, .AddFolder, if wide(s.win) && s.sort is .Mods { "Making a mod?" } else { "" }) }
-            if !(s.sort is .Packs) { into(mut v, s, k) }
+            if goes && choice { into(mut v, s, k) }
         }
     }
     // Choices and rows both reach past their words, so their words line up with the head.

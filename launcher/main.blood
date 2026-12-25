@@ -348,6 +348,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             if !(n is .Marrows(_)) && !(n is .Told { more, .. } && more) { s.away = if s.away > 0 { s.away - 1 } else { 0 } }
             match n {
                 .Say(text) => s.note(text.clone())
+                .Log(text) => { s.to_copy = .Some(text.clone()); s.note("Log copied, without your sign-in. Paste it where you ask for help.") }
                 .Fresh(all) => {
                     s.take_catalogue(all)
                     s.answered(true, s.now)
@@ -377,6 +378,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 }
                 .Saved { id, own, others } => s.take_saves(id, own, others)
                 .CopiedWorld { from, into, folder, why } => s.copied_world(from, into, folder, why)
+                .Wore { id, look, among } => { s.worn_for = id.clone(); s.worn = look.clone(); s.worn_among = among.clone() }
                 .Took { id, shots } => if s.at is .Some(ix) && s.packs[ix].id == id {
                     s.took = shots.clone()
                     for art in shots { s.want("${art}@card") }
@@ -414,6 +416,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         if std.mem.replace(mut s.stop_entering, false) { let _ = long.stops.try_send(()) }
         for knock in move knocks { let _ = long.knocks.send(Knocked { host, knock }) }
         if std.mem.replace(mut s.stop_game, false) { let _ = long.orders.try_send(.Stop) }
+        for start in std.mem.take(mut s.aheads) { let _ = long.starts.send(Start { host, ..start.clone() }) }
         for start in std.mem.take(mut s.starts) { let _ = long.starts.send(Start { host, ..start.clone() }) }
         for n in std.mem.take(mut s.ungets) { let _ = long.ungets.send(n) }
         for get in std.mem.take(mut s.gets) { if (a.shot.is_empty() || a.live) && long.gets.send(Get { host, ..get.clone() }) is .Ok(_) { s.out_getting += 1 } }

@@ -7,13 +7,16 @@ namespace launcher
 priv fn words(mut v: ui.View<Msg>, title: str, line: str, k: Kit, small: bool = false, coded: bool = false, keys: |mut ui.View<Msg>| -> ()) {
     let big = if coded { v.style(type_st(FACE_CODE, PT_TITLE, k.look.bone)) } else if small { k.head } else { k.title }
     v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-        v.text("title", title, big)
+        // Set small, it is as wide as the keys under it, and goes on in a second line.
+        if small && !coded { v.col("name", ui.Box { max_w: SMALL_TITLE_W }) { mut v => v.text("title", title, k.head) } } else { v.text("title", title, big) }
         // Beside the bone, never over it.
         v.col("say", ui.Box { max_w: ASIDE_W }) { mut v => v.text("line", line, k.soft) }
         v.spacer("air", .Fixed(1.0), .Fixed(16.0))
         v.row("keys", ui.Box { gap: 12.0 }) { mut v => keys(mut v) }
     }
 }
+
+priv const SMALL_TITLE_W: f32 = 460.0
 
 /// In a small window it is a smaller print that stands a little past the edge and the foot, so that
 /// no key lies on it.
@@ -135,17 +138,25 @@ priv fn doing(s: State, p: Playing) -> str {
 priv const MB: u64 = 1_048_576
 priv const CHANNEL_W: f32 = 320.0
 
-/// What the pack runs on, and whether there is something newer, of that or of what is in it. Each
-/// leads to where it is changed.
-priv fn made_with(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
+/// What runs a pack, as short as it can be said.
+priv fn runs_short(p: Pack) -> str { if p.marrow.is_empty() { "Minecraft ${p.game}" } else { "${p.game} · Marrow ${p.marrow}" } }
+
+/// Letters of small words that fit before the print, with the air between the three parts.
+priv const MADE_LETTERS: u64 = 50
+
+/// What the pack runs on and, while it is `calm`, whether there is something newer, of that or of
+/// what is in it. Each leads to where it is changed.
+priv fn made_with(mut v: ui.View<Msg>, s: State, ix: u64, calm: bool, k: Kit) {
     let p = s.packs[ix]
-    let next = s.marrow_next(p)
-    let fresh = s.fresh_words(p)
+    let next = if calm { s.marrow_next(p) } else { "" }
+    let fresh = if calm { s.fresh_words(p) } else { "" }
+    // The pack's own news goes first. Its settings tell of the Marrow as well.
+    if !fresh.is_empty() && runs_short(p).len() + next.len() + fresh.len() > MADE_LETTERS { next = "" }
     let quiet = v.style(ui.Style { hover_color: .Some(k.look.bone_hover), inherit_hover: true, ..type_st(FACE_TEXT, PT_SMALL, k.look.faint) })
     v.row("line", ui.Box { w: .Hug, gap: 16.0 }) { mut v =>
         v.row("made", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, gap: 8.0, style: focal(mut v, v.scope_id().child("made"), ui.Style { radius: R_KEY }) }) { mut v =>
             v.on_click(.PackSetup)
-            v.text("on", runs_on(p), quiet)
+            v.text("on", runs_short(p), quiet)
             if !next.is_empty() { v.text("next", "${next} is out", k.small_lit) }
         }
         heed(mut v, k.focus, v.scope_id().child("made"))
@@ -163,7 +174,7 @@ priv fn made_with(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
 priv fn channel(mut v: ui.View<Msg>, share: f32, k: Kit) {
     let wall = v.style(ui.Style { bg: .Some(k.look.raised_edge) })
     let core = v.style(ui.Style { bg: .Some(k.look.marrow) })
-    v.stack("channel", ui.Box { w: .Fixed(CHANNEL_W), h: .Fixed(2.0), style: wall }) { mut v =>
+    v.stack("channel", ui.Box { w: .Fixed(CHANNEL_W), h: .Fixed(4.0), style: wall }) { mut v =>
         v.rect("marrow", ui.Box { w: .Fixed(std.f32.floor(CHANNEL_W * share)), h: .Fill, style: core })
     }
     v.decorative()
@@ -171,7 +182,7 @@ priv fn channel(mut v: ui.View<Msg>, share: f32, k: Kit) {
 
 /// What stands on Play without its worlds, with three of them, and the row of packs at its foot.
 priv const READY_H: f32 = 208.0
-priv const READY_WORLDS_H: f32 = 400.0
+priv const READY_WORLDS_H: f32 = 424.0
 priv const OTHERS_H: f32 = 142.0
 
 /// The name, one line about the pack, what it runs on, and the air between them.
@@ -191,6 +202,7 @@ priv const WORLDS_FROM: f32 = 680.0
 priv fn worlds(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
     v.col("worlds", ui.Box { max_w: ASIDE_W + 2.0 * REACH, gap: 2.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         let near = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+        v.row("label", ui.Box { h: .Fixed(22.0), pad: ui.Insets.xy(REACH, 0.0) }) { mut v => v.text("words", "Worlds", k.small) }
         for i in 0..s.worlds.len() {
             let w = s.worlds[i]
             let face = s.image(w.art(p.id), "@icon")
@@ -207,30 +219,42 @@ priv fn worlds(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
     }
 }
 
+/// The name on one line over words that need the room.
+priv const NAME_SMALL_H: f32 = 36.0
+/// Letters that surely fit a line beside the print, and how tall that is.
+priv const SAID_LETTERS: u64 = 40
+priv const SAID_LINE: f32 = 21.0
+
+/// The most that what went wrong, and what to do about it, can take.
+priv fn went_h(t: Trouble) -> f32 { ((t.said.len() + SAID_LETTERS - 1) / SAID_LETTERS + (t.todo.len() + SAID_LETTERS - 1) / SAID_LETTERS).to_f32() * SAID_LINE + 8.0 }
+
 /// The open pack's name and its one large key, which plays it, stops it, or says why it did not play.
 priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let p = s.packs[ix]
     let trouble: Option<Trouble> = match s.trouble { .Some(t) if t.id == p.id => .Some(Trouble { id: t.id.clone(), said: t.said.clone(), todo: t.todo.clone(), log: t.log.clone(), fix: t.fix.clone() }), _ => .None }
     let now: Option<Playing> = match s.playing { .Some(q) if q.id == p.id => .Some(Playing { id: q.id.clone(), at: q.at, got: q.got, since: q.since, stopping: q.stopping }), _ => .None }
     let cure = match trouble { .Some(t) => if wide(s.win) { s.cure(p, t.fix) } else { s.short_cure(p, t.fix) }, .None => "" }
-    let asks = trouble is .Some(t) && t.fix is .Allow(_) | .AllowCaps { .. }
+    let asks = trouble is .Some(t) && t.asks()
     let again = !cure.is_empty() && !asks && !(trouble is .Some(t) && t.fix is .Back { .. })
     let line = match now { .Some(q) => doing(s, q), .None => match trouble { .Some(t) => t.said.clone(), .None => about(s, p) } }
     let long = is_long(s.win, p.name)
-    let title_h = if long { NAME_LONG_H } else { NAME_H }
     let said_h = ready_top(s.win) + SAID_H
     let top_air = if s.framed { SILL_H } else { 24.0 }
-    // Keeps a long explanation scrollable below the title instead of pushing it off the top edge.
-    let say_max = std.num.max(said_h - top_air - title_h - 12.0 - 12.0 - 18.0, 20.0)
+    let room = said_h - top_air - 12.0 - 12.0 - 18.0
+    // Many words get a smaller name over them. What is still too long scrolls below the name instead
+    // of pushing it off the top edge.
+    let crowded = !long && trouble is .Some(t) && now is .None && went_h(t) > room - NAME_H
+    let title_h = if long { NAME_LONG_H } else if crowded { NAME_SMALL_H } else { NAME_H }
+    let say_max = std.num.max(room - title_h, 20.0)
     v.col("words", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: 0.0 } }) { mut v =>
         v.col("top", ui.Box { gap: 12.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
             // A long name and what went wrong grow upward, so the keys stand where they always do.
             v.col("said", ui.Box { h: .Fixed(said_h), justify: .End, gap: 12.0 }) { mut v =>
-                v.text_box("title", p.name, .Fixed(dark_w(s.win) + FAINT_W), .Fixed(title_h), if long { k.head } else { k.title })
+                v.text_box("title", p.name, .Fixed(dark_w(s.win) + FAINT_W), .Fixed(title_h), if long || crowded { k.head } else { k.title })
                 // Only trouble may take more than the one line.
                 if now is .None && trouble is .Some(t) {
                     v.scroll(turn_key("say", s.trouble_turn), ui.Box { gap: 8.0, max_w: ASIDE_W, max_h: say_max }) { mut v =>
-                        v.text("line", line, if asks || t.fix is .Back { .. } { k.warn } else { k.danger })
+                        v.text("line", line, if t.asks() || t.fix is .Back { .. } { k.warn } else { k.danger })
                         v.text("todo", t.todo, k.soft)
                     }
                 } else {
@@ -242,23 +266,38 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                     if now is .Some(q) && (q.at is .Getting || q.at is .Bringing || q.at is .Tools) && q.got.step is .Downloading { channel(mut v, q.got.share(), k) }
                     else if now is .None && trouble is .None && s.coming_to(p.id) is .Some(i) { channel(mut v, s.coming[i].share(), k) }
                     else if now is .Some(q) && q.at is .Running && !s.latest.is_empty() { v.text_box("latest", s.latest, .Fixed(ASIDE_W), .Fixed(18.0), k.small_lit) }
-                    else { made_with(mut v, s, ix, k) }
+                    else { made_with(mut v, s, ix, now is .None && trouble is .None, k) }
                 }
             }
             v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
                 if now is .Some(q) {
                     hero(mut v, "stop", if q.at is .Running { "Close game" } else { "Stop" }, true, k.quiet, .Stop)
-                } else if !cure.is_empty() { hero(mut v, "mend", cure, true, if asks { k.quiet } else { k.play }, .Mend)
+                } else if !cure.is_empty() { hero(mut v, "mend", cure, true, if asks { Face { ink: k.look.warn, ..k.quiet } } else { k.play }, .Mend)
                 } else { hero(mut v, "play", if trouble is .Some(_) { "Try again" } else { "Play" }, true, k.play, .Play, .Some(.Play)) }
                 if now is .None && trouble is .Some(t) && t.fix is .Back { .. } { hero(mut v, "anyway", "Play anyway", false, k.quiet, .PlayAnyway) }
-                hero(mut v, "edit", "Edit pack", false, k.quiet, .EditPack)
+                if asks && trouble is .Some(t) {
+                    hero(mut v, "once", "Allow once", false, k.quiet, .AllowOnce)
+                    let n = s.asked_of(p, t.fix).len()
+                    if n > 0 { hero(mut v, "without", if n == 1 { "Play without it" } else { "Play without them" }, false, k.quiet, .PlayWithout) }
+                } else { hero(mut v, "edit", "Edit pack", false, k.quiet, .EditPack) }
                 // What would put it right may not be what they want, so the same again stays possible.
                 if now is .None && again { hero(mut v, "retry", "Try again", false, k.quiet, .Play) }
                 if now is .Some(q) && s.old_code && q.at is .Running && !q.stopping { hero(mut v, "again", "Restart game", false, k.quiet, .PlayAgain) }
-                if now is .None && trouble is .Some(t) && !t.log.is_empty() { hero(mut v, "log", "Open the log", false, k.quiet, .ReadLog) }
+            }
+            if asks {
+                v.row("also", ui.Box { h: .Fixed(18.0), align: .Center }) { mut v => link(mut v, k, "edit", "Edit pack", k.link_small, .EditPack) }
+            } else if now is .None && trouble is .Some(t) && !t.log.is_empty() {
+                v.row("also", ui.Box { h: .Fixed(18.0), align: .Center, gap: 20.0 }) { mut v =>
+                    link(mut v, k, "log", "Open the log", k.link_small, .ReadLog)
+                    link(mut v, k, "copy", "Copy log", k.link_small, .CopyLog)
+                }
             }
         }
-        if now is .None && trouble is .None && !s.worlds.is_empty() && s.win.h >= WORLDS_FROM { worlds(mut v, s, p, k) }
+        if now is .None && trouble is .None && !s.worlds.is_empty() {
+            if s.win.h >= WORLDS_FROM { worlds(mut v, s, p, k) }
+            // A low window has room only for the way to them.
+            else { v.row("far", ui.Box { h: .Fixed(18.0), align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => link(mut v, k, "worlds", "Worlds", k.link_small, .PackWorlds) } }
+        }
     }
 }
 
@@ -271,32 +310,79 @@ priv fn home_page(mut v: ui.View<Msg>, s: State, k: Kit) {
             if s.packs.len() > 1 { others(mut v, s, ix, k) }
         } else {
             bone(mut v, s)
-            words(mut v, "Build a pack.", "Pick mods and press Play. Marrow does the rest.", k) { mut v =>
-                hero(mut v, "new", "New pack", true, k.bone, .NewPack, .Some(.Plus))
-                hero(mut v, "browse", "Browse mods", false, k.quiet, .Browse)
-                hero(mut v, "open", "Open a shared pack", false, k.quiet, .OpenShared)
+            match s.starter() {
+                .Some(entry) => first(mut v, s, entry, k)
+                .None => words(mut v, "Build a pack.", "Pick mods and press Play. Marrow does the rest.", k) { mut v =>
+                    hero(mut v, "new", "New pack", true, k.bone, .NewPack, .Some(.Plus))
+                    hero(mut v, "browse", "Browse mods", false, k.quiet, .Browse)
+                    hero(mut v, "open", "Open a shared pack", false, k.quiet, .OpenShared)
+                }
             }
         }
     }
 }
 
-/// A pack as a row: open it, change it or play it.
+/// About how wide a letter on the main key is, and all else on it.
+priv const HERO_LETTER: f32 = 10.0
+priv const HERO_AIR: f32 = 64.0
+
+/// Before there is a pack: one press makes the one to begin with and plays it.
+priv fn first(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
+    let e = s.catalogue.entries[entry]
+    v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+        v.text("title", "Ready to play.", k.title)
+        v.col("say", ui.Box { max_w: ASIDE_W }) { mut v => v.text("line", e.summary, k.soft) }
+        if s.catalogue.find(e.suggests) is .Some(at) {
+            v.row("look", ui.Box { h: .Fixed(28.0), align: .Center, gap: 12.0 }) { mut v =>
+                switch(mut v, "on", "With the ${s.catalogue.entries[at].name} shader", s.with_look, k, .WithLook(!s.with_look))
+                v.text("words", "With the ${s.catalogue.entries[at].name} shader", k.soft)
+            }
+        }
+        v.spacer("air", .Fixed(1.0), .Fixed(8.0))
+        v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
+            let label = "Play ${e.name}"
+            // As wide while it looks up what is in the pack, so that nothing beside it moves.
+            let w = std.num.max(HERO_W, label.len().to_f32() * HERO_LETTER + HERO_AIR)
+            let name = id_of(e.id, true)
+            if s.coming.find_index({ c => c.seeks && c.ids.contains(name) }) is .Some(i) { busy(mut v, s.just == e.id, s.coming[i], w, HERO_H, k) }
+            else {
+                let large = v.style(type_st(FACE_STRONG, PT_HERO, k.play.ink))
+                cap(mut v, "start", .Fixed(w), HERO_H, .Center, 0.0, k.play, .PlayReady(entry)) { mut v =>
+                    mark(mut v, "mark", .Play, k.play.mark)
+                    v.text("words", label, large)
+                }
+            }
+            hero(mut v, "new", "New pack", false, k.quiet, .NewPack, .Some(.Plus))
+        }
+        v.row("also", ui.Box { h: .Fixed(18.0), align: .Center, gap: 20.0 }) { mut v =>
+            link(mut v, k, "packs", "Browse packs", k.link_small, .BrowseFor(.Packs))
+            link(mut v, k, "open", "Open a shared pack", k.link_small, .OpenShared)
+        }
+    }
+}
+
+/// Room for the word that says what a press on the row does.
+priv const EDIT_W: f32 = 52.0
+
+/// A pack as a row: a press changes it, and its one key plays it.
 priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let p = s.packs[i]
     let ground = row_st(mut v, "pack", i, k)
     v.row_at("pack", i, ui.Box { h: .Fixed(ENTRY_H), align: .Center, gap: 12.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
-        v.on_click(.OpenPack(i))
+        v.on_click(.EditAt(i))
         v.row("what", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
             block(mut v, "block", s, p.art, ENTRY_ICON)
             v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
                 v.text("name", p.name, k.strong)
-                v.text_box("about", "${if p.items.is_empty() { "No mods yet" } else { count_on(p.items) }} on Minecraft ${p.game}", .Fill, .Fixed(20.0), k.soft)
+                // Which Minecraft it is on says something only when another pack is on another one.
+                let on = if s.packs.any({ q => q.game != p.game }) { " on Minecraft ${p.game}" } else { "" }
+                v.text_box("about", "${if p.items.is_empty() { "No mods yet" } else { count_on(p.items) }}${on}", .Fill, .Fixed(20.0), k.soft)
                 if s.runs(i) { v.text("now", "Being played now", k.small_lit) }
                 else {
                     v.row("past", ui.Box { gap: 10.0 }) { mut v =>
                         v.text("played", if p.played == 0 { "Never played" } else { "Played ${ago(s.now, p.played)}" }, k.small)
                         let fresh = s.fresh_words(p)
-                        if !fresh.is_empty() { v.text("fresh", fresh, k.small_lit) }
+                        if !fresh.is_empty() { link(mut v, k, "fresh", fresh, k.small_lit, .EditAt(i)) }
                     }
                 }
             }
@@ -306,7 +392,7 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             brought(mut v, s, [m.id.clone() for m in p.items if m.on], k)
             v.spacer("air", .Fixed(4.0), .Fixed(1.0))
         }
-        press(mut v, "edit", "Edit", .Hug, KEY_H, k.quiet, .EditAt(i))
+        away(mut v, "Edit", EDIT_W, k, .EditAt(i)) { mut _v => () }
         if s.runs(i) { press(mut v, "show", "Open", .Fixed(96.0), KEY_H, k.quiet, .OpenPack(i)) }
         else { press(mut v, "play", "Play", .Fixed(96.0), KEY_H, k.quiet_play, .PlayAt(i), .Some(.Play)) }
     }

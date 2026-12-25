@@ -20,10 +20,11 @@ priv fn waiting(mut v: ui.View<Msg>, ink: ui.Color) {
 }
 
 /// What the page says and the keys under it, in the dark on the left, as on Play.
-priv fn say_who(mut v: ui.View<Msg>, title: str, title_st: ui.StyleId, line: str, tone: Tone, k: Kit, keys: |mut ui.View<Msg>| -> ()) {
+priv fn say_who(mut v: ui.View<Msg>, title: str, title_st: ui.StyleId, line: str, tone: Tone, k: Kit, small: bool = false, keys: |mut ui.View<Msg>| -> ()) {
     let ink = match tone { .Calm | .Working => k.soft, .Warn => v.style(type_st(FACE_TEXT, PT_BODY, k.look.warn)), .Danger => v.style(type_st(FACE_TEXT, PT_BODY, k.look.danger)) }
     v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-        v.text("title", title, title_st)
+        // Set small, it is as wide as the keys under it, and goes on in a second line.
+        if small { v.col("name", ui.Box { max_w: SMALL_TITLE_W }) { mut v => v.text("title", title, title_st) } } else { v.text("title", title, title_st) }
         v.row("say", ui.Box { max_w: ASIDE_W, align: .Center, gap: 10.0 }) { mut v =>
             if tone is .Working { waiting(mut v, k.look.soft) }
             v.text("line", line, ink)
@@ -127,6 +128,7 @@ priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
         if s.entering is .Some(e) {
             bone(mut v, s)
             entering(mut v, s, e, k)
+            to_pack(mut v, s, k)
             return
         }
         if s.me() is .Some(i) && s.turned is .None {
@@ -147,8 +149,21 @@ priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
             return
         }
         bone(mut v, s)
-        if s.turned is .Some(e) { turned_away(mut v, s, e, k); return }
+        if s.turned is .Some(e) { turned_away(mut v, s, e, k); to_pack(mut v, s, k); return }
         let line = if s.way is .Code { "Use the Microsoft account you own Minecraft with. You get a short code for their page." } else { "Use the Microsoft account you own Minecraft with. It opens in your browser." }
-        say_who(mut v, "Sign in to play.", k.title, line, .Calm, k) { mut v => hero(mut v, "sign", "Sign in", true, k.bone, .SignIn(s.way)) }
+        let to = s.bound_name()
+        say_who(mut v, if to.is_empty() { "Sign in to play." } else { "Sign in to play ${to}" }, if to.is_empty() { k.title } else { k.head }, line, .Calm, k, !to.is_empty()) { mut v => hero(mut v, "sign", "Sign in", true, k.bone, .SignIn(s.way)) }
+        to_pack(mut v, s, k)
     }
+}
+
+/// The way back for whoever signs in to play a pack, and what comes for it meanwhile.
+priv fn to_pack(mut v: ui.View<Msg>, s: State, k: Kit) {
+    if s.bound_name().is_empty() { return }
+    v.col("meanwhile", ui.Box { h: .Fill, justify: .End, gap: 10.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: TOP } }) { mut v =>
+        v.text_box("words", s.ahead_words(), .Fixed(CHANNEL_W), .Fixed(18.0), k.small)
+        // Its place is always there, so nothing moves when it begins or ends.
+        v.row("room", ui.Box { h: .Fixed(4.0) }) { mut v => if s.ahead is .Some(a) && a.got.step is .Downloading { channel(mut v, a.got.share(), k) } }
+    }
+    v.row("out", ui.Box { h: .Fixed(BACK_TOP + KEY_H), align: .End, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v => back(mut v, k) }
 }

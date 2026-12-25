@@ -1,28 +1,35 @@
 /// The worlds of a pack: those it has, each a press away, and those it could have.
 namespace launcher
 
-priv fn world_row(mut v: ui.View<Msg>, s: State, key: str, i: u64, art: str, pack: str, name: str, about: str, k: Kit, way: |mut ui.View<Msg>| -> ()) {
-    let ground = v.style(ui.Style { clip_children: true })
+/// Room for the one key of a world, as wide as that of a pack in the list of them.
+priv const WORLD_W: f32 = 96.0
+
+priv fn world_row(mut v: ui.View<Msg>, s: State, key: str, i: u64, art: str, pack: str, name: str, about: str, k: Kit, open: Option<Msg>, way: |mut ui.View<Msg>| -> ()) {
+    let ground = row_st(mut v, key, i, k)
     v.row_at(key, i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
-        // Without a picture of its own it has that of its pack, as on Play.
-        if s.image(art, "@icon") != ui.ImageId.none() { block(mut v, "block", s, art, ICON) } else if !pack.is_empty() { block(mut v, "block", s, pack, ICON) } else { letter(mut v, "block", name, ICON, k) }
+        if open is .Some(m) { v.on_click(m.clone()) }
+        // Without a picture of its own it has that of its pack, as on Play, or else its first letter.
+        if s.image(art, "@icon") != ui.ImageId.none() { block(mut v, "block", s, art, ICON) }
+        else if !pack.is_empty() && s.image(pack, "@icon") != ui.ImageId.none() { block(mut v, "block", s, pack, ICON) }
+        else { letter(mut v, "block", name, ICON, k) }
         v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
             v.text_box("name", name, .Fill, .Fixed(20.0), k.strong)
             v.text_box("about", about, .Fill, .Fixed(20.0), k.soft)
         }
-        v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center }) { mut v => way(mut v) }
+        v.row("way", ui.Box { w: .Fixed(WORLD_W), align: .Center }) { mut v => way(mut v) }
     }
+    if open is .Some(_) { heed(mut v, k.focus, v.id_at(key, i)) } else { v.on_input { move _ => .Pass } }
 }
 
 /// Copies a world, says while it does, and then plays the copy: all in one place, so nothing moves.
 priv fn copy_key(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let key = s.others[i].key()
-    if s.copied.lookup(key) is .Some(folder) { press(mut v, "play", "Play", .Fixed(WAY_W), KEY_H, k.quiet, .EnterWorld(folder), .Some(.Play)); return }
+    if s.copied.lookup(key) is .Some(folder) { press(mut v, "play", "Play", .Fixed(WORLD_W), KEY_H, k.quiet_play, .EnterWorld(folder), .Some(.Play)); return }
     if s.copying == key && s.copying_into == s.saved_for {
-        v.row("busy", ui.Box { w: .Fixed(WAY_W), h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v => v.text("words", "Copying", k.soft) }
+        v.row("busy", ui.Box { w: .Fixed(WORLD_W), h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v => v.text("words", "Copying", k.soft) }
         return
     }
-    press(mut v, "copy", "Copy", .Fixed(WAY_W), KEY_H, k.quiet, .CopyWorld(i), .Some(.Plus))
+    press(mut v, "copy", "Copy", .Fixed(WORLD_W), KEY_H, k.quiet, .CopyWorld(i), .Some(.Plus))
 }
 
 priv fn saves(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
@@ -33,9 +40,10 @@ priv fn saves(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
             if s.saved.is_empty() {
                 v.row("none", ui.Box { pad: ui.Insets.xy(REACH, 8.0) }) { mut v => v.text("words", "No worlds in this pack yet. Press Play to make one.", k.soft) }
             }
+            else { v.row("here", ui.Box { pad: ui.Insets { left: REACH, top: 16.0, right: REACH, bottom: 10.0 } }) { mut v => v.text("what", "In this pack", k.strong) } }
             for i in 0..s.saved.len() {
                 let w = s.saved[i]
-                world_row(mut v, s, "world", i, w.art(p.id), p.art, w.name, "Played ${ago(s.now, w.at)}", k) { mut v => press(mut v, "play", "Play", .Fixed(WAY_W), KEY_H, k.quiet, .EnterWorld(w.folder.clone()), .Some(.Play)) }
+                world_row(mut v, s, "world", i, w.art(p.id), p.art, w.name, "Played ${ago(s.now, w.at)}", k, .Some(.EnterWorld(w.folder.clone()))) { mut v => press(mut v, "play", "Play", .Fixed(WORLD_W), KEY_H, k.quiet_play, .EnterWorld(w.folder.clone()), .Some(.Play)) }
             }
             if !s.others.is_empty() {
                 v.col("label", ui.Box { gap: 4.0, pad: ui.Insets { left: REACH, top: 32.0, right: REACH, bottom: 10.0 } }) { mut v =>
@@ -45,7 +53,7 @@ priv fn saves(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
             }
             for i in 0..s.others.len() {
                 let e = s.others[i]
-                world_row(mut v, s, "other", i, e.world.art(e.pack), s.pack_art(e.pack), e.world.name, s.where_words(e), k) { mut v => copy_key(mut v, s, i, k) }
+                world_row(mut v, s, "other", i, e.world.art(e.pack), s.pack_art(e.pack), e.world.name, s.where_words(e), k, .None) { mut v => copy_key(mut v, s, i, k) }
             }
         }
     }

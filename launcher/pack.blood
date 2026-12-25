@@ -37,6 +37,9 @@ pub struct Pack {
     pub trusted: Vec<str> = []
     /// The version of each registry mod it was last played with, as `id@version`, also while the mod is off.
     priv trusted_at: Vec<str> = []
+    /// What a mod may newly do that the player allowed for one game only, as `id:Cap`. It is asked
+    /// about again before the next.
+    pub lent: Vec<str> = []
     /// Mods that worlds of this pack may be played without, as `id@folder`.
     pub waived: Vec<str> = []
     /// Memory for this pack alone, or 0 for as much as the others get.
@@ -165,8 +168,10 @@ pub fn Pack.undone(p: Pack, before: Pack) -> Pack {
     for t in before.trusted { if !p.has(mod_of(t)) && !trusted.contains(t) { trusted.push(t.clone()) } }
     let at = p.trusted_at.clone()
     for t in before.trusted_at { if !at.any({ a => trusted_at_id(a) == trusted_at_id(t) }) { at.push(t.clone()) } }
+    let lent = p.lent.clone()
+    for t in before.lent { if !p.has(lent_id(t)) && !lent.contains(t) { lent.push(t.clone()) } }
     let memory_mb = if p.items == before.items && p.marrow == before.marrow { before.memory_mb } else { p.memory_mb }
-    Pack { name: p.name.clone(), art: p.art.clone(), played: p.played, worked: p.worked.clone(), waived: p.waived.clone(), memory_mb, trusted, trusted_at: at, ..before.clone() }
+    Pack { name: p.name.clone(), art: p.art.clone(), played: p.played, worked: p.worked.clone(), waived: p.waived.clone(), memory_mb, trusted, trusted_at: at, lent, ..before.clone() }
 }
 
 /// Whether it came from somebody who shared it.
@@ -188,6 +193,12 @@ priv fn hears(key: str) -> str { "${HEARS}${key}" }
 /// The key of the mod that an entry of `Pack.trusted` is about.
 priv fn mod_of(entry: str) -> str { if entry.starts_with(HEARS) { entry[HEARS.len()..].clone() } else { entry.clone() } }
 
+/// The item that an entry of `Pack.trusted` is about, or nothing when it is no longer in the pack.
+pub fn Pack.item_of_trust(p: Pack, entry: str) -> Option<u64> {
+    let about = mod_of(entry)
+    p.items.find_index({ i => if i.dir.is_empty() { i.id == about } else { local_trust_key(i.dir) == about } })
+}
+
 /// Whether a capability name refers to the microphone, with or without a leading dot.
 priv fn is_mic_cap(cap: str) -> bool {
     let t = cap.trim()
@@ -200,6 +211,9 @@ priv fn tracks_trust(trusted: Vec<str>, id: str) -> bool { trusted.contains(id) 
 
 /// The mod id part of a `Pack.trusted_at` entry (`id@version`).
 priv fn trusted_at_id(entry: str) -> str { entry[0..entry.find("@") ?? entry.len()].clone() }
+
+/// The mod id part of a `Pack.lent` entry (`id:Cap`).
+priv fn lent_id(entry: str) -> str { entry[0..entry.find(":") ?? entry.len()].clone() }
 
 /// Puts a mod somebody is making here into the pack, in place of the registry's mod of that id.
 /// Clears prior trust when replacing a registry mod or a different folder so trust never carries over.
@@ -232,6 +246,7 @@ pub fn Pack.remove(mut p: Pack, id: str) {
     p.items = [i.clone() for i in p.items if i.id != id]
     p.trusted.retain { t => { let about = mod_of(t); about != id && !keys.contains(about) } }
     p.trusted_at.retain { t => trusted_at_id(t) != id }
+    p.lent.retain { t => lent_id(t) != id }
 }
 
 /// Whether it does nothing without `id`.
@@ -250,8 +265,9 @@ pub fn Pack.users(p: Pack, c: Catalogue, id: str) -> u64 {
     n
 }
 
-/// Worlds a new pack can open on, taken in turn.
-pub const WORLDS: [str; 5] = ["dusk", "violet", "coast", "amber", "factory"]
+/// Worlds a new pack can open on, taken in turn. Each is another place, so that packs can be told
+/// apart by their pictures.
+pub const WORLDS: [str; 5] = ["dusk", "bs-v2-solstice", "coast", "bs-v2-neon-rain", "factory"]
 
 /// `base`, then `base 2`, never a name already taken.
 pub fn fresh_name(packs: Vec<Pack>, base: str) -> str {

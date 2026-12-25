@@ -17,13 +17,16 @@ pub enum Errand {
     Saves(str)
     /// Copy one of those into a pack.
     BringWorld { from: Elsewhere, into: str, turn: u64 }
-    /// Look for screenshots taken in this pack.
+    /// Look for screenshots taken in this pack, or which shader it was last played with.
     Shots(str)
+    Worn(str)
     /// Look in Downloads for cards other people made.
     Find
     Visit(str)
     /// Show a file or a folder where it lies.
     Reveal(str)
+    /// Read a log, to copy it.
+    CopyLog(str)
     /// Keep the launcher's own settings.
     Settle(Settings)
     /// Have the system open `marrow://` links here, or no longer.
@@ -54,6 +57,8 @@ pub enum Errand {
 
 pub enum News {
     Say(str)
+    /// A log, ready to be copied.
+    Log(str)
     /// The pack in a picture somebody pasted, opened or chose.
     Handed { pack: Shared, chosen: bool }
     Found(Vec<Shared>)
@@ -64,6 +69,8 @@ pub enum News {
     CopiedWorld { from: Elsewhere, into: str, folder: str, why: str }
     /// Screenshots taken in a pack, newest first, as pictures.
     Took { id: str, shots: Vec<str> }
+    /// The shader a pack was last played with, and all that were on then.
+    Wore { id: str, look: game.Look, among: Vec<str> }
     /// Files no pack uses, and what deleting them freed.
     Weighed(store.Spare)
     Tidied { bytes: u64, stock: Vec<store.Stock> }
@@ -93,6 +100,7 @@ pub enum News {
 }
 
 priv const CARD_MAX: u64 = 16_777_216
+priv const LOG_COPIED_MAX: u64 = 8_388_608
 /// Cards worth offering, newest first.
 priv const FOUND_MAX: u64 = 4
 /// Screenshots to choose a pack's picture from, as many as Marrow has worlds.
@@ -206,6 +214,29 @@ priv fn visit(url: str) needs { std.sys.Env, std.sys.Process } {
     let cmd = browser_for(url) ?? return
     hand_on(cmd)
 }
+
+/// A log as it may be sent to somebody else: without the word that lets a player into the game, and
+/// without the name of their own folder.
+priv fn sendable(text: str, user: str) -> str {
+    let out = text.clone()
+    let at: u64 = 0
+    loop {
+        let from = (out.find_from(PASS_FLAG, at) ?? break) + PASS_FLAG.len()
+        // Between the two is a space, or the quotes and commas of a list.
+        let start = from
+        while start < out.len() && (out.byte(start) == ' ' || out.byte(start) == '"' || out.byte(start) == ',' || out.byte(start) == '=') { start += 1 }
+        let end = start
+        while end < out.len() && out.byte(end) > ' ' && out.byte(end) != '"' && out.byte(end) != ',' { end += 1 }
+        out = "${out[0..start]}<token>${out[end..]}"
+        at = start
+    }
+    if user.is_empty() || user == "/" { return move out }
+    let back = user.replace("/", "\\")
+    for dir in [back.replace("\\", "\\\\"), back, user.clone()] { out = out.replace(dir, "~") }
+    move out
+}
+
+priv const PASS_FLAG: str = "--accessToken"
 
 /// Draws the card in a second, hidden launcher, so it is the same card at one size on every screen.
 /// The file itself is the proof that it worked, and it must read back.
@@ -397,6 +428,11 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 .Ok(folder) => .CopiedWorld { from: from.clone(), into: into.clone(), folder: folder.clone(), why: "" }
                 .Err(why) => .CopiedWorld { from: from.clone(), into: into.clone(), folder: "", why: why.clone() }
             }
+            .Worn(id) => {
+                let of = pack_dir(home, id)
+                let placed = read_placed(of) ?? Placed {}
+                .Wore { id: id.clone(), look: game.chosen_look(read_choice_text(of) ?? ""), among: placed.on ?? [] }
+            }
             .Shots(id) => .Took { id: id.clone(), shots: find_shots(home, id) }
             .Copy { code, art } => .Say(if copy_card(home, code, art) { "Picture copied. Paste it into a chat." } else { "Could not copy the picture. Save it instead." })
             .Held { asked } => copied(home, asked)
@@ -410,6 +446,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 reveal(path)
                 .Say("")
             }
+            .CopyLog(path) => try { .Log(sendable(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(path, LOG_COPIED_MAX)?.view_of()), user_dir())) } catch { std.sys.IoError { .. } => .Say("Could not read the log. Open it instead.") }
             .Settle(s) => .Say(if write_settings(home, s) { "" } else { "Could not save your settings. Check free disk space." })
             .Link(on) => turn_links(on)
             .MeetLinks { had } => meet_links(had)

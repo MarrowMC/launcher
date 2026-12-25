@@ -9,6 +9,9 @@ pub enum Word {
     /// Nobody was let in, or an account may no longer play.
     Turned(account.Error)
     Getting(game.Progress)
+    /// The same while the player still signs in, for the ask with number `n`, and its end.
+    Ahead { n: u64, got: game.Progress }
+    AheadOver { n: u64, here: bool }
     /// The pack's mods are arriving.
     Bringing(store.Progress)
     /// What builds the player's own mods is arriving.
@@ -75,11 +78,19 @@ pub struct Playing {
     pub stopping: bool = false
 }
 
+/// What comes for a pack while its player signs in: Marrow and Minecraft under the number `n`, and
+/// its mods as a download of their own, or 0.
+@derive(Copy)
+pub struct Ahead { pub n: u64, pub got: game.Progress = game.Progress { step: .Looking }, pub gets: u64 = 0, pub here: bool = false }
+
 /// What follows a pack's name when it cannot be played before the player has said something.
 priv const ASKS: str = "has a question before it can be played."
 
 /// Why the last try to play a pack came to nothing.
 pub struct Trouble { pub id: str, pub said: str, pub todo: str, pub log: str, pub fix: Fix = .Nothing }
+
+/// Whether it is a question about what mods may do.
+pub fn Trouble.asks(t: Trouble) -> bool { t.fix is .Allow(_) | .AllowCaps { .. } }
 
 /// A mod a world was made with. One the player builds has its folder and its name with it.
 @derive(Eq, Show) pub struct Absent { pub id: str, pub name: str = "", pub dir: str = "" }
@@ -154,6 +165,8 @@ pub fn State.mend(mut s: State, ix: u64, f: Fix) -> str {
             let had = s.approved.lookup(pack) ?? []
             for key in caps { if !had.contains(key) { had.push(key.clone()) } }
             s.approved.insert(pack, move had)
+            let now = [lent_token(key) for key in caps]
+            s.packs[ix].lent.retain { t => !now.contains(t) }
         }
         .Newest(ids) => for id in ids { if s.packs[ix].index(id) is .Some(i) { s.packs[ix].items[i].version = "" } }
         .Back { mods, .. } => {
@@ -200,6 +213,52 @@ pub fn State.mend(mut s: State, ix: u64, f: Fix) -> str {
     }
     s.touch(ix)
     ""
+}
+
+/// `id@version:Cap` without the version, as `Pack.lent` has it.
+priv fn lent_token(key: str) -> str {
+    let id = trusted_at_id(key)
+    let colon = key.find_from(":", id.len()) ?? return id
+    "${id}${key[colon..]}"
+}
+
+/// Lets what is asked about happen in the next game of the pack at `ix`, and in no other.
+pub fn State.allow_once(mut s: State, ix: u64, f: Fix) {
+    let id = s.packs[ix].id.clone()
+    if s.once_for != id { s.once.clear(); s.once_for = id }
+    let keys: Vec<str> = match f {
+        .Allow(ids) => ids.clone()
+        .AllowCaps { trust, caps } => {
+            for key in caps { let t = lent_token(key); if !s.packs[ix].lent.contains(t) { s.packs[ix].lent.push(t) } }
+            s.touch(ix)
+            let all = trust.clone()
+            for key in caps { all.push(key.clone()) }
+            all
+        }
+        _ => return
+    }
+    for key in keys { if !s.once.contains(key) { s.once.push(key.clone()) } }
+}
+
+/// The mods of the pack that a question is about, and those that do nothing without them.
+pub fn State.asked_of(s: State, p: Pack, f: Fix) -> Vec<str> {
+    let keys: Vec<str> = match f {
+        .Allow(ids) => [mod_of(t) for t in ids]
+        .AllowCaps { trust, caps } => {
+            let all = [mod_of(t) for t in trust]
+            for key in caps { all.push(trusted_at_id(key)) }
+            all
+        }
+        _ => return []
+    }
+    let out = [i.id.clone() for i in p.items if i.on && (keys.contains(i.id) || (!i.dir.is_empty() && keys.contains(local_trust_key(i.dir))))]
+    let at: u64 = 0
+    while at < out.len() {
+        let id = out[at].clone()
+        for i in p.items { if i.on && !out.contains(i.id) && i.leans_on(s.catalogue, id) { out.push(i.id.clone()) } }
+        at += 1
+    }
+    move out
 }
 
 /// A sign-in under way. `step` is empty until Microsoft has been asked.
@@ -258,12 +317,14 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.entering = .None
             s.turned = .None
             s.know(move book)
-            // Whoever signed in on the way to a game is still on the way to it.
-            if came && s.bound is .Some(ix) && ix < s.packs.len() {
+            // Whoever signed in on the way to a game is still on the way to it. What has arrived for
+            // it is kept, and playing carries on from there.
+            s.stop_ahead(true)
+            if came && s.packs.find_index({ p => p.id == s.bound }) is .Some(ix) {
                 s.play_pack(ix)
                 s.start(std.mem.replace(mut s.bound_for, .Menu))
             }
-            s.bound = .None
+            s.unbind()
         }
         .Entering(step) => {
             if step is .Browser { url } { s.errands.push(.Visit(url.clone())) }
@@ -283,10 +344,14 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.entering = .None
             s.playing = .None
             s.turned = if e is .Cancelled { .None } else { .Some(e) }
+            // Whoever does not have the game has no use for its files either.
+            if e is .NotOwned { s.stop_ahead(false) }
             s.want_print()
             if s.turned is .Some(_) && !(s.page is .Account) { s.go(.Account) }
         }
         .Getting(p) => s.advance(.Getting, p)
+        .Ahead { n, got } => if s.ahead is .Some(a) && a.n == n { s.ahead = .Some(Ahead { n, got, gets: a.gets }) }
+        .AheadOver { n, here } => if s.ahead is .Some(a) && a.n == n { s.ahead = .Some(Ahead { n, got: game.Progress { step: .Ready }, gets: a.gets, here }) }
         .Bringing(p) => s.advance(.Bringing, game.Progress { step: if p.step is .Waiting { .Waiting } else { .Downloading }, done: p.done, total: p.total })
         .Tools(p) => s.advance(.Tools, p)
         .Building(name) => {
@@ -379,7 +444,10 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.playing = .None
             s.want_print()
         }
-        .Starting => s.advance(.Starting, game.Progress { step: .Ready })
+        .Starting => {
+            s.once.clear()
+            s.advance(.Starting, game.Progress { step: .Ready })
+        }
         .Started => {
             let .Some(p) = s.playing else { return }
             for i in 0..s.packs.len() { if s.packs[i].id == p.id { s.packs[i].played = s.now; s.touch(i) } }
@@ -394,6 +462,7 @@ pub fn State.hear(mut s: State, move w: Word) {
         }
         .Dark(name) => s.note("Marrow cannot run ${name} yet, so the game looked as it does without it.", true)
         .Closed => {
+            s.once.clear()
             if s.playing is .Some(p) && p.at is .Running && s.packs.find_index({ q => q.id == p.id }) is .Some(ix) && s.packs[ix].worked != s.tried {
                 s.packs[ix].worked = s.tried.clone()
                 s.touch(ix)
@@ -410,6 +479,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.want_print()
         }
         .Stuck { said, todo, log, fix } => {
+            s.once.clear()
             s.latest = ""
             s.again = ""
             s.old_code = false
@@ -648,6 +718,53 @@ priv fn State.advance(mut s: State, at: Stage, got: game.Progress) {
     s.playing = .Some(Playing { id: p.id.clone(), at, got, since: if p.at == at { p.since } else { s.now }, stopping: p.stopping })
 }
 
+/// Nobody waits any longer to play a pack once they have signed in.
+pub fn State.unbind(mut s: State) {
+    s.bound = ""
+    s.bound_for = .Menu
+}
+
+/// Calls a sign-in off, and the game it was for.
+pub fn State.stay_out(mut s: State) {
+    if s.entering is .Some(_) { s.stop_entering = true }
+    s.entering = .None
+    s.stop_ahead(false)
+    s.unbind()
+}
+
+/// Sends for what anybody may download of the pack at `ix` while its player signs in.
+priv fn State.get_ahead(mut s: State, ix: u64) {
+    s.stop_ahead(false)
+    s.asks_ahead += 1
+    let had = s.tickets
+    s.fetch_missing(ix)
+    let p = s.packs[ix].clone()
+    s.ahead = .Some(Ahead { n: s.asks_ahead, gets: if s.tickets > had { s.tickets } else { 0 } })
+    s.aheads.push(Start { host: 0, ahead: s.asks_ahead, id: p.id.clone(), game: p.game.clone(), marrow: p.marrow.clone(), uuid: "", memory_mb: 0, mods: [i.clone() for i in p.items if i.on && !is_shader(i.id)] })
+}
+
+/// Stops that. The pack's mods still come when it is about to be played.
+priv fn State.stop_ahead(mut s: State, plays: bool) {
+    let .Some(a) = std.mem.take(mut s.ahead) else { return }
+    s.aheads.clear()
+    s.stop_game = true
+    if plays || !s.coming.any({ c => c.n == a.gets }) { return }
+    s.ungets.push(a.gets)
+    s.coming.retain { c => c.n != a.gets }
+}
+
+/// How far that is, in one line, or nothing when there is nothing to say.
+pub fn State.ahead_words(s: State) -> str {
+    let .Some(a) = s.ahead else { return "" }
+    if s.coming.find_index({ c => c.n == a.gets && c.total > 0 }) is .Some(i) && a.here { return "Getting mods meanwhile. ${size_small(s.coming[i].done)} of ${size_small(s.coming[i].total)}." }
+    if a.here { return "Minecraft is here. It starts as soon as you have signed in." }
+    if a.got.step is .Downloading && a.got.total > 0 { return "Getting Minecraft meanwhile. ${a.got.done / MB} of ${a.got.total / MB} MB." }
+    if a.got.step is .Ready { "" } else { "Getting Minecraft meanwhile." }
+}
+
+/// The name of the pack that somebody signs in for, or nothing.
+pub fn State.bound_name(s: State) -> str { match s.packs.find_index({ p => p.id == s.bound }) { .Some(ix) => s.packs[ix].name.clone(), .None => "" } }
+
 /// Sends the open pack off to be played, by way of the account page when nobody has signed in.
 pub fn State.start(mut s: State, move into: Into = .Menu) {
     let .Some(ix) = s.at else { return }
@@ -662,13 +779,16 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     s.unseen = false
     s.unsay { n => n.leads }
     let .Some(who) = s.me() else {
-        s.bound = .Some(ix)
+        s.bound = s.packs[ix].id.clone()
         s.bound_for = move into
+        s.get_ahead(ix)
         s.go(.Account)
         return
     }
     let id = s.packs[ix].id.clone()
     let approved = s.approved.lookup(id) ?? []
+    let trusted = s.packs[ix].trusted.clone()
+    if s.once_for == id { for key in s.once { approved.push(key.clone()); trusted.push(key.clone()) } }
     // What it is played with now, the player's own mods too, may be missed again some day.
     let on: Set<str> = Set.new()
     for i in s.packs[ix].items { if i.on { let _ = on.insert(i.id.clone()) } }
@@ -678,7 +798,7 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     }
     s.playing = .Some(Playing { id: id.clone(), since: s.now })
     s.tried = s.packs[ix].items.clone()
-    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted: s.packs[ix].trusted.clone(), trusted_at: s.packs[ix].trusted_at.clone(), approved, waived: s.packs[ix].waived.clone(), into })
+    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted, trusted_at: s.packs[ix].trusted_at.clone(), approved, lent: s.packs[ix].lent.clone(), waived: s.packs[ix].waived.clone(), into })
 }
 
 /// Takes in who has signed in, and asks for their faces.

@@ -65,19 +65,31 @@ pub const LARGE_MAX: u64 = 32
 pub const PRINTS_MAX: u64 = 3
 pub const STAGES_MAX: u64 = 12
 
-/// The largest middle part of `src` with the shape of `to`, below the counter if it has one.
-priv fn crop(src: image.Image, to: ui.Size, counter: bool = true) -> image.Image {
-    let top = if counter { (src.h.to_f32() * COUNTER).to_u64() } else { 0 }
-    let w = src.w.to_u64()
-    let h = src.h.to_u64() - top
+/// The part of a capture that is shown, in fractions of it.
+@derive(Copy)
+priv struct Cut { priv x: f32, priv y: f32, priv w: f32, priv h: f32 }
+
+/// `marked` for a capture of Marrow's own, which is shown below its counter. The one of the factory
+/// has the player's hand and the hotbar in it, and is shown without them.
+priv fn cut_of(art: str, marked: bool) -> Cut {
+    if !marked { return Cut { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } }
+    if art == "factory" { Cut { x: 0.15, y: COUNTER, w: 0.625, h: 0.625 } } else { Cut { x: 0.0, y: COUNTER, w: 1.0, h: 1.0 - COUNTER } }
+}
+
+/// The largest middle part of what `of` shows of `src`, with the shape of `to`.
+priv fn crop(src: image.Image, to: ui.Size, of: Cut) -> image.Image {
+    let across = src.w.to_u64()
+    let (x, top) = ((src.w.to_f32() * of.x).to_u64(), (src.h.to_f32() * of.y).to_u64())
+    let w = std.num.min((src.w.to_f32() * of.w).to_u64(), across - x)
+    let h = std.num.min((src.h.to_f32() * of.h + 0.5).to_u64(), src.h.to_u64() - top)
     let shape = to.w / to.h
     let cw = std.num.min(w, (h.to_f32() * shape).to_u64())
     let ch = std.num.min(h, (w.to_f32() / shape).to_u64())
-    let left = (w - cw) / 2
+    let left = x + (w - cw) / 2
     let down = top + (h - ch) / 2
     let out = [0u8 for _ in 0..cw * ch * 4]
     for y in 0..ch {
-        let from = ((down + y) * w + left) * 4
+        let from = ((down + y) * across + left) * 4
         out.copy_from_slice(y * cw * 4, src.pixels.view_of(), from, cw * 4)
     }
     image.Image { w: cw.to_u32(), h: ch.to_u32(), pixels: out }
@@ -266,7 +278,7 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
     if key.starts_with(MADE) {
         if !key.ends_with("@icon") { fail std.NotFound {} }
         let path = real_made_icon(art) ?? fail std.NotFound {}
-        let i = image.resize(crop(load(path, true)?, ui.Size { w: 1.0, h: 1.0 }, false), ICON_PX, ICON_PX)?
+        let i = image.resize(crop(load(path, true)?, ui.Size { w: 1.0, h: 1.0 }, cut_of(art, false)), ICON_PX, ICON_PX)?
         return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
     }
     let is_world = key.starts_with(PLACE)
@@ -274,7 +286,7 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
     if key.ends_with("@icon") {
         let cut = "${dir}/${art}-icon.png"
         let i = if marked && std.sys.Fs.exists(cut)? { load(cut)? } else {
-            image.resize(crop(load(capture_path(dirs, art), is_world)?, ui.Size { w: 1.0, h: 1.0 }, marked), ICON_PX, ICON_PX)?
+            image.resize(crop(load(capture_path(dirs, art), is_world)?, ui.Size { w: 1.0, h: 1.0 }, cut_of(art, marked)), ICON_PX, ICON_PX)?
         }
         return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
     }
@@ -297,7 +309,7 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
         let colon = key.find(":")?
         let size = [std.num.parse_u64(n) ?? 1 for n in "${key[colon + 1..cut]}".split("x")]
         let to = ui.Size { w: size[0].to_f32(), h: size[1].to_f32() }
-        let i = print(image.resize(crop(load(capture_path(dirs, "${key[0..colon]}"), is_world)?, to, marked), to.w.to_u32(), to.h.to_u32())?, ask.dot, live)
+        let i = print(image.resize(crop(load(capture_path(dirs, "${key[0..colon]}"), is_world)?, to, cut_of(key[0..colon], marked)), to.w.to_u32(), to.h.to_u32())?, ask.dot, live)
         return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
     }
     if key == BONE {
@@ -311,7 +323,7 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
     }
     let to = if key.ends_with("@stage") { STAGE } else { CARD }
     let whole = load(capture_path(dirs, art), is_world)?
-    let fit = image.resize(crop(whole, to, marked), to.w.to_u32(), to.h.to_u32())?
+    let fit = image.resize(crop(whole, to, cut_of(art, marked)), to.w.to_u32(), to.h.to_u32())?
     Picture { key: key.clone(), w: fit.w.to_u64(), h: fit.h.to_u64(), rgba: fit.pixels }
 }
 
