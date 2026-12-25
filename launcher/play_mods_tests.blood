@@ -307,6 +307,58 @@ test "a mod that asks only for something nobody here knows is asked about, and o
     }
 }
 
+test "Play asks only about what is in the pack, and that yes outlasts changes and starts of the launcher" {
+    provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
+        // Whatever a release says it needs, the plan has the pack's own mods and no others.
+        tell_of_needs()
+        let s = one_mod("ember", "Ember", release_of("1.0.0", "\"Fs\"").replace("{\"version\"", "{\"needs\":[\"rift\"],\"deps\":[{\"id\":\"rift\"}],\"version\""))
+        assert asked_now(mut s) == "Ember can read and write your files."
+        let p = store.plan("/m", [store.Wanted { id: "ember", version: "1.0.0" }], GAME_LATEST, store.Schema { hash: MARROW_HASH })?
+        assert p.mods.len() == 1 && p.mods[0].mod.id == "ember"
+        tell_it(mut s, .Mend)
+        s.hear(.Closed)
+        s.packs[0].lent = ["ember:Net"]
+        s.touch(0)
+        // The next launcher does not know the registry yet.
+        let t = State.open(Catalogue.from([]), [std.json.decode<Pack>(std.json.encode(s.packs[0]))?], 1_000_000)
+        t.touch(0)
+        assert t.packs[0].trusted == ["ember"] && t.packs[0].trusted_at == ["ember@1.0.0"] && t.packs[0].agreed == ["ember@1.0.0:", "ember@1.0.0:Fs"] && t.packs[0].lent == ["ember:Net"]
+    }
+}
+
+priv fn tell_of_needs() needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("/m/registry/v1/mods") ?? assert false
+    tell_of("rift", release_of("1.0.0", "\"Process\""))
+}
+
+test "a yes to a mod of the player's own holds when it has moved further into its folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/dev/all/mods/own")?
+        std.sys.Fs.write("/dev/all/mods/own/marrow.blood", std.bytes.of_str("Mod { id: \"own\" name: \"Own\" version: \"1\" mc: [\"26.4.1\"] caps: [.Fs, .Mic] }"))?
+        let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "own", name: "Own", version: "1", dir: "/dev/all" }] }], 1_000_000)
+        s.book = me_book()
+        s.play_pack(0)
+        s.start()
+        let (own, could) = look_up_own_with(s.starts[0])
+        s.hear(.Could(could))
+        if own is .Not(w) { s.hear(w) }
+        let .Some(t) = s.trouble else { assert false; return }
+        assert t.said == "Own can read and write your files and hear your microphone." && s.asked_of(s.packs[0], t.fix) == ["own"]
+        tell_it(mut s, .Mend)
+        s.hear(.Closed)
+        let again = State.open(sample(), [s.packs[0].clone()], 1_000_000)
+        again.book = me_book()
+        again.play_pack(0)
+        again.start()
+        assert look_up_own(again.starts[0]) is .All(_)
+        // It can be taken back like any other, and goes with the mod.
+        assert again.packs[0].item_of_trust(again.packs[0].trusted[0]) == .Some(0)
+        again.packs[0].items[0].dir = "/dev/al"
+        again.touch(0)
+        assert again.packs[0].trusted.is_empty()
+    }
+}
+
 test "Play reports outside and unknown capabilities from the exact version being played" {
     provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/m/registry/v1/mods")?

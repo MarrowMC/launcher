@@ -292,7 +292,7 @@ pub fn State.asked_of(s: State, p: Pack, f: Fix) -> Vec<str> {
         }
         _ => return []
     }
-    let out = [i.id.clone() for i in p.items if i.on && (keys.contains(i.id) || (!i.dir.is_empty() && keys.contains(local_trust_key(i.dir))))]
+    let out = [i.id.clone() for i in p.items if i.on && (keys.contains(i.id) || keys.any({ k => p.item_of_trust(k) is .Some(at) && p.items[at].id == i.id }))]
     let at: u64 = 0
     while at < out.len() {
         let id = out[at].clone()
@@ -319,7 +319,7 @@ pub fn State.called(s: State, pack: str, id: str) -> str {
     for p in s.packs {
         if p.id != pack { continue }
         if id.starts_with(TRUST_DIR) {
-            for it in p.items { if !it.dir.is_empty() && local_trust_key(it.dir) == id { return it.name.clone() } }
+            if p.item_of_trust(id) is .Some(i) { return p.items[i].name.clone() }
         } else if p.index(id) is .Some(i) { return p.items[i].name.clone() }
     }
     if id.starts_with(TRUST_DIR) { id[TRUST_DIR.len()..].clone() } else { s.name_of(id) }
