@@ -78,6 +78,67 @@ test "every picture and what stands for one has the same corners as a key" {
     assert w.slab.shown.style[n.to_u64()].radius == R_KEY
 }
 
+/// The words that the node called `id` shows.
+priv fn words_of(w: ui.Scene<Msg>, id: ui.Id) -> str {
+    let .Some(n) = w.slab.v.decl.find(id) else { return "" }
+    let at = w.slab.v.decl.text_at[n.to_u64()].to_u64()
+    let len = w.slab.v.decl.text_len[n.to_u64()].to_u64()
+    (std.text.from_utf8_slice(w.slab.v.decl.bytes.view_of()[at..at + len]) ?? "").clone()
+}
+
+/// What the node called `id` is said to be to whoever hears the page, and how it stands.
+priv fn heard_as(w: ui.Scene<Msg>, id: ui.Id) -> (str, u8) {
+    let .Some(n) = w.slab.v.decl.find(id) else { return ("", 0u8) }
+    for m in w.slab.v.decl.marks {
+        if m.node != n || m.decorative { continue }
+        let at = m.value_at.to_u64()
+        return ((std.text.from_utf8_slice(w.slab.v.decl.bytes.view_of()[at..at + m.value_len.to_u64()]) ?? "").clone(), m.flags)
+    }
+    ("", 0u8)
+}
+
+test "keys that are only a picture or a mark say what they are" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "Winter base", game: GAME_LATEST, art: "coast", items: [Item { id: "ember", name: "Ember", version: "1" }] }, Pack { id: "p2", name: "Factory", game: GAME_LATEST }], 1_000_000)
+    s.show_pack(0)
+    s.enter(.Home)
+    let line = page_id().child("home").child("others").child("line").child("pack")
+    let w = plain_scene(s)
+    assert heard_as(w, line.index(0)) == ("Winter base", ui.SELECTED) && heard_as(w, line.index(1)) == ("Factory", 0u8)
+    s.took = ["own/a", "own/b"]
+    s.enter(.Pack)
+    s.tab = .Setup
+    let all = page_id().child(turn_key("setup", s.turn)).child("all")
+    let x = plain_scene(s)
+    for i in 0..WORLDS.len() {
+        let (name, how) = heard_as(x, all.child("picture").child("all").child("world").index(i))
+        assert !name.is_empty() && !name.starts_with("Screenshot") && (how == ui.SELECTED) == (WORLDS[i] == "coast")
+    }
+    assert heard_as(x, all.child("own").child("all").child("world").index(1)).0 == "Screenshot 2"
+    s.tab = .Mods
+    s.within.set("em")
+    s.remod(false)
+    let y = plain_scene(s)
+    assert heard_as(y, page_id().child("head").child("tabs").child("within").child("well").child("over").child("clear")).0 == "Clear"
+    assert heard_as(y, page_id().child("mods").child("list").index(0).child("mod").index(0).child("on")) == ("Ember", ui.CHECKED)
+}
+
+test "the history of a pack counts what is on, and ends its lines at a word" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1" }, Item { id: "rift", name: "Rift", version: "1", on: false }] }], 1_000_000)
+    let _ = s.packs[0].save_version(s.now, "")
+    for i in 0..3 { s.packs[0].items.push(Item { id: "m${i}", name: "Another long mod ${i}", version: "1" }) }
+    s.show_pack(0)
+    tell_it(mut s, .Show(.Versions))
+    small_window(mut s)
+    let all = page_id().child("versions").child("all")
+    let w = plain_scene(s)
+    assert words_of(w, all.child("version").index(0).child("words").child("at")).starts_with("1 mod, ")
+    // What a line is cut to is what there is room for.
+    let (now, then) = (w.rect_of(all.child("draft").child("words").child("what")) ?? assert false, w.rect_of(all.child("version").index(0).child("words").child("what")) ?? assert false)
+    assert std.f32.abs(now.w - draft_w(s.win)) <= 6.0 && std.f32.abs(then.w - version_w(s.win)) <= 1.0
+    let cut = words_of(w, all.child("draft").child("words").child("what"))
+    assert cut.ends_with("...") && s.draft.starts_with(cut[0..cut.len() - 3]) && (s.draft.byte(cut.len() - 3) == ' ' || s.draft.byte(cut.len() - 3) == ',')
+}
+
 /// The face the words of `id` are set in.
 priv fn face_of(w: ui.Scene<Msg>, id: ui.Id) -> u8 { match w.slab.v.decl.find(id) { .Some(n) => w.slab.v.decl.font[n.to_u64()].face, .None => 0u8 } }
 

@@ -71,6 +71,7 @@ priv fn others(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                     block(mut v, "block", s, s.packs[i].art, ICON)
                     chosen_line(mut v, i == ix, .Fixed(ICON), k)
                 }
+                v.describe(if i == ix { ui.SELECTED } else { 0u8 }, s.packs[i].name)
                 heed(mut v, k.focus, v.id_at("pack", i))
             }
             if s.packs.len() > order.len() { v.row("all", ui.Box { w: .Hug, h: .Fixed(ICON), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => link(mut v, k, "key", "All ${s.packs.len()}", k.link_small, .Packs) } }
@@ -254,6 +255,8 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let cure = match trouble { .Some(t) => if wide(s.win) { s.cure(p, t.fix) } else { s.short_cure(p, t.fix) }, .None => "" }
     let asks = now is .None && trouble is .Some(t) && t.asks()
     let again = !cure.is_empty() && !asks && !(trouble is .Some(t) && t.fix is .Back { .. })
+    // Two or three answers need the room. The way to edit the pack stands under them then.
+    let answers = now is .None && (asks || again || (trouble is .Some(t) && t.fix is .Back { .. }))
     let line = match now { .Some(q) => doing(s, q), .None => match trouble { .Some(t) => t.said.clone(), .None => about(s, p) } }
     let long = is_long(s.win, p.name)
     let said_h = ready_top(s.win) + SAID_H
@@ -303,17 +306,19 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                     hero(mut v, "once", "Allow once", false, k.quiet, .AllowOnce)
                     let n = s.asked_of(p, t.fix).len()
                     if n > 0 { hero(mut v, "without", if n == 1 { "Play without it" } else { "Play without them" }, false, k.quiet, .PlayWithout) }
-                } else { hero(mut v, "edit", "Edit pack", false, k.quiet, .EditPack) }
+                } else if !answers { hero(mut v, "edit", "Edit pack", false, k.quiet, .EditPack) }
                 // What would put it right may not be what they want, so the same again stays possible.
                 if now is .None && again { hero(mut v, "retry", "Try again", false, k.quiet, .Play) }
                 if now is .Some(q) && s.old_code && q.at is .Running && !q.stopping { hero(mut v, "again", "Restart game", false, k.quiet, .PlayAgain) }
             }
-            if asks {
-                v.row("also", ui.Box { h: .Fixed(18.0), align: .Center }) { mut v => link(mut v, k, "edit", "Edit pack", k.link_small, .EditPack) }
-            } else if now is .None && trouble is .Some(t) && !t.log.is_empty() {
+            let logged = now is .None && trouble is .Some(t) && !t.log.is_empty()
+            if answers || logged {
                 v.row("also", ui.Box { h: .Fixed(18.0), align: .Center, gap: 20.0 }) { mut v =>
-                    link(mut v, k, "log", "Open log", k.link_small, .ReadLog)
-                    link(mut v, k, "copy", "Copy log", k.link_small, .CopyLog)
+                    if answers { link(mut v, k, "edit", "Edit pack", k.link_small, .EditPack) }
+                    if logged {
+                        link(mut v, k, "log", "Open log", k.link_small, .ReadLog)
+                        link(mut v, k, "copy", "Copy log", k.link_small, .CopyLog)
+                    }
                 }
             }
         }
@@ -386,8 +391,14 @@ priv fn first(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     }
 }
 
-/// Room for the word that says what a press on the row does.
+/// Room for the word that says what a press on the row does, where no pictures stand in its place.
 priv const EDIT_W: f32 = 52.0
+
+/// What is on in a pack. Which Minecraft it is on says something only when another pack is on another one.
+pub fn State.pack_words(s: State, i: u64) -> str {
+    let p = s.packs[i]
+    "${if p.items.is_empty() { "No mods yet" } else { count_on(p.items) }}${if s.packs.any({ q => q.game != p.game }) { " · ${p.game}" } else { "" }}"
+}
 
 /// A pack as a row: a press changes it, and its one key plays it.
 priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
@@ -399,9 +410,7 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             block(mut v, "block", s, p.art, ENTRY_ICON)
             v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
                 v.text("name", p.name, k.strong)
-                // Which Minecraft it is on says something only when another pack is on another one.
-                let on = if s.packs.any({ q => q.game != p.game }) { " on Minecraft ${p.game}" } else { "" }
-                v.text_box("about", "${if p.items.is_empty() { "No mods yet" } else { count_on(p.items) }}${on}", .Fill, .Fixed(20.0), k.soft)
+                v.text_box("about", s.pack_words(i), .Fill, .Fixed(20.0), k.soft)
                 if s.runs(i) { v.text("now", "Running", k.small_lit) }
                 else {
                     v.row("past", ui.Box { gap: 10.0 }) { mut v =>
@@ -412,13 +421,14 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
                 }
             }
         }
-        // Before the keys, so that they stand together while nobody points at the row.
-        away(mut v, "Edit", EDIT_W, k, .EditAt(i)) { mut _v => () }
-        if s.is_short(i) { pack_get(mut v, s, i, 120.0, KEY_H, k) }
-        else if wide(s.win) {
-            brought(mut v, s, [m.id.clone() for m in p.items if m.on], k)
-            v.spacer("air", .Fixed(4.0), .Fixed(1.0))
+        // Under the pointer the word takes the place of the pictures. A small window has no room to
+        // keep free for it, and a press anywhere on the row does the same.
+        let short = s.is_short(i)
+        if wide(s.win) {
+            away(mut v, "Edit", if short { EDIT_W } else { BROUGHT_W }, k, .EditAt(i)) { mut v => if !short { brought(mut v, s, [m.id.clone() for m in p.items if m.on], k) } }
+            if !short { v.spacer("air", .Fixed(4.0), .Fixed(1.0)) }
         }
+        if short { pack_get(mut v, s, i, 120.0, KEY_H, k) }
         if s.runs(i) { press(mut v, "show", "Open", .Fixed(96.0), KEY_H, k.quiet, .OpenPack(i)) }
         else { press(mut v, "play", "Play", .Fixed(96.0), KEY_H, k.quiet_play, .PlayAt(i), .Some(.Play)) }
     }
