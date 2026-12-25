@@ -56,11 +56,19 @@ priv fn unapproved_gains(all: Vec<store.Gain>, approved: Vec<str>) -> Vec<store.
     move out
 }
 
+/// Notes that `id` newly asks for `cap`, once.
+priv fn also_gains(mut found: Vec<store.Gain>, id: str, version: str, cap: str) {
+    match found.find_index({ g => g.id == id }) {
+        .Some(i) => if !found[i].caps.contains(cap) { found[i].caps.push(cap.clone()) }
+        .None => found.push(store.Gain { id: id.clone(), version: version.clone(), caps: [cap.clone()] })
+    }
+}
+
 /// Capability gains for a pack's plan, using the pack's own lock as the baseline. For an already
-/// trusted mod that was absent from the lock (for example, disabled during the last run), the
-/// baseline is the version this pack last played it at, or else the one currently in stock: an
-/// update that was only downloaded is in stock already, and says nothing about what was allowed.
-/// What was allowed for the last game only is new again.
+/// trusted mod the baseline is also what the player's yes was for, and the version this pack last
+/// played it at. When nobody knows that version, all it asks for is new: what is in stock may be an
+/// update that was only downloaded, and says nothing about what was allowed. What was allowed for the
+/// last game only is new again.
 priv fn pack_gains(home: str, s: Start, p: store.Plan, last: Option<store.Lock>) -> Vec<store.Gain> needs { std.sys.Fs } {
     let found: Vec<store.Gain> = match last { .Some(lock) => store.gains_since(home, p, lock), .None => [] }
     let before: Vec<store.Mod> = []
@@ -70,26 +78,27 @@ priv fn pack_gains(home: str, s: Start, p: store.Plan, last: Option<store.Lock>)
         // An empty or missing version stays empty so `gains_since` treats every capability as new.
         let version = if at < t.len() { t[at + 1..].clone() } else { "" }
         if !is_id(id) || !tracks_trust(s.trusted, id) || before.any({ m => m.id == id }) { continue }
-        if last is .Some(lock) && lock.mods.any({ m => m.id == id }) { continue }
+        if last is .Some(lock) && lock.mods.any({ m => m.id == id && m.version == version }) { continue }
         before.push(store.Mod { id, version, layers: [] })
     }
-    if last is .Some(lock) {
-        for g in store.gains(home, p) {
-            if tracks_trust(s.trusted, g.id) && !lock.mods.any({ m => m.id == g.id }) && !before.any({ m => m.id == g.id }) { found.push(g.clone()) }
-        }
+    for f in p.mods {
+        let id = f.mod.id.clone()
+        if !tracks_trust(s.trusted, id) { continue }
+        // The registry can say something else of the same version by now.
+        let had = [t[(t.find(":") ?? t.len() - 1) + 1..].clone() for t in s.agreed if trusted_at_id(t) == id]
+        if !had.is_empty() { for c in store.caps_of(home, id, f.mod.version) { if !had.contains(c) { also_gains(mut found, id, f.mod.version, c) } } }
+        if s.trusted_at.any({ t => trusted_at_id(t) == id }) || (last is .Some(lock) && lock.mods.any({ m => m.id == id })) { continue }
+        before.push(store.Mod { id, version: "", layers: [] })
     }
     if !before.is_empty() {
-        for g in store.gains_since(home, p, store.Lock { mods: move before }) { found.push(g.clone()) }
+        for g in store.gains_since(home, p, store.Lock { mods: move before }) { for c in g.caps { also_gains(mut found, g.id, g.version, c) } }
     }
     for t in s.lent {
         let id = lent_id(t)
         let cap = t[std.num.min(id.len() + 1, t.len())..].clone()
         let .Some(at) = p.mods.find_index({ f => f.mod.id == id }) else { continue }
         if !store.that_ask(home, p, cap).contains(id) { continue }
-        match found.find_index({ g => g.id == id }) {
-            .Some(i) => if !found[i].caps.contains(cap) { found[i].caps.push(cap) }
-            .None => found.push(store.Gain { id, version: p.mods[at].mod.version.clone(), caps: [cap] })
-        }
+        also_gains(mut found, id, p.mods[at].mod.version, cap)
     }
     unapproved_gains(found, s.approved)
 }
@@ -163,6 +172,7 @@ priv fn look_up_mods(home: str, s: Start, schema: store.Schema, marrow: str, ord
     for key in ears { wary.push(key.clone()) }
     let gained = pack_gains(home, s, p, last)
     if !could.is_empty() { let _ = tell.send(.Could(could)) }
+    if !wary.is_empty() { let _ = tell.send(.About([Asked { id: f.mod.id.clone(), version: f.mod.version.clone(), caps: store.caps_of(home, f.mod.id, f.mod.version) } for f in p.mods if tracks_trust(wary, f.mod.id)])) }
     if !gained.is_empty() { return .Not(.AskCaps { gains: move gained, wary: move wary }) }
     if !wary.is_empty() { return .Not(.Wary(move wary)) }
     .All(move p)

@@ -35,8 +35,12 @@ pub struct Pack {
     pub base: u64 = 0
     /// Mods the player lets reach outside Minecraft.
     pub trusted: Vec<str> = []
-    /// The version of each registry mod it was last played with, as `id@version`, also while the mod is off.
+    /// The version of each registry mod that the player's yes was for or that it was last played with,
+    /// as `id@version`, also while the mod is off.
     priv trusted_at: Vec<str> = []
+    /// All that those asked for when the player said yes, as `id@version:Cap`, and `id@version:` for
+    /// each of them. A pack saved before this was kept has none.
+    priv agreed: Vec<str> = []
     /// What a mod may newly do that the player allowed for one game only, as `id:Cap`. It is asked
     /// about again before the next.
     pub lent: Vec<str> = []
@@ -168,10 +172,12 @@ pub fn Pack.undone(p: Pack, before: Pack) -> Pack {
     for t in before.trusted { if p.item_of_trust(t) is .None && !trusted.contains(t) { trusted.push(t.clone()) } }
     let at = p.trusted_at.clone()
     for t in before.trusted_at { if !at.any({ a => trusted_at_id(a) == trusted_at_id(t) }) { at.push(t.clone()) } }
+    let agreed = p.agreed.clone()
+    for t in before.agreed { if !p.agreed.any({ a => trusted_at_id(a) == trusted_at_id(t) }) { agreed.push(t.clone()) } }
     let lent = p.lent.clone()
     for t in before.lent { if !p.has(lent_id(t)) && !lent.contains(t) { lent.push(t.clone()) } }
     let memory_mb = if p.items == before.items && p.marrow == before.marrow { before.memory_mb } else { p.memory_mb }
-    Pack { name: p.name.clone(), art: p.art.clone(), played: p.played, worked: p.worked.clone(), waived: p.waived.clone(), memory_mb, trusted, trusted_at: at, lent, ..before.clone() }
+    Pack { name: p.name.clone(), art: p.art.clone(), played: p.played, worked: p.worked.clone(), waived: p.waived.clone(), memory_mb, trusted, trusted_at: at, agreed, lent, ..before.clone() }
 }
 
 /// Whether it came from somebody who shared it.
@@ -209,6 +215,18 @@ priv fn is_mic_cap(cap: str) -> bool {
 /// version should be tracked in `Pack.trusted_at`. Never grants host access on its own.
 priv fn tracks_trust(trusted: Vec<str>, id: str) -> bool { trusted.contains(id) || trusted.contains(hears(id)) }
 
+/// A version of a mod that a question is about, and all it asks for.
+@derive(Eq, Show) pub struct Asked { pub id: str, pub version: str, pub caps: Vec<str> = [] }
+
+/// Notes that a yes was for that, in place of what an earlier one was for.
+priv fn put_yes(mut trusted_at: Vec<str>, mut agreed: Vec<str>, a: Asked) {
+    trusted_at.retain { t => trusted_at_id(t) != a.id }
+    trusted_at.push("${a.id}@${a.version}")
+    agreed.retain { t => trusted_at_id(t) != a.id }
+    agreed.push(gain_key(a.id, a.version, ""))
+    for c in a.caps { agreed.push(gain_key(a.id, a.version, c)) }
+}
+
 /// The mod id part of a `Pack.trusted_at` entry (`id@version`).
 priv fn trusted_at_id(entry: str) -> str { entry[0..entry.find("@") ?? entry.len()].clone() }
 
@@ -228,6 +246,7 @@ pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
                 p.trusted.retain { t => { let about = mod_of(t); about != m.id && about != old_key && about != key } }
                 p.trusted_at.retain { t => trusted_at_id(t) != m.id }
                 p.lent.retain { t => lent_id(t) != m.id }
+                p.agreed.retain { t => trusted_at_id(t) != m.id }
             }
             p.items[i] = move it
         }
@@ -235,6 +254,7 @@ pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
             p.trusted.retain { t => { let about = mod_of(t); about != m.id && about != key } }
             p.trusted_at.retain { t => trusted_at_id(t) != m.id }
             p.lent.retain { t => lent_id(t) != m.id }
+            p.agreed.retain { t => trusted_at_id(t) != m.id }
             p.items.push(move it)
         }
     }
@@ -248,6 +268,7 @@ pub fn Pack.remove(mut p: Pack, id: str) {
     p.items = [i.clone() for i in p.items if i.id != id]
     p.trusted.retain { t => { let about = mod_of(t); about != id && !keys.contains(about) } }
     p.trusted_at.retain { t => trusted_at_id(t) != id }
+    p.agreed.retain { t => trusted_at_id(t) != id }
     p.lent.retain { t => lent_id(t) != id }
 }
 
