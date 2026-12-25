@@ -209,6 +209,33 @@ test "a mod is on its way to a pack only when that pack waits for this very file
     assert t.standing(ember) == .Coming(0) && t.missing(0) == 0
 }
 
+test "which version is in use is not guessed when nobody has built the newest" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    tell(mut s, .AddEntry(ember))
+    s.packs[0].items[0].version = ""
+    assert s.release_way(ember, 0) == .Using
+    s.catalogue.entries[ember].ready = .Some(false)
+    s.hear(.Stocked([in_stock("ember", "0.1.0")]))
+    assert s.release_way(ember, 0) == .Waits && s.release_way(ember, 1) == .Using
+}
+
+test "a version that nobody has built is not offered, and is not the one in use" {
+    let s = with_releases()
+    let at = place_in(s, "ember")
+    // The registry has 1.2.0, and 1.1.0 is the newest there is a build of.
+    s.catalogue.entries[at].latest = "1.1.0"
+    assert s.release_way(at, 0) == .Waits && s.release_way(at, 1) == .Add
+    s.packs[0].items = [item("ember", "")]
+    assert s.release_way(at, 0) == .Waits && s.release_way(at, 1) == .Using && s.release_way(at, 2) == .Use
+    s.choose(at, 0)
+    assert s.picking is .None
+    s.go(.Mod(at))
+    let way = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story").child("releases").child("release").index(0).child("way")
+    let w = plain_scene(s)
+    assert w.rect_of(way.child("waits")) is .Some(_) && w.rect_of(way.child("use")) is .None
+}
+
 test "a pack says when the file of a shader pack is gone, which no download brings back" {
     let s = one_pack()
     s.packs[0].items = [Item { id: "shader/+Zed", name: "Zed", version: "" }]
