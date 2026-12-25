@@ -78,6 +78,30 @@ priv fn State.be_steady(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.hurry(mut cmds)
 }
 
+/// Ends the double-click guard `n` when it is still the latest one.
+pub fn State.steady(mut s: State, n: u64) {
+    if n == s.hurried { s.hasty = false; s.slid = false; s.answered_now = false; s.added_now = false; s.spent.clear() }
+}
+
+/// Ends a double-click guard started outside `update`, where no `Cmds` timer is kept, once
+/// `LANDED_NS` has passed. Returns whether a guard is still active at `ns`.
+pub fn State.calm(mut s: State, mut seen: Option<(u64, u64)>, ns: u64) -> bool {
+    if !s.hasty && !s.slid && !s.answered_now && !s.added_now && s.spent.is_empty() {
+        seen = .None
+        return false
+    }
+    if seen is .Some((n, at)) && n == s.hurried {
+        if ns >= at && ns - at >= LANDED_NS {
+            s.steady(n)
+            seen = .None
+            return false
+        }
+        return true
+    }
+    seen = .Some((s.hurried, ns))
+    true
+}
+
 /// Has typing go to a field that nobody pressed. It shows no caret until somebody presses it or
 /// writes in it.
 priv fn State.attend(mut s: State, mut cmds: ui.Cmds<Msg>, f: Field) {
@@ -708,7 +732,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .OpenFiles => if s.at is .Some(ix) { s.errands.push(.Reveal("${s.folder}/instances/${s.packs[ix].id}")) }
         .OpenFolder => s.errands.push(.Reveal(s.folder.clone()))
-        .Steady(n) => if n == s.hurried { s.hasty = false; s.slid = false; s.answered_now = false; s.added_now = false; s.spent.clear() }
+        .Steady(n) => s.steady(n)
         // The second half of a double click on Play lands here.
         .PlayAgain => if s.playing is .Some(p) && s.at is .Some(ix) && s.runs(ix) {
             s.again = p.id.clone()

@@ -180,9 +180,11 @@ test "whoever has an account can always get back to it from one that was not let
         s.know(me_book())
         if small { small_window(mut s) }
         tell_it(mut s, .Account)
-        s.hear(.Turned(.NotOwned))
         let back = account_words().child("keys").child("stop")
-        assert plain_scene(s).rect_of(back) is .Some(r) && r.x + r.w <= s.win.w - EDGE
+        for e in [account.Error.NotOwned, .Child, .Guardian, .Terms, .NoXbox] {
+            s.hear(.Turned(e))
+            assert plain_scene(s).rect_of(back) is .Some(r) && r.x + r.w <= s.win.w - EDGE
+        }
         tell_it(mut s, .StayOut)
         assert s.turned is .None && s.page is .Account
         s.hasty = false
@@ -606,6 +608,38 @@ test "one press on the first page makes the pack, with its shader, and goes on t
             assert s.packs.len() == 1 && s.packs[0].from == "starter" && s.packs[0].has(GLOW) == look && s.packs[0].draft().is_empty() && s.notice is .None && s.hasty
             if known_who { assert s.page is .Home && s.starts.len() == 1 && s.starts[0].id == s.packs[0].id }
             else { assert s.page is .Account && s.bound == s.packs[0].id && s.aheads.len() == 1 && s.bound_name() == "Starter" }
+        }
+    }
+}
+
+test "a first Play whose lookup finishes clears its double-click guard without a Cmds timer" {
+    let c = lit_shop()
+    let at = c.find("starter", true) ?? 99
+    for known_who in [false, true] {
+        for early in [true, false] {
+            let s = State.open(c.clone(), [], 1_000_000)
+            if known_who { s.know(me_book()) }
+            let seen: Option<(u64, u64)> = .None
+            assert !s.calm(mut seen, 0)
+            tell_it(mut s, .PlayReady(at))
+            let first = s.hurried
+            assert s.calm(mut seen, 1_000_000_000)
+            if !early {
+                tell_it(mut s, .Steady(first))
+                assert !s.calm(mut seen, 1_600_000_000)
+            }
+            // found_out discards its Cmds, so the host loop must end the new guard itself.
+            s.found_out("starter", true, false)
+            assert s.hasty && s.hurried > first
+            assert s.calm(mut seen, 2_000_000_000)
+            // The earlier timer from PlayReady is stale, and a backward clock does not underflow.
+            tell_it(mut s, .Steady(first))
+            assert s.hasty && s.calm(mut seen, 500_000_000) && s.calm(mut seen, 2_599_999_999)
+            if known_who { tell_it(mut s, .Stop); assert !s.stop_game }
+            else { tell_it(mut s, .SignIn(.Browser)); assert s.entering is .None && s.knocks.is_empty() }
+            assert !s.calm(mut seen, 2_600_000_000) && !s.hasty
+            if known_who { tell_it(mut s, .Stop); assert s.stop_game }
+            else { tell_it(mut s, .SignIn(.Browser)); assert s.entering is .Some(_) && s.knocks.len() == 1 }
         }
     }
 }

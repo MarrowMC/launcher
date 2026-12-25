@@ -221,12 +221,13 @@ pub fn State.take_links(mut s: State, to: LinksGo, why: str) {
         return
     }
     if to is .Untold { return }
-    if to is .Here { s.settings.links_wait = false }
+    let waited = s.settings.links_wait
+    if to is .Here && !s.program.is_empty() { s.settings.links_wait = false }
     s.links_away = to is .Elsewhere
     let links = if to is .Here { s.program.clone() } else { "" }
     // Those that the system did not give as the launcher started stay wished for too.
     if to is .Nowhere && why.is_empty() && !s.settings.links.is_empty() { s.links_away = true }
-    if !s.links_away && links != s.settings.links {
+    if !s.links_away && (links != s.settings.links || s.settings.links_wait != waited) {
         s.settings.links = links
         s.errands.push(.Settle(s.settings.clone()))
     }

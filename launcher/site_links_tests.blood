@@ -5,6 +5,10 @@ priv fn test_exe(name: str) -> str { if std.os.target() is .Windows { "C:/${name
 /// A computer whose registry and `xdg-mime` keep what opens the links in the file `holder`.
 priv layer LinkPc: std.sys.Process needs { std.sys.Fs } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.timeout_ns == SYSTEM_NS
+        if std.sys.Fs.exists("hang") ?? false {
+            return std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: "", stderr: "", timed_out: true }
+        }
         let a = cmd.args
         let held = std.sys.Fs.read_text("holder") ?? ""
         let ok = true
@@ -118,9 +122,32 @@ test "links that the first start did not get are tried for again, whatever was s
             s.meet_links(false)
             assert s.errands.is_empty()
         }
+        // Clearing links_wait is saved even when the stored path already matches.
+        let same = State.open(sample(), [], 1_000_000)
+        same.program = "/new/marrow"
+        same.settings = Settings { links: "/new/marrow", links_wait: true }
+        same.take_links(.Here, "")
+        assert !same.settings.links_wait && same.errands.len() == 1 && same.errands[0] is .Settle(kept) && !kept.links_wait
+        // Without a known executable path, keep waiting so a later start can record it.
+        let blank = State.open(sample(), [], 1_000_000)
+        blank.settings.links_wait = true
+        blank.take_links(.Here, "")
+        assert blank.settings.links_wait && blank.errands.is_empty()
         // A file from before that was kept.
         std.sys.Fs.write("h/launcher.json", std.bytes.of_str("{\"memory_mb\":4096}"))?
         assert !read_settings("h").links_wait
+    }
+}
+
+test "a system link program that times out is treated as no answer" {
+    provide { std.sys.MemFs, std.sys.Env.Test, LinkPc } {
+        named_pc()
+        std.sys.write_text("hang", "1")?
+        assert windows_holder("C:/new/marrow.exe") == .Unsure
+        assert !windows_hold("C:/new/marrow.exe")
+        assert linux_holder("/new/marrow") == .Unsure
+        assert !linux_hold("/new/marrow")
+        if can_open_links() { assert meet_links("") is .Linked { to: .Untold, .. } }
     }
 }
 
