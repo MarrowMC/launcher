@@ -206,6 +206,54 @@ priv fn no_marrow(home: str, on: str) -> game.Advice needs { std.sys.Fs } {
 /// Who plays, and the token that proves it.
 priv struct Pass { priv name: str, priv key: std.crypto.Secret<Vec<u8>> }
 
+/// How long the keychain may take before the player is told that it waits for them.
+priv const LOCKED_NS: u64 = 1_500_000_000
+
+/// Tells the window when `done` is not closed within `after_ns`, and gives whether it did.
+priv fn tell_if_locked(done: std.sync.Channel<()>, after_ns: u64, host: u64, tell: std.sync.Sink<Word>) -> bool needs { Bell } {
+    if !(done.recv_timeout(after_ns) is .Err(.Timeout)) { return false }
+    let _ = tell.send(.Locked(true))
+    ring(host)
+    true
+}
+
+/// The keychain, for a player who waits at a pack. macOS asks for a password when the launcher is not
+/// the very build that kept the sign-in, and a locked keyring on Linux asks too. The call lasts until
+/// that is answered, and without a word the pack would only seem to be stuck.
+priv layer Patient(after_ns: u64, host: u64, tell: std.sync.Sink<Word>): account.Secrets needs { account.Secrets, std.tasks.Tasks, Bell } {
+    fn read(name: str) -> Option<Vec<u8>> fails { account.Secrets.Fault } {
+        let got: Result<Option<Vec<u8>>, account.Secrets.Fault> = while_told(after_ns, host, tell, { =>
+            let r: Result<Option<Vec<u8>>, account.Secrets.Fault> = try account.Secrets.read(name)
+            r
+        })
+        match move got { .Ok(v) => v, .Err(f) => fail f }
+    }
+    fn write(name: str, value: [u8]) fails { account.Secrets.Fault } {
+        let put: Result<(), account.Secrets.Fault> = while_told(after_ns, host, tell, { =>
+            let r: Result<(), account.Secrets.Fault> = try account.Secrets.write(name, value)
+            r
+        })
+        if put is .Err(f) { fail f }
+    }
+    fn delete(name: str) fails { account.Secrets.Fault } { account.Secrets.delete(name)? }
+}
+
+/// Does `work`, and has the player told meanwhile when it takes long.
+priv fn while_told<T>(after_ns: u64, host: u64, tell: std.sync.Sink<Word>, work: () -> T) -> T needs { std.tasks.Tasks, Bell } {
+    let done = std.sync.Channel.new<()>(1)
+    let over = done.sink()
+    let got = scope {
+        let teller = fork { tell_if_locked(done, after_ns, host, tell) }
+        let r = work()
+        over.close()
+        if std.tasks.Task.join_ok(move teller) { let _ = tell.send(.Locked(false)); ring(host) }
+        r
+    }
+    over.release()
+    done.release()
+    move got
+}
+
 priv fn let_in(home: str, uuid: str) -> Pass
     needs { account.Secrets, account.Turns, net.Net, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { account.Error } {
     let book = account.read_book(home)?
@@ -268,7 +316,7 @@ priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, 
     if is_closing(orders) { return .Closed }
     if put_packed(home, s, target) is .Some(w) { return w.clone() }
     if is_closing(orders) { return .Closed }
-    let pass = try { let_in(home, s.uuid)? } catch { e => return .NoPass(e) }
+    let pass = try { provide { Patient(LOCKED_NS, s.host, tell) } { let_in(home, s.uuid)? } } catch { e => return .NoPass(e) }
     play_as(home, whole, own, pick, mods, move pass, orders, tell)?
 }
 
