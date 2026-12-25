@@ -368,6 +368,25 @@ test "the first pack does not start behind the back of whoever went elsewhere or
     assert none.starter() is .None && plain_scene(none).rect_of(page_id().child("home").child("words").child("keys").child("new")) is .Some(_)
 }
 
+test "the first pack comes without a shader that nobody can play here" {
+    let c = sample()
+    let at = c.find("starter", true) ?? 99
+    c.entries[at].suggests = "chandelier"
+    c.entries[c.find("chandelier") ?? 0].needs = ["brazier"]
+    c.entries[c.find("brazier") ?? 0].ready = .Some(false)
+    let s = State.open(move c, [], 1_000_000)
+    s.know(me_book())
+    let look = page_id().child("home").child("words").child("look")
+    assert plain_scene(s).rect_of(look) is .None
+    tell_it(mut s, .PlayReady(at))
+    s.found_out("starter", true, false)
+    assert s.starts.len() == 1 && !s.packs[0].has("chandelier") && !s.packs[0].has("brazier")
+    // It is offered again once there is one.
+    let t = State.open(s.catalogue.clone(), [], 1_000_000)
+    t.catalogue.entries[t.catalogue.find("brazier") ?? 0].ready = .Some(true)
+    assert plain_scene(t).rect_of(look) is .Some(_)
+}
+
 test "a press on a pack's row opens that pack, and what is newer in it can be pressed" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.0.1" }] }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
     s.newer.insert(newer_key(s.packs[0], s.packs[0].items[0], s.catalogue.entries[s.catalogue.find("ember") ?? 0].version()), s.catalogue.entries[s.catalogue.find("ember") ?? 0].version())
