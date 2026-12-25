@@ -153,7 +153,7 @@ priv fn results(mut v: ui.View<Msg>, s: State, k: Kit) {
 }
 
 /// One of a column of choices, and how much is behind it.
-priv fn pick(mut v: ui.View<Msg>, key: str, words: str, n: Option<u64>, on: bool, slim: bool, k: Kit, move msg: Msg) {
+priv fn pick(mut v: ui.View<Msg>, key: str, words: str, n: Option<u64>, on: bool, k: Kit, move msg: Msg) {
     let ground = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY, bg: if on { .Some(k.look.row_on) } else { .None }, hover_bg: .Some(if on { k.look.row_on } else { k.look.row_hover }) })
     let none = n == .Some(0) && !on
     let ink = v.style(ui.Style { hover_color: .Some(k.look.bone_hover), inherit_hover: true, ..type_st(FACE_STRONG, PT_BODY, if on { k.look.bone } else if none { k.look.faint } else { k.look.soft }) })
@@ -161,7 +161,7 @@ priv fn pick(mut v: ui.View<Msg>, key: str, words: str, n: Option<u64>, on: bool
         v.on_click(move msg)
         v.text("words", words, ink)
         v.space()
-        if n is .Some(count) && !none && !slim { v.text("n", "${count}", k.small) }
+        if n is .Some(count) && !none { v.text("n", "${count}", k.small) }
     }
     heed(mut v, k.focus, v.scope_id().child(key))
 }
@@ -212,21 +212,20 @@ priv fn into_key(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     }
 }
 
-/// In a small window the choices keep to their words, and the rows get the rest.
+/// In a small window the choices are as wide as the longest one and its number, and the rows get the rest.
 priv fn picks_w(win: ui.WindowInfo) -> f32 { if wide(win) { PICKS_W } else { 124.0 } }
 
 /// What to look for.
 priv fn picks(mut v: ui.View<Msg>, s: State, k: Kit) {
-    let slim = !wide(s.win)
     v.scroll("picks", ui.Box { w: .Fixed(picks_w(s.win)), h: .Fill }) { mut v =>
         v.col("all", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FOOT } }) { mut v =>
             section(mut v, "kinds", "Kind", k) { mut v =>
                 let all: u64 = 0
                 for n in s.counts { all += n }
-                pick(mut v, "all", "Everything", .Some(all), s.kind is .None, slim, k, .Filter(.None))
+                pick(mut v, "all", "Everything", .Some(all), s.kind is .None, k, .Filter(.None))
                 // One that nobody has made anything of is not there. While searching the others stay, so
                 // that nothing jumps about under the words.
-                for kind in KINDS { if s.kinds[kind.place()] > 0 || s.kind == .Some(kind) { pick(mut v, kind.name(), kind.name(), .Some(s.counts[kind.place()]), s.kind == .Some(kind), slim, k, .Filter(.Some(kind))) } }
+                for kind in KINDS { if s.kinds[kind.place()] > 0 || s.kind == .Some(kind) { pick(mut v, kind.name(), kind.name(), .Some(s.counts[kind.place()]), s.kind == .Some(kind), k, .Filter(.Some(kind))) } }
             }
         }
     }

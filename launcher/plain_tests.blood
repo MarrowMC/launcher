@@ -970,3 +970,19 @@ test "when a mod was edited has a capital only where it stands alone" {
     s.refit()
     assert says(plain_scene(s), edited) == "Yesterday"
 }
+
+test "a kind says how many it has in a small window too, clear of its name" {
+    let s = State.open(sample(), [], 1_000_000)
+    small_window(mut s)
+    s.show_browse()
+    s.counts = [120, 120, 120, 120, 120, 120, 120, 120]
+    s.kinds = [120, 120, 120, 120, 120, 120, 120, 120]
+    let kinds = page_id().child("body").child("picks").child("all").child("kinds")
+    let w = plain_scene(s)
+    let keys = [k.name() for k in KINDS]
+    keys.push("all")
+    for key in keys {
+        let (row, words, n) = (w.rect_of(kinds.child(key)) ?? assert false, w.rect_of(kinds.child(key).child("words")) ?? assert false, w.rect_of(kinds.child(key).child("n")) ?? assert false)
+        assert words.x + words.w <= n.x && n.x + n.w <= row.x + row.w && n.w > 0.0
+    }
+}
