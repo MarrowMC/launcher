@@ -132,16 +132,16 @@ test "a double click neither calls off the sign-in it began, nor begins another,
     s.enter(.Account)
     tell_it(mut s, .SignIn(.Browser))
     tell_it(mut s, .StayOut)
-    assert s.entering is .Some(_) && !s.stop_entering
+    assert s.entering is .Some(_) && s.stop_entering == 0
     tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .StayOut)
     tell_it(mut s, .SignIn(.Browser))
-    assert s.entering is .None && s.stop_entering && s.knocks.len() == 1
+    assert s.entering is .None && s.stop_entering > 0 && s.knocks.len() == 1
     tell_it(mut s, .Steady(s.hurried))
     s.know(signed_in(["Al", "Alder"]))
     s.knocks.clear()
     tell_it(mut s, .SignOut)
-    s.hear(.Known(account.Book { chosen: "u1", accounts: [account.Account { uuid: "u1", name: "Alder" }] }))
+    s.hear(.Known { n: s.sign_ins, book: account.Book { chosen: "u1", accounts: [account.Account { uuid: "u1", name: "Alder" }] } })
     tell_it(mut s, .SignOut)
     assert s.knocks.len() == 1
 }
@@ -175,7 +175,7 @@ test "a face that was not there is looked for again after a sign-in, and a new o
     s.wanted.clear()
     for key in ["u0@face", "u0@head", "u0:small@head"] { assert s.hold(key.clone(), ui.ImageId.none()) == ui.ImageId.none() }
     let held = s.held.len()
-    s.hear(.Known(signed_in(["Al"])))
+    s.hear(.Known { n: s.sign_ins, book: signed_in(["Al"]) })
     for key in ["u0@face", "u0@head", "u0:small@head"] { assert s.wanted.contains(key) }
     let _ = s.hold("u0@face", ui.ImageId.none())
     assert s.held.len() == held
@@ -210,4 +210,86 @@ test "a skin that did not come is sent for again when the registry answers, now 
     s.renew_face("u1")
     s.renew_face("gone")
     assert s.wanted.contains("u1@face") && !s.wanted.any({ k => k.starts_with("gone") })
+}
+
+/// What the door says while three sign-ins wait at it and the first two are called off, both while
+/// the first is under way.
+priv fn at_the_door(knocks: std.sync.Channel<Knocked>, stops: std.sync.Channel<u64>, words: std.sync.Channel<Word>) -> Vec<str> {
+    for n in 1..4 { let _ = knocks.send(Knocked { host: 0, knock: .In { n, way: .Browser } }) }
+    knocks.close()
+    let told: Vec<str> = []
+    let over: u64 = 0
+    while over < 3 {
+        let .Ok(w) = words.recv_timeout(20_000_000_000) else { break }
+        match w {
+            .Entering { n, .. } => { told.push("in ${n}"); let _ = stops.send(if n == 1 { 2 } else { std.u64.MAX }) }
+            .Turned { n, why } => { told.push("${if why is .Cancelled { "off" } else { "failed" }} ${n}"); over += 1 }
+            _ => told.push("else")
+        }
+    }
+    move told
+}
+
+test "a sign-in that was called off before its turn is skipped, and the next one is not" {
+    provide { FakeSite.Live, account.Secrets.Memory, account.Turns.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.tasks.PoolTasks, Bell } {
+        let knocks = std.sync.Channel.new<Knocked>(0)
+        defer knocks.release()
+        let stops = std.sync.Channel.new<u64>(0)
+        defer stops.release()
+        let words = std.sync.Channel.new<Word>(0)
+        defer words.release()
+        let tell = words.sink()
+        defer tell.release()
+        let (_, told) = all { keep_door("/m", knocks, stops, tell), at_the_door(knocks, stops, words) }
+        assert told == ["in 1", "off 1", "off 2", "in 3", "off 3"]
+    }
+}
+
+test "every sign-in is stopped by its number, and hears only what is said of itself" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.enter(.Account)
+    for _ in 0..2 {
+        tell_it(mut s, .SignIn(.Code))
+        tell_it(mut s, .Steady(s.hurried))
+        tell_it(mut s, .StayOut)
+        tell_it(mut s, .Steady(s.hurried))
+    }
+    tell_it(mut s, .SignIn(.Code))
+    assert s.stop_entering == 2 && s.knocks.len() == 3 && s.knocks[2] is .In { n: 3, .. }
+    // What the first two still say changes nothing.
+    s.errands.clear()
+    s.hear(.Entering { n: 2, step: .Browser { url: "https://x" } })
+    s.hear(.Turned { n: 1, why: .Cancelled })
+    s.hear(.Turned { n: 2, why: .Offline })
+    assert s.entering is .Some(e) && e.n == 3 && e.step is .None && s.errands.is_empty() && s.turned is .None
+    s.hear(.Entering { n: 3, step: .Code { code: "ABCD", url: "https://www.microsoft.com/link" } })
+    assert s.entering is .Some(f) && f.step is .Some(.Code { .. })
+    // One that came through all the same is on the list, and the page stays.
+    s.hear(.Known { n: 2, book: signed_in(["Al"]) })
+    assert s.me() is .Some(_) && s.entering is .Some(_)
+    s.hear(.Known { n: 3, book: signed_in(["Al", "Alder"]) })
+    assert s.entering is .None && s.book.accounts.len() == 2
+}
+
+test "what becomes of a sign-out or of a game does not end the sign-in that began after it" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.know(signed_in(["Al"]))
+    for e in [account.Error.SignInAgain, .Offline] {
+        tell_it(mut s, .PlayAt(0))
+        tell_it(mut s, .Steady(s.hurried))
+        tell_it(mut s, .Account)
+        tell_it(mut s, .SignOut)
+        tell_it(mut s, .Steady(s.hurried))
+        tell_it(mut s, .SignIn(.Browser))
+        s.hear(.Turned { n: 0, why: .List })
+        assert s.entering is .Some(_) && s.turned is .None && s.notice is .Some(n) && n.text == account.words(.List)
+        s.hear(.Known { n: 0, book: account.Book {} })
+        assert s.entering is .Some(_) && s.me() is .None
+        // The game cannot start for an account that is gone.
+        s.hear(.NoPass(e))
+        assert s.entering is .Some(_) && s.turned is .None && s.playing is .None && s.trouble is .Some(_) && s.page is .Account
+        s.hear(.Known { n: s.sign_ins, book: signed_in(["Al"]) })
+        assert s.entering is .None && s.me() is .Some(_)
+        tell_it(mut s, .Steady(s.hurried))
+    }
 }
