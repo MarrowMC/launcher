@@ -115,6 +115,13 @@ priv fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, a
     heed(mut v, k.focus, v.scope_id().child("entry"))
 }
 
+/// The ways to the other tabs that have what is looked for, and whether there are any.
+priv fn elsewhere(mut v: ui.View<Msg>, s: State, k: Kit) -> bool {
+    let others = [o for o in SORTS if o != s.sort && s.fits_in(o) > 0]
+    for o in others { link(mut v, k, o.name(), "Show ${s.fits_in(o)} in ${o.name()}", k.link, .List(o)) }
+    !others.is_empty()
+}
+
 priv fn results(mut v: ui.View<Msg>, s: State, k: Kit) {
     let at = s.list.shown()
     v.col("results", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * REACH, style: k.clip }) { mut v =>
@@ -125,6 +132,8 @@ priv fn results(mut v: ui.View<Msg>, s: State, k: Kit) {
                 let more = s.fitting[s.sort.place()]
                 if s.only_here && !(s.sort is .Local) && more == 0 {
                     v.text("head", if s.search.value.trim().is_empty() { "Nothing downloaded yet" } else { "Nothing by that name is downloaded" }, k.strong)
+                    // What they look for can be here all the same, only of another sort.
+                    if !s.search.value.trim().is_empty() { let _ = elsewhere(mut v, s, k) }
                     link(mut v, k, "every", "Show everything", k.link, .OnlyHere)
                 } else if s.search.value.trim().is_empty() {
                     v.text("head", if s.kind is .Some(kind) { "Nothing in ${kind.name()} yet" } else { match s.sort { .Mods => "No mods yet", .Packs => "No packs yet", .Shaders => "No shaders yet", .Local => "No mods of yours yet" } }, k.strong)
@@ -136,9 +145,7 @@ priv fn results(mut v: ui.View<Msg>, s: State, k: Kit) {
                 } else {
                     v.text("head", match s.sort { .Mods => "No mods by that name", .Packs => "No packs by that name", .Shaders => "No shaders by that name", .Local => "No mods of yours by that name" }, k.strong)
                     // What they look for can be of another sort.
-                    let others = [o for o in SORTS if o != s.sort && s.fits_in(o) > 0]
-                    for o in others { link(mut v, k, o.name(), "Show ${s.fits_in(o)} in ${o.name()}", k.link, .List(o)) }
-                    if others.is_empty() { v.text("body", "Try fewer or shorter words.", k.soft) }
+                    if !elsewhere(mut v, s, k) { v.text("body", "Try fewer or shorter words.", k.soft) }
                 }
             }
         } else if s.sort is .Shaders { shader_cards(mut v, s, k)
