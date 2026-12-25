@@ -262,6 +262,8 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let crowded = !long && trouble is .Some(t) && now is .None && went_h(t) > room - NAME_H
     let title_h = if long { NAME_LONG_H } else if crowded { NAME_SMALL_H } else { NAME_H }
     let say_max = std.num.max(room - title_h, 20.0)
+    // Nobody should allow what they did not see was there.
+    let more = now is .None && trouble is .Some(t) && went_h(t) > say_max
     v.col("words", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: 0.0 } }) { mut v =>
         v.col("top", ui.Box { gap: 12.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
             // A long name and what went wrong grow upward, so the keys stand where they always do.
@@ -282,6 +284,10 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                     if now is .Some(q) && (q.at is .Getting || q.at is .Bringing || q.at is .Tools) && q.got.step is .Downloading { channel(mut v, q.got.share(), k) }
                     else if now is .None && trouble is .None && s.coming_to(p.id) is .Some(i) { channel(mut v, s.coming[i].share(), k) }
                     else if now is .Some(q) && q.at is .Running && !s.latest.is_empty() { v.text_box("latest", s.latest, .Fixed(ASIDE_W), .Fixed(18.0), k.small_lit) }
+                    else if more && trouble is .Some(t) {
+                        let n = s.asked_of(p, t.fix).len()
+                        v.text("more", if asks && n > 1 { "${n} mods ask. Scroll to read about all of them." } else { "Scroll to read all of it." }, k.small_lit)
+                    }
                     else { made_with(mut v, s, ix, now is .None && trouble is .None, k) }
                 }
             }

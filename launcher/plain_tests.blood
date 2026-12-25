@@ -123,7 +123,7 @@ test "Enter leaves what went wrong and what is asked alone" {
         s.trouble = .Some(Trouble { id: "p1", said: "x", todo: "y", log: "", fix: fix.clone() })
         let w = plain_scene(s)
         w.input_with(mut s, .Key { key: .Enter }, paint, react)
-        w.input_with(mut s, .Key { key: .Char { ch: ' ' } }, paint, react)
+        w.input_with(mut s, .Key { key: .Space }, paint, react)
         assert s.starts.is_empty() && s.trouble is .Some(_) && s.packs[0].trusted.is_empty() && s.approved.lookup("p1") is .None
     }
     // Another pack has nothing to do with it.
@@ -198,6 +198,12 @@ test "a long permission question stays below the top edge and scrolls without mo
         w.input_with(mut s, .Wheel { x: say.x + 20.0, y: say.y + 20.0, dy: 120.0, precise: true }, paint, react)
         let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
         assert w.scroll_of(say_id) > 0.0
+        // It says that there is more than shows, and only then. A name on two lines leaves less room.
+        let more = top.child("said").child("room").child("more")
+        assert w.rect_of(more) is .Some(_)
+        s.playing = .Some(Playing { id: "p1" })
+        s.hear(.Wary(["m0"]))
+        if h == WINDOW_MIN_H { assert plain_scene(s).rect_of(more) is .None }
         // A new question on the same pack starts back at its first line.
         s.playing = .Some(Playing { id: "p1" })
         s.hear(.Wary(ids.clone()))
