@@ -317,8 +317,9 @@ priv fn way_key(mut v: ui.View<Msg>, s: State, entry: u64, main: bool, long: boo
             .Some(_) => held(mut v, s, entry, "Added", true, .Fixed(w), h, k)
             .None => {
                 let words = if long { "In your library" } else { "Got it" }
-                // Do not offer Remove in library-only mode while a pack still uses it.
-                if s.packs_with(e.id) > 0 {
+                // Do not offer Remove in library-only mode while a pack still uses it, or for what is
+                // only there as a part of Bloodstream.
+                if s.packs_with(e.id) > 0 || is_built_in(e.id) {
                     v.row("held", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
                         mark(mut v, "mark", .Check, k.look.soft)
                         v.text("words", words, k.soft)
@@ -357,8 +358,10 @@ priv fn way_got(mut v: ui.View<Msg>, s: State, entry: u64, w: f32, k: Kit) {
         let why = s.waits_for(e.id)
         if !why.is_empty() { v.text("why", why, k.small); return }
         if s.loose { return }
-        if s.coming_with(e.id) is .Some(i) { busy(mut v, s.just == e.id, s.coming[i], w, KEY_H, k); return }
-        if s.here(e.id) {
+        // What is inside Bloodstream comes with it.
+        let inside = is_built_in(e.id)
+        if s.coming_with(if inside { BLOODSTREAM } else { e.id }) is .Some(i) { busy(mut v, s.just == e.id, s.coming[i], w, KEY_H, k); return }
+        if if inside { s.brings(e) } else { s.here(e.id) } {
             v.row("here", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 mark(mut v, "mark", .Check, k.look.faint)
                 v.text("words", "Downloaded", k.small)

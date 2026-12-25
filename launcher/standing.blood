@@ -106,6 +106,7 @@ pub fn State.standing(s: State, entry: u64) -> Standing {
     let mine = s.holds(e.id)
     // The pack has the player's own of it, which comes from nowhere.
     if mine && s.target() is .Some(at) && s.packs[at].index(e.id) is .Some(i) && !s.packs[at].items[i].dir.is_empty() { return .Held }
+    if is_built_in(e.id) { return if mine || (s.loose && s.target() is .None && s.brings(e)) { .Held } else { .Add } }
     if s.waits(entry) { return if mine { .Waits } else { .Add } }
     if mine { return .Held }
     if s.loose && s.target() is .None { .Get } else { .Add }
@@ -122,7 +123,7 @@ pub fn State.seek(mut s: State, entry: u64) {
 /// Sends for these. `also` is the published pack they make up.
 pub fn State.fetch(mut s: State, ix: Option<u64>, name: str, items: Vec<Item>, also: str = "") {
     let (pack, game, marrow) = match ix { .Some(at) => (s.packs[at].id.clone(), s.packs[at].game.clone(), s.packs[at].marrow.clone()), .None => ("", GAME_LATEST.clone(), "") }
-    let new = [i.clone() for i in items if i.on && i.dir.is_empty() && !is_packed(i.id) && !s.comes(i.id, i.version, game, marrow)]
+    let new = [i.clone() for i in items if i.on && i.dir.is_empty() && !is_packed(i.id) && !is_built_in(i.id) && !s.comes(i.id, i.version, game, marrow)]
     if new.is_empty() { return }
     let ids = [i.id.clone() for i in new]
     if !also.is_empty() { ids.push(also.clone()) }
@@ -355,7 +356,7 @@ pub fn State.dropped(mut s: State, id: str, stock: Vec<store.Stock>, freed: u64,
 
 /// Whether a mod of a pack still has to be downloaded, once it is known what is here. One the
 /// player builds and a file they brought come from nowhere.
-pub fn State.to_come(s: State, i: Item) -> bool { s.stocked && i.on && i.dir.is_empty() && !is_packed(i.id) && !s.has_for(i) && s.waits_for(i.id).is_empty() }
+pub fn State.to_come(s: State, i: Item) -> bool { s.stocked && i.on && i.dir.is_empty() && !is_packed(i.id) && !is_built_in(i.id) && !s.has_for(i) && s.waits_for(i.id).is_empty() }
 
 /// Whether what is here will do for a pack that has this. Another version may be here beside the one
 /// that is listed, but none that is newer than it.

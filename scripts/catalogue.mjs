@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } fr
 import { execFileSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
 const [marrow, registry] = process.argv.slice(2)
-const { CATALOG_MODS, CATALOG_PACKS } = await import(pathToFileURL(`${marrow}/site/src/data/catalogData.ts`))
+const { CATALOG_MODS, CATALOG_PACKS, SIGNATURE_SHADERS } = await import(pathToFileURL(`${marrow}/site/src/data/catalogData.ts`))
 const root = new URL("../launcher/", import.meta.url).pathname.slice(1)
 const read = (p) => JSON.parse(readFileSync(p, "utf8"))
 // Pictures the launcher already keeps under a name of its own.
@@ -42,7 +42,11 @@ const shaders = readdirSync(`${registry}/shaders`).filter((f) => f.endsWith(".js
   for (const src of [e.before, e.after]) if (src) art({ src })
   return e
 })
-writeFileSync(`${root}catalogue.json`, JSON.stringify({ schema: 1, mc: read(`${registry}/runtime.json`).mc, mods, packs, shaders }, null, 1))
+// The ones inside Bloodstream are on the site and not in the registry. Their pictures stay on the
+// site, and the launcher fetches them like those of any new shader.
+const site = (src) => `https://marrowmc.com${src}`
+const signature = SIGNATURE_SHADERS.map((s) => ({ id: s.id, name: s.name, summary: s.summary, kind: "signature", author: "MarrowMC", official: true, license: "MIT", requires: "bloodstream", before: site(s.beforeSrc), after: site(s.afterSrc), about: s.overview }))
+writeFileSync(`${root}catalogue.json`, JSON.stringify({ schema: 1, mc: read(`${registry}/runtime.json`).mc, mods, packs, shaders: [...signature, ...shaders] }, null, 1))
 for (const [n, at] of media) {
   if (aim[n]) [at.focus, at.zoom] = aim[n]
   copyFileSync(`${marrow}/site/public/media/${at.file}.webp`, `${root}art/${n}.webp`)
@@ -50,4 +54,4 @@ for (const [n, at] of media) {
   if (!aim[n] && existsSync(`${root}art/${n}-icon.png`)) continue
   execFileSync("python", ["-I", new URL("icon.py", import.meta.url).pathname.slice(1), `${root}art/${n}.webp`, `${root}art/${n}-icon.png`, ...at.focus.replaceAll("%", "").split(" "), String(at.zoom)])
 }
-console.log(`${mods.length} mods, ${packs.length} packs, ${shaders.length} shaders, ${media.size} pictures`)
+console.log(`${mods.length} mods, ${packs.length} packs, ${signature.length + shaders.length} shaders, ${media.size} pictures`)

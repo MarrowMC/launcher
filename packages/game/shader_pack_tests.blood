@@ -47,6 +47,15 @@ test "choosing a look takes the place of any other, and every other setting stay
     assert chosen_look("source_kind: external\nzip_pack: \"BSL v10\"\n") == .Packed("BSL v10")
     assert chosen_look("look = amber\nzip_pack = Old\n") == .Packed("Old")
     assert chosen_look("# zip_pack = nope\n; look = nope\n// zip_pack = nope\n") is .Other
+    // One of Bloodstream's own, by the id that the launcher writes or the number the game does.
+    let own = choose_look(now, .Preset("solstice")) ?? ""
+    assert own == "# Marrow mod configuration (bloodstream)\npacker = 1\nknob.bloom = 2\nsource_kind = builtin\npack = solstice\n" && chosen_look(own) == .Preset("solstice")
+    assert chosen_look("source_kind = builtin_ldr_preset\npack = 31") == .Preset("solstice") && chosen_look("pack = 44") == .Preset("flashline")
+    for plain in ["source_kind = builtin\npack = 30", "source_kind = builtin\npack = 45", "source_kind = off\npack = 31"] { assert chosen_look(plain) is .Other }
+    assert choose_look(now, .Preset("solstice\nevil = 1")) is .None && choose_look(now, .Preset("../solstice")) is .None
+    // One that is newer than this launcher.
+    let later = choose_look(now, .Preset("first-snow")) ?? ""
+    assert later.contains("pack = first-snow\n") && chosen_look(later) == .Preset("first-snow") && chosen_look("source_kind = builtin\npack = 99") == .Other
     assert choose_look(now, .Other) == .Some("# Marrow mod configuration (bloodstream)\npacker = 1\nknob.bloom = 2\n")
     // Section headers stay after the top-level choice, and keys inside a section are untouched.
     let sectioned = "bloom = 1\nzip_pack: Old\n[other]\nzip_pack = keep\n"

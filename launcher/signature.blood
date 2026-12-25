@@ -1,0 +1,56 @@
+/// Bloodstream's own Signature Shaders. They are inside the mod, so there is nothing to download but
+/// Bloodstream itself, and choosing one is a line in its settings. A pack holds one like any other
+/// shader.
+namespace launcher
+
+/// What the id of one starts with. The registry says which shaders these are, so a new one needs no
+/// new launcher.
+priv const INSIDE: str = "shader/~"
+
+/// Whether `id` names a shader that is inside Bloodstream.
+pub fn is_built_in(id: str) -> bool { id.starts_with(INSIDE) }
+
+/// The id that a shader goes by here, from the one the registry and Marrow's site have for it.
+pub fn Catalogue.shader_id(c: Catalogue, bare: str) -> str {
+    let inside = "${INSIDE}${bare}"
+    if c.find(inside) is .Some(_) { inside } else { "${SHADER}${bare}" }
+}
+
+/// Whether the Bloodstream on this computer is new enough to have this one.
+pub fn State.brings(s: State, e: Entry) -> bool {
+    match s.stock_at.lookup(BLOODSTREAM) { .Some(i) => !newer(e.version(), s.stock[i].version), .None => false }
+}
+
+/// Gives the pack the newest Bloodstream when the one it has is older than `from`, where a shader
+/// first was, and returns that version. A pack whose Marrow is too old for it stays as it is, and so
+/// does the player's own Bloodstream. Play then says what is missing.
+pub fn Pack.raise_bloodstream(mut p: Pack, c: Catalogue, from: str) -> str {
+    let .Some(i) = p.index(BLOODSTREAM) else { return "" }
+    let .Some(at) = c.find(BLOODSTREAM) else { return "" }
+    let (it, to) = (p.items[i].clone(), c.entries[at].version())
+    if !it.dir.is_empty() || it.version.is_empty() || !newer(from, it.version) || newer(from, to) { return "" }
+    if !p.marrow.is_empty() && newer(game.SHADER_PACKS_FROM, p.marrow) { return "" }
+    p.items[i].version = to.clone()
+    p.items[i].past = ""
+    to
+}
+
+/// What is in the way when a pack has one of these on, and its Marrow or its Bloodstream is older
+/// than they are.
+priv fn too_old_for(s: Start, mods: store.Plan, marrow: str) -> Option<Word> {
+    let on = [i.clone() for i in s.shaders if i.on && is_built_in(i.id)]
+    if on.is_empty() { return .None }
+    let without: Fix = .Without([i.id.clone() for i in on])
+    let name = on[0].name.clone()
+    if newer(game.SHADER_PACKS_FROM, marrow) {
+        return .Some(.Stuck { said: "${name} needs Marrow ${game.SHADER_PACKS_FROM} or newer, and this pack plays on ${marrow}.", todo: "Update Marrow in the pack's settings, or play without it.", log: "", fix: without })
+    }
+    let own = s.mods.find_index({ m => m.id == BLOODSTREAM && !m.dir.is_empty() })
+    let has = match own { .Some(i) => s.mods[i].version.clone(), .None => match mods.mods.find_index({ m => m.mod.id == BLOODSTREAM }) { .Some(i) => mods.mods[i].mod.version.clone(), .None => "" } }
+    if has.is_empty() { return .None }
+    let .Some(at) = on.find_index({ i => newer(i.version, has) }) else { return .None }
+    let name = on[at].name.clone()
+    let said = "${name} needs Bloodstream ${on[at].version} or newer, and this pack has ${has}."
+    if own is .Some(_) { return .Some(.Stuck { said, todo: "Update your own Bloodstream, or play without it.", log: "", fix: without }) }
+    .Some(.Stuck { said, todo: "Play with the newest Bloodstream, or turn ${name} off.", log: "", fix: .Newest([BLOODSTREAM.clone()]) })
+}

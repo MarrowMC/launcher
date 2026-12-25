@@ -750,6 +750,8 @@ pub fn State.want_icon(mut s: State, id: str) {
 /// Asks once for the rest of an entry's page.
 pub fn State.ask_about(mut s: State, entry: u64) {
     let e = s.catalogue.entries[entry].clone()
+    // The registry has no page for what is in Bloodstream itself.
+    if is_built_in(e.id) { return }
     let name = id_of(e.id, e.pack)
     if s.asked.contains(name) { return }
     s.asked.push(name)
@@ -785,7 +787,7 @@ pub fn State.offer(mut s: State, text: str) {
     let linked: Option<Shared> = match read_link(text) {
         .Some(Mod(id)) => return s.open_entry(id, false)
         .Some(Pack(id)) => return s.open_entry(id, true)
-        .Some(Shader(id)) => return s.open_entry("${SHADER}${id}", false)
+        .Some(Shader(id)) => return s.open_entry(s.catalogue.shader_id(id), false)
         .Some(Shared(p)) => .Some(p.clone())
         .None => .None
     }
