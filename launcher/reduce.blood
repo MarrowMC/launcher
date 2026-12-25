@@ -68,6 +68,10 @@ priv fn State.halt(mut s: State, n: u64, mut cmds: ui.Cmds<Msg>) {
     s.hurry(mut cmds)
 }
 
+/// Whether a press on a key that plays is the second half of a double click on something else. While a
+/// game is on its way it only says so.
+priv fn State.is_double(s: State) -> bool { s.hasty && s.playing is .None }
+
 /// For a moment, takes the second half of a double click for what it is.
 priv fn State.be_steady(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.hasty = true
@@ -294,7 +298,7 @@ priv fn take_published(mut s: State, entry: u64, move p: Pack, mut cmds: ui.Cmds
     s.pressed(entry)
     let items = [i.clone() for i in s.packs[ix].items]
     s.fetch(ix, s.packs[ix].name.clone(), items, id_of(s.packs[ix].from, true))
-    if begins { s.play_pack(ix); s.start(); return }
+    if begins { s.play_pack(ix); begin(mut s, .Menu, mut cmds); return }
     say(mut s, mut cmds, "Made ${s.packs[ix].name}. It is in your packs.")
 }
 
@@ -431,10 +435,11 @@ priv fn play_seen(mut s: State, mut cmds: ui.Cmds<Msg>, move into: Into = .Menu)
     if idle && s.playing is .Some(_) && !(s.page is .Home) { s.go(.Home) }
 }
 
-/// Starts the open pack. For a moment after, a press on Stop is not meant.
+/// Starts the open pack. For a moment after, a press on Stop is not meant, nor one on the key to sign
+/// in when that has to come first.
 priv fn begin(mut s: State, move into: Into, mut cmds: ui.Cmds<Msg>) {
     s.start(move into)
-    s.hasty = s.playing is .Some(_)
+    s.hasty = s.playing is .Some(_) || s.page is .Account
     s.hurry(mut cmds)
 }
 
@@ -546,8 +551,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.enter(.Account)
         }
         .SignIn(way) => {
-            // The second half of a double click on Cancel lands here, and that of one on this on Cancel.
-            if s.hasty && s.entering is .None { return }
+            // The second half of a double click on Cancel or on Play lands here, and that of one on this
+            // on whatever comes in its place.
+            if s.hasty { return }
             s.be_steady(mut cmds)
             // Asking for a code gives up on the browser.
             if s.entering is .Some(_) { s.stop_entering = true }
@@ -558,7 +564,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .StayOut => {
             if s.hasty { return }
             s.be_steady(mut cmds)
-            // Whoever came from a pack goes back to it.
+            // Whoever has an account goes back to that, and whoever came from a pack to the pack.
+            if s.me() is .Some(_) { s.turned = .None }
             if s.bound.is_empty() || !(s.page is .Account) { s.stay_out() } else { go_back(mut s, mut cmds) }
         }
         // Whoever is left stands there next, and stays.
@@ -567,7 +574,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.knocks.push(.Out(s.book.accounts[i].uuid.clone()))
         }
         .PickAccount(i) => if i < s.book.accounts.len() { s.knocks.push(.Pick(s.book.accounts[i].uuid.clone())) }
-        .TakeKey => if s.entering is .Some(e) && e.step is .Some(.Code { code, url }) {
+        .TakeKey => if !s.hasty && s.entering is .Some(e) && e.step is .Some(.Code { code, url }) {
             s.to_copy = .Some(code.clone())
             // Microsoft fills the code in when the address carries it.
             s.errands.push(.Visit("${url}?otc=${code}"))
@@ -765,9 +772,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.within.set("")
             s.remod(false)
         }
-        .PlayReady(entry) => if entry < s.catalogue.entries.len() && !s.spent.contains(id_of(s.catalogue.entries[entry].id, true)) { play_ready(mut s, entry, mut cmds) }
+        .PlayReady(entry) => if entry < s.catalogue.entries.len() && !s.is_double() && !s.spent.contains(id_of(s.catalogue.entries[entry].id, true)) { play_ready(mut s, entry, mut cmds) }
         .WithLook(on) => s.with_look = on
-        .PlayAt(ix) => if ix < s.packs.len() {
+        .PlayAt(ix) => if ix < s.packs.len() && !s.is_double() {
             s.trail.clear()
             s.play_pack(ix)
             play(mut s, mut cmds)
@@ -1012,7 +1019,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Large => s.large = !s.large && s.pictured() is .Some(_)
         .Split { entry, at } => if entry < s.catalogue.entries.len() { s.splits.insert(s.catalogue.entries[entry].id.clone(), ui.clamp01(at)) }
         .ListPowers => s.powers = !s.powers
-        .Visit(url) => s.errands.push(.Visit(move url))
+        // On the page of the account it stands where the key was that has just been pressed.
+        .Visit(url) => if !(s.hasty && s.page is .Account) { s.errands.push(.Visit(move url)) }
         .Escape => {
             if s.large && s.pictured() is .Some(_) {
                 s.large = false
@@ -1098,10 +1106,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Undo => if s.undoable() is .Some(serial) { undo(mut s, serial) }
         .Answer(serial, how) => answer_notice(mut s, serial, how, mut cmds)
         .Expire(serial) => if s.fading().contains(serial) { s.unsay { o => o.serial == serial } }
-        .Play => play_seen(mut s, mut cmds)
-        .EnterWorld(folder) => if is_save(folder) { play_seen(mut s, mut cmds, .World(folder)) }
+        // The second half of a double click on Cancel lands on these too.
+        .Play => if !s.is_double() { play_seen(mut s, mut cmds) }
+        .EnterWorld(folder) => if is_save(folder) && !s.is_double() { play_seen(mut s, mut cmds, .World(folder)) }
         .CopyWorld(i) => s.copy_world(i)
         .UseRelease { entry, i } => s.choose(entry, i)
-        .Enter(i) => if i < s.worlds.len() && s.playing is .None { s.spend_once(); begin(mut s, s.worlds[i].way(), mut cmds) }
+        .Enter(i) => if i < s.worlds.len() && s.playing is .None && !s.hasty { s.spend_once(); begin(mut s, s.worlds[i].way(), mut cmds) }
     }
 }

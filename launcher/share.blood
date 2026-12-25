@@ -75,8 +75,15 @@ pub fn Shared.bytes(s: Shared) -> Option<Vec<u8>> {
 /// Only what a pack may be called: no control characters, and not too long.
 priv fn tidy(text: str, most: u64) -> bool {
     if text.is_empty() || text.len() > most { return false }
-    for i in 0..text.len() { if text.byte(i) < 32u8 || text.byte(i) == 127u8 { return false } }
+    for c in text.chars() { if is_sly(c) { return false } }
     true
+}
+
+/// Whether a letter is none that anybody sees, but breaks the line or turns round what stands beside
+/// it, so that a name could read as something else.
+priv fn is_sly(c: u32) -> bool {
+    c < 0x20u32 || (c >= 0x7fu32 && c < 0xa0u32) || c == 0x61cu32 || c == 0x200eu32 || c == 0x200fu32
+        || (c >= 0x2028u32 && c <= 0x202eu32) || (c >= 0x2066u32 && c <= 0x2069u32)
 }
 
 /// Ids become file names, so they are held to letters, digits and dashes, and never name a device.

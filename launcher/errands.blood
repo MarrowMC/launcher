@@ -108,6 +108,9 @@ priv const CARD_MAX: u64 = 16_777_216
 priv const LOG_COPIED_MAX: u64 = 8_388_608
 /// Cards worth offering, newest first.
 priv const FOUND_MAX: u64 = 4
+/// How many of the newest pictures are opened to find those. One that is broken is no pack, and there
+/// can be any number of them.
+priv const TRIED_MAX: u64 = 32
 /// Screenshots to choose a pack's picture from, as many as Marrow has worlds.
 pub const SHOTS_MAX: u64 = 5
 priv const CARD_NS: u64 = 60_000_000_000
@@ -469,6 +472,7 @@ priv fn find_cards(dir: str) -> Vec<Shared> needs { std.sys.Fs } {
     }
     names.sort_by { (a: (i64, str), b: (i64, str)) -> std.Ordering => b.0.cmp(a.0) }
     let out: Vec<Shared> = []
+    names.truncate(TRIED_MAX)
     for (_, path) in names {
         if out.len() == FOUND_MAX { break }
         let .Some(s) = read_file(path) else { continue }
