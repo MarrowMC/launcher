@@ -135,7 +135,13 @@ test "a picture carries shaders, an older launcher passes them over, and a link 
     assert old.name == "A" && old.mods.len() == 1
     p.items.push(Item { id: "shader/sly", name: "Sly", version: "" })
     let .Some(Link.Shared(l)) = read_link(p.link()) else { assert false; return }
-    // The link says what the picture does. The site shows the one in `shader`.
+    // The link says what the picture does, and the page says nothing of a shader that is left out.
+    let on = State.open(s.catalogue.clone(), [p.clone()], 1_000_000)
+    on.show_pack(0)
+    on.go(.Share)
+    let w = plain_scene(on)
+    let all = page_id().child("share").child("all")
+    assert w.rect_of(all.child("keys").child("link")) is .Some(_) && w.rect_of(all.child("head").child("shaders")) is .None
     assert [m.i.clone() for m in l.shaders] == [m.i.clone() for m in p.shared().shaders] && l.shaders.len() == 2
     assert p.link().starts_with("https://marrowmc.com/packs/shared/?name=A&mods=bloodstream&shader=amber-dusk&shaders=")
     p.items.pop()?
