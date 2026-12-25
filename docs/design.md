@@ -54,7 +54,8 @@ drawn in the game. Colours and measures are in `launcher/tokens.blood`, and wher
 
 ## Sharing
 
-- A shared pack holds what is on. The picture and the link always agree.
+- A shared pack holds what is on. The picture and the link name the same mods and shaders. The picture
+  also keeps their versions, and the link brings the newest. The page says so.
 - A player's own screenshot leaves only in a picture they save themselves, never in a link.
 - Links from Marrow's site open here from the first start, unless another launcher has them. Settings turns that off, and
   nothing is added before the player says so.
