@@ -38,6 +38,9 @@ priv fn player(mut v: ui.View<Msg>, key: str, s: State, uuid: str, side: f32, in
     v.decorative()
 }
 
+/// Beside a player's name, on both sides.
+priv const NAME_AIR: f32 = 8.0
+
 /// Whoever is playing, by their own face, or the way to sign in.
 priv fn person(mut v: ui.View<Msg>, s: State, on: bool, k: Kit) {
     let .Some(i) = s.me() else { place(mut v, "account", .Account, "Sign in", on, k, .Account); return }
@@ -50,9 +53,10 @@ priv fn person(mut v: ui.View<Msg>, s: State, on: bool, k: Kit) {
         v.on_click(.Account)
         ringed(mut v, id)
         if on { v.row("open", ui.Box { h: .Fill, align: .Center }) { mut v => vessel(mut v, "vessel", k, 28.0) } }
-        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
+        // Cut by how wide it is, not by how many letters it has, and clear of the vessel and the edge.
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 7.0, pad: ui.Insets.xy(NAME_AIR, 0.0) }) { mut v =>
             player(mut v, "block", s, a.uuid, 24.0, ink)
-            v.text("name", if a.name.len() > 11 { "${a.name[0..10]}\u{2026}" } else { a.name.clone() }, st)
+            v.text_box("name", a.name, .Hug, .Fixed(18.0), st)
         }
     }
     heed(mut v, k.focus, v.scope_id().child("account"))
@@ -66,9 +70,8 @@ priv fn rail(mut v: ui.View<Msg>, s: State, k: Kit) {
     // The window is moved by its top, so nothing to press reaches into that.
     v.col("rail", ui.Box { w: .Fixed(RAIL_W), h: .Fill, pad: ui.Insets { left: 0.0, top: if s.framed { SILL_H } else { 24.0 }, right: 0.0, bottom: 24.0 }, style: ground }) { mut v =>
         place(mut v, "play", .Play, "Play", playing, k, if s.unseen { .Trouble } else { .Home }, s.unseen)
+        place(mut v, "packs", .Packs, "Packs", !playing && !picking && !account, k, .Packs)
         place(mut v, "browse", .Browse, "Browse", picking, k, .Browse)
-        place(mut v, "library", .Library, "Library", s.page is .Library, k, .Library)
-        place(mut v, "packs", .Packs, "Packs", !playing && !picking && !account && !(s.page is .Library), k, .Packs)
         v.space()
         place(mut v, "settings", .Settings, "Settings", s.page is .Settings, k, .Settings, s.update_ready() is .Some(_))
         person(mut v, s, s.page is .Account, k)

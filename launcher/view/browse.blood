@@ -1,19 +1,20 @@
-/// Browse: one search over every mod, published pack and shader, as a list, or for shaders as
-/// pictures. What to look for stands
-/// beside it. A row opens its page and its key adds it. Arrows move, Enter opens and Ctrl+Enter
-/// adds, all while the search keeps the keyboard.
+/// Browse: one search over every mod, published pack and shader, and over the player's own. Shaders
+/// show as pictures and the rest as a list. What kind to look for stands beside it. A row opens its
+/// page and its key adds it. Arrows move, Enter opens and Ctrl+Enter adds, all while the search keeps
+/// the keyboard.
 namespace launcher
 
 priv const WAY_W: f32 = 120.0
 
-priv fn row_key(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit) {
-    v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center, justify: .End }) { mut v => way_key(mut v, s, entry, on, false, WAY_W, KEY_H, k) }
+priv fn row_key(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
+    v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center, justify: .End }) { mut v => way_key(mut v, s, entry, false, WAY_W, KEY_H, k) }
 }
 
 /// What sets an entry apart from the ones around it, in a few words.
 priv fn kin(s: State, e: Entry, fits: bool) -> str {
     if !fits { return "Runs on Minecraft ${e.games[0]}, not ${s.game()} yet" }
-    let wait = match s.catalogue.find(e.id, e.pack) { .Some(at) if s.waits(at) => ", not ready yet", _ => "" }
+    // Where its key says that it is added, this says that it does not play yet.
+    let wait = match s.catalogue.find(e.id, e.pack) { .Some(at) if s.waits(at) && !(s.standing(at) is .Waits) => ", not ready yet", _ => "" }
     if e.pack { return "${count_of(e.count, "mod", "mods")} on Minecraft ${e.games[0]}${wait}" }
     let kind = "${if is_shader(e.id) { "Shader" } else if e.upstream is .Some(_) { "${e.kind.name()}, unofficial port" } else { e.kind.name() }}${wait}"
     if is_built_in(e.id) { return "${kind}, built into Bloodstream" }
@@ -76,7 +77,7 @@ priv fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, a
         }
         if wide(s.win) && e.pack { brought(mut v, s, [m.id.clone() for m in e.mods], k) }
         if wide(s.win) && !e.version().is_empty() { v.text("version", e.version(), k.small) }
-        row_key(mut v, s, entry, on, k)
+        row_key(mut v, s, entry, k)
     }
     heed(mut v, k.focus, v.scope_id().child("entry"))
 }
@@ -84,21 +85,27 @@ priv fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, a
 priv fn results(mut v: ui.View<Msg>, s: State, k: Kit) {
     let at = s.list.shown()
     v.col("results", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * REACH, style: k.clip }) { mut v =>
-        if s.sort is .Shaders { v.row("own", ui.Box { h: .Fixed(OWN_H), pad: ui.Insets { left: REACH, top: 4.0, right: REACH, bottom: 0.0 } }) { mut v => pack_way(mut v, k) } }
-        if s.found.is_empty() {
+        if s.sort is .Local && !s.pile.is_empty() { local_list(mut v, s, k) }
+        else if s.found.is_empty() && s.lead() == 0 {
             v.col("none", ui.Box { gap: 6.0, pad: ui.Insets.xy(REACH, 8.0) }) { mut v =>
                 // Those of another kind are one press away.
                 let more = s.fitting[s.sort.place()]
-                if s.search.value.trim().is_empty() {
-                    v.text("head", if s.kind is .Some(kind) { "Nothing in ${kind.name()} yet" } else { match s.sort { .Mods => "No mods yet", .Packs => "No packs yet", .Shaders => "No shaders yet" } }, k.strong)
+                if s.only_here && !(s.sort is .Local) && more == 0 {
+                    v.text("head", if s.search.value.trim().is_empty() { "Nothing downloaded yet" } else { "Nothing by that name is downloaded" }, k.strong)
+                    link(mut v, k, "every", "Show everything", k.link, .OnlyHere)
+                } else if s.search.value.trim().is_empty() {
+                    v.text("head", if s.kind is .Some(kind) { "Nothing in ${kind.name()} yet" } else { match s.sort { .Mods => "No mods yet", .Packs => "No packs yet", .Shaders => "No shaders yet", .Local => "No mods of yours yet" } }, k.strong)
                     if s.kind is .Some(_) && more > 0 { link(mut v, k, "all", "Show ${more} of other kinds", k.link, .Filter(.None)) }
                     else { v.text("body", if s.reached { "What is published shows up here by itself." } else { "The catalogue could not be reached. Marrow keeps trying." }, k.soft) }
                 } else if s.kind is .Some(kind) && more > 0 {
                     v.text("head", "None of them in ${kind.name()}", k.strong)
                     link(mut v, k, "all", "Show ${more} of other kinds", k.link, .Filter(.None))
                 } else {
-                    v.text("head", match s.sort { .Mods => "No mods by that name", .Packs => "No packs by that name", .Shaders => "No shaders by that name" }, k.strong)
-                    v.text("body", "Try fewer or shorter words.", k.soft)
+                    v.text("head", match s.sort { .Mods => "No mods by that name", .Packs => "No packs by that name", .Shaders => "No shaders by that name", .Local => "No mods of yours by that name" }, k.strong)
+                    // What they look for can be of another sort.
+                    let others = [o for o in SORTS if o != s.sort && s.fits_in(o) > 0]
+                    for o in others { link(mut v, k, o.name(), "Show ${s.fits_in(o)} in ${o.name()}", k.link, .List(o)) }
+                    if others.is_empty() { v.text("body", "Try fewer or shorter words.", k.soft) }
                 }
             }
         } else if s.sort is .Shaders { shader_cards(mut v, s, k)
@@ -133,10 +140,19 @@ priv fn section(mut v: ui.View<Msg>, key: str, words: str, k: Kit, rows: |mut ui
     }
 }
 
+/// Where what is added goes, as long as there is nothing to choose from.
+priv fn adding_words(s: State) -> str { match s.at { .Some(ix) => "Adding to ${s.packs[ix].name}", .None => "Adding to a new pack" } }
+
 /// The pack that mods and shaders are added to, at the end of the line of tabs. The others hang from
-/// it when it is pressed.
-priv fn into(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
-    v.space()
+/// it when it is pressed. Whoever has none or one only reads where things go.
+priv fn into(mut v: ui.View<Msg>, s: State, k: Kit) {
+    let .Some(ix) = s.at_choice() else {
+        // As wide as the choice, so that nothing beside it moves when that comes.
+        v.row("into", ui.Box { w: .Hug, h: .Fill, align: .End }) { mut v =>
+            v.row("line", ui.Box { w: .Fixed(INTO_W), h: .Fixed(KEY_H), align: .Center, justify: .End }) { mut v => v.text_box("quiet", adding_words(s), .Hug, .Fixed(18.0), k.small) }
+        }
+        return
+    }
     v.row("into", ui.Box { w: .Hug, h: .Fill, align: .End }) { mut v =>
         v.row("line", ui.Box { w: .Hug, h: .Fixed(KEY_H), align: .Center, gap: 12.0 }) { mut v =>
             if wide(s.win) { v.text("label", "Goes to", k.small) }
@@ -144,17 +160,21 @@ priv fn into(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
         }
     }
 }
-/// The library's mark, in the room a pack's picture takes.
-priv fn shelf_sign(mut v: ui.View<Msg>, k: Kit) {
-    v.row("sign", ui.Box { w: .Fixed(CHOICE_ICON), justify: .Center }) { mut v => mark(mut v, "mark", .Library, k.look.soft) }
+
+/// The one quiet thing a tab can do besides, in line with the pack that things go to.
+priv fn beside_tabs(mut v: ui.View<Msg>, words: str, k: Kit, move msg: Msg, before: str = "") {
+    v.row("beside", ui.Box { w: .Hug, h: .Fill, align: .End }) { mut v =>
+        v.row("line", ui.Box { w: .Hug, h: .Fixed(KEY_H), align: .Center, gap: 8.0 }) { mut v =>
+            if !before.is_empty() { v.text("before", before, k.small) }
+            link(mut v, k, "key", words, k.link_small, move msg)
+        }
+    }
 }
 
 priv fn into_key(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
-    let none = s.target() is .None
-    let name = if none { "Only my library" } else { s.packs[ix].name.clone() }
     cap(mut v, "open", .Fill, KEY_H, .Start, CHOICE_SIDE, k.quiet, .Into) { mut v =>
-        if none { shelf_sign(mut v, k) } else { block(mut v, "block", s, s.packs[ix].art, CHOICE_ICON) }
-        v.text_box("name", name, .Fill, .Fixed(20.0), k.strong)
+        block(mut v, "block", s, s.packs[ix].art, CHOICE_ICON)
+        v.text_box("name", s.packs[ix].name, .Fill, .Fixed(20.0), k.strong)
         mark(mut v, "mark", .Down, k.look.faint)
     }
 }
@@ -171,19 +191,40 @@ priv fn picks(mut v: ui.View<Msg>, s: State, k: Kit) {
                 let all: u64 = 0
                 for n in s.counts { all += n }
                 pick(mut v, "all", "Everything", .Some(all), s.kind is .None, slim, k, .Filter(.None))
-                for kind in KINDS { pick(mut v, kind.name(), kind.name(), .Some(s.counts[kind.place()]), s.kind == .Some(kind), slim, k, .Filter(.Some(kind))) }
+                // One that nobody has made anything of is not there. While searching the others stay, so
+                // that nothing jumps about under the words.
+                for kind in KINDS { if s.kinds[kind.place()] > 0 || s.kind == .Some(kind) { pick(mut v, kind.name(), kind.name(), .Some(s.counts[kind.place()]), s.kind == .Some(kind), slim, k, .Filter(.Some(kind))) } }
             }
         }
     }
 }
 
-/// A field to look for something in, with the glass beside it.
-priv fn finder(mut v: ui.View<Msg>, key: str, name: str, hint: str, text: ui.TextField, w: ui.Sizing, h: f32, k: Kit, change: |move ui.FieldChange| -> Msg, hushed: Option<Field> = .None) {
+/// A field to look for something in, with the glass before it and, once there are words, a key that
+/// takes them out again. `tail` is left free at its end.
+priv fn finder(mut v: ui.View<Msg>, key: str, name: str, hint: str, f: Field, text: ui.TextField, w: ui.Sizing, h: f32, k: Kit, change: |move ui.FieldChange| -> Msg, hushed: Option<Field> = .None, tail: f32 = 0.0) {
     let bare = field(mut v, text, k, hushed is .Some(_))
     well(mut v, key, w, h, k, { mut v =>
         mark(mut v, "mark", .Find, k.look.faint)
         v.text_field(name, hint, text, ui.FieldSpec { h: .Fixed(24.0), style: bare }, change)
-    }, hushed)
+        let room = tail + (if text.value.is_empty() { 0.0 } else { CLEAR_W })
+        if room > 0.0 { v.spacer("room", .Fixed(room), .Fixed(1.0)) }
+    }, hushed, if text.value.is_empty() { .None } else { .Some(f) }, tail)
+}
+
+priv const HERE_W: f32 = 124.0
+
+/// At the end of the search, whether it is only for what is on this computer.
+priv fn here_key(mut v: ui.View<Msg>, s: State, k: Kit) {
+    let on = s.only_here
+    let ink = if on { k.look.bone } else { k.look.soft }
+    let ground = focal(mut v, v.scope_id().child("here"), ui.Style { radius: R_KEY, bg: if on { .Some(k.look.row_on) } else { .None }, hover_bg: .Some(k.look.key) })
+    let words = v.style(type_st(FACE_STRONG, PT_SMALL, ink))
+    v.row("here", ui.Box { w: .Fixed(HERE_W), h: .Fixed(30.0), align: .Center, justify: .Center, gap: 6.0, style: ground }) { mut v =>
+        v.on_click(.OnlyHere)
+        mark(mut v, "mark", if on { .Check } else { .Get }, ink)
+        v.text("words", "Downloaded", words)
+    }
+    heed(mut v, k.focus, v.scope_id().child("here"))
 }
 
 priv fn browse(mut v: ui.View<Msg>, s: State, k: Kit) {
@@ -201,16 +242,26 @@ priv fn browse(mut v: ui.View<Msg>, s: State, k: Kit) {
     v.key(.Enter, ui.Mods {}, .OpenPointed)
     v.key(.Enter, ui.Mods { cmd: true }, .AddPointed)
     v.col("head", ui.Box { h: .Fixed(HEAD_H), max_w: PAGE_MAX + 2.0 * EDGE, pad: ui.Insets { left: EDGE, top: TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
-        v.row("line", ui.Box { h: .Fixed(PLAY_H) }) { mut v =>
-            finder(mut v, "find", "search", match s.sort { .Mods => "Search mods", .Packs => "Search packs", .Shaders => "Search shaders" }, s.search, .Fill, PLAY_H, k, { move c => .Search(move c) }, if s.hushed { .Some(.Search) } else { .None })
+        // All of the player's own is here anyway.
+        let tail: f32 = if s.sort is .Local { 0.0 } else { HERE_W }
+        v.stack("line", ui.Box { h: .Fixed(PLAY_H) }) { mut v =>
+            finder(mut v, "find", "search", match s.sort { .Mods => "Search mods", .Packs => "Search packs", .Shaders => "Search shaders", .Local => "Search your mods" }, .Search, s.search, .Fill, PLAY_H, k, { move c => .Search(move c) }, if s.hushed { .Some(.Search) } else { .None }, tail)
+            if tail > 0.0 { v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: LIP, right: 8.0, bottom: 0.0 } }) { mut v => here_key(mut v, s, k) } }
         }
-        v.row("tabs", ui.Box { h: .Fixed(TABS_H), gap: 24.0 }) { mut v =>
-            for (sort, key, name) in [(Sort.Mods, "mods", "Mods"), (Sort.Packs, "packs", "Modpacks"), (Sort.Shaders, "shaders", "Shaders")] {
+        // Closer together where the window is small, so that the line fits with numbers in it too.
+        v.row("tabs", ui.Box { h: .Fixed(TABS_H), gap: if wide(s.win) { 24.0 } else { 14.0 } }) { mut v =>
+            for (sort, key) in [(Sort.Mods, "mods"), (Sort.Packs, "packs"), (Sort.Shaders, "shaders"), (Sort.Local, "local")] {
+                if sort is .Local && !s.has_local() { continue }
+                let name = sort.name()
                 // While searching, the other tabs say whether they are worth a look.
-                let n = s.fitting[sort.place()]
+                let n = s.fits_in(sort)
                 tab(mut v, key, if s.sort == sort || s.search.value.is_empty() || n == 0 { name.clone() } else { "${name} ${n}" }, s.sort == sort, k, .List(sort))
             }
-            if !(s.sort is .Packs) && s.at is .Some(ix) { into(mut v, s, ix, k) }
+            v.space()
+            if s.sort is .Shaders { beside_tabs(mut v, "Import .zip", k, .BringPack) }
+            // Whoever makes mods finds the way in here, until there is a tab for them.
+            else if s.sort is .Local || (s.sort is .Mods && !s.has_local()) { beside_tabs(mut v, "Add folder", k, .AddFolder, if wide(s.win) && s.sort is .Mods { "Making a mod?" } else { "" }) }
+            if !(s.sort is .Packs) { into(mut v, s, k) }
         }
     }
     // Choices and rows both reach past their words, so their words line up with the head.

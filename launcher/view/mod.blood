@@ -29,6 +29,19 @@ priv fn plate(mut v: ui.View<Msg>, key: str, words: str, k: Kit) {
 /// How far an arrow key moves the line.
 priv const NUDGE: f32 = 0.05
 
+priv const GRIP_W: f32 = 18.0
+
+/// What a line that can be moved is taken by: two short bars on a dark ground.
+priv fn grip(mut v: ui.View<Msg>, k: Kit) {
+    let ground = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.canvas) })
+    let bar = v.style(ui.Style { bg: .Some(k.look.bone) })
+    v.row("grip", ui.Box { w: .Fixed(GRIP_W), h: .Fixed(28.0), align: .Center, justify: .Center, gap: 3.0, style: ground }) { mut v =>
+        v.rect("one", ui.Box { w: .Fixed(1.5), h: .Fixed(12.0), style: bar })
+        v.rect("two", ui.Box { w: .Fixed(1.5), h: .Fixed(12.0), style: bar })
+    }
+    v.decorative()
+}
+
 /// The game without something to the left of a line, and with it to the right. The line follows the
 /// pointer anywhere on the picture, and the arrow keys once the keyboard is there.
 priv fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: str, names: (str, str), size: ui.Size, grows: bool, k: Kit) {
@@ -46,7 +59,12 @@ priv fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: s
             // A name goes when the line reaches it.
             if x > plate_room(names.0) { plate(mut v, "without", names.0, k) }
             v.space()
-            if size.w - x > plate_room(names.1) { plate(mut v, "with", names.1, k) }
+            if !names.1.is_empty() && size.w - x > plate_room(names.1) { plate(mut v, "with", names.1, k) }
+        }
+        // Something to take the line by.
+        v.row("hold", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.spacer("left", .Fixed(std.num.clamp(x - GRIP_W / 2.0, 0.0, std.num.max(size.w - GRIP_W, 0.0))), .Fixed(1.0))
+            grip(mut v, k)
         }
         if grows { corner(mut v, true, k) }
     }

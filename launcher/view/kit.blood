@@ -119,7 +119,7 @@ priv fn glide(mut v: ui.View<Msg>) {
 }
 
 /// Whether the page is one long list, which its own scroll steps move.
-priv fn is_list(s: State) -> bool { s.page is .Browse | .Library | .Packs || (s.page is .Pack && s.tab is .Mods) }
+priv fn is_list(s: State) -> bool { s.page is .Browse | .Packs || (s.page is .Pack && s.tab is .Mods) }
 
 /// Lets those steps move the page's list from anywhere over what was just drawn.
 priv fn wheel(mut v: ui.View<Msg>) {
@@ -141,12 +141,20 @@ priv fn icon(mut v: ui.View<Msg>, key: str, s: State, e: Entry, side: f32, k: Ki
     letter(mut v, key, e.name, side, k)
 }
 
+/// The letter a name begins with, as a capital, in whatever script it is written.
+priv fn first_letter(name: str) -> str {
+    let words = name.trim()
+    if words.is_empty() { return "?" }
+    let end: u64 = 1
+    while end < words.len() && words.floor_char_boundary(end) != end { end += 1 }
+    std.text.upper(words[0..end])
+}
+
 /// What stands for something without a picture.
 priv fn letter(mut v: ui.View<Msg>, key: str, name: str, side: f32, k: Kit) {
     let ground = v.style(ui.Style { bg: .Some(k.look.raised) })
     let ink = v.style(type_st(FACE_STRONG, if side >= ENTRY_ICON { PT_HEAD } else if side >= ICON { 20.0 } else { PT_SMALL }, k.look.faint))
-    let first = if name.is_empty() || name.byte(0) >= 128 { "?" } else { name[0..1].clone() }
-    v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: ground }) { mut v => v.text("letter", first, ink) }
+    v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: ground }) { mut v => v.text("letter", first_letter(name), ink) }
     v.decorative()
 }
 
@@ -200,8 +208,11 @@ priv fn cap(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, justify: ui.Jus
     heed(mut v, face.focus, v.scope_id().child(key))
 }
 
+/// The key at the end of a field that takes the words out.
+priv const CLEAR_W: f32 = 24.0
+
 /// Something cut into the page: its upper edge throws a shadow on its floor.
-priv fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside: |mut ui.View<Msg>| -> (), hushed: Option<Field> = .None) {
+priv fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside: |mut ui.View<Msg>| -> (), hushed: Option<Field> = .None, clears: Option<Field> = .None, tail: f32 = 0.0) {
     let shade = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.shade) })
     let floor = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.floor) })
     v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
@@ -212,6 +223,17 @@ priv fn well(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, k: Kit, inside
         if hushed is .Some(f) {
             v.row("ask", ui.Box { h: .Fill, style: focal(mut v, v.scope_id().child("ask"), ui.Style { radius: R_KEY }) }) { mut v => v.on_click(.Begin(f)) }
             heed(mut v, k.focus, v.scope_id().child("ask"))
+        }
+        // Above that, or a press on it would only wake the field.
+        if clears is .Some(f) {
+            v.row("over", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: LIP, right: 10.0 + tail, bottom: 0.0 } }) { mut v =>
+                let ground = focal(mut v, v.scope_id().child("clear"), ui.Style { radius: R_KEY, hover_bg: .Some(k.look.key) })
+                v.row("clear", ui.Box { w: .Fixed(CLEAR_W), h: .Fixed(CLEAR_W), align: .Center, justify: .Center, style: ground }) { mut v =>
+                    v.on_click(.Clear(f))
+                    mark(mut v, "mark", .Close, k.look.soft)
+                }
+                heed(mut v, k.focus, v.scope_id().child("clear"))
+            }
         }
     }
 }
@@ -298,38 +320,20 @@ priv fn busy(mut v: ui.View<Msg>, just: bool, c: Coming, w: f32, h: f32, k: Kit)
     heed(mut v, k.focus, v.scope_id().child("busy"))
 }
 
-/// The one key of an entry, wherever it stands: it adds it to the pack, brightly, or downloads it
-/// when it goes to none, and then says that it is there. `long` is for an entry's own page, which
-/// has room to say more, and a second key for the download. It is as wide whatever it says, so
-/// nothing beside it ever moves.
-priv fn way_key(mut v: ui.View<Msg>, s: State, entry: u64, main: bool, long: bool, w: f32, h: f32, k: Kit) {
+/// The one key of an entry, wherever it stands. It speaks only of the pack: it adds the entry, says
+/// how far that is, and then that it is there. `long` is for an entry's own page, which has room to
+/// say more. It is as wide whatever it says, so nothing beside it ever moves.
+priv fn way_key(mut v: ui.View<Msg>, s: State, entry: u64, long: bool, w: f32, h: f32, k: Kit) {
     let e = s.catalogue.entries[entry]
-    let face = if main { k.bone } else { k.quiet }
-    let to = if long && !e.pack && s.at is .None && !s.loose { " to a new pack" } else { "" }
-    let stands = s.standing(entry)
-    if long && !e.pack && !s.loose && stands is .Coming(_) { stands = if s.holds(e.id) { .Held } else { .Add } }
-    match stands {
+    match s.standing(entry) {
         // Nothing to press: the pack is on a Minecraft this mod does not run on yet.
         .Wrong => v.row("wrong", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v => if long { v.text("words", "Not for this Minecraft yet", k.soft) } }
         .Coming(i) => busy(mut v, s.just == e.id, s.coming[i], w, h, k)
-        .Waits => held(mut v, s, entry, if long { "Added" } else { "Not ready yet" }, false, .Fixed(w), h, k)
-        .Held => match s.target() {
-            .Some(_) => held(mut v, s, entry, "Added", true, .Fixed(w), h, k)
-            .None => {
-                let words = if long { "In your library" } else { "Got it" }
-                // Do not offer Remove in library-only mode while a pack still uses it, or for what is
-                // only there as a part of Bloodstream.
-                if s.packs_with(e.id) > 0 || is_built_in(e.id) {
-                    v.row("held", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
-                        mark(mut v, "mark", .Check, k.look.soft)
-                        v.text("words", words, k.soft)
-                    }
-                } else { held(mut v, s, entry, words, true, .Fixed(w), h, k) }
-            }
-        }
+        .Waits => v.row("waits", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v => v.text("words", "Not ready", k.soft) }
+        .Off => held(mut v, s, entry, "Added (off)", false, .Fixed(w), h, k)
+        .Held => held(mut v, s, entry, "Added", true, .Fixed(w), h, k)
         .Made(ix) => press(mut v, "open", if long { "Open this pack" } else { "Open" }, .Fixed(w), h, k.quiet, .OpenPack(ix))
-        .Get => press(mut v, "add", "${if e.pack && long { "Download this pack" } else { "Download" }}${to}", .Fixed(w), h, face, .AddEntry(entry), .Some(.Get))
-        .Add => press(mut v, "add", "${if e.pack && long { "Add this pack" } else { "Add" }}${to}", .Fixed(w), h, k.bone, .AddEntry(entry), .Some(.Plus))
+        .Add => press(mut v, "add", if e.pack && long { "Add this pack" } else { "Add" }, .Fixed(w), h, k.bone, .AddEntry(entry), .Some(.Plus))
     }
 }
 
@@ -339,34 +343,22 @@ priv const WAYS_H: f32 = PLAY_H + 8.0 + KEY_H
 /// The keys of an entry's own page: the one that gets it, the pack it goes to, and what is worth
 /// knowing first.
 priv fn ways(mut v: ui.View<Msg>, s: State, entry: u64, w: f32, k: Kit) {
-    way_key(mut v, s, entry, true, true, w, PLAY_H, k)
-    // Its place is there before the first pack is, so that nothing moves when that is made.
-    if !s.catalogue.entries[entry].pack { v.row("into", ui.Box { h: .Fixed(KEY_H) }) { mut v => if s.at is .Some(ix) { into_key(mut v, s, ix, k) } } }
-    way_got(mut v, s, entry, w, k)
+    way_key(mut v, s, entry, true, w, PLAY_H, k)
+    // Its place is as large when there is nothing to choose from, so nothing moves when there is.
+    if !s.catalogue.entries[entry].pack {
+        v.row("into", ui.Box { h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v =>
+            if s.at_choice() is .Some(ix) { into_key(mut v, s, ix, k) } else { v.text_box("quiet", adding_words(s), .Hug, .Fixed(18.0), k.small) }
+        }
+    }
+    way_why(mut v, s, entry, k)
 }
 
-/// The quieter key under those: it downloads the entry, whether it is in a pack or not, and then says
-/// that it is here.
-priv fn way_got(mut v: ui.View<Msg>, s: State, entry: u64, w: f32, k: Kit) {
+/// Under those, why nobody can play it yet. Its place is always there.
+priv fn way_why(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     let e = s.catalogue.entries[entry]
     v.row("aside", ui.Box { h: .Fixed(ASIDE_H), align: .Center, justify: .Center }) { mut v =>
-        if e.pack {
-            if e.ready == .Some(false) { v.text("why", later_words(.NoBuild), k.small) }
-            return
-        }
-        if !s.fits(entry) { return }
-        let why = s.waits_for(e.id)
-        if !why.is_empty() { v.text("why", why, k.small); return }
-        if s.loose { return }
-        // What is inside Bloodstream comes with it.
-        let inside = is_built_in(e.id)
-        if s.coming_with(if inside { BLOODSTREAM } else { e.id }) is .Some(i) { busy(mut v, s.just == e.id, s.coming[i], w, KEY_H, k); return }
-        if if inside { s.brings(e) } else { s.here(e.id) } {
-            v.row("here", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                mark(mut v, "mark", .Check, k.look.faint)
-                v.text("words", "Downloaded", k.small)
-            }
-        } else { press(mut v, "get", "Download", .Fixed(w), KEY_H, k.quiet, .GetEntry(entry), .Some(.Get)) }
+        let why = if !s.fits(entry) { "" } else if !e.pack { s.waits_for(e.id) } else if s.waits(entry) { later_words(.NoBuild) } else { "" }
+        if !why.is_empty() { v.text("why", why, k.small) }
     }
 }
 

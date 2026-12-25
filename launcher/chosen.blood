@@ -30,13 +30,13 @@ pub enum Stand {
 /// How release `i` of an entry stands with the pack on hand.
 pub fn State.release_way(s: State, entry: u64, i: u64) -> Stand {
     let e = s.catalogue.entries[entry]
-    let .Some(ix) = s.target() else { return .None }
+    let .Some(ix) = s.at else { return .None }
     if e.pack || is_shader(e.id) || i >= e.releases.len() { return .None }
     let r = e.releases[i]
     let checking = s.picking is .Some(c) && c.pack == s.packs[ix].id && c.id == e.id && c.version == r.version
     let .Some(at) = s.packs[ix].index(e.id) else {
         // On its way, or not to be had, is what the page's own key says.
-        if !(s.standing(entry) is .Get | .Add) || s.waits(entry) || (!r.game.is_empty() && r.game != s.packs[ix].game) { return .None }
+        if !(s.standing(entry) is .Add) || (!r.game.is_empty() && r.game != s.packs[ix].game) { return .None }
         return if checking { .Checking } else { .Add }
     }
     if !s.packs[ix].items[at].dir.is_empty() || (!r.game.is_empty() && r.game != s.packs[ix].game) { return .None }
@@ -49,7 +49,7 @@ pub fn State.release_way(s: State, entry: u64, i: u64) -> Stand {
 /// Looks a version up for the pack on hand. Picking another one meanwhile is what counts.
 pub fn State.choose(mut s: State, entry: u64, i: u64) {
     if entry >= s.catalogue.entries.len() || !(s.release_way(entry, i) is .Use | .Add) { return }
-    let ix = s.target() ?? return
+    let ix = s.at ?? return
     s.look_up(ix, s.catalogue.entries[entry].id.clone(), s.catalogue.entries[entry].releases[i].version.clone())
 }
 
@@ -90,6 +90,6 @@ priv fn chosen(mut s: State, n: u64, missed: Vec<Missed>, said: str) {
     s.touch(ix)
     if s.at == .Some(ix) { s.remod(true) }
     let name = s.packs[ix].items[at].name.clone()
-    s.fetch(.Some(ix), name, [i.clone() for i in s.packs[ix].items if i.id == c.id || added.contains(i.id)])
+    s.fetch(ix, name, [i.clone() for i in s.packs[ix].items if i.id == c.id || added.contains(i.id)])
     say(mut s, mut ui.Cmds.new<Msg>(), if added.is_empty() { "${before.name} plays ${name} ${c.version} now." } else { "Added ${name} ${c.version} to ${before.name}." }, .Some(move before))
 }

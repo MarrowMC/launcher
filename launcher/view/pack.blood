@@ -85,14 +85,16 @@ priv fn growth(mut v: ui.View<Msg>, above: Option<bool>, here: bool, below: Opti
 priv fn brought(mut v: ui.View<Msg>, s: State, ids: Vec<str>, k: Kit) {
     v.row("brought", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
         let shown: u64 = 0
+        // One more takes no more room than saying that there is one more.
+        let most = if ids.len() == BROUGHT + 1 { BROUGHT + 1 } else { BROUGHT }
         for i in 0..ids.len() {
-            if shown == BROUGHT { break }
+            if shown == most { break }
             if s.catalogue.find(ids[i]) is .Some(at) {
                 v.row_at("mod", i, ui.Box { w: .Hug }) { mut v => icon(mut v, "block", s, s.catalogue.entries[at], 28.0, k) }
                 shown += 1
             }
         }
-        if ids.len() > shown && shown == BROUGHT { v.text("more", "+${ids.len() - shown}", k.small) }
+        if ids.len() > shown && shown >= BROUGHT { v.text("more", "+${ids.len() - shown}", k.small) }
     }
 }
 
@@ -234,7 +236,7 @@ priv fn pack_page(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 if s.grown_of(p) is .Some(to) { v.row("grown", ui.Box { w: .Hug, h: .Fill, align: .End }) { mut v => press(mut v, "key", if roomy { "Update pack to ${to}" } else { "Update pack" }, .Hug, KEY_H, k.quiet, .Grow) } }
                 else if !fresh.is_empty() { v.row("fresh", ui.Box { w: .Hug, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => press(mut v, "key", if roomy { "Update ${count_in(fresh)}" } else { "Update ${fresh.len()}" }, .Hug, KEY_H, k.quiet, .Update) } }
                 v.row("within", ui.Box { w: if roomy { .Fixed(264.0) } else { .Fill }, h: .Fill, align: .End }) { mut v =>
-                    finder(mut v, "well", "find", if roomy { "Find in this pack" } else { "Find" }, s.within, .Fill, KEY_H, k) { move c => .Within(move c) }
+                    finder(mut v, "well", "find", if roomy { "Find in this pack" } else { "Find" }, .Within, s.within, .Fill, KEY_H, k) { move c => .Within(move c) }
                 }
             }
         }

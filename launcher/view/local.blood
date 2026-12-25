@@ -1,0 +1,201 @@
+/// What is the player's own in Browse: the mods they are making, which have a tab to themselves, and
+/// the shader packs they brought, which stand with the other shaders.
+namespace launcher
+
+/// What a shader pack of the player's own says of itself.
+priv const FROM_FILES: str = "Shader pack from your files"
+
+/// The way out of a list for a row, in the words of what it does. It shows while the pointer
+/// or the keyboard is on the row, and its place is always there.
+/// `still` is for a row that opens nothing: that has no pointer to follow, so there it always shows.
+priv fn away(mut v: ui.View<Msg>, words: str, room: f32, k: Kit, move msg: Msg, still: bool = false) {
+    v.row("room", ui.Box { w: .Fixed(room), justify: .End }) { mut v =>
+        let lit = v.scope_id().child("away") == k.focus
+        let near = v.style(ui.Style { radius: R_KEY, opacity: if lit || still { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: !still, hover_bg: .Some(k.look.key) })
+        v.row("away", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: near }) { mut v =>
+            v.on_click(move msg)
+            v.text("words", words, k.link_small)
+        }
+        heed(mut v, k.focus, v.scope_id().child("away"))
+    }
+}
+
+/// The key of something of the player's own that is in the pack.
+priv fn added_key(mut v: ui.View<Msg>, s: State, just: str, id: str, move out: Msg, k: Kit) {
+    let on = match s.at { .Some(ix) => s.packs[ix].items.any({ it => it.id == id && it.on }), .None => false }
+    held_key(mut v, s.just == just, move out, if on { "Added" } else { "Added (off)" }, on, .Fixed(WAY_W), KEY_H, k)
+}
+
+/// A shader pack the player brought. Nobody can download it again, so it can be removed only here,
+/// and only once no pack has it.
+priv fn zip_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
+    let o = s.stock[i]
+    let packs = s.packs_with(o.id)
+    let ground = v.style(ui.Style { radius: R_KEY, clip_children: true })
+    v.row_at("zip", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
+        letter(mut v, "block", s.name_of(o.id), ICON, k)
+        v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
+            v.text_box("name", s.name_of(o.id), .Fill, .Fixed(20.0), k.strong)
+            v.text_box("about", FROM_FILES, .Fill, .Fixed(20.0), k.soft)
+        }
+        if wide(s.win) { v.row("size", ui.Box { w: .Fixed(SIZE_W), h: .Fixed(18.0), justify: .End }) { mut v => v.text("words", size_small(o.bytes), k.small) } }
+        if packs > 0 { v.row("packs", ui.Box { w: .Fixed(ROOM_W), h: .Fixed(18.0), justify: .End }) { mut v => v.text("words", "In ${count_of(packs, "pack", "packs")}", k.small) } }
+        else { away(mut v, "Remove", ROOM_W, k, .LetGo(o.id.clone()), true) }
+        v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center }) { mut v =>
+            if s.plays_packed(o.id) { added_key(mut v, s, o.id, o.id, .DropPacked(o.id.clone()), k) }
+            else { press(mut v, "add", "Add", .Fixed(WAY_W), KEY_H, k.bone, .AddPacked(o.id.clone()), .Some(.Plus)) }
+        }
+    }
+}
+
+/// Room for `In 12 packs` or the word that takes a thing away, before the key of a row.
+priv const ROOM_W: f32 = 80.0
+priv const SIZE_W: f32 = 64.0
+/// Room for `For Minecraft 26.4.1`, and for `Edited 23 days ago`.
+priv const FOR_W: f32 = 148.0
+priv const WHEN_W: f32 = 132.0
+
+/// A folder as the player would say it, from their own on.
+priv fn folder_words(dir: str, home: str) -> str {
+    let h = plain_dir(home)
+    if !h.is_empty() && !h.ends_with("/") && dir.len() > h.len() && dir.starts_with(h) && dir.byte(h.len()) == '/' { "~${dir[h.len()..]}" } else { dir.clone() }
+}
+
+priv fn last_step(dir: str) -> str {
+    let steps = dir.split("/")
+    steps[steps.len() - 1].clone()
+}
+
+/// A mod somebody is making here, by its own folder.
+priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
+    let m = s.made[i]
+    let known = s.catalogue.find(m.id)
+    let runs = m.runs_on(s.game())
+    let ground = row_st(mut v, "made", i, k)
+    let broken = s.broken.lookup(m.dir) is .Some(_)
+    let dim = v.style(ui.Style { opacity: if runs { 1.0 } else { 0.5 } })
+    let folder = folder_words(m.dir, s.user)
+    // Its own words come first, then what the registry says of it.
+    let about = if !m.about.is_empty() { m.about.clone() } else { match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => "" } }
+    v.row_at("made", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
+        v.on_click(.OpenMade(i))
+        v.row("what", ui.Box { align: .Center, gap: 16.0, style: dim }) { mut v =>
+            if !m.icon.is_empty() { block(mut v, "block", s, made_art(m.icon), ICON) }
+            else if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) }
+            else { letter(mut v, "block", m.name, ICON, k) }
+            v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
+                if broken && !wide(s.win) {
+                    v.row("line", ui.Box { h: .Fixed(20.0), gap: 8.0, align: .End }) { mut v =>
+                        v.text_box("name", m.name, .Fill, .Fixed(20.0), k.strong)
+                        v.text_box("fix", "Needs a fix", .Hug, .Fixed(18.0), k.small_lit)
+                    }
+                } else { titled(mut v, s, m.name, "${m.version} in ${folder}", k) }
+                match s.broken.lookup(m.dir) {
+                    .Some(why) => v.text_box("why", why, .Fill, .Fixed(20.0), k.body)
+                    // Its folder has a place of its own where there is room for one.
+                    .None => v.text_box("about", if !about.is_empty() { about.clone() } else if wide(s.win) { "No description yet" } else { folder.clone() }, .Fill, .Fixed(20.0), k.soft)
+                }
+            }
+        }
+        // Under the pointer it says what a press on the row does, in the same place.
+        if wide(s.win) {
+            let there = v.style(ui.Style { hover_opacity: .Some(0.0), inherit_hover: true })
+            let then = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+            v.stack("when", ui.Box { w: .Fixed(WHEN_W), h: .Fixed(18.0) }) { mut v =>
+                v.row("edited", ui.Box { justify: .End, style: there }) { mut v => if broken { v.text("words", "Needs a fix", k.small_lit) } else if m.edited > 0 { v.text("words", "Edited ${ago(s.now, (m.edited / 1_000_000_000).to_u64())}", k.small) } }
+                v.row("folder", ui.Box { justify: .End, style: then }) { mut v => v.text("words", "Open its folder", k.small_lit) }
+            }
+        }
+        let last = if runs { WAY_W } else { FOR_W }
+        away(mut v, "Hide", ROOM_W + WAY_W - last, k, .HideMade(i))
+        v.row("way", ui.Box { w: .Fixed(last), align: .Center, justify: .End }) { mut v =>
+            if !runs { v.text("game", if m.games.is_empty() { "Says no Minecraft" } else { "For Minecraft ${m.games[m.games.len() - 1]}" }, k.small) }
+            else if s.plays_made(i) { added_key(mut v, s, m.dir, m.id, .DropMade(i), k) }
+            else { press(mut v, "add", "Add", .Fixed(WAY_W), KEY_H, k.bone, .AddMade(i), .Some(.Plus)) }
+        }
+    }
+    heed(mut v, k.focus, v.id_at("made", i))
+}
+
+/// The line over what the player has hidden, which opens it. While something is looked for it is
+/// open anyway, and only says what follows.
+priv fn hidden_line(mut v: ui.View<Msg>, s: State, k: Kit) {
+    if !s.search.value.trim().is_empty() { heading(mut v, "Hidden", k); return }
+    v.row("fold", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+        let ground = focal(mut v, v.scope_id().child("key"), ui.Style { radius: R_KEY, hover_bg: .Some(k.look.row_hover) })
+        v.row("key", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
+            v.on_click(.Unfold)
+            v.text("words", "Hidden (${s.settings.hidden.len()})", k.soft)
+            mark(mut v, "mark", if s.unfolded { .Up } else { .Down }, k.look.faint)
+        }
+        heed(mut v, k.focus, v.scope_id().child("key"))
+    }
+}
+
+/// A folder the player added, and the way to have it no longer looked in.
+priv fn folder_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
+    v.row_at("folder", i, ui.Box { h: .Fill, align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+        v.text_box("name", folder_words(s.settings.folders[i], s.user), .Fill, .Fixed(20.0), k.strong)
+        link(mut v, k, "drop", "Stop looking here", k.link_small, .DropFolder(i))
+    }
+}
+
+/// Something the player does not want to see here, and the way back.
+priv fn hid_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
+    let what = s.settings.hidden[i]
+    let known: Option<u64> = if is_hidden_folder(what) { .None } else { s.made.find_index({ m => m.id == what }) }
+    let name = s.hid_name(i)
+    let more = match known { .Some(at) => folder_words(s.made[at].dir, s.user), .None => "" }
+    v.row_at("hid", i, ui.Box { h: .Fill, align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+        v.row("words", ui.Box { gap: 10.0, align: .End, style: k.clip }) { mut v =>
+            v.text("name", name, k.soft)
+            if !more.is_empty() { v.text("more", more, k.small) }
+        }
+        link(mut v, k, "back", "Show again", k.link_small, .Unhide(i))
+    }
+}
+
+/// The name of a part of the list.
+priv fn heading(mut v: ui.View<Msg>, words: str, k: Kit) {
+    v.row("heading", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: REACH, top: 0.0, right: REACH, bottom: 10.0 } }) { mut v => v.text("words", words, k.soft) }
+}
+
+/// Where one's own mods are looked for. On macOS nobody may look into Documents without asking.
+priv fn yours_words(macos: bool) -> str { "Mods you make in ${if macos { "dev or Developer" } else { "Documents or dev" }} show up here, and Play builds them. Is yours somewhere else? Add its folder." }
+
+/// What the tab is for, while there is nothing in it.
+priv fn bare_row(mut v: ui.View<Msg>, s: State, k: Kit) {
+    v.row("bare", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+        v.text_box("words", if s.looks_about() { "Looking for your mods." } else { yours_words(std.os.macos()) }, .Fill, .Hug, k.soft)
+    }
+}
+
+/// `0 KB`, `84 KB`, `3.2 MB`, `1.1 GB`.
+priv fn size_small(bytes: u64) -> str {
+    if bytes == 0 { return "0 KB" }
+    if bytes < 1_048_576 { return "${std.num.max(bytes / 1_024, 1)} KB" }
+    if bytes < 104_857_600 { return "${bytes / 1_048_576}.${bytes % 1_048_576 * 10 / 1_048_576} MB" }
+    size_of(bytes)
+}
+
+/// The player's own mods, those the pack can play first.
+priv fn local_list(mut v: ui.View<Msg>, s: State, k: Kit) {
+    let at = s.piles.shown()
+    v.list("list", ui.Box { h: .Fill }, at) { mut v =>
+        for row in at.first..std.num.min(at.end, s.pile.len()) {
+            let r = s.pile[row]
+            let foot = if row + 1 == s.pile.len() { FOOT } else { 0.0 }
+            v.row_ix(row, ui.Box { h: .Fixed(r.height() + foot), pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: foot } }) { mut v =>
+                match r {
+                    .Elsewhen => heading(mut v, "For another Minecraft", k)
+                    .Bare => bare_row(mut v, s, k)
+                    .Folders => heading(mut v, "Folders you added", k)
+                    .Folder(i) => if i < s.settings.folders.len() { folder_row(mut v, s, i, k) }
+                    .Hidden => hidden_line(mut v, s, k)
+                    .Hid(i) => if i < s.settings.hidden.len() { hid_row(mut v, s, i, k) }
+                    .Made(i) => if i < s.made.len() { made_row(mut v, s, i, k) }
+                }
+            }
+        }
+    }
+}

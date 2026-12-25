@@ -6,7 +6,7 @@ namespace launcher
 pub struct Get {
     pub host: u64 = 0
     pub n: u64
-    /// The pack it is for, or empty when it only goes to the library.
+    /// The pack it is for, or empty when nothing is downloaded.
     pub pack: str = ""
     pub mods: Vec<store.Wanted> = []
     pub shaders: Vec<Item> = []
@@ -161,7 +161,7 @@ priv fn schema_for(home: str, g: Get) -> store.Schema needs { store.Direct, net.
 }
 
 /// Looks the mods up and brings what is not here. Capability gains are checked against the pack's
-/// locked version (or the shelf for library-only downloads) before fetching and keeping.
+/// locked version, or what is on this computer when it was never played, before fetching and keeping.
 priv fn bring_get(home: str, g: Get, into: std.sync.Sink<store.Progress>, tell: std.sync.Sink<Word>) -> Vec<Missed> needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
     let p = store.plan(home, g.mods, g.game, schema_for(home, g))?
     if !g.pack.is_empty() {
@@ -169,13 +169,9 @@ priv fn bring_get(home: str, g: Get, into: std.sync.Sink<store.Progress>, tell: 
         if !picked.is_empty() { let _ = tell.send(.Settled { id: g.pack.clone(), game: g.game.clone(), marrow: g.marrow.clone(), mods: picked }) }
     }
     if !g.look && !p.mods.is_empty() {
-        let more = if g.pack.is_empty() {
-            store.gains(home, p)
-        } else {
-            match store.read_lock(pack_dir(home, g.pack))? {
-                .Some(lock) => store.gains_since(home, p, lock)
-                .None => store.gains(home, p)
-            }
+        let more = match store.read_lock(pack_dir(home, g.pack))? {
+            .Some(lock) => store.gains_since(home, p, lock)
+            .None => store.gains(home, p)
         }
         if !more.is_empty() { let _ = tell.send(.Gained(more)) }
         store.fetch(home, p, into)?

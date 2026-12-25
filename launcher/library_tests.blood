@@ -51,13 +51,40 @@ test "a mod nobody has built yet says so, stays in the pack, and is no failure" 
     let before = match s.notice { .Some(n) => n.text.clone(), .None => "" }
     s.hear(.Fetched { n: s.coming[0].n, ids: ["rift", "ember"], missed: [Missed { id: "rift", why: .NoBuild }], said: "" })
     s.hear(.Stocked([in_stock("ember")]))
-    assert s.standing(rift) == .Waits && s.packs[0].has("rift") && s.notice is .Some(n) && n.text == before
+    // Its key speaks of the pack, and the words beside its name of the rest.
+    assert s.standing(rift) == .Held && s.packs[0].has("rift") && s.notice is .Some(n) && n.text == before
+    assert kin(s, s.catalogue.entries[rift], true).contains(", not ready yet, comes with")
     assert s.unready(s.packs[0]).len() == 1 && about(s, s.packs[0]).len() > 0
     s.play_pack(0)
     assert about(s, s.packs[0]) == "2 mods, 1 not ready yet."
     // Once somebody has built it, the next look clears that.
     s.hear(.Fetched { n: 99, ids: ["rift"], missed: [], said: "" })
     assert s.standing(rift) == .Held && s.missing(0) == 1
+}
+
+test "a key says only how things stand with the pack: Add, Added, Added off, and Not ready from the start" {
+    let s = one_pack()
+    let ember = s.catalogue.find("ember") ?? 99
+    let rift = s.catalogue.find("rift") ?? 99
+    // In the pack it is added, whether or not its files are here.
+    s.packs[0].items = [Item { id: "ember", name: "Ember", version: "0.2.0" }]
+    s.hear(.Stocked([]))
+    assert s.standing(ember) == .Held
+    s.packs[0].items[0].on = false
+    assert s.standing(ember) == .Off
+    // What nobody has built says so before anything is pressed, and a press does nothing to the pack.
+    s.later.insert("rift", "Not ready to play yet")
+    assert s.standing(rift) == .Waits && !kin(s, s.catalogue.entries[rift], true).contains("not ready")
+    tell(mut s, .AddEntry(rift))
+    assert !s.packs[0].has("rift") && s.gets.is_empty() && s.notice is .Some(n) && n.text == "Rift is not ready to play yet."
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    let way = page_id().child("body").child("room").child("results").child("list").index(s.found.find_index({ i => i == rift }) ?? 0).child("entry").child("way")
+    assert w.rect_of(way.child("waits")) is .Some(_) && w.rect_of(way.child("add")) is .None
+    // Being on this computer already changes no word.
+    s.later = Map.new()
+    s.hear(.Stocked([in_stock("rift")]))
+    assert s.standing(rift) == .Add
 }
 
 test "a download that breaks says why, keeps Undo, and can be asked for again" {
@@ -76,22 +103,21 @@ test "a download that breaks says why, keeps Undo, and can be asked for again" {
     assert s.coming.is_empty() && s.ungets == [n] && s.packs[0].has("ember")
 }
 
-test "the library alone is a choice, and nothing goes to a pack then" {
+test "settings from a launcher that knew more still open, with what they say" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/kept")?
+        std.sys.write_text("/kept/launcher.json", "{\"memory_mb\":4096,\"loose\":true,\"page\":\"library\",\"hidden\":[\"vein\"]}")?
+        assert read_settings("/kept").memory_mb == 4_096 && read_settings("/kept").hidden == ["vein"]
+    }
+}
+
+test "the choice of pack ends with the way to a new one" {
     let s = one_pack()
-    let rift = s.catalogue.find("rift") ?? 99
-    tell(mut s, .IntoNone)
-    assert s.target() is .None && s.standing(rift) == .Get
-    tell(mut s, .AddEntry(rift))
-    assert s.packs[0].items.is_empty() && s.packs.len() == 1 && s.gets[0].mods.len() == 2 && s.coming[0].pack.is_empty()
-    arrive(mut s)
-    assert s.standing(rift) == .Held
-    tell(mut s, .LeaveOut(rift))
-    assert s.errands.any({ e => e is .LetGo(id) && id == "rift" })
-    // The library's own page always adds to the pack.
-    tell(mut s, .Library)
-    assert s.target() == .Some(0) && s.standing(rift) == .Add
-    tell(mut s, .AddTo(0))
-    assert s.page is .Library && !s.loose
+    tell(mut s, .Into)
+    tell(mut s, .StepChoice(9))
+    assert s.choice == 1
+    tell(mut s, .TakeChoice)
+    assert s.packs.len() == 2 && s.at == .Some(1) && !s.into
 }
 
 test "a published pack is made and fetched where it is pressed, and then opens" {
@@ -99,7 +125,7 @@ test "a published pack is made and fetched where it is pressed, and then opens" 
     s.sort = .Packs
     s.refind()
     let at = s.catalogue.find("starter", true) ?? 99
-    assert s.standing(at) == .Get
+    assert s.standing(at) == .Add
     tell(mut s, .AddEntry(at))
     assert s.packs.len() == 1 && s.standing(at) == .Coming(0)
     s.found_out("starter", true, false)
@@ -148,7 +174,7 @@ test "the list knows which mods are built for this computer" {
     s.play_pack(0)
     let words = [s.waits_for(e.id) for e in s.catalogue.entries]
     assert words == ["", "Not ready to play yet", "", "", "Not ready to play yet"]
-    assert s.standing(0) == .Add && s.standing(1) == .Add
+    assert s.standing(0) == .Add && s.standing(1) == .Waits
     // An older version of it that is built was found.
     let _ = s.looked.insert("bb")
     assert s.waits_for("bb").is_empty()
@@ -161,7 +187,9 @@ test "the list knows which mods are built for this computer" {
     let parsed = read_feed(more)?.entries()
     assert parsed[0].schemas == ["0xAA", "0xBB"] && parsed[1].ready == .Some(false)
     let sp = State.open(Catalogue.from(parsed), [], 1_000_000)
-    assert sp.waits(1) && sp.standing(1) == .Add
+    assert sp.waits(1) && sp.standing(1) == .Waits
+    tell(mut sp, .AddEntry(1))
+    assert sp.coming.is_empty() && sp.packs.is_empty()
     // `Entry.known` checks exact equality with `latest` so rollbacks and prereleases re-fetch.
     let pk = sp.catalogue.entries[1].clone()
     pk.mods = [PartOf { id: "mm", version: "1.0.0" }]
@@ -428,23 +456,31 @@ test "Play leaves out only what the pack was never played with" {
 }
 
 priv fn shelved_names(s: State) -> Vec<str> {
-    [match r { .Working => "Working on", .Downloaded => "Downloaded", .More => "more", .Elsewhen => "other", .Bare(_) => "bare", .Hidden => "Hidden", .Hid(i) => "hid ${i}", .Made(i) => s.made[i].name.clone(), .Stock(i) => s.name_of(s.stock[i].id) } for r in s.pile]
+    [match r { .Elsewhen => "other", .Bare => "bare", .Folders => "folders", .Folder(i) => "folder ${i}", .Hidden => "Hidden", .Hid(i) => "hid ${i}", .Made(i) => s.made[i].name.clone() } for r in s.pile]
 }
+
+priv fn own_packs(s: State) -> Vec<str> { [s.name_of(s.stock[i].id) for i in s.own] }
 
 priv fn in_making(name: str, game: str = "26.4.1") -> smith.Made { smith.Made { dir: "/me/dev/${name}", id: fold(name), name: name.clone(), version: "0.1.0", games: [game.clone()], kind: .Mod, edited: 999_000_000_000_000 } }
 
-test "mods being made here come first, the last edited few of them, and the rest on asking" {
+test "mods being made here have a tab in Browse, which lists them all and is searched like the others" {
     let s = one_pack()
     s.hear(.Stocked([in_stock("ember")]))
-    s.made = [in_making("M${i}") for i in 0..9]
-    tell(mut s, .Library)
-    assert shelved_names(s) == ["Working on", "M0", "M1", "M2", "M3", "more", "Downloaded", "Ember"]
-    // The rest of them have a part of the library to themselves.
-    tell(mut s, .Keep(.Yours))
-    assert s.pile.len() == 10
-    s.kept.set("m7")
-    s.repile(false)
-    assert shelved_names(s) == ["Working on", "M7"]
+    assert !s.has_local()
+    s.take_made([in_making("M${i}") for i in 0..9])
+    assert s.has_local()
+    tell(mut s, .List(.Local))
+    tell(mut s, .Browse)
+    assert s.page is .Browse && s.sort is .Local && shelved_names(s) == ["M${i}" for i in 0..9]
+    s.search.set("m7")
+    s.research()
+    assert shelved_names(s) == ["M7"] && s.fits_in(.Local) == 1
+    // One that only the registry has is a tab away.
+    s.search.set("ember")
+    s.research()
+    assert s.pile.is_empty() && s.fits_in(.Mods) == 1
+    tell(mut s, .Escape)
+    assert s.search.value.is_empty() && s.pile.len() == 9
     assert folder_words("/me/dev/M1", "/me") == "~/dev/M1" && folder_words("/me2/dev/M1", "/me") == "/me2/dev/M1" && folder_words("/other", "/me") == "/other"
     tell(mut s, .OpenMade(1))
     assert s.errands.any({ e => e is .Reveal(dir) && dir == "/me/dev/M1" })
@@ -455,8 +491,8 @@ test "a folder somebody adds is looked through from then on, and one without a m
     let s = one_pack()
     s.user = "${root}/me"
     s.hear(.Stocked([in_stock("ember")]))
-    tell(mut s, .Library)
-    assert shelved_names(s) == ["Downloaded", "Ember"]
+    tell(mut s, .Browse)
+    assert !s.has_local()
     tell(mut s, .AddFolder)
     tell(mut s, .AddFolder)
     assert [1u64 for e in s.errands if e is .Choose].len() == 1 && s.choosing
@@ -470,7 +506,7 @@ test "a folder somebody adds is looked through from then on, and one without a m
     s.chose("${root}/away/none", [])
     assert s.settings.folders.is_empty() && !s.errands.any({ e => e is .Settle(_) })
     s.chose("${root}/away/art/vein/", ["Vein"])
-    assert s.notice is .Some(n) && n.text == "Added Vein to your library."
+    assert s.notice is .Some(n) && n.text == "Found Vein." && s.page is .Browse && s.sort is .Local
     s.chose("${root}/away/art", ["Vein", "Horn"])
     s.chose("${root}/away/art/horn", ["Horn"])
     assert s.settings.folders == ["${root}/away/art"]
@@ -479,7 +515,9 @@ test "a folder somebody adds is looked through from then on, and one without a m
     mine.dir = "${root}/away/art/vein"
     s.take_made([mine.clone(), in_making("Ember")])
     assert s.made.len() == 2
+    assert shelved_names(s) == ["Vein", "Ember", "folders", "folder 0"]
     tell(mut s, .DropFolder(0))
+    assert shelved_names(s) == ["Ember"]
     assert s.settings.folders.is_empty() && [m.name.clone() for m in s.made] == ["Ember"]
     assert lies_in("/a/b", "/a") && lies_in("/a", "/a") && !lies_in("/ab", "/a") && plain_dir(" /a/b/ ") == "/a/b"
     assert folder_words("/me2/mod", "/me") == "/me2/mod" && folder_words("/me/mod", "/me/") == "~/mod"
@@ -539,7 +577,7 @@ test "one's own mod goes into the pack from its folder, asks the registry nothin
     let s = one_pack()
     s.made = [in_making("Ember"), in_making("Old", "1.21.1")]
     let ember = s.catalogue.find("ember") ?? 99
-    tell(mut s, .Library)
+    tell(mut s, .BrowseFor(.Local))
     tell(mut s, .AddMade(1))
     assert s.packs[0].items.is_empty()
     tell(mut s, .AddMade(0))
@@ -549,7 +587,7 @@ test "one's own mod goes into the pack from its folder, asks the registry nothin
     s.fetch_missing(0)
     assert s.gets.is_empty() && s.packs[0].items[0].update(s.catalogue, GAME_LATEST) is .None
     assert s.packs[0].shared().mods.is_empty() && !s.packs[0].link().contains("ember")
-    // A local mod does not block removing a registry mod of the same id from the library.
+    // A local mod is not taken for the registry's of the same id.
     assert s.packs_with("ember") == 0
     // Its name and version follow the folder.
     let next = s.made[0].clone()
@@ -568,7 +606,7 @@ test "one's own mod goes into the pack from its folder, asks the registry nothin
 test "what a save came to stands on Play, and a restart is offered until the game is closed" {
     let s = one_pack()
     s.made = [in_making("Ember")]
-    tell(mut s, .Library)
+    tell(mut s, .BrowseFor(.Local))
     tell(mut s, .AddMade(0))
     s.playing = .Some(Playing { id: "p1", at: .Running })
     let dir = "/me/dev/Ember"
@@ -625,28 +663,25 @@ test "one's own mod takes the place of the registry's" {
     assert changes([Item { id: "ember", name: "Ember", version: "0.1.0" }], p.items) == "Updated Ember."
 }
 
-test "the library lists what is here by name, shaders last, and finds it" {
+test "the player's own shader packs stand before the other shaders, by name, and are searched with them" {
     let s = one_pack()
-    s.hear(.Stocked([in_stock("rift"), in_stock("${SHADER}aaa"), in_stock("ember"), in_stock("zebra")]))
-    tell(mut s, .Library)
-    assert shelved_names(s) == ["Downloaded", "Ember", "Rift", "zebra", "aaa"]
-    assert stock_line(s) == "3 mods and 1 shader, 12.7 MB"
-    tell(mut s, .Keep(.Shaders))
-    assert shelved_names(s) == ["Downloaded", "aaa"] && stock_line(s, .Shaders).starts_with("1 shader")
-    // A part without anything says what it is for, and the other parts say where a search leads.
-    tell(mut s, .Keep(.Yours))
-    assert shelved_names(s) == ["Working on", "bare"]
-    s.kept.set("ri")
-    s.repile(false)
-    assert s.pile.is_empty() && s.keeping == [1, 1, 0, 0]
-    tell(mut s, .Keep(.All))
-    assert shelved_names(s) == ["Downloaded", "Rift"]
+    s.hear(.Stocked([in_stock("rift"), in_stock("shader/+Zed"), in_stock("${SHADER}aaa"), in_stock("shader/+BSL_v10")]))
+    tell(mut s, .BrowseFor(.Shaders))
+    // What was downloaded from the registry is listed as itself, not a second time.
+    assert own_packs(s) == ["BSL v10", "Zed"] && s.lead() == 2 && s.fits_in(.Shaders) == s.found.len() + 2
+    s.search.set("zed")
+    s.research()
+    assert own_packs(s) == ["Zed"] && s.fits_in(.Shaders) == 1 && s.found.is_empty()
     tell(mut s, .Escape)
-    assert s.pile.len() == 5
+    tell(mut s, .List(.Mods))
+    assert s.lead() == 0 && s.fits_in(.Mods) == s.found.len()
+    // The tab for the player's own mods says what it is for, for whoever is led there.
+    tell(mut s, .BrowseFor(.Local))
+    assert shelved_names(s) == ["bare"] && s.has_local()
     assert size_small(0) == "0 KB" && size_small(500) == "1 KB" && size_small(63_000) == "61 KB" && size_small(3_350_208) == "3.1 MB"
 }
 
-test "local trust is keyed by normalized folder, and library removal and seek guards hold" {
+test "local trust is keyed by normalized folder, and removal and seek guards hold" {
     let p = Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }], trusted: ["ember"] }
     let m1 = in_making("Ember")
     let m2 = smith.Made { dir: "/other/dev/Ember", ..m1.clone() }
@@ -657,17 +692,20 @@ test "local trust is keyed by normalized folder, and library removal and seek gu
     p.trusted.push(k1.clone())
     p.put_made(m2)
     assert p.trusted.is_empty()
-    // Removing an in-use mod from the library is refused, and removing an unused one waits for the worker.
+    // Removing a shader pack that is in use is refused, and removing an unused one waits for the worker.
     let s = one_pack()
-    s.packs[0].items = [Item { id: "ember", name: "Ember", version: "1.0.0" }]
-    s.hear(.Stocked([in_stock("ember", "1.0.0"), in_stock("rift", "1.0.0")]))
+    s.packs[0].items = [Item { id: "ember", name: "Ember", version: "1.0.0" }, Item { id: "shader/+Zed", name: "Zed", version: "" }]
+    s.hear(.Stocked([in_stock("ember", "1.0.0"), in_stock("shader/+Zed"), in_stock("shader/+BSL_v10"), in_stock("rift", "1.0.0")]))
     s.errands.clear()
     s.notice = .None
-    tell(mut s, .LetGo("ember"))
+    tell(mut s, .LetGo("shader/+Zed"))
     assert !s.errands.any({ e => e is .LetGo(_) }) && s.notice is .Some(n) && n.text.contains("still in 1 pack")
     s.notice = .None
+    // What the registry has goes from here only with the unused cache.
     tell(mut s, .LetGo("rift"))
-    assert s.errands.any({ e => e is .LetGo(id) && id == "rift" }) && s.notice is .None
+    assert !s.errands.any({ e => e is .LetGo(_) })
+    tell(mut s, .LetGo("shader/+BSL_v10"))
+    assert s.errands.any({ e => e is .LetGo(id) && id == "shader/+BSL_v10" }) && s.notice is .None
     // `fetch_missing` fetches when the installed version differs or is unpinned.
     s.gets.clear()
     s.packs[0].items[0].version = "2.0.0"
@@ -710,10 +748,16 @@ test "a corrupt lockfile fails closed instead of skipping a mod" {
     }
 }
 
+test "what stands for a mod without a picture is its first letter, as a capital, in any script" {
+    assert first_letter("weather vane") == "W" && first_letter("Ember") == "E" && first_letter("  glow") == "G"
+    assert first_letter("\u{e9}toile") == "\u{c9}" && first_letter("\u{436}ar") == "\u{416}" && first_letter("\u{77f3}") == "\u{77f3}"
+    assert first_letter("9 lives") == "9" && first_letter("") == "?" && first_letter("  ") == "?"
+}
+
 test "a non-ASCII mod name does not trap in letter, and shader-only failures report" {
     let s = one_pack()
     s.made = [smith.Made { dir: "/me/dev/etoile", id: "etoile", name: "Étoile", version: "0.1.0", games: [GAME_LATEST], kind: .Mod }]
-    tell(mut s, .Library)
+    tell(mut s, .BrowseFor(.Local))
     let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
@@ -739,14 +783,12 @@ test "a key is as wide whatever it says, on a row and on a mod's page" {
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
         let was = w.rect_of(at.child("add"))
         assert was is .Some(_)
-        let got = w.rect_of(at.child("aside").child("get"))
-        assert got is .None == row
+        // On its own page too there is this one key, and no second one that only downloads.
+        assert w.rect_of(at.child("aside").child("get")) is .None
         tell(mut s, .AddEntry(ember))
         w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
-        // A row says how far it is in its one key. A page has a second one for that.
-        if row { assert w.rect_of(at.child("busy")) == was }
-        else { assert w.rect_of(at.child("held")) == was && w.rect_of(at.child("aside").child("busy")) == got }
+        assert w.rect_of(at.child("busy")) == was
         arrive(mut s)
         w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
@@ -771,16 +813,15 @@ test "looking for the player's own mods starts where they were, in the library a
     assert s.errands.any({ e => e is .Seek { known, .. } && known == ["/dev/mine"] })
 }
 
-test "what the player hides leaves the library, not the packs, and comes back" {
+test "what the player hides leaves the list, not the packs, and comes back" {
     let s = State.open(sample(), [Pack { id: "p1000", name: "Pack", game: GAME_LATEST }], 1_000_000)
     s.user = "/home/user"
-    s.enter(.Library)
+    tell(mut s, .BrowseFor(.Local))
     let all: Vec<smith.Made> = [in_making("Vein"), in_making("Probe"), in_making("Copy")]
     all[0].dir = "/home/user/dev/vein"
     all[1].dir = "/home/user/dev/work/probe"
     all[2].dir = "/home/user/dev/work/deep/copy"
     s.take_made(all)
-    tell(mut s, .Keep(.Yours))
     let at = s.made.find_index({ m => m.name == "Probe" }) ?? 0
     tell(mut s, .AddMade(at))
     tell(mut s, .HideMade(at))
@@ -793,7 +834,10 @@ test "what the player hides leaves the library, not the packs, and comes back" {
     tell(mut s, .HideMade(at))
     s.errands.clear()
     tell(mut s, .HideIn("/home/user/dev/work"))
-    assert shelved_names(s) == ["Working on", "Vein", "Hidden", "hid 0"]
+    // How much is hidden stays a single line until it is opened.
+    assert shelved_names(s) == ["Vein", "Hidden"]
+    tell(mut s, .Unfold)
+    assert shelved_names(s) == ["Vein", "Hidden", "hid 0"]
     assert s.errands.any({ e => e is .Seek { without, .. } && without == ["/home/user/dev/work"] })
     tell(mut s, .Unhide(0))
     assert s.settings.hidden.is_empty() && shelved_names(s).contains("Copy") && shelved_names(s).contains("Probe")
@@ -968,14 +1012,14 @@ test "adding a hidden folder clears its mod ids, root around stays safe, and pac
     assert s.settings.hidden == ["keep"]
     // Stale indices and duplicate Undo after Unhide do not trap or emit extra writes.
     s.take_made([in_making("NowMod", GAME_LATEST), in_making("NextMod", "27.1")])
-    s.enter(.Library)
-    tell(mut s, .Keep(.Yours))
+    tell(mut s, .BrowseFor(.Local))
+    tell(mut s, .Unfold)
     // State.open picks the newest pack (p2, 27.1); switching to p1 (latest) and back repiles.
-    assert shelved_names(s) == ["Working on", "NextMod", "other", "NowMod", "Hidden", "hid 0"]
+    assert shelved_names(s) == ["NextMod", "other", "NowMod", "folders", "folder 0", "Hidden", "hid 0"]
     tell(mut s, .AddTo(0))
-    assert shelved_names(s) == ["Working on", "NowMod", "other", "NextMod", "Hidden", "hid 0"]
+    assert shelved_names(s) == ["NowMod", "other", "NextMod", "folders", "folder 0", "Hidden", "hid 0"]
     tell(mut s, .AddTo(1))
-    assert shelved_names(s) == ["Working on", "NextMod", "other", "NowMod", "Hidden", "hid 0"]
+    assert shelved_names(s) == ["NextMod", "other", "NowMod", "folders", "folder 0", "Hidden", "hid 0"]
     tell(mut s, .HideMade(999))
     tell(mut s, .Unhide(999))
     tell(mut s, .HideMade(0))

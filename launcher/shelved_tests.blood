@@ -1,31 +1,65 @@
-/// What pressing, searching and going back do to the library.
+/// What pressing, searching and going back do to what is the player's own in Browse.
 namespace launcher
 
 priv fn made_in(name: str, dir: str) -> smith.Made { let m = in_making(name); m.dir = dir.clone(); move m }
 
 priv fn row_named(s: State, name: str) -> u64 { s.made.find_index({ m => m.name == name }) ?? 99 }
 
-test "Back leaves the library as it was, and its place in the rail begins it anew" {
+test "Back and the search leave the tab of one's own mods open, and Add mods opens the mods" {
     let s = one_pack()
-    s.hear(.Stocked([in_stock("ember"), in_stock("rift")]))
-    tell(mut s, .Library)
-    s.kept.set("ri")
-    s.repile(false)
-    tell(mut s, .OpenMod(s.catalogue.find("rift") ?? 99))
+    s.take_made([in_making("Lantern"), in_making("Probe")])
+    tell(mut s, .BrowseFor(.Local))
+    s.search.set("la")
+    s.research()
+    s.go(.Mod(s.catalogue.find("rift") ?? 99))
     tell(mut s, .Back)
-    assert s.page is .Library && s.kept.value == "ri" && s.pile.len() == 2
-    tell(mut s, .Library)
-    assert s.kept.value.is_empty() && s.pile.len() > 2
+    assert s.page is .Browse && s.sort is .Local && s.search.value == "la" && shelved_names(s) == ["Lantern"]
     tell(mut s, .Find)
-    assert s.page is .Library
+    assert s.page is .Browse && s.sort is .Local
+    tell(mut s, .FindMods)
+    assert s.sort is .Mods
+}
+
+test "the keys and the tabs lead to one's own mods as soon as there are any" {
+    let s = one_pack()
+    let w = plain_scene(s)
+    w.input_with(mut s, .Key { key: .Char { ch: '4' }, mods: ui.Mods { cmd: true } }, paint, react)
+    assert s.page is .Browse && s.sort is .Mods
+    let tabs = page_id().child("head").child("tabs")
+    let bare = plain_scene(s)
+    assert bare.rect_of(tabs.child("local")) is .None && bare.rect_of(tabs.child("beside").child("line").child("key")) is .Some(_)
+    s.take_made([in_making("Lantern")])
+    let full = plain_scene(s)
+    assert full.rect_of(tabs.child("local")) is .Some(_) && full.rect_of(tabs.child("beside")) is .None
+    full.input_with(mut s, .Key { key: .Char { ch: '2' }, mods: ui.Mods { cmd: true } }, paint, react)
+    assert s.page is .Packs
+    full.input_with(mut s, .Key { key: .Char { ch: '4' }, mods: ui.Mods { cmd: true } }, paint, react)
+    assert s.page is .Browse && s.sort is .Local
+    // At the smallest size everything on that line still has room.
+    small_window(mut s)
+    let small = plain_scene(s)
+    let local = small.rect_of(tabs.child("local")) ?? assert false
+    let add = small.rect_of(tabs.child("beside").child("line").child("key")) ?? assert false
+    let into = small.rect_of(tabs.child("into")) ?? assert false
+    assert add.x >= local.x + local.w && add.x + add.w <= into.x && into.x + into.w <= WINDOW_MIN_W - EDGE
+    // Check Shaders with Local and search counts at the smallest width too.
+    s.take_made([in_making("Ember ${i}") for i in 0..12])
+    tell(mut s, .IntoNew)
+    tell(mut s, .List(.Shaders))
+    s.search.set("e")
+    s.research()
+    let sh = plain_scene(s)
+    let sl = sh.rect_of(tabs.child("local")) ?? assert false
+    let sb = sh.rect_of(tabs.child("beside").child("line").child("key")) ?? assert false
+    let si = sh.rect_of(tabs.child("into")) ?? assert false
+    assert sb.x >= sl.x + sl.w && sb.x + sb.w <= si.x && si.x + si.w <= WINDOW_MIN_W - EDGE
 }
 
 test "one Undo brings back a whole folder, and a folder with everything in it is not offered" {
     let s = one_pack()
     s.user = "/home/user"
-    s.enter(.Library)
+    tell(mut s, .BrowseFor(.Local))
     s.take_made([made_in("Probe", "/home/user/Documents/mods/tests/probe"), made_in("Copy", "/home/user/Documents/mods/tests/copy"), made_in("Lantern", "/home/user/Documents/mods/lantern")])
-    tell(mut s, .Keep(.Yours))
     tell(mut s, .HideMade(row_named(s, "Lantern")))
     assert s.notice is .Some(n) && n.around.is_empty() && n.undoes()
     tell(mut s, .Undo)
@@ -39,98 +73,157 @@ test "one Undo brings back a whole folder, and a folder with everything in it is
     assert s.settings.hidden.is_empty() && shelved_names(s).contains("Copy") && shelved_names(s).contains("Probe")
 }
 
-test "a double click takes one thing out of the library" {
+test "a double click takes one thing out of a list" {
     let s = one_pack()
-    s.hear(.Stocked([in_stock("ember"), in_stock("rift")]))
-    s.enter(.Library)
+    s.hear(.Stocked([in_stock("shader/+One"), in_stock("shader/+Two")]))
+    tell(mut s, .BrowseFor(.Local))
     s.take_made([in_making("Aa"), in_making("Bb"), in_making("Cc")])
     tell(mut s, .HideMade(0))
     tell(mut s, .HideMade(1))
     assert s.settings.hidden.len() == 1
     tell(mut s, .Steady)
     s.errands.clear()
-    tell(mut s, .LetGo("ember"))
-    tell(mut s, .LetGo("rift"))
-    assert s.errands.any({ e => e is .LetGo(id) && id == "ember" }) && !s.errands.any({ e => e is .LetGo(id) && id == "rift" })
+    tell(mut s, .LetGo("shader/+One"))
+    tell(mut s, .LetGo("shader/+Two"))
+    assert s.errands.any({ e => e is .LetGo(id) && id == "shader/+One" }) && !s.errands.any({ e => e is .LetGo(id) && id == "shader/+Two" })
 }
 
-test "what is hidden is found by its name, and shown when a search finds nothing" {
+test "what is hidden is found by its name, from the other tabs too" {
     let s = one_pack()
-    s.hear(.Stocked([in_stock("rift")]))
-    s.enter(.Library)
+    tell(mut s, .BrowseFor(.Local))
     s.take_made([made_in("Probe", "/home/user/dev/probe")])
-    tell(mut s, .Keep(.Yours))
     tell(mut s, .HideMade(0))
-    s.kept.set("prob")
-    s.repile(false)
+    s.search.set("prob")
+    s.research()
     assert shelved_names(s) == ["Hidden", "hid 0"]
-    // It is in another part, and the page can say so.
-    s.kept.set("rift")
-    s.repile(false)
-    assert s.pile.is_empty() && s.keeping[0] == 1
-    tell(mut s, .Keep(.All))
-    s.kept.set("probe")
-    s.repile(false)
-    assert s.pile.is_empty()
-    tell(mut s, .ToHidden)
-    assert s.keep is .Yours && s.kept.value.is_empty() && shelved_names(s).contains("hid 0")
+    tell(mut s, .List(.Mods))
+    assert s.found.is_empty() && s.fits_in(.Local) == 1
+    let none = page_id().child("body").child("room").child("results").child("none")
+    let w = plain_scene(s)
+    w.input_with(mut s, .Activate { id: none.child("Local") }, paint, react)
+    assert s.sort is .Local && shelved_names(s) == ["Hidden", "hid 0"]
+}
+
+test "Hidden opens by a press and moves nothing, and a folder is let go of beside where one is added" {
+    let s = one_pack()
+    s.user = "/home/user"
+    s.take_made([made_in("Lantern", "/home/user/dev/lantern"), made_in("Probe", "/home/user/dev/probe")])
+    s.settings.folders = ["/home/user/art"]
+    s.settings.hidden = ["probe"]
+    tell(mut s, .BrowseFor(.Local))
+    assert shelved_names(s) == ["Lantern", "folders", "folder 0", "Hidden"]
+    let list = page_id().child("body").child("room").child("results").child("list")
+    let w = plain_scene(s)
+    let rows = [list.index(0), list.index(2), list.index(3).child("fold").child("key")]
+    let was = [w.rect_of(r) for r in rows]
+    assert was[2] is .Some(_)
+    w.input_with(mut s, .Activate { id: rows[2] }, paint, react)
+    assert shelved_names(s) == ["Lantern", "folders", "folder 0", "Hidden", "hid 0"]
+    let open = plain_scene(s)
+    assert [open.rect_of(r) for r in rows] == was
+    // The folder's own way out, in the tab that has the way in.
+    assert open.rect_of(page_id().child("head").child("tabs").child("beside").child("line").child("key")) is .Some(_)
+    open.input_with(mut s, .Activate { id: list.index(2).child("folder").index(0).child("drop") }, paint, react)
+    assert s.settings.folders.is_empty() && shelved_names(s) == ["Lantern", "Hidden", "hid 0"] && s.errands.any({ e => e is .Settle(_) })
 }
 
 test "another pack lays the player's own mods out for its Minecraft" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: "27.1" }], 1_000_000)
     s.play_pack(0)
-    s.enter(.Library)
+    tell(mut s, .BrowseFor(.Local))
     s.take_made([in_making("New"), in_making("Old", "27.1")])
-    tell(mut s, .Keep(.Yours))
-    let was = shelved_names(s)
+    assert shelved_names(s) == ["New", "other", "Old"]
     tell(mut s, .AddTo(1))
-    let now = shelved_names(s)
-    assert was[1] == "New" && was[3] == "Old" && now[1] == "Old" && now[3] == "New"
+    assert shelved_names(s) == ["Old", "other", "New"] && s.sort is .Local
 }
 
-test "what a removal freed is said, and only a file of one's own can be put back" {
+test "a shader pack that was removed can be put back" {
     let s = one_pack()
     s.hear(.Stocked([in_stock("rift"), in_stock("shader/+BSL_v10")]))
-    s.dropped("rift", [in_stock("shader/+BSL_v10")], 3 * 1_048_576, "")
-    assert s.notice is .Some(n) && n.text == "Removed Rift, which frees 3.0 MB." && !n.undoes() && s.stock.len() == 1
-    s.dropped("shader/+BSL_v10", [], 0, "")
+    s.dropped("shader/+BSL_v10", [in_stock("rift")], "")
     assert s.notice is .Some(o) && o.text == "Removed BSL v10." && o.undoes()
     s.errands.clear()
     tell(mut s, .Undo)
     assert s.errands.any({ e => e is .Regain(id) && id == "shader/+BSL_v10" })
     // A sticky capability warning is never wiped by a removal completing.
     s.note("Ember can now also change your worlds.", true)
-    s.dropped("rift", [], 1_024, "")
-    assert s.notice is .Some(w) && w.sticky && w.text.contains("Ember can now also") && w.more == ["Removed Rift, which frees 1 KB."]
-    s.dropped("shader/+BSL_v10", [], 0, "")
+    s.dropped("shader/+BSL_v10", [], "")
     assert s.notice is .Some(z) && z.sticky && z.undoes() && z.back == "shader/+BSL_v10" && z.text == "Removed BSL v10." && z.more[0].contains("Ember can now also")
 }
 
-test "a thing in packs says which, and a mistake says first where it is" {
-    let s = State.open(sample(), [Pack { id: "p${i}", name: "Pack ${i}", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] } for i in 1..4], 1_000_000)
-    assert s.packs_by_name("ember") == "Pack 1 and 2 more" && s.packs_by_name("rift").is_empty()
+test "a mistake says first where it is" {
     assert (smith.Mistake { message: "No name `glow` here.", file: "lib.blood", line: 41 }).placed() == "lib.blood, line 41: No name `glow` here."
     assert (smith.Mistake { message: "No name.", file: "lib.blood" }).placed() == "lib.blood: No name." && (smith.Mistake { message: "No name." }).placed() == "No name."
 }
 
 test "what the running game was started with stays, also once it is out of the pack" {
     let s = one_pack()
-    s.hear(.Stocked([in_stock("rift")]))
-    s.enter(.Library)
-    s.tried = [
-        Item { id: "rift", name: "Rift", version: "1.0.0" }
-        Item { id: "shader/amber", name: "Amber", version: "1.0.0" }
-        Item { id: "shader/+BSL_v10", name: "BSL v10", version: "" }
-    ]
+    s.hear(.Stocked([in_stock("shader/+BSL_v10")]))
+    s.tried = [Item { id: "shader/+BSL_v10", name: "BSL v10", version: "" }]
     s.playing = .Some(Playing { id: "p1", at: .Running })
     s.errands.clear()
-    for id in ["rift", "shader/amber", "shader/+BSL_v10"] {
-        tell(mut s, .LetGo(id.clone()))
-        assert s.errands.is_empty() && s.notice is .Some(n) && n.text.contains("being played")
-    }
+    tell(mut s, .LetGo("shader/+BSL_v10"))
+    assert s.errands.is_empty() && s.notice is .Some(n) && n.text.contains("being played")
     s.playing = .None
-    tell(mut s, .LetGo("rift"))
-    assert s.errands.any({ e => e is .LetGo(id) && id == "rift" })
+    tell(mut s, .LetGo("shader/+BSL_v10"))
+    assert s.errands.any({ e => e is .LetGo(id) && id == "shader/+BSL_v10" })
+}
+
+test "what no pack uses can be cleared in Settings, and nothing a pack, a game or a download needs" {
+    let s = one_pack()
+    let own = "shader/+BSL_v10"
+    s.hear(.Stocked([in_stock("ember"), in_stock("rift"), in_stock("vein"), in_stock("vault"), in_stock("jei"), in_stock("${SHADER}amber"), in_stock(own)]))
+    s.packs[0].items = [Item { id: "ember", name: "Ember", version: "1.0.0", on: false }]
+    s.packs[0].worked = [Item { id: "rift", name: "Rift", version: "1.0.0" }]
+    s.playing = .Some(Playing { id: "p1", at: .Running })
+    s.tried = [Item { id: "vein", name: "Vein", version: "1.0.0" }]
+    s.coming = [Coming { n: 1, name: "Vault", pack: "p1", ids: ["vault"] }]
+    assert s.idle() == ["jei", "${SHADER}amber"] && s.idle_bytes() == 2 * 3_350_208
+    s.errands.clear()
+    tell(mut s, .Tidy)
+    tell(mut s, .Tidy)
+    assert s.errands.len() == 1 && s.errands[0] is .Tidy(ids) && ids == s.idle()
+    // A pack that was deleted just now may come back.
+    s.notice = .Some(Notice { serial: 9, text: "Deleted B.", before: .Some(Pack { id: "p2", name: "B", game: GAME_LATEST, items: [Item { id: "jei", name: "JEI", version: "1.0.0" }] }) })
+    assert s.idle() == ["${SHADER}amber"]
+    s.notice = .None
+    assert s.idle().len() == 2
+    // A pack that could not be read may use any of them.
+    s.unread = 1
+    assert s.idle().is_empty() && s.idle_bytes() == 0
+}
+
+test "the line for unused files is always there, and moves nothing when they are cleared" {
+    let s = one_pack()
+    s.hear(.Stocked([in_stock("jei")]))
+    s.enter(.Settings)
+    let all = page_id().child("settings").child("all")
+    let was = plain_scene(s)
+    assert was.rect_of(all.child("spare").child("keys").child("tidy")) is .Some(_)
+    s.take_stock([])
+    let now = plain_scene(s)
+    assert now.rect_of(all.child("spare").child("keys").child("tidy")) is .None
+    assert now.rect_of(all.child("folder")) is .Some(at) && was.rect_of(all.child("folder")) == .Some(at)
+}
+
+test "clearing deletes nothing at all while the lock of a pack cannot be read" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let look = "${kept_dir("h")}/amber.json"
+        let own = "${packed_dir("h")}/BSL_v10.zip"
+        let lock = "h/instances/p1/marrow.lock.json"
+        for dir in [kept_dir("h"), packed_dir("h"), "h/instances/p1", "h/store/v1"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text(look, "{}")?
+        std.sys.write_text(own, "zip")?
+        std.sys.write_text(lock, "{")?
+        let ids: Vec<str> = ["${SHADER}amber", "shader/+BSL_v10"]
+        assert (try clear_cache("h", ids)) is .Err(store.Error.BadLock { .. }) && entry_stat(look)? is .Some(_)
+        std.sys.Fs.remove(lock)?
+        // A built-in shader id never removes a look preset sharing its bare name.
+        let _ = clear_cache("h", ["shader/~amber"])?
+        assert entry_stat(look)? is .Some(_)
+        let _ = clear_cache("h", ids)?
+        assert entry_stat(look)? is .None && entry_stat(own)? is .Some(_)
+    }
 }
 
 test "news that comes while somebody types leaves Ctrl+Z with the field" {

@@ -6,7 +6,7 @@ namespace launcher
 pub struct Coming {
     pub n: u64
     pub name: str
-    /// The pack it is for, or nothing when it only goes to the library.
+    /// The pack it is for, or nothing as long as what a published one holds is being found out.
     pub pack: str = ""
     /// The Minecraft and Marrow it was asked for.
     pub game: str = ""
@@ -25,26 +25,22 @@ pub struct Coming {
 pub fn Coming.share(c: Coming) -> f32 { if c.total == 0 { 0.0 } else { std.num.min(c.done.to_f32() / c.total.to_f32(), 1.0) } }
 
 /// Where an entry is, for the pack that Browse adds to.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum Standing {
     /// It does not run on that pack's Minecraft.
     Wrong
     Coming(u64)
-    /// It is in the pack, and nobody has built it yet.
+    /// Nobody can have it on this computer yet, so there is nothing to press.
     Waits
-    /// It is in the pack, or in the library when nothing else was asked for, and it is here.
+    /// It is in the pack, whether its files are here or not.
     Held
+    /// It is in the pack, turned off.
+    Off
     /// It is a published pack the player has: which one.
     Made(u64)
-    /// It goes to no pack, only to the library, and has to be downloaded for that.
-    Get
-    /// It can go into the pack, and is downloaded with that when it is not here yet.
+    /// It can be added, and is downloaded with that when it is not here yet.
     Add
 }
-
-/// The pack that mods go to, or none when they only go to the library. The library's own page
-/// always adds to a pack.
-pub fn State.target(s: State) -> Option<u64> { if s.loose && !(s.page is .Library) { .None } else { s.at } }
 
 /// Whether any version of `id` is downloaded on this computer.
 pub fn State.here(s: State, id: str) -> bool { s.stock_at.lookup(id) is .Some(_) }
@@ -92,24 +88,20 @@ pub fn State.coming_to(s: State, pack: str) -> Option<u64> {
     .None
 }
 
-/// How `entry` stands for the current target pack or library.
+/// How `entry` stands with the pack that mods go to.
 pub fn State.standing(s: State, entry: u64) -> Standing {
     let e = s.catalogue.entries[entry]
     // On its way to another pack is not on its way to this one.
-    if s.coming_with(id_of(e.id, e.pack)) is .Some(i) && (e.pack || s.target() is .None || s.holds(e.id)) { return .Coming(i) }
+    if s.coming_with(id_of(e.id, e.pack)) is .Some(i) && (e.pack || s.at is .None || s.holds(e.id)) { return .Coming(i) }
     if e.pack {
         for i in 0..s.packs.len() { if s.packs[i].from == e.id { return .Made(i) } }
         if !e.runs_on(GAME_LATEST) { return .Wrong }
-        return if e.ready == .Some(false) { .Add } else { .Get }
+        return if s.waits(entry) { .Waits } else { .Add }
     }
     if !s.fits(entry) { return .Wrong }
-    let mine = s.holds(e.id)
-    // The pack has the player's own of it, which comes from nowhere.
-    if mine && s.target() is .Some(at) && s.packs[at].index(e.id) is .Some(i) && !s.packs[at].items[i].dir.is_empty() { return .Held }
-    if is_built_in(e.id) { return if mine || (s.loose && s.target() is .None && s.brings(e)) { .Held } else { .Add } }
-    if s.waits(entry) { return if mine { .Waits } else { .Add } }
-    if mine { return .Held }
-    if s.loose && s.target() is .None { .Get } else { .Add }
+    if s.at is .Some(at) && s.packs[at].index(e.id) is .Some(i) { return if s.packs[at].items[i].on { .Held } else { .Off } }
+    // What is inside Bloodstream comes with it.
+    if !is_built_in(e.id) && s.waits(entry) { .Waits } else { .Add }
 }
 
 /// Asks what a published pack holds, to be downloaded as soon as that is known.
@@ -121,8 +113,8 @@ pub fn State.seek(mut s: State, entry: u64) {
 }
 
 /// Sends for these. `also` is the published pack they make up.
-pub fn State.fetch(mut s: State, ix: Option<u64>, name: str, items: Vec<Item>, also: str = "") {
-    let (pack, game, marrow) = match ix { .Some(at) => (s.packs[at].id.clone(), s.packs[at].game.clone(), s.packs[at].marrow.clone()), .None => ("", GAME_LATEST.clone(), "") }
+pub fn State.fetch(mut s: State, ix: u64, name: str, items: Vec<Item>, also: str = "") {
+    let (pack, game, marrow) = (s.packs[ix].id.clone(), s.packs[ix].game.clone(), s.packs[ix].marrow.clone())
     let new = [i.clone() for i in items if i.on && i.dir.is_empty() && !is_packed(i.id) && !is_built_in(i.id) && !s.comes(i.id, i.version, game, marrow)]
     if new.is_empty() { return }
     let ids = [i.id.clone() for i in new]
@@ -135,12 +127,12 @@ pub fn State.fetch(mut s: State, ix: Option<u64>, name: str, items: Vec<Item>, a
 /// What a pack has on that is not here, could be, and is not on its way.
 pub fn State.missing(s: State, ix: u64) -> u64 {
     let p = s.packs[ix]
-    [i.id.clone() for i in p.items if s.to_come(i) && !s.comes(i.id, i.version, p.game, p.marrow)].len()
+    [i.id.clone() for i in p.items if (s.to_come(i) || s.old_for_presets(p, i)) && !s.comes(i.id, i.version, p.game, p.marrow)].len()
 }
 
 /// Sends for whatever a pack has on whose version is not here yet and could be.
 pub fn State.fetch_missing(mut s: State, ix: u64) {
-    s.fetch(.Some(ix), s.packs[ix].name.clone(), [i.clone() for i in s.packs[ix].items if !s.here_at(i.id, i.version) && s.waits_for(i.id).is_empty()])
+    s.fetch(ix, s.packs[ix].name.clone(), [i.clone() for i in s.packs[ix].items if !s.here_at(i.id, i.version) && s.waits_for(i.id).is_empty()])
 }
 
 priv fn wants(items: Vec<Item>) -> Vec<store.Wanted> { [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in items if !is_shader(i.id)] }
@@ -230,7 +222,8 @@ pub fn State.show_news(mut s: State) {
     s.sort = if s.arrived.all({ a => a.1 }) { .Packs } else if s.arrived.all({ a => is_shader(a.0) }) { .Shaders } else { .Mods }
     s.kind = .None
     s.search.set("")
-    s.refind()
+    s.only_here = false
+    s.research()
     // The notice may still stand on the page of a mod.
     if !(s.page is .Browse) { s.go(.Browse) }
 }
@@ -296,7 +289,7 @@ pub fn State.look_over(mut s: State, ix: u64) {
 pub fn State.call_off(mut s: State, n: u64) {
     if s.coming.find_index({ c => c.n == n }) is .Some(i) && !s.coming[i].pack.is_empty() && s.packs.find_index({ p => p.id == s.coming[i].pack }) is .Some(sent) {
         // Another pack can have sent for it, and the player looks at this one.
-        let ix = if s.target() is .Some(at) && s.coming[i].ids.all({ id => s.packs[at].has(id) }) { at } else { sent }
+        let ix = if s.at is .Some(at) && s.coming[i].ids.all({ id => s.packs[at].has(id) }) { at } else { sent }
         let (name, of) = (s.coming[i].name.clone(), s.packs[ix].name.clone())
         s.note(if name == of { "Stopped. ${of} still has the mods that did not arrive." } else { "Stopped. ${name} is still in ${of}." })
     }
@@ -324,24 +317,22 @@ pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, s
     s.note(bad)
 }
 
-/// Replaces the cached library stock and rebuilds the library rows.
+/// Takes in what is on this computer now.
 pub fn State.take_stock(mut s: State, all: Vec<store.Stock>) {
     s.stock = all.clone()
     s.stocked = true
     s.stock_at = Map.new()
     for i in 0..s.stock.len() { s.stock_at.insert(s.stock[i].id.clone(), i) }
     s.repile(true)
+    if s.only_here { s.refind_there() }
 }
 
-/// Takes in how the removal of `id` from the library went.
-pub fn State.dropped(mut s: State, id: str, stock: Vec<store.Stock>, freed: u64, error: str) {
-    let name = s.name_of(id)
+/// Takes in how the removal of a shader pack of the player's own went. The file waits a little, for
+/// whoever wants it back.
+pub fn State.dropped(mut s: State, id: str, stock: Vec<store.Stock>, error: str) {
+    let said = "Removed ${s.name_of(id)}."
     s.take_stock(stock)
     if !error.is_empty() { s.note(error.clone()); return }
-    let said = if freed == 0 { "Removed ${name}." } else { "Removed ${name}, which frees ${size_small(freed)}." }
-    // What the registry has can be had again. A file of the player's own waits a little instead.
-    let back = if is_packed(id) { id.clone() } else { "" }
-    if back.is_empty() && s.notice is .Some(o) && o.sticky { s.note(said); return }
     let sticky = false
     let leads = false
     // Undo is about the file, so what was there before stands on lines of its own.
@@ -353,7 +344,33 @@ pub fn State.dropped(mut s: State, id: str, stock: Vec<store.Stock>, freed: u64,
         for line in o.more { if line != said { more.push(line.clone()) } }
     }
     s.serial += 1
-    s.notice = .Some(Notice { serial: s.serial, text: said, more, sticky, leads, back })
+    s.notice = .Some(Notice { serial: s.serial, text: said, more, sticky, leads, back: id.clone() })
+}
+
+/// Whether Undo may bring back a pack that has this.
+priv fn State.may_return(s: State, id: str) -> bool {
+    match s.notice {
+        .Some(n) => match n.before { .Some(p) => p.items.any({ it => it.id == id }), .None => false }
+        .None => false
+    }
+}
+
+/// What is on this computer and in no pack, and can be downloaded again. What is on its way, what the
+/// running game was started with, what a pack last worked with, what Undo may bring back and the
+/// player's own shader packs are not among it. Nothing is, as long as there is a pack that could not be read.
+pub fn State.idle(s: State) -> Vec<str> {
+    if s.unread > 0 { return [] }
+    [o.id.clone() for o in s.stock if !is_packed(o.id) && s.packs_with(o.id) == 0 && s.coming_with(o.id) is .None && !s.may_return(o.id)
+        && !s.packs.any({ p => p.worked.any({ it => it.id == o.id }) })
+        && !(s.playing is .Some(_) && s.tried.any({ it => it.id == o.id && it.dir.is_empty() }))]
+}
+
+/// How much clearing the unused files would free.
+pub fn State.idle_bytes(s: State) -> u64 {
+    let ids = s.idle()
+    let sum = s.spare.bytes
+    for o in s.stock { if ids.contains(o.id) { sum += o.bytes } }
+    sum
 }
 
 /// Whether a mod of a pack still has to be downloaded, once it is known what is here. One the
@@ -401,7 +418,7 @@ pub fn State.chose(mut s: State, raw: str, names: Vec<str>, ids: Vec<str> = []) 
     if names.is_empty() { s.note("There is no Marrow mod in that folder. A mod's own folder has a marrow.blood in it."); return }
     if !s.settings.folders.any({ f => lies_in(dir, f) }) {
         let kept = [f.clone() for f in s.settings.folders if !lies_in(f, dir)]
-        if kept.len() >= FOLDERS_KEPT { s.note("You can keep at most ${FOLDERS_KEPT} folders. Remove one in Settings first."); return }
+        if kept.len() >= FOLDERS_KEPT { s.note("You can keep at most ${FOLDERS_KEPT} folders. Remove one under Local in Browse first."); return }
         kept.push(dir.clone())
         s.settings.folders = move kept
         s.errands.push(.Settle(s.settings.clone()))
@@ -416,7 +433,9 @@ pub fn State.chose(mut s: State, raw: str, names: Vec<str>, ids: Vec<str> = []) 
         s.repile(true)
     }
     s.reseek_made()
-    s.note(if names.len() == 1 { "Added ${names[0]} to your library." } else { "Added ${names.len()} of your mods to your library." })
+    // Whoever added a folder in Browse is shown what is in it.
+    if s.page is .Browse { s.show_sort(.Local) }
+    s.note(if names.len() == 1 { "Found ${names[0]}." } else { "Found ${names.len()} of your mods." })
 }
 
 /// Whether the player does not want to see this one here. A pack that has it still plays it.
@@ -437,7 +456,7 @@ pub fn State.hide(mut s: State, what: str) -> bool {
     true
 }
 
-/// Brings back a hidden mod id or folder, saving settings and refreshing the library.
+/// Brings back a hidden mod id or folder, and saves that.
 pub fn State.unhide(mut s: State, what: str) {
     let was = s.settings.hidden.len()
     s.settings.hidden.retain { h => h != what }
@@ -477,12 +496,6 @@ pub fn State.hid_name(s: State, i: u64) -> str {
     match s.made.find_index({ m => m.id == what }) { .Some(at) => s.made[at].name.clone(), .None => s.name_of(what) }
 }
 
-/// The packs that have a thing, as many as there is room for: `Factory and 2 more`.
-pub fn State.packs_by_name(s: State, id: str) -> str {
-    let all = [p.name.clone() for p in s.packs if p.items.any({ it => it.id == id && it.dir.is_empty() })]
-    if all.len() < 2 { all.get_cloned(0) ?? "" } else { "${all[0]} and ${all.len() - 1} more" }
-}
-
 /// The player's own mod in this folder.
 pub fn State.made_at(s: State, dir: str) -> Option<u64> { s.made.find_index({ m => m.dir == dir }) }
 
@@ -495,31 +508,52 @@ pub fn State.plays_made(s: State, i: u64) -> bool {
     s.packs[ix].items.any({ it => it.dir == s.made[i].dir && it.id == s.made[i].id })
 }
 
-// The library's page.
+// What is the player's own, in Browse.
 
-/// What the player knows a thing in the library as.
+/// Whether an entry is on this computer: a mod or shader by its files, and a published pack once the
+/// player has it.
+pub fn State.is_here(s: State, entry: u64) -> bool {
+    let e = s.catalogue.entries[entry]
+    if e.pack { return s.packs.any({ p => p.from == e.id }) }
+    if is_built_in(e.id) {
+        let need = if e.version().is_empty() { game.PRESETS_FROM } else { e.version() }
+        return s.stock_at.lookup(BLOODSTREAM) is .Some(i) && !newer(need, s.stock[i].version)
+    }
+    s.here(e.id)
+}
+
+/// What the player knows something on this computer as.
 pub fn State.name_of(s: State, id: str) -> str { match s.catalogue.find(id) { .Some(at) => s.catalogue.entries[at].name.clone(), .None => if is_packed(id) { packed_name(id) } else { bare_id(id) } } }
 
 /// How many packs have this downloaded mod or shader. Local mods of the same id do not count.
 pub fn State.packs_with(s: State, id: str) -> u64 { [p.id.clone() for p in s.packs if p.items.any({ it => it.id == id && it.dir.is_empty() })].len() }
 
-/// One line of the library: a heading, a mod being made here, the way to more of them, something
-/// downloaded, what stands where a part has nothing yet, or something the player has hidden.
-@derive(Copy, Eq, Show) pub enum Shelved { Working, Made(u64), More, Elsewhen, Downloaded, Stock(u64), Bare(Part), Hidden, Hid(u64) }
+/// One line of the tab for the player's own mods: one of them, the heading over those for another
+/// Minecraft, what stands there while there are none, a folder that is looked in under the heading
+/// of those, or, under a line that opens, something they have hidden.
+@derive(Copy, Eq, Show) pub enum Shelved { Made(u64), Elsewhen, Bare, Folders, Folder(u64), Hidden, Hid(u64) }
 
-/// Mods being made that show at once.
-priv const MADE_SHOWN: u64 = 4
 priv const HEADING_H: f32 = 44.0
 priv const BARE_H: f32 = 72.0
 priv const HID_H: f32 = 40.0
 
-/// Row height in points for one line of the library.
-pub fn Shelved.height(r: Shelved) -> f32 { match r { .Working | .Downloaded | .Elsewhen | .More | .Hidden => HEADING_H, .Hid(_) => HID_H, .Bare(_) => BARE_H, .Made(_) | .Stock(_) => LINE_H } }
+/// Row height in points for one line of the player's own mods.
+pub fn Shelved.height(r: Shelved) -> f32 { match r { .Elsewhen | .Folders | .Hidden => HEADING_H, .Hid(_) | .Folder(_) => HID_H, .Bare => BARE_H, .Made(_) => LINE_H } }
 
-/// Lays the library out again, staying where it was if `keep`. Shaders stand after the mods.
+/// Whether Browse has a tab for the player's own mods: once there is one, or a folder to look in.
+/// Whoever stands in it keeps it.
+pub fn State.has_local(s: State) -> bool { !s.made.is_empty() || !s.settings.folders.is_empty() || !s.settings.hidden.is_empty() || s.sort is .Local }
+
+/// Whether the player's folders are being gone through, or are about to be.
+pub fn State.looks_about(s: State) -> bool { s.seeking || s.errands.any({ e => e is .Seek { .. } }) }
+
+/// How many of this sort the search fits, with what is the player's own.
+pub fn State.fits_in(s: State, sort: Sort) -> u64 { s.fitting[sort.place()] + (if sort is .Shaders { s.own.len() } else { 0u64 }) }
+
+/// Lays out again what is the player's own, by what is searched for, staying where it was if `keep`.
 pub fn State.repile(mut s: State, keep: bool) {
     let was = s.piles.offset()
-    let part = fold(s.kept.value.trim())
+    let part = fold(s.search.value.trim())
     s.pile = []
     let game = s.game()
     let fitting = [i for i in 0..s.made.len() if fold("${s.made[i].name} ${s.made[i].id}").contains(part) && !s.is_hidden(s.made[i])]
@@ -527,40 +561,38 @@ pub fn State.repile(mut s: State, keep: bool) {
     let mine = [i for i in fitting if s.made[i].runs_on(game)]
     let plays = mine.len()
     for i in fitting { if !s.made[i].runs_on(game) { mine.push(i) } }
-    let shown = if s.keep is .All && part.is_empty() && mine.len() > MADE_SHOWN + 1 { MADE_SHOWN } else { mine.len() }
-    if (s.keep is .All && !mine.is_empty()) || s.keep is .Yours {
-        if !mine.is_empty() || part.is_empty() { s.pile.push(.Working) }
-        for i in 0..shown {
-            if s.keep is .Yours && i == plays && plays > 0 { s.pile.push(.Elsewhen) }
-            s.pile.push(.Made(mine[i]))
-        }
-        if shown < mine.len() { s.pile.push(.More) }
-        if mine.is_empty() && part.is_empty() { s.pile.push(.Bare(.Yours)) }
+    for i in 0..mine.len() {
+        if i == plays && plays > 0 { s.pile.push(.Elsewhen) }
+        s.pile.push(.Made(mine[i]))
     }
-    if s.keep is .Yours {
-        // Whoever looks for one they hid finds it here.
-        let hid = [i for i in 0..s.settings.hidden.len() if part.is_empty() || fold(s.hid_name(i)).contains(part)]
-        if !hid.is_empty() { s.pile.push(.Hidden) }
-        for i in hid { s.pile.push(.Hid(i)) }
+    if mine.is_empty() && part.is_empty() { s.pile.push(.Bare) }
+    if part.is_empty() && !s.settings.folders.is_empty() {
+        s.pile.push(.Folders)
+        for i in 0..s.settings.folders.len() { s.pile.push(.Folder(i)) }
     }
+    // Last, so that nothing moves when it opens. Whoever looks for one they hid finds it here.
+    let hid = [i for i in 0..s.settings.hidden.len() if part.is_empty() || fold(s.hid_name(i)).contains(part)]
+    if !hid.is_empty() { s.pile.push(.Hidden) }
+    if s.unfolded || !part.is_empty() { for i in hid { s.pile.push(.Hid(i)) } }
+    s.fitting[Sort.Local.place()] = mine.len() + (if part.is_empty() { 0u64 } else { hid.len() })
+    // Their own shader packs stand before the other shaders.
     let names = [fold(s.name_of(o.id)) for o in s.stock]
-    let last = [is_shader(o.id) for o in s.stock]
-    let got = [i for i in 0..names.len() if names[i].contains(part)]
-    got.sort_by { (a: u64, b: u64) -> std.Ordering => if last[a] == last[b] { names[a].cmp(names[b]) } else if last[b] { .Less } else { .Greater } }
-    let shaders = [i for i in got if last[i]].len()
-    s.keeping = [mine.len() + got.len(), got.len() - shaders, shaders, mine.len()]
-    if !(s.keep is .Yours) {
-        let part_of = [i for i in got if s.keep is .All || last[i] == (s.keep is .Shaders)]
-        if !part_of.is_empty() || part.is_empty() { s.pile.push(.Downloaded) }
-        for i in part_of { s.pile.push(.Stock(i)) }
-        if part_of.is_empty() && part.is_empty() { s.pile.push(.Bare(s.keep)) }
+    let own = [i for i in 0..names.len() if is_packed(s.stock[i].id) && names[i].contains(part)]
+    own.sort_by { (a: u64, b: u64) -> std.Ordering => names[a].cmp(names[b]) }
+    if own != s.own {
+        s.own = move own
+        if s.sort is .Shaders {
+            let at = s.list.offset()
+            s.list = s.result_rows()
+            let _ = s.list.scroll_to(at)
+        }
     }
     let n = s.pile.len()
     let heights = [ui.engine.units(r.height()) for r in s.pile]
     if n > 0 { heights[n - 1] += ui.engine.units(FOOT) }
     s.piles = ui.VList.from(n, 0, heights, [false for _ in 0..n], list_height(s.win), LINE_H)
     if keep { let _ = s.piles.scroll_to(was) }
-    if s.page is .Library { s.show_pile() }
+    if s.page is .Browse && s.sort is .Local { s.show_pile() }
 }
 
 /// Asks for the pictures in sight.
@@ -568,7 +600,6 @@ pub fn State.show_pile(mut s: State) {
     let at = s.piles.shown()
     for row in at.first..std.num.min(at.end, s.pile.len()) {
         let id = match s.pile[row] {
-            .Stock(i) if i < s.stock.len() => s.stock[i].id.clone(),
             .Made(i) if i < s.made.len() => {
                 let own = made_art(s.made[i].icon)
                 if !own.is_empty() { s.want("${own}@icon"); continue }

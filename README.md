@@ -24,13 +24,13 @@ on Windows, Keychain on macOS, the Secret Service on Linux. There is no file to 
 
 ## Making mods
 
-The launcher finds the mods you are working on and lists them in the library. Put one in a pack, and Play builds it.
+The launcher finds the mods you are working on and lists them in Browse, under Local. Put one in a pack, and Play builds it.
 While the game runs, saving a file builds it again and swaps the code in. New blocks, items and pictures need a
 restart, and the launcher says so.
 
 It looks in your home folder, under `dev`, `code`, `projects`, `src`, `repos`, `source/repos`, `git`, `workspace`,
 `Developer` and, except on macOS, `Documents`. On Windows that includes `Documents` in OneDrive, but nothing that is only
-in the cloud is opened. For a mod anywhere else, press Add a folder in the library. On Linux that needs `zenity` or
+in the cloud is opened. For a mod anywhere else, press Add folder in Browse. On Linux that needs `zenity` or
 `kdialog`.
 
 You need [Blood](https://github.com/anomalyco/blood) and clang (LLVM 16 or newer) on your own computer. The launcher

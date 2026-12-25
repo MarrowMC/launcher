@@ -18,6 +18,19 @@ test "whoever is signed in has their face asked for at once, in both sizes" {
     for key in ["u@face", "u@head", "u:small@head"] { assert s.wanted.contains(key) }
 }
 
+test "a player's name keeps clear of both edges of the side, however wide its letters" {
+    let id = ui.key("root").child("body").child("rail").child("account").child("face").child("name")
+    for name in ["Captain_Redstone", "WWWWWWWWWWW", "Echo_Ridge", "Al"] {
+        let s = State.open(sample(), [], 1_000_000)
+        s.know(account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: name.clone() }] })
+        s.enter(.Account)
+        let at = plain_scene(s).rect_of(id) ?? assert false
+        assert at.x >= NAME_AIR && at.x + at.w <= RAIL_W - NAME_AIR && at.w > 0.0
+        // It stands in the middle, short or long.
+        assert std.f32.abs(at.x + at.w / 2.0 - RAIL_W / 2.0) <= 1.0
+    }
+}
+
 test "the face on the account page keeps clear of its keys in a small window" {
     let s = State.open(sample(), [], 1_000_000)
     small_window(mut s)
@@ -205,13 +218,12 @@ test "Undo takes back its own deed, and what else was said stays" {
 test "a row that opens nothing shows its way out, whatever the pointer is on" {
     let s = State.open(sample(), [], 1_000_000)
     s.hear(.Stocked([in_stock("ember"), in_stock("shader/+BSL_v10")]))
-    s.enter(.Library)
+    tell_it(mut s, .BrowseFor(.Shaders))
     let w = plain_scene(s)
-    let list = page_id().child("library").child("list")
     let own = s.stock.find_index({ o => o.id == "shader/+BSL_v10" }) ?? 99
-    let at = s.pile.find_index({ p => p == .Stock(own) }) ?? 99
-    let row = w.rect_of(list.index(at).child("stock").index(own)) ?? assert false
-    let key = list.index(at).child("stock").index(own).child("room").child("away")
+    let line = page_id().child("body").child("room").child("results").child("list").index(0).child("zip").index(own)
+    let row = w.rect_of(line) ?? assert false
+    let key = line.child("room").child("away")
     let r = w.rect_of(key) ?? assert false
     // Pointing at the row next to it changes nothing about this one.
     w.input_with(mut s, .Move { x: row.x + 20.0, y: row.y - 20.0 }, paint, react)
@@ -224,13 +236,12 @@ test "a mod that needs a fix says so in a small window too" {
         let s = State.open(sample(), [], 1_000_000)
         s.made = [in_making(name, GAME_LATEST)]
         s.broken.insert(s.made[0].dir.clone(), "lib.blood, line 41: no")
-        s.keep = .Yours
-        s.enter(.Library)
+        tell_it(mut s, .BrowseFor(.Local))
         small_window(mut s)
         s.refit()
         let at = s.pile.find_index({ p => p == .Made(0) }) ?? 99
         let w = plain_scene(s)
-        let line = page_id().child("library").child("list").index(at).child("made").index(0).child("what").child("words").child("line")
+        let line = page_id().child("body").child("room").child("results").child("list").index(at).child("made").index(0).child("what").child("words").child("line")
         let lr = w.rect_of(line) ?? assert false
         let nr = w.rect_of(line.child("name")) ?? assert false
         let fr = w.rect_of(line.child("fix")) ?? assert false
@@ -238,8 +249,125 @@ test "a mod that needs a fix says so in a small window too" {
     }
 }
 
+test "the folder of one's own mod stands in the same place, whether it describes itself or not" {
+    let s = State.open(sample(), [], 1_000_000)
+    let told = in_making("Lantern", GAME_LATEST)
+    told.about = "Light."
+    s.take_made([told, in_making("Probe", GAME_LATEST)])
+    tell_it(mut s, .BrowseFor(.Local))
+    let list = page_id().child("body").child("room").child("results").child("list")
+    let w = plain_scene(s)
+    let after = [w.rect_of(list.index(i).child("made").index(i).child("what").child("words").child("line").child("after")) for i in 0u64..2]
+    // Both are as long as `0.1.0 in ` and their folder.
+    assert after[0] is .Some(a) && after[1] is .Some(b) && a.h == b.h && a.w > 80.0 && b.w > 80.0
+}
+
 test "where one's own mods are looked for is said as it is on each system" {
     assert yours_words(false).contains("Documents or dev") && !yours_words(true).contains("Documents")
+}
+
+test "a kind that nobody has made anything of is not among the kinds, and typing moves none of them" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.show_browse()
+    let kinds = page_id().child("body").child("picks").child("all").child("kinds")
+    let w = plain_scene(s)
+    assert w.rect_of(kinds.child(Kind.Tech.name())) is .Some(_) && w.rect_of(kinds.child(Kind.World.name())) is .None
+    let was = w.rect_of(kinds.child(Kind.Utility.name()))
+    s.search.set("ember")
+    s.refind()
+    assert s.counts[Kind.Utility.place()] < s.kinds[Kind.Utility.place()]
+    assert plain_scene(s).rect_of(kinds.child(Kind.Utility.name())) == was
+}
+
+test "Downloaded lists only what is on this computer, and moves nothing on the page" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.hear(.Stocked([in_stock("ember")]))
+    s.show_browse()
+    let head = page_id().child("head")
+    let key = head.child("line").child("end").child("here")
+    let w = plain_scene(s)
+    let was = [w.rect_of(key), w.rect_of(search_id()), w.rect_of(head.child("tabs").child("mods"))]
+    assert was[0] is .Some(_)
+    // By a press where it is, over the field, which has the keyboard without saying so.
+    s.hushed = true
+    let at = w.rect_of(key) ?? assert false
+    w.invalidate()
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Down { x: at.x + 10.0, y: at.y + 10.0 }, paint, react)
+    w.input_with(mut s, .Up { x: at.x + 10.0, y: at.y + 10.0 }, paint, react)
+    assert s.only_here && [s.catalogue.entries[i].id.clone() for i in s.found] == ["ember"]
+    let now = plain_scene(s)
+    assert [now.rect_of(key), now.rect_of(search_id()), now.rect_of(head.child("tabs").child("mods"))] == was
+    // What arrives while it is on joins it.
+    s.hear(.Stocked([in_stock("ember"), in_stock("rift")]))
+    assert s.found.len() == 2
+    s.hear(.Stocked([]))
+    let none = page_id().child("body").child("room").child("results").child("none")
+    let bare = plain_scene(s)
+    bare.input_with(mut s, .Activate { id: none.child("every") }, paint, react)
+    assert !s.only_here && s.found.len() > 2
+    // On Local, Downloaded does not apply, so a missed search does not blame it.
+    s.only_here = true
+    s.take_made([in_making("Lantern")])
+    tell_it(mut s, .List(.Local))
+    s.search.set("nothing-here")
+    s.research()
+    let local_none = plain_scene(s)
+    assert local_none.rect_of(none.child("every")) is .None && local_none.rect_of(none.child("body")) is .Some(_)
+    s.search.set("")
+    s.research()
+    // Whoever is led to Browse to add something sees all there is.
+    tell_it(mut s, .FindMods)
+    assert !s.only_here && s.found.len() > 2
+}
+
+test "a pack with six mods shows all six, and one with more says how many more" {
+    let ids: Vec<str> = ["ember", "rift", "vein", "vault", "jei", "chandelier", "shrine"]
+    for n in [6u64, 7] {
+        let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: ids[i].clone(), name: ids[i].clone(), version: "1.0.0" } for i in 0..n] }], 1_000_000)
+        s.enter(.Packs)
+        let row = page_id().child("packs").child("list").index(0).child("pack").index(0)
+        let w = plain_scene(s)
+        let icons = [i for i in 0..n if w.rect_of(row.child("brought").child("mod").index(i)) is .Some(_)]
+        assert icons.len() == (if n == 6 { 6u64 } else { 5 }) && (w.rect_of(row.child("brought").child("more")) is .Some(_)) == (n == 7)
+    }
+}
+
+test "a search that finds nothing here leads to where it does" {
+    let s = State.open(Catalogue.from(looks()), [], 1_000_000)
+    s.show_browse()
+    s.search.set("amber dusk")
+    s.refind()
+    assert s.sort is .Mods && s.found.is_empty()
+    let w = plain_scene(s)
+    let none = page_id().child("body").child("room").child("results").child("none")
+    assert w.rect_of(none.child("body")) is .None
+    w.input_with(mut s, .Activate { id: none.child("Shaders") }, paint, react)
+    assert s.sort is .Shaders && s.search.value == "amber dusk" && s.found.len() == 1
+    s.search.set("nothing at all like it")
+    s.refind()
+    assert plain_scene(s).rect_of(none.child("body")) is .Some(_)
+}
+
+test "with one pack or none the page only says where things go, and the choice comes with the second" {
+    let line = page_id().child("head").child("tabs").child("into").child("line")
+    let s = State.open(sample(), [], 1_000_000)
+    s.show_browse()
+    assert adding_words(s) == "Adding to a new pack"
+    let w = plain_scene(s)
+    assert w.rect_of(line.child("quiet")) is .Some(_) && w.rect_of(line.child("in").child("open")) is .None
+    tell_it(mut s, .AddEntry(s.catalogue.find("ember") ?? 99))
+    assert s.packs.len() == 1 && adding_words(s) == "Adding to ${s.packs[0].name}"
+    // A long name ends in dots, clear of the tabs before it.
+    s.packs[0].name = std.text.repeat("Wide pack ", 9)
+    small_window(mut s)
+    let small = plain_scene(s)
+    let words = small.rect_of(line.child("quiet")) ?? assert false
+    let tabs = small.rect_of(page_id().child("head").child("tabs").child("shaders")) ?? assert false
+    assert words.x >= tabs.x + tabs.w && words.x + words.w <= WINDOW_MIN_W - EDGE
+    tell_it(mut s, .IntoNew)
+    let two = plain_scene(s)
+    assert two.rect_of(line.child("quiet")) is .None && two.rect_of(line.child("in").child("open")) is .Some(_)
 }
 
 test "a world elsewhere has the picture of its pack to stand for it" {

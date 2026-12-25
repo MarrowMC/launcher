@@ -27,10 +27,10 @@ pub enum Errand {
     Settle(Settings)
     /// Have the system open `marrow://` links here, or no longer.
     Link(bool)
-    /// Add up the files no pack uses any more, or delete them.
+    /// Add up the files no pack uses any more, or delete them, and these mods and shaders with them.
     Weigh
-    Tidy
-    /// Take one mod or shader out of the library.
+    Tidy(Vec<str>)
+    /// Take away a shader pack the player brought.
     LetGo(str)
     /// Put back a shader pack of the player's own that was removed just now.
     Regain(str)
@@ -60,9 +60,9 @@ pub enum News {
     Took { id: str, shots: Vec<str> }
     /// Files no pack uses, and what deleting them freed.
     Weighed(store.Spare)
-    Tidied(store.Spare)
-    /// Outcome of removing `id` from the library; `error` is empty when it succeeded.
-    Dropped { id: str, stock: Vec<store.Stock>, freed: u64, error: str }
+    Tidied { bytes: u64, stock: Vec<store.Stock> }
+    /// Outcome of taking away the shader pack `id`; `error` is empty when it succeeded.
+    Dropped { id: str, stock: Vec<store.Stock>, error: str }
     /// What is in the library now.
     Kept(Vec<store.Stock>)
     /// Local mods found by a scan, or `.None` when the scan was cancelled.
@@ -391,7 +391,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Settle(s) => .Say(if write_settings(home, s) { "" } else { "Could not save your settings. Check free disk space." })
             .Link(on) => .Say(if open_links(on) { "" } else { "The system did not let Marrow open its links." })
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
-            .Tidy => try { .Tidied(store.tidy(home)?) } catch { e => { let a = e.advice(); .Say("${a.said} ${a.todo}") } }
+            .Tidy(ids) => try { .Tidied { bytes: clear_cache(home, ids)?, stock: whole_stock(home) } } catch { e => { let _ = done.send(.Kept(whole_stock(home))); let a = e.advice(); .Say("${a.said} ${a.todo}") } }
             .Seek { own, known, without } => {
                 let user = user_dir()
                 let safe = [d.clone() for d in clean_folders(own, user) if check_chosen_dir(d, user) is .Some(_)]
@@ -422,10 +422,9 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 .NoWindow => .ChoseNone("This desktop has no window to choose a folder in. Put your mod in dev, in your own folder.")
             }
             .LetGo(id) => {
-                let freed: u64 = 0
-                let r: Result<(), store.Error> = try { if is_packed(id) { drop_packed(home, id)? } else if is_shader(id) { drop_look(home, id)? } else { freed = store.let_go(home, id)? } }
+                let r: Result<(), store.Error> = try { drop_packed(home, id)? }
                 let error = match r { .Ok(_) => "", .Err(e) => { let a = e.advice(); "${a.said} ${a.todo}" } }
-                .Dropped { id: id.clone(), stock: whole_stock(home), freed, error }
+                .Dropped { id: id.clone(), stock: whole_stock(home), error }
             }
             .Regain(id) => try { regain_packed(home, id)?; .Kept(whole_stock(home)) } catch { e => .Say("Could not put it back. Add its .zip again.") }
             .Refresh => refresh(home, host, done)
@@ -434,6 +433,24 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
         if done.send(move news) is .Err(_) { return }
         ring(host)
     }
+}
+
+/// Deletes these mods and shaders and every file no pack uses, and says how much that freed. As long
+/// as the lock of any pack cannot be read, nothing goes at all: it may name what looks unused. The
+/// player's own shader packs are not touched, since nobody can download those again.
+priv fn clear_cache(home: str, ids: Vec<str>) -> u64 needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
+    let _ = store.unused(home)?
+    let looks = kept_looks(home)
+    let freed: u64 = 0
+    let seen: Set<str> = Set.new()
+    for id in ids {
+        if is_packed(id) || is_built_in(id) || !seen.insert(id.clone()) { continue }
+        if is_shader(id) {
+            drop_look(home, id)?
+            for l in looks { if l.id == id { freed += l.bytes } }
+        } else { freed += store.let_go(home, id)? }
+    }
+    freed + store.tidy(home)?.bytes
 }
 
 /// A path as one word of a `.desktop` file's `Exec`, or nothing when it is empty or holds a control

@@ -91,15 +91,6 @@ test "an older Bloodstream is brought up to one that has them, and Undo takes it
         // A pack keeps its Marrow, and this one is too old for the newer Bloodstream.
         s.packs[0].marrow = "0.3.5"
         assert s.packs[0].raise_bloodstream(s.catalogue, game.PRESETS_FROM).is_empty() && blood_in(s) == "0.0.1"
-        // Only to the library it is Bloodstream too.
-        let t = sig_shop()
-        t.at = .Some(0)
-        t.loose = true
-        t.take_stock([blood_at("0.0.1")])
-        tell_it(mut t, .AddEntry(at_of(t, SOLSTICE)))
-        assert [m.id.clone() for m in t.gets[0].mods] == [BLOODSTREAM] && t.packs[0].items.is_empty() && t.standing(at_of(t, SOLSTICE)) is .Add
-        t.take_stock([blood_at("0.0.2")])
-        assert t.standing(at_of(t, SOLSTICE)) is .Held
     }
 }
 
@@ -194,7 +185,7 @@ test "a shared pack brings its Signature Shader along, as a code and as a link" 
     }
 }
 
-test "Signature Shader edge cases: unbuilt or disabled Bloodstream, page Download, and pack detail" {
+test "Signature Shader edge cases: unbuilt or disabled Bloodstream, a pack's Download, and pack detail" {
     provide { std.sys.SystemFs } {
         // An unbuilt Bloodstream is not chosen over a pack's working older one.
         let unbuilt = sig_shop()
@@ -211,17 +202,27 @@ test "Signature Shader edge cases: unbuilt or disabled Bloodstream, page Downloa
         assert off.packs[0].items[0].on && blood_in(off) == "0.0.2"
         assert off.gets.len() == 1 && off.gets[0].mods.len() == 1 && off.gets[0].mods[0].id == BLOODSTREAM && off.gets[0].mods[0].version == "0.0.2"
 
-        // Download on a Signature Shader's page still fetches Bloodstream when only 0.0.1 is cached.
+        // Download on a pack with a Signature Shader still fetches Bloodstream when only 0.0.1 is cached.
         let get = sig_shop()
         get.packs[0].items = [sun(), Item { id: BLOODSTREAM, name: "Bloodstream", version: "" }]
         get.take_stock([blood_at("0.0.1")])
-        tell_it(mut get, .GetEntry(at_of(get, SOLSTICE)))
+        assert get.missing(0) == 1
+        tell_it(mut get, .GetPack(0))
         assert get.gets.len() == 1 && get.gets[0].pack == get.packs[0].id && get.gets[0].mods[0].id == BLOODSTREAM && get.gets[0].mods[0].version == ""
+        assert !get.is_here(at_of(get, SOLSTICE))
+        let new = sig_shop()
+        new.packs[0].items = [sun(), Item { id: BLOODSTREAM, name: "Bloodstream", version: "" }]
+        new.take_stock([blood_at("0.0.2")])
+        assert new.missing(0) == 0 && new.is_here(at_of(new, SOLSTICE))
+        // A later Signature Shader needing a newer Bloodstream still asks the pack to download it.
+        new.packs[0].items[0].version = "0.0.5"
+        assert new.missing(0) == 1
+        // One that is held at 0.0.1 is raised by adding the shader.
         let pinned = sig_shop()
-        pinned.packs[0].items = [sun(), Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.1" }]
+        pinned.packs[0].items = [Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.1" }]
         pinned.take_stock([blood_at("0.0.1")])
-        tell_it(mut pinned, .GetEntry(at_of(pinned, SOLSTICE)))
-        assert pinned.gets.len() == 1 && pinned.gets[0].pack.is_empty() && pinned.gets[0].mods[0].id == BLOODSTREAM
+        tell_it(mut pinned, .AddEntry(at_of(pinned, SOLSTICE)))
+        assert blood_in(pinned) == "0.0.2" && pinned.gets.len() == 1 && pinned.gets[0].mods[0].id == BLOODSTREAM
 
         // A pack's own detail page keeps a suggested Signature Shader's built-in id.
         let c = shipped_with()

@@ -16,11 +16,6 @@ pub fn Catalogue.shader_id(c: Catalogue, bare: str) -> str {
     if c.find(inside) is .Some(_) { inside } else { "${SHADER}${bare}" }
 }
 
-/// Whether the Bloodstream on this computer is new enough to have this one.
-pub fn State.brings(s: State, e: Entry) -> bool {
-    match s.stock_at.lookup(BLOODSTREAM) { .Some(i) => !newer(e.version(), s.stock[i].version), .None => false }
-}
-
 /// Gives the pack the newest Bloodstream when the one it has is older than `from`, where a shader
 /// first was, and returns that version. A pack whose Marrow is too old for it stays as it is, and so
 /// does the player's own Bloodstream. Play then says what is missing.
@@ -33,6 +28,16 @@ pub fn Pack.raise_bloodstream(mut p: Pack, c: Catalogue, from: str) -> str {
     p.items[i].version = to.clone()
     p.items[i].past = ""
     to
+}
+
+/// Whether this is a Bloodstream that takes any version, where the one that is here cannot show the
+/// Signature Shader the pack has on. A newer one is then still to be downloaded.
+pub fn State.old_for_presets(s: State, p: Pack, i: Item) -> bool {
+    if i.id != BLOODSTREAM || !i.version.is_empty() || !i.on || !i.dir.is_empty() { return false }
+    if !s.stocked || !s.waits_for(BLOODSTREAM).is_empty() || (!p.marrow.is_empty() && newer(game.SHADER_PACKS_FROM, p.marrow)) { return false }
+    let .Some(at) = s.stock_at.lookup(BLOODSTREAM) else { return false }
+    let has = s.stock[at].version
+    p.items.any({ o => o.on && is_built_in(o.id) && newer(if o.version.is_empty() { game.PRESETS_FROM } else { o.version }, has) })
 }
 
 /// What is in the way when a pack has one of these on, and its Marrow or its Bloodstream is older
