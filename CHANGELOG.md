@@ -17,6 +17,7 @@ The first version of the Marrow Launcher, to try out. It gets Minecraft `26.4.1`
 - **Worlds** of every pack are in one place, and you can copy in worlds from other launchers. Those are never changed.
 - **Sharing** a pack takes a link or a picture. Before you add one, you see every mod in it.
 - **Links** from marrowmc.com open in the launcher. You can turn that off in Settings.
+- **Updates** are looked for while the launcher is open, and go in when you close it.
 
 You need a Microsoft account that owns Minecraft: Java Edition.
 
@@ -24,13 +25,14 @@ You need a Microsoft account that owns Minecraft: Java Edition.
 
 - **Windows:** unpack the `.zip` and open `Marrow.exe`. Windows warns about it, because this version is not signed. Choose "More info", then "Run anyway".
 - **Linux:** unpack the `.tar.gz` and start `marrow`. `add-to-menu.sh` puts it in your menu. You need a system about as new as Ubuntu 24.04, a Vulkan driver, and GNOME Keyring or KWallet for your sign-in.
+- **macOS:** for Apple Silicon, with macOS 15 or newer. Unpack the `.app.zip` and open Marrow. macOS stops it the first time, because Apple has not checked it. Allow it in System Settings, under Privacy & Security, with "Open Anyway".
 
-`SHA256SUMS` has a checksum for every file.
+The plain `.zip` files for Linux and macOS are what the launcher updates itself with. `SHA256SUMS` has a checksum for every file.
 
 ### What to know first
 
 - On Linux a world has only been played in a test without a real graphics card or desktop.
-- There is no version for macOS yet.
-- It does not update itself. A new version has to be downloaded here.
+- On a Mac the launcher opens, but playing with it has not been tried yet. Links from marrowmc.com do not open in it there.
+- Updating itself has only been tried with a test service, because this is the first version there is.
 - Not every mod in the registry is ready to play. The launcher says which are not.
 - Building your own mods needs Blood and clang on your computer.
