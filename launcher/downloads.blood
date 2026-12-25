@@ -163,6 +163,10 @@ priv fn schema_for(home: str, g: Get) -> store.Schema needs { store.Direct, net.
 /// locked version (or the shelf for library-only downloads) before fetching and keeping.
 priv fn bring_get(home: str, g: Get, into: std.sync.Sink<store.Progress>, tell: std.sync.Sink<Word>) -> Vec<Missed> needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { store.Error } {
     let p = store.plan(home, g.mods, g.game, schema_for(home, g))?
+    if !g.pack.is_empty() {
+        let picked = [(f.mod.id.clone(), f.mod.version.clone()) for f in p.mods if g.mods.any({ w => w.id == f.mod.id && w.version.is_empty() })]
+        if !picked.is_empty() { let _ = tell.send(.Settled { id: g.pack.clone(), game: g.game.clone(), marrow: g.marrow.clone(), mods: picked }) }
+    }
     if !g.look && !p.mods.is_empty() {
         let more = if g.pack.is_empty() {
             store.gains(home, p)

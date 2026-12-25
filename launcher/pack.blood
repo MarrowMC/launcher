@@ -101,10 +101,10 @@ pub fn Pack.as_it_worked(mut p: Pack, now: u64) {
 /// Writes down the versions a pack turned out to be made of, also in the saved version it is at,
 /// so that both play the same from now on.
 pub fn Pack.pin(mut p: Pack, had: Map<str, str>) {
-    for i in 0..p.items.len() { if p.items[i].version.is_empty() { p.items[i].version = had.lookup(p.items[i].id) ?? "" } }
+    for i in 0..p.items.len() { if p.items[i].dir.is_empty() && p.items[i].version.is_empty() { p.items[i].version = had.lookup(p.items[i].id) ?? "" } }
     let .Some(at) = p.version(p.base) else { return }
     for i in 0..p.versions[at].items.len() {
-        if p.versions[at].items[i].version.is_empty() { p.versions[at].items[i].version = had.lookup(p.versions[at].items[i].id) ?? "" }
+        if p.versions[at].items[i].dir.is_empty() && p.versions[at].items[i].version.is_empty() { p.versions[at].items[i].version = had.lookup(p.versions[at].items[i].id) ?? "" }
     }
 }
 
@@ -115,7 +115,8 @@ pub fn Pack.index(p: Pack, id: str) -> Option<u64> {
 
 pub fn Pack.has(p: Pack, id: str) -> bool { p.index(id) is .Some(_) }
 
-/// Adds an entry and everything it needs, and returns the ids that were new, the entry last.
+/// Adds an entry and everything it needs, and returns the ids that were new, the entry last. Mods
+/// start with no version so the plan chooses the newest one built for this pack's Marrow.
 pub fn Pack.add(mut p: Pack, c: Catalogue, entry: u64) -> Vec<str> {
     let added: Vec<str> = []
     let open: Vec<u64> = [entry]
@@ -128,7 +129,7 @@ pub fn Pack.add(mut p: Pack, c: Catalogue, entry: u64) -> Vec<str> {
         if !e.runs_on(p.game) { continue }
         for need in e.needs { if c.find(need) is .Some(n) { open.push(n) } }
         if !p.has(e.id) {
-            p.items.push(Item { id: e.id.clone(), name: e.name.clone(), version: e.version() })
+            p.items.push(Item { id: e.id.clone(), name: e.name.clone(), version: if is_shader(e.id) { e.version() } else { "" } })
             added.push(e.id.clone())
         }
     }

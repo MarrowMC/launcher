@@ -96,3 +96,107 @@ test "fitting skips empty or invalid schemas, stops after four releases, and res
         assert marrow_for("/m", wanted_ids("v4mod"), "26.4.1") == "0.3.4"
     }
 }
+
+priv fn serve_clot(id: str, version: str, sdk: str) -> str needs { FakeFiles } {
+    let body = std.bytes.of_str("CLOTIMG1${id}-${version}")
+    let sum = std.enc.hex_32(std.hash.blake3(body.view_of()))
+    let url = "https://github.com/MarrowMC/registry/releases/download/clots-1/${id}-${version}.clot"
+    FakeFiles.put(url, body.clone())
+    "{\"version\":\"${version}\",\"mc\":\"${GAME_LATEST}\",\"layers\":[{\"kind\":\"clot-${store.this_system()}\",\"blake3\":\"${sum}\",\"size\":${body.len()},\"sdk_schema_hash\":\"${sdk}\",\"urls\":[\"${url}\"]}]}"
+}
+
+priv fn drain_gets(home: str, mut s: State) needs { store.Direct, net.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Bell } {
+    while !s.gets.is_empty() {
+        let batch = std.mem.take(mut s.gets)
+        let gets = std.sync.Channel.new<Get>(batch.len() + 1)
+        let stops = std.sync.Channel.new<u64>(1)
+        let words = std.sync.Channel.new<Word>(64)
+        let gets_tx = gets.sink()
+        let words_tx = words.sink()
+        for g in move batch { let _ = gets_tx.send(move g) }
+        gets_tx.close()
+        run_downloads(home, gets, stops, words_tx)
+        words_tx.close()
+        loop {
+            let .Ok(w) = words.try_recv() else { break }
+            s.hear(move w)
+        }
+        gets_tx.release()
+        words_tx.release()
+        gets.release()
+        stops.release()
+        words.release()
+    }
+}
+
+priv fn two_versions(mut s: State, id: str) -> u64 {
+    let at = s.catalogue.find(id) ?? 99
+    let e = s.catalogue.entries[at].clone()
+    e.latest = "2.0.0"
+    e.releases = [Release { version: "2.0.0", notes: "New", game: GAME_LATEST }, Release { version: "1.0.0", notes: "Old", game: GAME_LATEST }]
+    s.catalogue.tell(e)
+    at
+}
+
+test "adding a mod to a pack on an older Marrow picks the newest version that fits it" {
+    provide { std.sys.MemFs, FakeSite.Live, std.sys.Clock.Test, store.Direct.Live, Bell, std.tasks.PoolTasks } {
+        let runtime = "{\"releases\":[${release_line("0.3.5", NEW_SDK)},${release_line("0.3.3", OLD_SDK)}]}"
+        FakeFiles.put("${REGISTRY}/runtime.json", std.bytes.of_str(runtime))
+        for id in ["ember", "rift"] {
+            let v1 = serve_clot(id, "1.0.0", OLD_SDK)
+            let v2 = serve_clot(id, "2.0.0", NEW_SDK)
+            FakeFiles.put("${REGISTRY}/mods/${id}.json", std.bytes.of_str("{\"schema\":1,\"id\":\"${id}\",\"versions\":[${v1},${v2}]}"))
+        }
+        let old = Pack { id: "p1", name: "Old", game: GAME_LATEST, marrow: "0.3.3" }
+        let pick = Pack { id: "p2", name: "Pick", game: GAME_LATEST, marrow: "0.3.3" }
+        let fresh = Pack { id: "p3", name: "Fresh", game: GAME_LATEST, marrow: "0.3.5" }
+        let s = State.open(sample(), [move old, move pick, move fresh], 1_000_000)
+        let ember = two_versions(mut s, "ember")
+        let rift = two_versions(mut s, "rift")
+        s.at = .Some(0)
+        s.gets.clear()
+
+        // Rift needs Ember; both have 2.0.0 only for 0.3.5, so Add on 0.3.3 gives 1.0.0 for both.
+        tell_it(mut s, .AddEntry(rift))
+        s.unsaved.clear()
+        drain_gets("/m", mut s)
+        let ri = s.packs[0].index("rift") ?? 99
+        let ei = s.packs[0].index("ember") ?? 99
+        assert s.packs[0].items[ri].version == "1.0.0" && s.packs[0].items[ei].version == "1.0.0"
+        assert s.later.is_empty() && s.here_at("rift", "1.0.0") && s.here_at("ember", "1.0.0")
+        assert s.unsaved.contains("p1")
+
+        // A version the player picked stays exact: 2.0.0 is refused on 0.3.3, while 1.0.0 is added
+        // and still picks a fitting version for what it needs.
+        s.at = .Some(1)
+        tell_it(mut s, .UseRelease { entry: ember, i: 0 })
+        drain_gets("/m", mut s)
+        assert !s.packs[1].has("ember")
+        tell_it(mut s, .UseRelease { entry: rift, i: 1 })
+        drain_gets("/m", mut s)
+        assert s.packs[1].items[s.packs[1].index("rift") ?? 99].version == "1.0.0"
+        assert s.packs[1].items[s.packs[1].index("ember") ?? 99].version == "1.0.0"
+
+        // A pack on the newer Marrow gets 2.0.0, even while an older pack is fetching the same mod.
+        s.packs[0].remove("ember")
+        s.at = .Some(0)
+        tell_it(mut s, .AddEntry(ember))
+        s.at = .Some(2)
+        tell_it(mut s, .AddEntry(ember))
+        assert s.gets.len() == 2
+        drain_gets("/m", mut s)
+        assert s.packs[0].items[s.packs[0].index("ember") ?? 99].version == "1.0.0"
+        assert s.packs[2].items[s.packs[2].index("ember") ?? 99].version == "2.0.0"
+
+        // Settling a planned version ignores a stale Marrow, keeps local mods and explicit versions,
+        // and does not advance the last-played trust baseline or clear pending approvals.
+        let p = Pack { id: "p4", name: "Guard", game: GAME_LATEST, marrow: "0.3.5", items: [Item { id: "ember", name: "Ember", version: "" }, Item { id: "rift", name: "Rift", version: "1.0.0" }, Item { id: "jei", name: "JEI", version: "", dir: "/dev/jei" }], trusted: ["ember"], trusted_at: ["ember@0.9.0"] }
+        s.packs.push(move p)
+        s.approved.insert("p4", ["ember@2.0.0:Net"])
+        s.hear(.Settled { id: "p4", game: GAME_LATEST, marrow: "0.3.3", mods: [("ember", "1.0.0")] })
+        assert s.packs[3].items[0].version.is_empty()
+        s.hear(.Settled { id: "p4", game: GAME_LATEST, marrow: "0.3.5", mods: [("ember", "2.0.0"), ("rift", "2.0.0"), ("jei", "2.0.0")] })
+        assert s.packs[3].items[0].version == "2.0.0" && s.packs[3].items[1].version == "1.0.0" && s.packs[3].items[2].version.is_empty()
+        assert s.packs[3].trusted_at == ["ember@0.9.0"] && s.approved.contains("p4")
+    }
+}
