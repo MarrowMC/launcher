@@ -855,3 +855,15 @@ pub fn State.renew_face(mut s: State, uuid: str) {
     if s.book.index(uuid) is .None { return }
     for key in faces_of(uuid) { if !s.wanted.contains(key) { s.wanted.push(key.clone()) } }
 }
+
+/// How long a skin that did not come is left alone, unless the connection was gone meanwhile.
+priv const FACES_REST_S: u64 = 600
+
+/// Sends for the skins of those who turned out to have no face here. `back` when the connection is.
+pub fn State.seek_faces(mut s: State, now: u64, back: bool) {
+    if !back && now < s.faces_at { return }
+    let all = [a.clone() for a in s.book.accounts if !a.skin.is_empty() && s.held.any({ h => h.key == "${a.uuid}@face" && h.id == ui.ImageId.none() })]
+    if all.is_empty() { return }
+    s.faces_at = now + FACES_REST_S
+    s.errands.push(.Faces(all))
+}
