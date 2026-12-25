@@ -320,11 +320,13 @@ pub fn State.hear(mut s: State, move w: Word) {
             // Whoever signed in on the way to a game is still on the way to it. What has arrived for
             // it is kept, and playing carries on from there.
             s.stop_ahead(true)
-            if came && s.packs.find_index({ p => p.id == s.bound }) is .Some(ix) {
-                s.play_pack(ix)
-                s.start(std.mem.replace(mut s.bound_for, .Menu))
-            }
+            let to = s.packs.find_index({ p => p.id == s.bound })
+            let into = std.mem.replace(mut s.bound_for, .Menu)
             s.unbind()
+            if came && to is .Some(ix) {
+                s.play_pack(ix)
+                s.start(into)
+            }
         }
         .Entering(step) => {
             if step is .Browser { url } { s.errands.push(.Visit(url.clone())) }
@@ -722,6 +724,14 @@ priv fn State.advance(mut s: State, at: Stage, got: game.Progress) {
 pub fn State.unbind(mut s: State) {
     s.bound = ""
     s.bound_for = .Menu
+}
+
+/// Whoever leaves the sign-in page for another one no longer waits for a game. They may still sign
+/// in, and then nothing starts behind their back.
+pub fn State.wander(mut s: State) {
+    if s.bound.is_empty() { return }
+    s.stop_ahead(false)
+    s.unbind()
 }
 
 /// Calls a sign-in off, and the game it was for.

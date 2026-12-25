@@ -209,6 +209,22 @@ test "what anybody may download comes while the player signs in, and stops with 
     assert s.stop_game && s.ahead is .None && s.starts.len() == 1 && s.starts[0].ahead == 0 && s.starts[0].uuid == "u" && s.coming.len() == 1
 }
 
+test "a game does not start behind the back of whoever left the sign-in page" {
+    let ways: Vec<Msg> = [.Packs, .Browse, .Settings, .Home, .NewPack, .OpenShared]
+    for way in ways {
+        let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember", "1.0.0")] }], 1_000_000)
+        tell_it(mut s, .Play)
+        tell_it(mut s, .SignIn(.Browser))
+        let sent = s.coming[0].n
+        tell_it(mut s, way.clone())
+        let page = s.page
+        // Nothing comes for that game any more, but they can still finish signing in.
+        assert s.bound.is_empty() && s.ahead is .None && s.stop_game && s.ungets == [sent] && s.entering is .Some(_) && !s.stop_entering
+        s.hear(.Known(me_book()))
+        assert s.me() is .Some(_) && s.starts.is_empty() && s.playing is .None && s.page == page
+    }
+}
+
 test "whoever does not own the game stops getting it" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
     tell_it(mut s, .Play)
