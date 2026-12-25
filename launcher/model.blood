@@ -199,7 +199,8 @@ pub enum Msg {
     UseRelease { entry: u64, i: u64 }
     /// Stops the game, or what is being fetched for it.
     Stop
-    Steady
+    /// The moment with this number, in which a second press is not meant, is over.
+    Steady(u64)
     ReadLog
     /// Copies the log, to send to whoever can help.
     CopyLog
@@ -424,8 +425,16 @@ pub struct State {
     pub faces_at: u64 = 0
     /// Something just left a list, and the row after it slid under the pointer.
     pub slid: bool = false
-    /// What was taken out of a pack a moment ago: an id, or the folder of one's own mod.
-    pub left: str = ""
+    /// Something was added a moment ago. The key that the keyboard was on is gone with that, so a second
+    /// Enter would be heard by the page.
+    pub added_now: bool = false
+    /// How often the rows of a list were laid out again.
+    pub laid: u64 = 0
+    /// What the last press was about, for a moment: ids, or the folder of one's own mod. Its key says
+    /// something else by now, which a double click does not mean.
+    pub spent: Vec<str> = []
+    /// How many such moments there have been. Only the end of the last one counts.
+    pub hurried: u64 = 0
     /// What was put in a pack a moment ago, by a pointer that is still on its key.
     pub just: str = ""
     /// What is on its way, how many times something was sent for, and work for that worker.
@@ -482,6 +491,7 @@ pub struct State {
     /// last trouble that was looked at for this, and `landed_ns` when it came.
     pub landed: bool = false
     pub landed_turn: u64 = 0
+    pub landed_offer: u64 = 0
     pub landed_ns: u64 = 0
     /// Where the game that was asked for last begins, for whoever has a question to answer first.
     pub aim: Into = .Menu
@@ -780,9 +790,6 @@ pub fn State.fits(s: State, entry: u64) -> bool { s.catalogue.entries[entry].pac
 /// The Minecraft that mods are being picked for.
 pub fn State.game(s: State) -> str { match s.at { .Some(ix) => s.packs[ix].game.clone(), .None => GAME_LATEST.clone() } }
 
-/// Whether the pack that mods go to has it.
-pub fn State.holds(s: State, id: str) -> bool { match s.at { .Some(ix) => s.packs[ix].has(id), .None => false } }
-
 /// Opens a page and remembers the one it was opened from.
 pub fn State.go(mut s: State, to: Page) {
     s.late = .None
@@ -825,6 +832,8 @@ pub fn State.enter(mut s: State, to: Page) {
     if !(to is .Account) { s.wander() }
     s.entered_at = s.now
     s.page = to
+    // The pointer is on nothing of that page yet.
+    s.just = ""
     s.opened += 1
     s.turn = s.opened
     s.roll = 0.0
@@ -1163,6 +1172,7 @@ pub fn State.recent(s: State) -> Vec<u64> {
 
 /// Lays the packs out again, staying where it was if `keep`.
 pub fn State.reshelve(mut s: State, keep: bool) {
+    s.laid += 1
     let was = s.racks.offset()
     let part = fold(s.sought.value.trim())
     s.shelf = [i for i in s.recent() if fold(s.packs[i].name).contains(part)]
@@ -1217,6 +1227,7 @@ pub fn State.finds_within(s: State) -> bool { s.at is .Some(ix) && (s.packs[ix].
 /// if `keep`.
 pub fn State.remod(mut s: State, keep: bool) {
     let .Some(ix) = s.at else { return }
+    s.laid += 1
     let was = s.mods.offset()
     let part = fold(s.within.value.trim())
     let names = [fold(i.name) for i in s.packs[ix].items]
@@ -1242,6 +1253,7 @@ pub fn State.remod(mut s: State, keep: bool) {
 /// Runs the search again and returns to its first result. Mods that do not run on the pack's
 /// Minecraft go last.
 pub fn State.refind(mut s: State) {
+    s.laid += 1
     s.catalogue.search(s.search.value, mut s.found)
     s.kinds = [0, 0, 0, 0, 0, 0, 0, 0]
     for i in 0..s.catalogue.entries.len() { if s.catalogue.entries[i].sort() is .Mods { s.kinds[s.catalogue.entries[i].kind.place()] += 1 } }

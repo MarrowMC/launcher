@@ -41,9 +41,11 @@ priv const NEWER_W: f32 = 76.0
 /// What a row of a pack says at its end: how far it is, what keeps it, or its version.
 priv fn how_it_is(mut v: ui.View<Msg>, s: State, p: Pack, it: Item, k: Kit) {
     let why = if it.on && it.dir.is_empty() { s.waits_for(it.id) } else { "" }
-    let on_way = s.coming_with(it.id)
+    let on_way = s.coming_for(p, it)
     if on_way is .Some(at) && s.coming[at].total > 0 { v.text_box("version", "${(s.coming[at].share() * 100.0).to_u64()}%", .Hug, .Fixed(19.0), k.strong) }
     else if !why.is_empty() { v.text_box("version", "Not ready yet", .Hug, .Fixed(19.0), k.small) }
+    // Nobody can send for a file of the player's own.
+    else if is_packed(it.id) && s.stocked && !s.here(it.id) { v.text_box("version", "File is gone", .Hug, .Fixed(19.0), k.small) }
     else if s.to_come(it) { v.text_box("version", if on_way is .Some(_) { "Downloading" } else { "Not downloaded" }, .Hug, .Fixed(19.0), k.small) }
     else if is_shader(it.id) && s.wears(p) == it.id { v.text_box("version", "In use", .Hug, .Fixed(19.0), k.strong) }
     else if s.update_of(p, it) is .Some(next) { v.text_box("version", "${it.version} to ${next}", .Hug, .Fixed(19.0), k.link) }
@@ -57,7 +59,7 @@ priv fn item_of(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, lit: Kit) {
     let own = !it.dir.is_empty()
     let packed = is_packed(it.id)
     let face = if own { s.own_art(it.dir) } else { "" }
-    let newer = s.update_of(p, it) is .Some(_) && s.coming_with(it.id) is .None
+    let newer = s.update_of(p, it) is .Some(_) && s.coming_for(p, it) is .None
     let ground = row_st(mut v, "mod", i, k)
     v.row_at("mod", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
         if own { v.on_click(.OpenItem(i)) } else if known is .Some(at) { v.on_click(.OpenMod(at)) } else { felt(mut v) }
@@ -339,7 +341,8 @@ priv fn suggested(mut v: ui.View<Msg>, s: State, at: u64, k: Kit) {
             v.text_box("name", e.name, .Fill, .Fixed(20.0), k.strong)
             v.text_box("about", "This pack's maker suggests it.", .Fill, .Fixed(20.0), k.soft)
         }
-        press(mut v, "add", "Add", .Fixed(76.0), 32.0, k.quiet, .AddLook(at))
+        if s.standing(at) is .Waits { v.row("waits", ui.Box { w: .Fixed(76.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v => v.text("words", "Not ready", k.soft) } }
+        else { press(mut v, "add", "Add", .Fixed(76.0), 32.0, k.quiet, .AddLook(at)) }
     }
     heed(mut v, k.focus, v.scope_id().child("offer"))
 }

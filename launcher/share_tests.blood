@@ -83,7 +83,7 @@ test "a shared pack is added and played in one press, by way of the account" {
     t.hear(.Wary(["ember", hears("ember")]))
     tell_it(mut t, .Mend)
     assert t.packs[0].trusted.is_empty() && t.trouble is .Some(_)
-    tell_it(mut t, .Steady)
+    tell_it(mut t, .Steady(t.hurried))
     tell_it(mut t, .Mend)
     assert t.packs[0].trusted == ["ember", hears("ember")] && t.trouble is .None
     // One with a mod nobody knows cannot be played yet, nor one with such a shader.
@@ -135,7 +135,7 @@ test "a double click on Paste adds and plays nothing" {
         assert play.x < paste.x + paste.w && play.y < paste.y + paste.h && paste.y < play.y + play.h
         for msg in [Msg.TakeAndPlay, Msg.TakeCode, Msg.RenewCode] { tell_it(mut s, msg.clone()) }
         assert s.packs.is_empty() && s.offered is .Some(_) && s.page is .Open
-        tell_it(mut s, .Steady)
+        tell_it(mut s, .Steady(s.hurried))
         tell_it(mut s, .TakeCode)
         assert s.packs.len() == 1
     }
@@ -178,7 +178,7 @@ test "a pack found in Downloads is looked at before it is added, and Back return
         assert s.packs.is_empty() && s.page is .Open && s.offered is .Some(p) && p.name == s.cards[i].name
         for msg in [Msg.TakeAndPlay, Msg.TakeCode] { tell_it(mut s, msg.clone()) }
         assert s.packs.is_empty() && s.offered is .Some(_)
-        tell_it(mut s, .Steady)
+        tell_it(mut s, .Steady(s.hurried))
         assert plain_scene(s).rect_of(offer_keys(s).child("take")) is .Some(_)
         tell_it(mut s, .Back)
         assert s.page is .Open && s.offered is .None && s.cards.len() == 2 && s.packs.is_empty()
@@ -282,4 +282,21 @@ test "the page of sharing says what the link leaves out that the picture keeps" 
         let .Some(Link.Shared(l)) = read_link(s.packs[0].link()) else { assert false; return }
         assert l.mods[0].v.is_empty() && s.packs[0].shared().mods[0].v == version && s.packs[0].shared().art == "dusk"
     }
+}
+
+test "a link that brings another pack does not have it added by a press meant for the one before" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.follow("https://marrowmc.com/packs/shared/?name=Winter&mods=ember")
+    assert s.lands(5_000_000_000) && !s.lands(6_000_000_000)
+    s.follow("https://marrowmc.com/packs/shared/?name=Summer&mods=rift")
+    assert s.lands(7_000_000_000)
+    // An unrelated non-question error arriving meanwhile must not drop the offer guard early.
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Stuck { said: "x", todo: "y", log: "", fix: .MoreMemory })
+    assert s.lands(7_100_000_000)
+    for msg in [Msg.TakeAndPlay, Msg.TakeCode, Msg.RenewCode] { tell_it(mut s, msg.clone()) }
+    assert s.packs.is_empty() && s.offered is .Some(p) && p.name == "Summer"
+    assert !s.lands(7_700_000_000)
+    tell_it(mut s, .TakeCode)
+    assert s.packs.len() == 1 && s.packs[0].name == "Summer"
 }

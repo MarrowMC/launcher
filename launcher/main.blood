@@ -429,7 +429,6 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         for wish in std.mem.take(mut s.renewal.wishes) { let _ = long.wishes.send(wish.clone()) }
         if s.renewal.left { return 0 }
         while words.try_recv() is .Ok(w) { s.hear(w); r.invalidate(.Main) }
-        let lands = s.lands(std.sys.Clock.now())
         if std.mem.take(mut s.to_copy) is .Some(text) { let _ = r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
         if s.to_paste {
             s.to_paste = false
@@ -439,6 +438,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             s.pasted_text(text, on)
             r.invalidate(.Main)
         }
+        let lands = s.lands(std.sys.Clock.now())
         s.now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
         // One that a press brought has a timer of its own. This is for all the others.
         let fading = s.fading()
@@ -534,7 +534,7 @@ pub fn main() -> u8 {
             _ => {}
         }
         if !a.pose.is_empty() { s.pose(a.pose) }
-        if !a.get.is_empty() { for pack in [false, true] { if s.catalogue.find(a.get, pack) is .Some(at) { update(mut s, .AddEntry(at), mut ui.Cmds.new<Msg>()) } } }
+        if !a.get.is_empty() { for pack in [false, true] { if s.catalogue.find(a.get, pack) is .Some(at) { update(mut s, .AddEntry(at), mut ui.Cmds.new<Msg>()) } }; update(mut s, .Steady(s.hurried), mut ui.Cmds.new<Msg>()) }
         if !a.card.is_empty() {
             s.offer(a.card)
             if a.art.starts_with(OWN) {

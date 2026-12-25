@@ -22,6 +22,8 @@ pub enum Stand {
     None
     Using
     Checking
+    /// Nobody has built it yet, so it cannot be had.
+    Waits
     Use
     /// The pack does not have the mod, and can have it with this version.
     Add
@@ -34,16 +36,20 @@ pub fn State.release_way(s: State, entry: u64, i: u64) -> Stand {
     if e.pack || is_shader(e.id) || i >= e.releases.len() { return .None }
     let r = e.releases[i]
     let checking = s.picking is .Some(c) && c.pack == s.packs[ix].id && c.id == e.id && c.version == r.version
+    // A version is published before it is built, and what the entry goes by is the newest that is.
+    let unbuilt = newer(r.version, e.version()) || (e.ready == .Some(false) && r.version == e.version() && !s.here_at(e.id, r.version))
     let .Some(at) = s.packs[ix].index(e.id) else {
         // On its way, or not to be had, is what the page's own key says.
         if !(s.standing(entry) is .Add) || (!r.game.is_empty() && r.game != s.packs[ix].game) { return .None }
-        return if checking { .Checking } else { .Add }
+        return if checking { .Checking } else if unbuilt { .Waits } else { .Add }
     }
     if !s.packs[ix].items[at].dir.is_empty() || (!r.game.is_empty() && r.game != s.packs[ix].game) { return .None }
-    // A pack that never played has the newest.
-    let has = s.packs[ix].items[at].version
-    if has == r.version || (has.is_empty() && i == 0) { return .Using }
-    if checking { .Checking } else { .Use }
+    // A pack that never played has the newest that is built, or else the one that is here.
+    let has = s.packs[ix].items[at].version.clone()
+    if has.is_empty() && e.ready == .Some(false) { has = match s.stock_at.lookup(e.id) { .Some(o) => s.stock[o].version.clone(), .None => "" } }
+    else if has.is_empty() { has = e.version() }
+    if has == r.version { return .Using }
+    if checking { .Checking } else if unbuilt { .Waits } else { .Use }
 }
 
 /// Looks a version up for the pack on hand. Picking another one meanwhile is what counts.

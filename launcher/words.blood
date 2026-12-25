@@ -106,10 +106,16 @@ priv const LANDED_NS: u64 = 600_000_000
 /// Notes when a question comes up. It stands where Play and Stop do, so for a moment a press there was
 /// meant for those. Returns whether that moment is still going on at `ns`.
 pub fn State.lands(mut s: State, ns: u64) -> bool {
-    if s.landed_turn != s.trouble_turn {
-        s.landed_turn = s.trouble_turn
-        s.landed = s.trouble is .Some(t) && t.waits()
+    // A link can bring another pack under the pointer that was about to add the one before.
+    let offer = s.landed_offer != s.offer_turn && s.offered is .Some(_)
+    s.landed_offer = s.offer_turn
+    let trouble = s.landed_turn != s.trouble_turn
+    s.landed_turn = s.trouble_turn
+    if offer || (trouble && s.trouble is .Some(t) && t.waits()) {
+        s.landed = true
         s.landed_ns = ns
+    } else if trouble && s.offered is .None {
+        s.landed = false
     }
     if s.landed && ns >= s.landed_ns && ns - s.landed_ns >= LANDED_NS { s.landed = false }
     s.landed

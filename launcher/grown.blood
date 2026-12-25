@@ -32,8 +32,7 @@ pub fn State.suggested(s: State, entry: u64) -> Option<u64> {
     if !e.pack || !is_shader(e.suggests) { return .None }
     let at = s.catalogue.find(e.suggests)?
     let game = match s.made_from(entry) { .Some(ix) => s.packs[ix].game.clone(), .None => e.games.get_cloned(0)? }
-    let look = s.catalogue.entries[at]
-    if !look.runs_on(game) || s.waits(at) || look.needs.any({ n => !s.waits_for(n).is_empty() }) { return .None }
+    if !s.catalogue.entries[at].runs_on(game) || s.waits(at) { return .None }
     .Some(at)
 }
 
@@ -49,7 +48,7 @@ pub fn State.takes_suggested(s: State, entry: u64) -> bool {
 priv fn suggest(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     let .Some(at) = s.suggested(entry) else { return }
     let (id, pack) = (s.catalogue.entries[at].id.clone(), s.catalogue.entries[entry].id.clone())
-    if s.left == id { return }
+    if s.spent.contains(id) { return }
     let had = s.takes_suggested(entry)
     if had { s.leaves(id, mut cmds) } else { s.pressed(at) }
     let .Some(ix) = s.made_from(entry) else {
