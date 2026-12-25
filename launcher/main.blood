@@ -189,12 +189,12 @@ priv fn held_by(mut r: ui.app.Runner<Win, Msg>) -> ui.Id {
 }
 
 /// Gives the pointer the shape of what it is over.
-priv fn point(mut r: ui.app.Runner<Win, Msg>, turn: u64) needs { ui.WindowHost } {
+priv fn point(mut r: ui.app.Runner<Win, Msg>, s: State) needs { ui.WindowHost } {
     let .Some(ix) = r.find_slot(.Main) else { return }
     let .Some(slot) = r.take_slot(ix) else { return }
     let on = slot.session.scene.hovered()
     r.restore_slot(ix, move slot)
-    let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(pointer_for(on, turn)) } }
+    let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(pointer_for(on, s.turn, s.card_lines())) } }
 }
 
 /// Lets the oldest pictures of a kind go until at most `most` are left.
@@ -264,7 +264,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         rolled = roll(mut r, mut s, rolled)
         let on = focus_of(mut r)
         if on != s.focus { s.focus = on; r.invalidate(.Main) }
-        point(mut r, s.turn)
+        point(mut r, s)
         let host = r.window_handle(.Main)
         if turns == 1 {
             s.shown = true
@@ -279,10 +279,10 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             for what in std.mem.take(mut s.sills) { frame_act(what) }
         }
         if std.mem.replace(mut s.forward, false) { come_forward() }
-        // Somebody who was away from the library may have been making something.
+        // Somebody who was away from their own mods may have been making something.
         let front = if a.shot.is_empty() { is_in_front() } else { true }
         let returned = front && !was_front
-        if returned && s.page is .Library { s.seek_made() }
+        if returned && s.page is .Browse { s.seek_made() }
         was_front = front
         if std.mem.replace(mut s.settled, false) && a.shot.is_empty() { fit(mut r, mut s) }
         for key in s.wanted { if asks.send(Ask { key: key.clone(), dot: dots(s.scale()), host }) is .Ok(_) { s.waiting += 1 } }
@@ -357,7 +357,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     s.took = shots.clone()
                     for art in shots { s.want("${art}@card") }
                 }
-                .Dropped { id, stock, freed, error } => s.dropped(id, stock, freed, error)
+                .Dropped { id, stock, error } => s.dropped(id, stock, error)
                 .Kept(stock) => s.take_stock(stock)
                 .Chose { dir, names, ids } => s.chose(dir, names, ids)
                 .Brought { id, stock, chosen } => s.brought(id, stock, mut ui.Cmds.new<Msg>(), chosen)
@@ -368,9 +368,10 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                     else if found is .Some(all) { s.take_made(all) }
                 }
                 .Weighed(spare) => s.spare = spare
-                .Tidied(spare) => {
+                .Tidied { bytes, stock } => {
                     s.spare = store.Spare { files: 0, bytes: 0 }
-                    s.note("Deleted ${size_of(spare.bytes)}.")
+                    s.take_stock(stock)
+                    s.note("Deleted ${size_small(bytes)}.")
                 }
                 .Handed(shared) => {
                     s.show_offer(shared)
@@ -441,6 +442,7 @@ pub fn main() -> u8 {
         let none: Vec<Pack> = []
         let (packs, bad) = if a.card.is_empty() && !a.proof { read_packs(root) } else { (move none, 0u64) }
         let s = State.open(known(art_dir(), root), move packs, now)
+        s.unread = bad
         s.settings = read_settings(root)
         s.way = way_in()
         s.newest = game.read_newest(last_answer(root, "runtime.json") ?? "")
@@ -468,7 +470,8 @@ pub fn main() -> u8 {
                 if a.at < all.len() { s.go(.Mod(all[a.at])) }
             }
             "adding" => { s.show_browse(); s.open_choices() }
-            "library" => s.enter(.Library)
+            // What that page had is here now.
+            "library" => update(mut s, .BrowseFor(.Local), mut ui.Cmds.new<Msg>())
             "packs" => s.enter(.Packs)
             "edit" => s.go(.Pack)
             "account" => s.enter(.Account)
@@ -483,9 +486,9 @@ pub fn main() -> u8 {
         match a.tab {
             "versions" => { s.go(.Pack); s.tab = .Versions }
             "worlds" => { s.tab = .Worlds; if s.at is .Some(ix) { s.show_pack(ix) } }
-            "mods" => update(mut s, .Keep(.Mods), mut ui.Cmds.new<Msg>())
-            "shaders" => update(mut s, .Keep(.Shaders), mut ui.Cmds.new<Msg>())
-            "yours" => update(mut s, .Keep(.Yours), mut ui.Cmds.new<Msg>())
+            "mods" => update(mut s, .List(.Mods), mut ui.Cmds.new<Msg>())
+            "shaders" => update(mut s, .List(.Shaders), mut ui.Cmds.new<Msg>())
+            "yours" | "local" => update(mut s, .List(.Local), mut ui.Cmds.new<Msg>())
             "setup" => { s.tab = .Setup; if s.at is .Some(ix) { s.show_pack(ix) } }
             _ => {}
         }
@@ -502,7 +505,7 @@ pub fn main() -> u8 {
             s.wanted = [key.clone() for key in s.wanted if key != BONE && key != SMALL_BONE]
         }
         s.follow(a.link)
-        if !a.find.is_empty() { s.search.set(a.find); s.refind() }
+        if !a.find.is_empty() { s.search.set(a.find); s.research() }
         if bad > 0 { s.note("${count_of(bad, "pack", "packs")} could not be read. Nothing was changed.") }
         let jobs = std.sync.Channel.new<Keep>(0)
         let chores = std.sync.Channel.new<Sent>(0)

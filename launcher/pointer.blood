@@ -13,7 +13,7 @@ priv fn is_ground(id: ui.Id) -> bool {
 }
 
 priv fn is_field(id: ui.Id) -> bool {
-    for f in [search_id(), sought_id(), kept_id(), within_id(), code_id(), name_id(), note_id(), search_ask_id(), code_ask_id()] { if id == f { return true } }
+    for f in [search_id(), sought_id(), within_id(), code_id(), name_id(), note_id(), search_ask_id(), code_ask_id()] { if id == f { return true } }
     false
 }
 
@@ -25,10 +25,20 @@ priv fn is_compare(id: ui.Id, turn: u64) -> bool {
     id == page.child(mod).child("all").child("compare") || id == ui.key("root").child("large").child("place").child("show").child("compare")
 }
 
-/// `on` is what the pointer is over, or none, on the page opened as number `turn`.
-pub fn pointer_for(on: ui.Id, turn: u64) -> ui.PointerCursor {
+/// The pairs of pictures among the shaders in sight.
+pub fn State.card_lines(s: State) -> Vec<ui.Id> {
+    if !(s.page is .Browse) || !(s.sort is .Shaders) { return [] }
+    let n = s.across()
+    let list = page_id().child("body").child("room").child("results").child("list")
+    let (first, end) = s.results_seen()
+    [list.index(s.own.len() + i / n).child("at").index(i).child("card").child("compare") for i in first..end]
+}
+
+/// `on` is what the pointer is over, or none, on the page opened as number `turn`, and `cards` the
+/// pairs of pictures in a list.
+pub fn pointer_for(on: ui.Id, turn: u64, cards: Vec<ui.Id> = []) -> ui.PointerCursor {
     if on.is_none() || is_ground(on) { return .Default }
     if is_field(on) { return .Text }
-    if is_compare(on, turn) { return .ResizeEW }
+    if is_compare(on, turn) || cards.contains(on) { return .ResizeEW }
     .Pointer
 }

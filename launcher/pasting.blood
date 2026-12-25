@@ -5,14 +5,13 @@ namespace launcher
 
 /// The fields there are.
 @derive(Copy, Eq, Show)
-pub enum Field { Search, Within, Kept, Sought, Name, Note, Code }
+pub enum Field { Search, Within, Sought, Name, Note, Code }
 
 /// The field on this page that has the keyboard.
 pub fn State.field_at(s: State, on: ui.Id) -> Option<Field> {
     if on.is_none() { return .None }
     match s.page {
         .Browse => if on == search_id() || on == search_ask_id() { .Some(.Search) } else { .None }
-        .Library => if on == kept_id() { .Some(.Kept) } else { .None }
         .Packs => if on == sought_id() { .Some(.Sought) } else { .None }
         .Open => if on == code_id() || on == code_ask_id() { .Some(.Code) } else { .None }
         .Pack => if on == name_id() { .Some(.Name) } else if on == within_id() { .Some(.Within) } else if on == note_id() { .Some(.Note) } else { .None }
@@ -24,7 +23,6 @@ priv fn State.text_in(s: State, f: Field) -> str {
     match f {
         .Search => s.search.value.clone()
         .Within => s.within.value.clone()
-        .Kept => s.kept.value.clone()
         .Sought => s.sought.value.clone()
         .Name => s.name.value.clone()
         .Note => s.note.value.clone()
@@ -47,10 +45,9 @@ pub fn State.typed(mut s: State, f: Field, was: str) {
             s.settle_news()
             // Whoever begins to look for something wants it whatever kind it is.
             if was.trim().is_empty() && !s.search.value.trim().is_empty() { s.kind = .None }
-            s.refind()
+            s.research()
         }
         .Within => if s.within.value != was { s.remod(false) }
-        .Kept => if s.kept.value != was { s.repile(false) }
         .Sought => if s.sought.value != was { s.reshelve(false) }
         .Name => {
             let .Some(ix) = s.at else { return }
@@ -65,13 +62,29 @@ pub fn State.typed(mut s: State, f: Field, was: str) {
     }
 }
 
+/// Where a field that things are looked for in is on its page.
+priv fn field_id(f: Field) -> Option<ui.Id> {
+    match f { .Search => .Some(search_id()), .Within => .Some(within_id()), .Sought => .Some(sought_id()), .Name | .Note | .Code => .None }
+}
+
+/// Takes the words out of a field that things are looked for in.
+pub fn State.clear_field(mut s: State, f: Field) {
+    let was = s.text_in(f)
+    match f {
+        .Search => s.search.set("")
+        .Within => s.within.set("")
+        .Sought => s.sought.set("")
+        .Name | .Note | .Code => return
+    }
+    s.typed(f, was)
+}
+
 priv fn State.paste_in(mut s: State, f: Field, text: str) {
     s.hushed = false
     let was = s.text_in(f)
     let _ = match f {
         .Search => s.search.paste(text)
         .Within => s.within.paste(text)
-        .Kept => s.kept.paste(text)
         .Sought => s.sought.paste(text)
         .Name => s.name.paste(text)
         .Note => s.note.paste(text)

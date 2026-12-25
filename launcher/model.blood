@@ -6,10 +6,7 @@ namespace launcher
 
 /// `Mod` holds a catalogue index, and `Maker` one by the person it shows.
 /// `Home` is the open pack ready to play, and `Pack` is what is in it.
-@derive(Copy, Eq, Show) pub enum Page { Home, Browse, Library, Packs, Pack, Mod(u64), Maker(u64), Share, Open, Account, Settings }
-
-/// The parts of the library. `Yours` is what the player is making.
-@derive(Copy, Eq, Show) pub enum Part { All, Mods, Shaders, Yours }
+@derive(Copy, Eq, Show) pub enum Page { Home, Browse, Packs, Pack, Mod(u64), Maker(u64), Share, Open, Account, Settings }
 
 /// The parts of a pack's page.
 @derive(Copy, Eq, Show) pub enum Tab { Mods, Worlds, Versions, Setup }
@@ -18,7 +15,6 @@ pub enum Msg {
     Window(ui.WindowInfo)
     Home
     Browse
-    Library
     Packs
     Account
     SignIn(account.Way)
@@ -58,19 +54,21 @@ pub enum Msg {
     NewPack
     Rename(ui.FieldChange)
     Search(ui.FieldChange)
-    /// Lists mods, whole packs or shaders.
+    /// Lists mods, whole packs, shaders or the player's own mods.
     List(Sort)
     /// Somebody pressed a field that had the keyboard without saying so.
     Begin(Field)
+    /// Takes the words out of a field, which has the keyboard then.
+    Clear(Field)
     /// Opens Browse at one kind of thing.
     BrowseFor(Sort)
     Filter(Option<Kind>)
+    /// Lists only what is on this computer, or everything again.
+    OnlyHere
     /// Opens or closes the choice of pack that mods are added to, and makes it.
     Into
     AddTo(u64)
     IntoNew
-    /// What is downloaded goes to the library and to no pack.
-    IntoNone
     StepChoice(i64)
     TakeChoice
     /// Looks through the open pack's mods.
@@ -93,24 +91,19 @@ pub enum Msg {
     AddPointed
     /// Adds by catalogue index, from anywhere.
     AddEntry(u64)
-    /// Downloads an entry, or all that a pack still lacks.
-    GetEntry(u64)
+    /// Downloads all that a pack still lacks.
     GetPack(u64)
     /// Calls the download with this number off.
     CallOff(u64)
-    /// Takes a mod out of the library.
+    /// Takes away a shader pack the player brought.
     LetGo(str)
-    /// Looks through the library.
-    Kept(ui.FieldChange)
-    /// Shows one part of the library.
-    Keep(Part)
     /// Look for one's own mods in a folder of the player's choice, or no longer in one of those.
     AddFolder
-    /// Leaves a mod of the player's out of the library, or everything in a folder.
+    /// Leaves a mod of the player's out of the list, or everything in a folder.
     HideMade(u64)
     HideIn(str)
-    /// Shows what is hidden, at the end of the player's own.
-    ToHidden
+    /// Shows what is hidden, or folds it away again.
+    Unfold
     /// Brings back what was hidden, by its place in the settings.
     Unhide(u64)
     DropFolder(u64)
@@ -325,11 +318,15 @@ pub struct State {
     pub kind: Option<Kind> = .None
     /// How many answer the search in each kind.
     pub counts: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0]
+    /// How many mods there are of each kind, whatever is searched for.
+    pub kinds: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    /// Whether Browse lists only what is on this computer.
+    pub only_here: bool = false
     /// How many of each sort the search fits.
-    pub fitting: [u64; 3] = [0, 0, 0]
+    pub fitting: [u64; 4] = [0, 0, 0, 0]
     /// Whether Play was pressed only just now.
     pub hasty: bool = false
-    /// Something just left the library, and the row after it slid under the pointer.
+    /// Something just left a list, and the row after it slid under the pointer.
     pub slid: bool = false
     /// What was taken out of a pack a moment ago: an id, or the folder of one's own mod.
     pub left: str = ""
@@ -346,22 +343,20 @@ pub struct State {
     pub ungets: Vec<u64> = []
     /// How many of those have yet to come back.
     pub out_getting: u64 = 0
-    /// Whether what is downloaded goes to the library alone.
-    pub loose: bool = false
     /// What is on this computer, where each is in that list, and the window onto what its search fits.
     pub stock: Vec<store.Stock> = []
     pub stock_at: Map<str, u64> = Map.new()
     /// It has been looked up what is downloaded.
     pub stocked: bool = false
-    pub kept: ui.TextField = ui.TextField {}
+    /// Which of those are the player's own shader packs that fit the search, by name.
+    pub own: Vec<u64> = []
+    /// Whether what the player has hidden shows, under the line that says how much that is.
+    pub unfolded: bool = false
+    /// The player's own mods that fit the search, as rows, and the window onto them.
     pub pile: Vec<Shelved> = []
     pub piles: ui.VList
     /// Mods being made on this computer, the last edited first.
     pub made: Vec<smith.Made> = []
-    /// Which part of the library is open.
-    pub keep: Part = .All
-    /// How many in each part of the library fit what is looked for there.
-    pub keeping: [u64; 4] = [0, 0, 0, 0]
     /// Whether a local-mod `.Seek` scan is currently running on an errand worker.
     pub seeking: bool = false
     /// Whether the folder list changed while a `.Seek` scan was running, so another must follow.
@@ -482,6 +477,8 @@ pub struct State {
     pub program: str = ""
     /// The player's own folder.
     pub user: str = ""
+    /// Packs on this computer that could not be read, so nobody knows what they use.
+    pub unread: u64 = 0
     /// Files no pack uses any more.
     pub spare: store.Spare = store.Spare { files: 0, bytes: 0 }
     /// Work for the two long workers.
@@ -608,12 +605,10 @@ pub fn State.show_browse(mut s: State) {
 pub fn State.fits(s: State, entry: u64) -> bool { s.catalogue.entries[entry].pack || s.catalogue.entries[entry].runs_on(s.game()) }
 
 /// The Minecraft that mods are being picked for.
-pub fn State.game(s: State) -> str { match s.target() { .Some(ix) => s.packs[ix].game.clone(), .None => GAME_LATEST.clone() } }
+pub fn State.game(s: State) -> str { match s.at { .Some(ix) => s.packs[ix].game.clone(), .None => GAME_LATEST.clone() } }
 
-/// Whether the pack that mods go to has it, or the library when they go nowhere else.
-pub fn State.holds(s: State, id: str) -> bool {
-    match s.target() { .Some(ix) => s.packs[ix].has(id), .None => s.loose && s.here(id) }
-}
+/// Whether the pack that mods go to has it.
+pub fn State.holds(s: State, id: str) -> bool { match s.at { .Some(ix) => s.packs[ix].has(id), .None => false } }
 
 /// Opens a page and remembers the one it was opened from.
 pub fn State.go(mut s: State, to: Page) {
@@ -662,12 +657,13 @@ pub fn State.enter(mut s: State, to: Page) {
     s.into = false
     s.large = false
     match to {
-        .Browse => if s.found_for == s.game() { s.show_found() } else { s.refind() }
-        .Home => if s.at is .Some(ix) { s.play_pack(ix) }
-        .Library => {
+        .Browse => {
+            // They may have made something since.
             s.seek_made()
             s.repile(true)
+            if s.found_for == s.game() { s.show_found() } else { s.refind() }
         }
+        .Home => if s.at is .Some(ix) { s.play_pack(ix) }
         .Packs => {
             // With few packs there is no field to see the search in, or to clear it.
             if s.packs.len() < SOUGHT_FROM { s.sought.set("") }
@@ -715,12 +711,7 @@ pub fn State.renew(mut s: State, fresh: Vec<Entry>) {
     s.turns = move kept_turns
     let keep_turn = s.turn
     s.page = moved_page(was, s.catalogue, s.page) ?? .Browse
-    let at = s.list.offset()
-    let (cursor, chosen) = (s.cursor, s.moved)
-    s.refind()
-    let _ = s.list.scroll_to(at)
-    s.cursor = std.num.min(cursor, if s.found.is_empty() { 0 } else { s.found.len() - 1 })
-    s.moved = chosen
+    s.refind_there()
     if (s.page is .Pack || s.page is .Home) && s.at is .Some(ix) { s.look_over(ix) }
     let page = s.page
     // Whoever looks at a page keeps the picture they are on, large or not, and whatever is open.
@@ -894,19 +885,57 @@ pub fn State.image(s: State, art: str, use_as: str) -> ui.ImageId {
 }
 
 /// How many results stand beside each other.
-pub fn State.across(s: State) -> u64 { if s.sort is .Shaders { cards_across(s.win) } else { 1 } }
+pub fn State.across(s: State) -> u64 { if s.sort is .Shaders { CARDS_ACROSS } else { 1 } }
 
-/// The rows that the results take.
-priv fn State.result_rows(s: State) -> ui.VList {
+/// How many rows stand before the results: the shader packs the player brought.
+pub fn State.lead(s: State) -> u64 { if s.sort is .Shaders { s.own.len() } else { 0 } }
+
+/// The rows that the results take, with those before them.
+pub fn State.result_rows(s: State) -> ui.VList {
+    if !(s.sort is .Shaders) { return rows_for(s.found.len(), ENTRY_H, list_height(s.win)) }
     let n = s.across()
-    if s.sort is .Shaders { rows_for((s.found.len() + n - 1) / n, card_row_h(s.win), std.num.max(list_height(s.win) - OWN_H, LINE_H), LINE_H) } else { rows_for(s.found.len(), ENTRY_H, list_height(s.win)) }
+    let heights = [ui.engine.units(LINE_H) for _ in 0..s.own.len()]
+    for _ in 0..(s.found.len() + n - 1) / n { heights.push(ui.engine.units(card_row_h(s.win))) }
+    let count = heights.len()
+    if count > 0 { heights[count - 1] += ui.engine.units(FOOT) }
+    ui.VList.from(count, 0, heights, [false for _ in 0..count], list_height(s.win), LINE_H)
+}
+
+/// Which results are in sight, from the first up to the one after the last.
+pub fn State.results_seen(s: State) -> (u64, u64) {
+    let at = s.list.shown()
+    let (n, lead) = (s.across(), s.lead())
+    let end = std.num.min((std.num.max(at.end, lead) - lead) * n, s.found.len())
+    (std.num.min((std.num.max(at.first, lead) - lead) * n, end), end)
 }
 
 /// Asks for the pictures on screen.
 pub fn State.show_found(mut s: State) {
-    let at = s.list.shown()
-    let n = s.across()
-    for i in at.first * n..std.num.min(at.end * n, s.found.len()) { s.want_row(s.found[i]) }
+    let (first, end) = s.results_seen()
+    for i in first..end { s.want_row(s.found[i]) }
+}
+
+/// Lists one sort of thing, all of it that fits the search.
+pub fn State.show_sort(mut s: State, sort: Sort) {
+    s.sort = sort
+    s.kind = .None
+    s.research()
+}
+
+/// Runs the search again under somebody who looks at what it found, so it stays where it is.
+pub fn State.refind_there(mut s: State) {
+    let at = s.list.offset()
+    let (cursor, chosen) = (s.cursor, s.moved)
+    s.refind()
+    let _ = s.list.scroll_to(at)
+    s.cursor = std.num.min(cursor, if s.found.is_empty() { 0 } else { s.found.len() - 1 })
+    s.moved = chosen
+}
+
+/// Looks again for what the player types, among all there is, and returns to the first of each.
+pub fn State.research(mut s: State) {
+    s.repile(false)
+    s.refind()
 }
 
 /// Asks for the pictures in an entry's row.
@@ -921,7 +950,7 @@ priv fn State.want_row(mut s: State, entry: u64) {
     // Its page says whether an older version is built for this computer.
     if !s.catalogue.entries[entry].pack && s.catalogue.entries[entry].ready == .Some(false) { s.ask_about(entry) }
     s.want("${art}@icon")
-    for at in 0..std.num.min(ids.len(), BROUGHT) { s.want_icon(ids[at]) }
+    for at in 0..std.num.min(ids.len(), BROUGHT + 1) { s.want_icon(ids[at]) }
 }
 
 /// Packs in the order they matter: the one played or made last comes first.
@@ -950,7 +979,7 @@ pub fn State.show_shelf(mut s: State) {
         let i = s.shelf[row]
         let ids = [m.id.clone() for m in s.packs[i].items if m.on]
         s.want("${s.packs[i].art}@icon")
-        for n in 0..std.num.min(ids.len(), BROUGHT) { s.want_icon(ids[n]) }
+        for n in 0..std.num.min(ids.len(), BROUGHT + 1) { s.want_icon(ids[n]) }
     }
 }
 
@@ -989,11 +1018,15 @@ pub fn State.remod(mut s: State, keep: bool) {
 /// Minecraft go last.
 pub fn State.refind(mut s: State) {
     s.catalogue.search(s.search.value, mut s.found)
+    s.kinds = [0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..s.catalogue.entries.len() { if s.catalogue.entries[i].sort() is .Mods { s.kinds[s.catalogue.entries[i].kind.place()] += 1 } }
     for i in 0..s.counts.len() { s.counts[i] = 0 }
     let picked: u64 = 0
-    s.fitting = [0, 0, 0]
+    // How many of the player's own fit is known already.
+    for i in 0..Sort.Local.place() { s.fitting[i] = 0 }
     for i in 0..s.found.len() {
         let entry = s.found[i]
+        if s.only_here && !s.is_here(entry) { continue }
         let sort = s.catalogue.entries[entry].sort()
         s.fitting[sort.place()] += 1
         if sort != s.sort { continue }
@@ -1011,6 +1044,8 @@ pub fn State.refind(mut s: State) {
     }
     for i in 0..late.len() { s.found[kept + i] = late[i] }
     if s.search.value.is_empty() && s.kind is .None { s.found = s.parts_last() }
+    // A shader is chosen by how it looks, so those that cannot be seen come after the others.
+    if s.sort is .Shaders { s.found = s.unseen_last() }
     s.list = s.result_rows()
     s.cursor = 0
     s.moved = !s.search.value.is_empty()
@@ -1025,13 +1060,21 @@ priv fn State.parts_last(s: State) -> Vec<u64> {
     move first
 }
 
+/// What was found, with everything that has no picture at the end.
+priv fn State.unseen_last(s: State) -> Vec<u64> {
+    let first = [i for i in s.found if !s.catalogue.entries[i].art.is_empty()]
+    for i in s.found { if s.catalogue.entries[i].art.is_empty() { first.push(i) } }
+    move first
+}
+
 /// Moves the list no further than it takes to show the cursor's whole row.
 pub fn State.reveal(mut s: State) {
     if s.found.is_empty() { return }
-    let row = s.cursor / s.across()
+    let row = s.lead() + s.cursor / s.across()
     let top = s.list.rows.top(row)
     let end = top + s.list.rows.height(row)
-    if top < s.list.offset() { let _ = s.list.scroll_to(top) }
+    // What stands before the first result shows with it.
+    if top < s.list.offset() { let _ = s.list.scroll_to(if s.cursor < s.across() { s.list.rows.top(0) } else { top }) }
     if end > s.list.offset() + s.list.view { let _ = s.list.scroll_to(end - s.list.view) }
 }
 
@@ -1047,8 +1090,6 @@ pub fn search_ask_id() -> ui.Id { page_id().child("head").child("line").child("f
 /// Overlay id for the shared-pack code field while its caret stays hidden.
 pub fn code_ask_id() -> ui.Id { page_id().child("open").child("all").child("find").child("ask") }
 pub fn within_id() -> ui.Id { page_id().child("head").child("tabs").child("within").child("well").child("cut").child("floor").child("find") }
-/// Element id of the library search field.
-pub fn kept_id() -> ui.Id { page_id().child("head").child("line").child("kept").child("cut").child("floor").child("find") }
 pub fn sought_id() -> ui.Id { page_id().child("head").child("air").child("sought").child("well").child("cut").child("floor").child("find") }
 pub fn note_id() -> ui.Id { page_id().child("versions").child("all").child("draft").child("note").child("cut").child("floor").child("text") }
 pub fn code_id() -> ui.Id { page_id().child("open").child("all").child("find").child("cut").child("floor").child("code") }

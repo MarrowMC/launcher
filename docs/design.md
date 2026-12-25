@@ -13,18 +13,19 @@ What has been decided for the launcher. A change to one of these is a decision, 
 
 ## Mods made on this computer
 
-- They always appear in the library, beside the ones from the registry, and are marked as local.
+- They have a tab of their own in Browse, Local, which is there as soon as one was found or a folder was added.
 - A saved change is built and loaded into the running game by itself. A change that needs a restart says so.
 - A build that fails says why, and the last one that worked stays loaded.
 - The tools that build them are for people who make mods. The launcher does not ship them.
 - A local mod never leaves the computer with a shared pack.
-- The library finds local mods by itself. A tool that makes mods nobody plays, such as probes or copies for a test, puts an empty file named `.marrow-hide` in the folder it makes them in. The library then leaves out that folder and all in it, unless the player adds the folder by hand.
+- The launcher finds local mods by itself. A tool that makes mods nobody plays, such as probes or copies for a test, puts an empty file named `.marrow-hide` in the folder it makes them in. The launcher then leaves out that folder and all in it, unless the player adds the folder by hand.
 
 ## The look
 
 - Big plain words in the dark on the left, one printed picture on the right, one main key, one quiet key.
 - Geist only. No pixel face, and no monospace as decoration.
-- The side has places with names: Play, Browse, Library, Packs, then Settings and Account at the foot.
+- The side has places with names: Play, Packs, Browse, then Settings and Account at the foot.
+- Browse has everything there is to add: Mods, Packs, Shaders and Local. A player's own shader packs stand with the other shaders. A row's key speaks only of the pack that things go to.
 - Mods and modpacks are lists: an icon, a name, who made it, a line about it, and filters beside the list.
 - A pack's world is printed in bone at rest. Full colour is for when the game is running.
 - Keys are raised, with a darker lower edge. Fields are the same idea turned over, cut into the page.

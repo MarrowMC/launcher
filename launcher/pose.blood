@@ -26,16 +26,25 @@ pub fn State.pose(mut s: State, how: str) {
             s.broken.insert(m.dir.clone(), "lib.blood, line 41: there is nothing called `glow_radius`")
             s.take_made([m, old])
             s.remod(true)
+            if s.page is .Browse { s.show_sort(.Local) }
         }
-        // Many mods of the player's own, one of them just hidden.
-        "hidden" => {
+        // Only what is on this computer.
+        "here" => { s.only_here = true; s.refind() }
+        // Many mods of the player's own, one of them just hidden, and with all that is hidden in sight.
+        "hidden" | "opened" => {
             let old = s.posed("pipes", "Copper Pipes", "Pipes that carry water, lava and items.", 90)
             old.games = ["27.1"]
             let all: Vec<smith.Made> = [s.posed("lantern", "Lantern", "Lanterns that light the way in front of you.", 1), s.posed("tests/glow-probe", "Glow Probe", "", 3), s.posed("tests/tick-probe", "Tick Probe", "", 5), s.posed("tests/copy/lantern-2", "Lantern Copy", "", 6), s.posed("weather", "Weather Vane", "A vane that turns before the rain comes.", 30), old]
             s.take_made(all)
+            if s.page is .Browse { s.show_sort(.Local) }
             let cmds = ui.Cmds.new<Msg>()
             update(mut s, .HideMade(1), mut cmds)
             s.slid = false
+            if how == "opened" {
+                s.notice = .None
+                s.settings.folders = ["${s.user}/art/lanterns"]
+                update(mut s, .Unfold, mut cmds)
+            }
         }
         // A kind that nobody has made anything of.
         "bare" => { s.kind = .Some(.Decoration); s.refind(); s.show_browse() }

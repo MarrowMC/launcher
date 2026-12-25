@@ -35,7 +35,7 @@ test "the side goes everywhere, and a pack opens ready to play" {
     let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
     let sh = ui.FakeShell {}
     let rail = ui.key("root").child("body").child("rail")
-    for (key, page) in [("browse", Page.Browse), ("library", Page.Library), ("packs", Page.Packs), ("account", Page.Account), ("play", Page.Home)] {
+    for (key, page) in [("browse", Page.Browse), ("packs", Page.Packs), ("account", Page.Account), ("play", Page.Home)] {
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
         w.input_with(mut s, .Activate { id: rail.child(key) }, paint, react)
         assert s.page == page
@@ -66,12 +66,12 @@ test "the wheel scrolls the packs, and a click opens the one under it" {
 test "the wheel rolls a list from anywhere on its page, its title and tabs too" {
     let many = [Item { id: "m${100 + i}", name: "Mod ${i}", version: "1.0.0" } for i in 0..100]
     let s = State.open(sample(100), [Pack { id: "p${1_000 + i}", name: "Pack ${i}", game: GAME_LATEST, items: if i == 0 { many.clone() } else { [] } } for i in 0..100], 1_000_000)
-    s.hear(.Stocked([store.Stock { id: "m${100 + i}", version: "1.0.0", bytes: 1, schema: "" } for i in 0..100]))
+    s.take_made([in_making("Own ${i}") for i in 0..100])
     s.at = .Some(0)
     let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
     let sh = ui.FakeShell {}
     for page in 0..4 {
-        match page { 0 => s.show_browse(), 1 => s.enter(.Library), 2 => s.enter(.Packs), _ => { s.at = .Some(0); s.tab = .Mods; s.go(.Pack) } }
+        match page { 0 => s.show_browse(), 1 => tell_it(mut s, .BrowseFor(.Local)), 2 => s.enter(.Packs), _ => { s.at = .Some(0); s.tab = .Mods; s.go(.Pack) } }
         w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
         // Beside the title, and over whatever the page is named by.
@@ -122,7 +122,7 @@ test "the pack a mod goes to is chosen on the mod's own page, right under its ke
         s.show_pack(0)
         if narrow { s.win.w = small.w; s.win.h = small.h }
         let one: u64 = 0
-        for i in 0..s.catalogue.entries.len() { if s.fits(i) && !s.catalogue.entries[i].pack && is_shader(s.catalogue.entries[i].id) == shader { one = i } }
+        for i in 0..s.catalogue.entries.len() { if s.fits(i) && !s.waits(i) && !s.catalogue.entries[i].pack && is_shader(s.catalogue.entries[i].id) == shader { one = i } }
         assert is_shader(s.catalogue.entries[one].id) == shader
         s.go(.Mod(one))
         let turn = s.turn
@@ -145,13 +145,12 @@ test "the pack a mod goes to is chosen on the mod's own page, right under its ke
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
         w.input_with(mut s, .Activate { id: beside.child("add") }, paint, react)
         assert s.packs[to].has(s.catalogue.entries[one].id) && !s.packs[0].has(s.catalogue.entries[one].id)
-        // Only to the library, where it is on its way to already.
+        // Back to the first, where it is not.
         w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
         assert w.rect_of(key) == .Some(at)
-        tell_it(mut s, .Into)
-        tell_it(mut s, .IntoNone)
-        assert s.page is .Mod(_) && s.target() is .None && !s.into
+        tell_it(mut s, .AddTo(0))
+        assert s.page is .Mod(_) && s.at == .Some(0) && !s.into
         w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
         assert w.rect_of(key) == .Some(at)
@@ -189,7 +188,7 @@ test "Enter plays, and Ctrl+Z takes back what was just done" {
     let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
-    w.input_with(mut s, .Key { key: .Char { ch: '4' }, mods: ui.Mods { cmd: true } }, paint, react)
+    w.input_with(mut s, .Key { key: .Char { ch: '2' }, mods: ui.Mods { cmd: true } }, paint, react)
     assert s.page is .Packs
     s.show_pack(0)
     update(mut s, .DeletePack, mut ui.Cmds.new<Msg>())
@@ -405,9 +404,11 @@ test "the pointer is a hand wherever a press does something, and nowhere else" {
         s.made = [in_making("M${i}", if i == 1 { "1.21.1" } else { GAME_LATEST }) for i in 0..7]
         let sh = ui.FakeShell {}
         let fields: u64 = 0
-        for (page, tab, open) in [(Page.Home, Tab.Mods, false), (Page.Browse, Tab.Mods, false), (Page.Browse, Tab.Mods, true), (Page.Library, Tab.Mods, false), (Page.Packs, Tab.Mods, false), (Page.Pack, Tab.Mods, false), (Page.Pack, Tab.Versions, false), (Page.Pack, Tab.Setup, false), (Page.Mod(0), Tab.Mods, false), (Page.Account, Tab.Mods, false), (Page.Settings, Tab.Mods, false), (Page.Share, Tab.Mods, false), (Page.Open, Tab.Mods, false)] {
+        for (page, tab, open) in [(Page.Home, Tab.Mods, false), (Page.Browse, Tab.Mods, false), (Page.Browse, Tab.Mods, true), (Page.Browse, Tab.Worlds, false), (Page.Packs, Tab.Mods, false), (Page.Pack, Tab.Mods, false), (Page.Pack, Tab.Versions, false), (Page.Pack, Tab.Setup, false), (Page.Mod(0), Tab.Mods, false), (Page.Account, Tab.Mods, false), (Page.Settings, Tab.Mods, false), (Page.Share, Tab.Mods, false), (Page.Open, Tab.Mods, false)] {
             s.page = page
             s.tab = tab
+            // Once with the player's own mods.
+            if page is .Browse { s.show_sort(if tab is .Worlds { .Local } else { .Mods }) }
             s.enter(page)
             s.into = open
             if open { s.open_choices() }
@@ -612,7 +613,7 @@ test "the keys of the window are there only without the system's title, and work
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
     assert w.rect_of(sill_id("shut")) is .None
     s.framed = true
-    for page in [Page.Home, .Browse, .Library, .Packs, .Settings, .Account] {
+    for page in [Page.Home, .Browse, .Packs, .Settings, .Account] {
         s.enter(page)
         w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)

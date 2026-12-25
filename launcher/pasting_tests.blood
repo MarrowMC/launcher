@@ -1,5 +1,38 @@
 namespace launcher
 
+test "a key in the field takes the words out again, and the keyboard stays there" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.show_browse()
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    let clear = page_id().child("head").child("line").child("find").child("over").child("clear")
+    let at = w.rect_of(search_id()) ?? assert false
+    assert w.rect_of(clear) is .None
+    let all = s.found.len()
+    s.search.set("ember")
+    s.refind()
+    w.invalidate()
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    assert s.found.len() < all && w.rect_of(clear) is .Some(_)
+    // The words stand where the hint stood.
+    assert w.rect_of(search_id()) is .Some(now) && now.x == at.x && now.y == at.y
+    // Also while the field has the keyboard without saying so, and by a press where the key is.
+    s.hushed = true
+    w.invalidate()
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    let key = w.rect_of(clear) ?? assert false
+    let (x, y) = (key.x + key.w / 2.0, key.y + key.h / 2.0)
+    w.input_with(mut s, .Down { x, y }, paint, react)
+    w.input_with(mut s, .Up { x, y }, paint, react)
+    assert s.search.value.is_empty() && s.found.len() == all && !s.hushed
+    // The same for the other fields there are to look in.
+    for f in [Field.Within, Field.Sought] { assert field_id(f) is .Some(_) }
+    s.sought.set("zz")
+    s.clear_field(.Sought)
+    assert s.sought.value.is_empty()
+}
+
 /// Puts the keyboard on `on` and pastes `text` there, as the window does.
 priv fn paste_at(mut s: State, mut w: ui.Scene<Msg>, on: ui.Id, text: str) {
     let sh = ui.FakeShell {}
@@ -22,9 +55,6 @@ test "what is pasted goes into the field that has the keyboard, in every field t
     assert s.search.value == "emb" && !s.found.is_empty() && s.found.all({ i => s.catalogue.entries[i].name == "Ember" })
     paste_at(mut s, mut w, search_id(), "er")
     assert s.search.value == "ember"
-    tell_it(mut s, .Library)
-    paste_at(mut s, mut w, kept_id(), "zz")
-    assert s.kept.value == "zz"
     tell_it(mut s, .Packs)
     paste_at(mut s, mut w, sought_id(), "Pack 3")
     assert s.sought.value == "Pack 3" && s.shelf.len() == 1

@@ -33,12 +33,54 @@ test "each tab lists its own, and says what the others have" {
     assert s.found.len() == 3 && !s.found.any({ i => !is_shader(s.catalogue.entries[i].id) })
     s.search.set("jei")
     s.refind()
-    assert s.fitting == [1, 0, 0] && s.found.is_empty()
+    assert s.fitting == [1, 0, 0, 0] && s.found.is_empty()
     s.search.set("golden")
     s.refind()
     assert s.found.len() == 1 && s.catalogue.entries[s.found[0]].id == AMBER
     tell_it(mut s, .List(.Mods))
     assert s.found.is_empty()
+}
+
+test "a shader's card shows its name and its key whole in every window, and those without a picture come last" {
+    for (w, h) in [(WINDOW_MIN_W, WINDOW_MIN_H), (WINDOW_W, WINDOW_H), (1_400.0f32, WINDOW_MIN_H), (WINDOW_MIN_W, 900.0f32)] {
+        let s = shop(one())
+        // One that cannot be seen is listed first by the registry.
+        s.catalogue.entries[at_of(s, "shader/jei")].name = "Aa"
+        s.win = ui.WindowInfo { w, h, ..s.win }
+        tell_it(mut s, .List(.Shaders))
+        s.show_browse()
+        assert s.catalogue.entries[s.found[0]].id == AMBER && s.catalogue.entries[s.found[s.found.len() - 1]].art.is_empty()
+        let scene = plain_scene(s)
+        let card = page_id().child("body").child("room").child("results").child("list").index(0).child("at").index(0).child("card")
+        let key = scene.rect_of(card.child("foot").child("way")) ?? assert false
+        let picture = scene.rect_of(card.child("compare")) ?? assert false
+        assert key.y >= picture.y + picture.h && key.y + key.h <= h && key.x + key.w <= w && picture.w >= 250.0
+        // The name is under the picture, so it is not on it as well.
+        assert scene.rect_of(card.child("compare").child("names").child("without")) is .Some(_) && scene.rect_of(card.child("compare").child("names").child("with")) is .None
+        // The way to bring one of one's own stands between the tabs and the pack.
+        let tabs = page_id().child("head").child("tabs")
+        let own = scene.rect_of(tabs.child("beside").child("line").child("key")) ?? assert false
+        let last = scene.rect_of(tabs.child("shaders")) ?? assert false
+        let into = scene.rect_of(tabs.child("into")) ?? assert false
+        assert own.x >= last.x + last.w && own.x + own.w <= into.x
+    }
+}
+
+test "the line on a shader's card can be seen to move, by its grip and by the pointer" {
+    let s = shop(one())
+    tell_it(mut s, .List(.Shaders))
+    s.show_browse()
+    let w = plain_scene(s)
+    let picture = page_id().child("body").child("room").child("results").child("list").index(0).child("at").index(0).child("card").child("compare")
+    let at = w.rect_of(picture) ?? assert false
+    let grip = w.rect_of(picture.child("hold").child("grip")) ?? assert false
+    let line = at.x + at.w * s.split(AMBER)
+    assert grip.x < line && grip.x + grip.w > line && grip.h < at.h / 2.0
+    w.input_with(mut s, .Move { x: at.x + 40.0, y: at.y + 40.0 }, paint, react)
+    assert pointer_for(w.hovered(), s.turn, s.card_lines()) is .ResizeEW
+    // Under the picture it is a card like any other, to be pressed.
+    w.input_with(mut s, .Move { x: at.x + 40.0, y: at.y + at.h + 24.0 }, paint, react)
+    assert pointer_for(w.hovered(), s.turn, s.card_lines()) is .Pointer
 }
 
 test "a shader brings Bloodstream in the same click, and one undo takes both back" {
