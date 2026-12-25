@@ -591,9 +591,10 @@ priv layer Broken(n: u64, why: net.Fault): net.Net, Asks needs { net.Net } {
     fn asked() -> u64 { asks.load(.Relaxed) }
 }
 
-/// Fetches the sounds of a game that is ready, or is `over` already, and gives whether they came and
-/// how often they were asked for.
-priv fn sounds_after(over: bool) -> (bool, u64) needs { net.Net, FakeFiles, Asks, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+/// Closes the window while the sounds of a game are coming, as `main` does: another worker is cancelled
+/// in the same scope. The game's note then says `note`. Gives whether the sounds were there when the
+/// scope was over, whether they came after it, and how often they were asked for.
+priv fn sounds_after(note: str) -> (bool, bool, u64) needs { net.Net, FakeFiles, Asks, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let step = "a step"
     let hash = std.enc.hex_str(std.crypto.sha1(step))
     let store_dir = games_dir("/m")
@@ -603,27 +604,30 @@ priv fn sounds_after(over: bool) -> (bool, u64) needs { net.Net, FakeFiles, Asks
     for dir in ["versions/one", "assets/indexes"] { std.sys.Fs.make_dir_all("${store_dir}/${dir}")? }
     std.sys.write_text("${store_dir}/versions/one/one.json", version)?
     std.sys.write_text("${store_dir}/assets/indexes/one.json", index)?
+    std.sys.Fs.make_dir_all("/m/instances/p1")?
+    std.sys.write_text("/m/instances/p1/running.txt", note)?
+    let sound = "${store_dir}/assets/objects/${hash[0..2]}/${hash}"
     scope {
-        if over { std.tasks.scope_token().cancel() }
+        let other = fork { () }
+        other.cancel()
         get_rest("/m", "one")
     }
-    (std.sys.Fs.exists("${store_dir}/assets/objects/${hash[0..2]}/${hash}")?, Asks.asked())
+    let before = std.sys.Fs.exists(sound)?
+    get_rest_after("/m", "p1", "one")
+    (before, std.sys.Fs.exists(sound)?, Asks.asked())
 }
 
 test "the game's sounds still come when closing the window broke them off" {
-    let cases: Vec<(u64, net.Fault, bool, u64)> = [
-        (0, .Cancelled, true, 1)
-        (1, .Cancelled, true, 2)
-        (2, .Cancelled, true, 3)
-        // It does not go on for ever, nor when the server is gone.
-        (99, .Cancelled, false, REST_TRIES)
-        (99, .Untrusted, false, 1)
+    let cases: Vec<(u64, net.Fault, str, bool, u64)> = [
+        (0, .Cancelled, "7 noon", true, 1)
+        // It does not go on for ever when the server is gone.
+        (99, .Untrusted, "7 noon", false, 1)
+        // Nor does anybody ask once the game is over.
+        (0, .Cancelled, "8 noon", false, 0)
     ]
-    for (n, why, came, asks) in cases {
-        provide { FakeSite.Live, Broken(n, why), std.sys.MemFs, game.Machine.Plain, std.sys.Env.Empty, std.sys.Clock.Live, std.tasks.PoolTasks } { assert sounds_after(false)? == (came, asks) }
+    for (n, why, note, came, asks) in cases {
+        provide { FakeSite.Live, Broken(n, why), std.sys.MemFs, Noon, std.sys.Env.Empty, std.sys.Clock.Live, std.tasks.PoolTasks } { assert sounds_after(note)? == (false, came, asks) }
     }
-    // Nor after the game is over.
-    provide { FakeSite.Live, Broken(1, .Cancelled), std.sys.MemFs, game.Machine.Plain, std.sys.Env.Empty, std.sys.Clock.Live, std.tasks.PoolTasks } { assert !sounds_after(true)?.0 && Asks.asked() <= 1 }
 }
 
 test "a crash over a missing or damaged game file has the next Play replace it" {

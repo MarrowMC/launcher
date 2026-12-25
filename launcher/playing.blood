@@ -94,23 +94,21 @@ priv fn get_both(home: str, s: Start, p: Pick, on: game.Platform, into: std.sync
     game.prepare(games_dir(home), s.game, on, other_games(), into)?
 }
 
-/// How often the sounds are begun again after closing the window broke them off.
-priv const REST_TRIES: u64 = 3
-
 /// Has the game's music and languages come while it is starting. Without a network the game goes
-/// without them, and the next time it is played this carries on. Closing the window breaks off every
-/// request there is, and these are the ones the game still needs, so they are asked for again. A
-/// server that does not answer is not: then the launcher ends.
+/// without them, and the next time it is played this carries on.
 priv fn get_rest(home: str, on: str) needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let steps = std.sync.Channel.new<game.Progress>(1)
     let into = steps.sink()
-    for _ in 0..REST_TRIES {
-        let r: Result<(), game.Error> = try game.finish(games_dir(home), on, other_games(), into)
-        // When the game itself is over, nobody needs them now.
-        if !(r is .Err(.Stopped)) || std.tasks.scope_cancelled() { break }
-    }
+    let _: Result<(), game.Error> = try game.finish(games_dir(home), on, other_games(), into)
     into.release()
     steps.release()
+}
+
+/// The same for the game in pack `id` that was left running when the window closed. Closing breaks off
+/// every request and cancels the scope they were made in, so this is called once that scope is over.
+/// The launcher stays for it without a window, unless the game has ended already.
+pub fn get_rest_after(home: str, id: str, on: str) needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    if runs_already(home, id) { get_rest(home, on) }
 }
 
 priv fn get_game(home: str, s: Start, p: Pick, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> game.Ready
@@ -159,8 +157,8 @@ priv fn stay_with(home: str, s: Start, c: game.Command, b: Bench, orders: std.sy
         let e: Result<game.End, game.Error> = try game.play(c, orders, into)
         who.close()
         follower.cancel()
-        // The game goes on without the launcher, and still needs its sounds.
-        if e is .Ok(.Left) { let _ = rest.join() } else { rest.cancel() }
+        // A game that goes on without the launcher gets them from `get_rest_after`.
+        rest.cancel()
         into.close()
         let _ = passer.join()
         e
@@ -253,7 +251,11 @@ priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, 
 /// The game that a launcher before this one started in this pack, when it is still going. A second one
 /// would write into the same worlds.
 priv fn already_runs(home: str, s: Start) -> Option<Word> needs { std.sys.Fs, game.Machine } {
-    if is_pack_id(s.id) && is_real_dir("${home}/instances") && game.still_runs(pack_dir(home, s.id)) { .Some(.Runs) } else { .None }
+    if runs_already(home, s.id) { .Some(.Runs) } else { .None }
+}
+
+priv fn runs_already(home: str, id: str) -> bool needs { std.sys.Fs, game.Machine } {
+    is_pack_id(id) && is_real_dir("${home}/instances") && game.still_runs(pack_dir(home, id))
 }
 
 /// A question about the worlds this game may open and what they would lose, when there is one.
