@@ -44,6 +44,45 @@ test "adding a mod fetches it and what it needs, and the key follows it to the e
     assert s.standing(rift) == .Add
 }
 
+test "a mod whose version is chosen while it is on its way is not sent for twice" {
+    let s = one_pack()
+    let ember = s.catalogue.find("ember") ?? 99
+    s.stocked = true
+    tell(mut s, .AddEntry(ember))
+    let n = s.gets.len()
+    assert s.coming.len() == 1 && s.packs[0].items[0].version.is_empty()
+    // The answer says which version that is, before the file is here.
+    s.hear(.Settled { id: "p1", game: GAME_LATEST, marrow: s.packs[0].marrow.clone(), mods: [("ember", "1.0.0")] })
+    assert s.packs[0].items[0].version == "1.0.0"
+    s.fetch_missing(0)
+    assert s.gets.len() == n && s.coming.len() == 1
+    // A later Settled for another mod of the same pack does not wipe what this download found.
+    s.hear(.Settled { id: "p1", game: GAME_LATEST, marrow: s.packs[0].marrow.clone(), mods: [("shrine", "2.0.0"), ("ember", "")] })
+    assert s.coming[0].found.len() == 1 && s.coming[0].found[0].id == "ember" && s.coming[0].found[0].version == "1.0.0"
+    s.fetch_missing(0)
+    assert s.gets.len() == n && s.coming.len() == 1
+    // An older one that the player picks meanwhile is another file.
+    let older = Item { version: "0.8.0", ..s.packs[0].items[0].clone() }
+    assert s.coming_for(s.packs[0], older) is .None && s.coming_for(s.packs[0], s.packs[0].items[0]) == .Some(0)
+    // An unversioned download for another Marrow of the same pack does not cover the new Marrow.
+    let m = one_pack()
+    m.packs[0].marrow = "0.3.6"
+    m.stocked = true
+    tell(mut m, .AddEntry(ember))
+    m.packs[0].use_marrow("0.3.7")
+    assert m.coming_for(m.packs[0], m.packs[0].items[0]) is .None
+    // Stop means all of it.
+    s.call_off(s.coming[0].n)
+    assert s.coming.is_empty()
+    s.fetch_missing(0)
+    assert s.gets.len() == n + 1 && s.coming.len() == 1
+    // Another version for another pack is another file.
+    let other = Pack { id: "p2", name: "B", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.9.0" }] }
+    s.packs.push(other)
+    s.fetch_missing(1)
+    assert s.coming.len() == 2
+}
+
 test "a mod nobody has built yet says so, stays in the pack, and is no failure" {
     let s = one_pack()
     let rift = s.catalogue.find("rift") ?? 99

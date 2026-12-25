@@ -473,6 +473,14 @@ pub fn State.hear(mut s: State, move w: Word) {
             let had: Map<str, str> = Map.new()
             for (mod, version) in mods { if !version.is_empty() { had.insert(mod.clone(), version.clone()) } }
             if had.is_empty() { return }
+            for i in 0..s.coming.len() {
+                if s.coming[i].pack != id || s.coming[i].game != game || s.coming[i].marrow != marrow { continue }
+                for (mod, version) in mods {
+                    if version.is_empty() || !s.coming[i].mods.any({ w => w.id == mod && w.version.is_empty() }) { continue }
+                    s.coming[i].found.retain { f => f.id != mod }
+                    s.coming[i].found.push(store.Wanted { id: mod.clone(), version: version.clone() })
+                }
+            }
             for i in 0..s.packs.len() {
                 if s.packs[i].id != id || s.packs[i].game != game || s.packs[i].marrow != marrow { continue }
                 let open = s.packs[i].items.any({ it => it.dir.is_empty() && it.version.is_empty() && had.contains(it.id) })
