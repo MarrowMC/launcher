@@ -42,7 +42,8 @@ priv fn unasked(m: smith.Made, trusted: Vec<str>) -> (Vec<str>, Vec<str>) {
 /// Nobody was asked about what stands there under another id, so that is not built either.
 priv fn still_allowed(m: smith.Made, s: Start, tell: std.sync.Sink<Word>) needs { std.sys.Fs } fails { Unbuilt } {
     let there = smith.look(m.dir)
-    let at = there.find_index({ now => now.id == m.id }) ?? fail Unbuilt { id: m.id.clone(), why: .Gone { dir: m.dir.clone() } }
+    let want = smith.folder_key(m.dir)
+    let at = there.find_index({ now => now.id == m.id && smith.folder_key(now.dir) == want }) ?? fail Unbuilt { id: m.id.clone(), why: .Gone { dir: m.dir.clone() } }
     let (keys, reach) = unasked(there[at], s.trusted)
     if keys.is_empty() { return }
     let _ = tell.send(.Could([(local_trust_key(there[at].dir), reach.clone())]))
