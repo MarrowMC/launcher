@@ -339,3 +339,49 @@ test "a pack that only shares a name is not the same pack" {
     s.packs[0].from = "starter"
     assert !s.packs[0].is_shared()
 }
+
+/// A keychain that answers only once the player was told it waits for them, or at once when `quick`.
+priv layer Asking(quick: bool, says: account.Secrets.Fault, words: std.sync.Channel<Word>): account.Secrets {
+    fn read(_name: str) -> Option<Vec<u8>> fails { account.Secrets.Fault } {
+        if quick { return .Some([7u8]) }
+        if words.recv_timeout(20_000_000_000) is .Ok(.Locked(true)) { fail says }
+        .None
+    }
+    fn write(_name: str, _value: [u8]) fails { account.Secrets.Fault } {
+        if !quick && !(words.recv_timeout(20_000_000_000) is .Ok(.Locked(true))) { fail .Failed }
+    }
+    fn delete(_name: str) fails { account.Secrets.Fault } {}
+}
+
+test "whoever waits at a pack is told that the keychain waits for them, and only then" {
+    for quick in [false, true] {
+        let words = std.sync.Channel.new<Word>(4)
+        let tell = words.sink()
+        provide { Asking(quick, .Refused, words), std.tasks.PoolTasks, Bell } {
+            let after: u64 = if quick { 20_000_000_000 } else { 10_000_000 }
+            provide { Patient(after, 0, tell) } {
+                let read: Result<Option<Vec<u8>>, account.Secrets.Fault> = try account.Secrets.read("a")
+                let told = words.try_recv()
+                if quick { assert read is .Ok(.Some(v)) && v == [7u8] && told is .Err(_) } else { assert read is .Err(.Refused) && told is .Ok(.Locked(false)) }
+                let written: Result<(), account.Secrets.Fault> = try account.Secrets.write("a", [1u8])
+                let after_it = words.try_recv()
+                assert written is .Ok(_) && (after_it is .Ok(.Locked(false))) == !quick
+            }
+        }
+        tell.release()
+        words.release()
+    }
+}
+
+test "a pack says that it waits for the keychain, and a no there sends nobody to sign in again" {
+    let s = two_packs()
+    s.know(account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Al" }] })
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Locked(true))
+    assert s.playing is .Some(p) && doing(s, p) == (if std.os.macos() { "macOS needs your password to go on." } else { "Unlock your keychain to go on." })
+    s.hear(.Locked(false))
+    assert s.playing is .Some(q) && doing(s, q) == "One moment."
+    let page = s.page
+    s.hear(.NoPass(.Keychain))
+    assert s.playing is .None && s.page == page && s.turned is .None && s.trouble is .Some(t) && t.id == "p1" && t.said == account.words(.Keychain)
+}
