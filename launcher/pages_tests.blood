@@ -223,6 +223,19 @@ test "a mod that a pack has but that is not here can be downloaded on its own pa
     s.packs[0].items[0].on = false
     tell_it(mut s, .GetOne(ember))
     s.packs[0].items[0].on = true
+    // Nor does one for another Minecraft, which would fetch nothing.
+    s.catalogue.entries[ember].games = ["26.1.0"]
+    assert plain_scene(s).rect_of(get) is .None
+    tell_it(mut s, .GetOne(ember))
+    assert s.gets.len() == 1
+    s.catalogue.entries[ember].games = [GAME_LATEST.clone()]
+    // Nor does a shader whose needed mod is not ready yet.
+    let glow = s.catalogue.entries.len()
+    s.catalogue.entries.push(Entry { id: "shader/glow", name: "Glow", kind: .Visuals, author: "A", summary: "s", art: "", games: [GAME_LATEST.clone()], latest: "0.0.1", needs: [BLOODSTREAM.clone()] })
+    s.packs[0].items.push(Item { id: "shader/glow", name: "Glow", version: "0.0.1" })
+    s.later.insert(BLOODSTREAM.clone(), "Not ready to play yet")
+    tell_it(mut s, .GetOne(glow))
+    assert s.gets.len() == 1
     s.hear(.Stocked([store.Stock { id: "ember", version: "0.0.1", bytes: 1, schema: "" }]))
     tell_it(mut s, .GetOne(ember))
     assert s.gets.len() == 1 && plain_scene(s).rect_of(get) is .None
