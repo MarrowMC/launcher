@@ -112,6 +112,21 @@ test "a pack counts what is on, on Play as where it is shared" {
     assert count_on(with_shaders) == "1 mod and 1 shader"
 }
 
+test "the first version counts what is on, as the line under it does" {
+    let all: Vec<Item> = [Item { id: "ember", name: "Ember", version: "1" }, Item { id: "rift", name: "Rift", version: "1", on: false }]
+    let p = Pack { id: "p1", name: "A", game: GAME_LATEST, items: all.clone() }
+    assert p.draft() == "1 mod to start with."
+    p.items = [all[1].clone()]
+    assert p.draft() == "1 mod to start with, turned off."
+    p.items = [all[1].clone(), Item { id: "own", name: "Own", version: "1", on: false }]
+    assert p.draft() == "2 mods to start with, all turned off."
+}
+
+test "nothing stands in for a single picture, and a row of them is never short of one" {
+    assert in_row(0, BROUGHT) == 0 && in_row(3, BROUGHT) == 3 && in_row(BROUGHT, BROUGHT) == BROUGHT
+    assert in_row(BROUGHT + 1, BROUGHT) == BROUGHT + 1 && in_row(BROUGHT + 2, BROUGHT) == BROUGHT
+}
+
 test "a pack without a mod from the catalogue offers no link, and one with does" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "own", name: "Own", version: "1", dir: "/dev/own" }] }], 1_000_000)
     s.play_pack(0)
