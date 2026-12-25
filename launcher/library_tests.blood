@@ -440,8 +440,61 @@ test "a mod that becomes ready while the launcher is open is looked up again" {
     assert s.gets.len() == n + 1 && s.gets[n].look && [m.id.clone() for m in s.gets[n].mods] == ["rift"]
     // Until the answer is here it still counts as not ready.
     assert s.unready(s.packs[0]) == ["Rift"]
-    s.hear(.Fetched { n: s.tickets, ids: ["rift"], missed: [], said: "" })
+    // Looking names no mods of its own in the answer, since nothing came.
+    s.hear(.Fetched { n: s.tickets, ids: [], missed: [], said: "" })
     assert s.unready(s.packs[0]).is_empty()
+}
+
+test "a look that failed, or found one of them unbuilt, clears only what it found" {
+    let s = one_pack()
+    s.packs[0].items = [Item { id: "rift", name: "Rift", version: "1.0.0" }, Item { id: "ember", name: "Ember", version: "1.0.0" }]
+    s.show_pack(0)
+    s.hear(.Fetched { n: s.tickets, ids: [], missed: [Missed { id: "rift", why: .NoBuild }, Missed { id: "ember", why: .NoBuild }], said: "" })
+    s.page = .Pack
+    s.renew(s.catalogue.entries.clone())
+    s.hear(.Fetched { n: s.tickets, ids: [], missed: [], said: "The registry did not answer." })
+    assert s.unready(s.packs[0]) == ["Rift", "Ember"]
+    s.renew(s.catalogue.entries.clone())
+    s.hear(.Fetched { n: s.tickets, ids: [], missed: [Missed { id: "rift", why: .Unseen }], said: "" })
+    assert s.unready(s.packs[0]) == ["Rift"]
+}
+
+test "a late answer for another Marrow says nothing about the pack that is open" {
+    let two: Vec<Pack> = [
+        Pack { id: "p1", name: "A", game: GAME_LATEST, marrow: "0.3.6", items: [Item { id: "rift", name: "Rift", version: "1.0.0" }] }
+        Pack { id: "p2", name: "B", game: GAME_LATEST, marrow: "0.3.7", items: [Item { id: "rift", name: "Rift", version: "1.0.0" }] }
+    ]
+    let s = State.open(sample(), two, 1_000_000)
+    s.show_pack(0)
+    let old = s.tickets
+    s.show_pack(1)
+    let now = s.tickets
+    assert now > old
+    s.hear(.Fetched { n: now, ids: [], missed: [], said: "" })
+    s.hear(.Fetched { n: old, ids: [], missed: [Missed { id: "rift", why: .NoBuild }], said: "" })
+    assert s.unready(s.packs[1]).is_empty() && s.looked.contains("rift")
+    // The same goes for a download that was meant for the other pack.
+    s.fetch(0, "Rift", s.packs[0].items.clone())
+    s.hear(.Fetched { n: s.tickets, ids: ["rift"], missed: [Missed { id: "rift", why: .NoBuild }], said: "" })
+    assert s.unready(s.packs[1]).is_empty()
+    // The first pack is looked over again once it is open again.
+    s.show_pack(0)
+    s.hear(.Fetched { n: s.tickets, ids: [], missed: [Missed { id: "rift", why: .NoBuild }], said: "" })
+    assert s.unready(s.packs[0]) == ["Rift"]
+}
+
+test "a mod that was not ready and is in no pack is one to add as soon as the list says it is built" {
+    let s = one_pack()
+    let rift = s.catalogue.find("rift") ?? 99
+    tell(mut s, .AddEntry(rift))
+    s.hear(.Fetched { n: s.coming[0].n, ids: ["rift", "ember"], missed: [Missed { id: "rift", why: .NoBuild }], said: "" })
+    s.hear(.Stocked([in_stock("ember")]))
+    s.packs[0].items = []
+    assert s.standing(rift) == .Waits
+    let fresh = s.catalogue.entries.clone()
+    fresh[rift].ready = .Some(true)
+    s.renew(fresh)
+    assert s.standing(s.catalogue.find("rift") ?? 99) == .Add
 }
 
 test "a pack is looked over once for each Marrow, and nothing is downloaded for that" {

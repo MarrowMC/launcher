@@ -162,6 +162,7 @@ pub fn State.fetch(mut s: State, ix: u64, name: str, items: Vec<Item>, also: str
     s.unsay { n => n.retry is .Some(r) && r.pack == pack && r.all_of(ids) }
     s.tickets += 1
     s.coming.push(Coming { n: s.tickets, name: name.clone(), pack: pack.clone(), game: game.clone(), marrow: marrow.clone(), ids, mods: [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in new] })
+    s.asked_of.push(AskedOf { n: s.tickets, marrow: s.marrow_of(s.packs[ix]) })
     s.gets.push(Get { n: s.tickets, pack, mods: wants(new), shaders: [i.clone() for i in new if is_shader(i.id)], game, marrow })
 }
 
@@ -304,22 +305,30 @@ pub fn State.doubt(mut s: State) {
     let known: Map<str, str> = Map.new()
     for key in s.newer.keys() { if s.newer.lookup(key) is .Some(to) && !to.is_empty() { known.insert(key.clone(), to) } }
     s.newer = move known
-    for id in s.later.keys() { let _ = s.looked.remove(id) }
+    for id in s.later.keys() {
+        let _ = s.looked.remove(id)
+        // Only what the open pack has is looked up again. Of anything else the list knows best.
+        if !(s.at is .Some(ix) && s.packs[ix].has(id)) { let _ = s.later.remove(id) }
+    }
+}
+
+/// Starts anew with what cannot be played yet when that is for another Marrow.
+priv fn State.judge_for(mut s: State, marrow: str) {
+    if marrow == s.later_for { return }
+    s.later_for = marrow.clone()
+    s.later = Map.new()
+    s.looked = Set.new()
 }
 
 /// Finds out, once for each Marrow, which mods of a pack there are. Downloads nothing.
 pub fn State.look_over(mut s: State, ix: u64) {
     s.look_newer(ix)
-    let marrow = s.marrow_of(s.packs[ix])
-    if marrow != s.later_for {
-        s.later_for = marrow
-        s.later = Map.new()
-        s.looked = Set.new()
-    }
+    s.judge_for(s.marrow_of(s.packs[ix]))
     let new = [i.clone() for i in s.packs[ix].items if i.dir.is_empty() && !is_shader(i.id) && !s.looked.contains(i.id)]
     if new.is_empty() { return }
     for i in new { let _ = s.looked.insert(i.id.clone()) }
     s.tickets += 1
+    s.asked_of.push(AskedOf { n: s.tickets, marrow: s.later_for.clone(), ids: [i.id.clone() for i in new] })
     s.gets.push(Get { n: s.tickets, pack: s.packs[ix].id.clone(), mods: wants(new), game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), look: true })
 }
 
@@ -334,6 +343,33 @@ pub fn State.call_off(mut s: State, n: u64) {
     if !s.begins.is_empty() && s.coming.any({ c => c.n == n && c.seeks && c.ids.contains(id_of(s.begins, true)) }) { s.begins = "" }
     if !s.coming.any({ c => c.n == n && c.seeks }) { s.ungets.push(n) }
     s.coming.retain { c => c.n != n }
+}
+
+/// Takes in which of these are there. An answer for another Marrow than that of the open pack says
+/// nothing about it.
+priv fn State.learn(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, said: str) {
+    let checked = ids.clone()
+    let looks: Vec<str> = []
+    if s.asked_of.find_index({ a => a.n == n }) is .Some(i) {
+        let marrow = s.asked_of[i].marrow.clone()
+        looks = s.asked_of[i].ids.clone()
+        s.asked_of.retain { a => a.n != n }
+        if marrow != s.later_for {
+            if !(s.at is .Some(ix) && s.marrow_of(s.packs[ix]) == marrow) { return }
+            s.judge_for(marrow)
+        }
+        for id in looks { checked.push(id.clone()) }
+    }
+    // Without an answer nothing was found out, so it is looked for again.
+    if !said.is_empty() { for id in looks { let _ = s.looked.remove(id) } }
+    else {
+        for id in checked { if !missed.any({ m => m.id == id }) { let _ = s.later.remove(id); let _ = s.looked.insert(id.clone()) } }
+    }
+    for m in missed {
+        if m.why is .Unseen | .UnknownMarrow { let _ = s.looked.remove(m.id) } else { let _ = s.looked.insert(m.id.clone()) }
+        if comes_later(m.why) { s.later.insert(m.id.clone(), later_words(m.why)) }
+        else if !(m.why is .Unseen) { let _ = s.later.remove(m.id) }
+    }
 }
 
 /// How a download went, or what looking came to.
@@ -351,13 +387,11 @@ pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, s
     }
     s.coming.retain { c => c.n != n }
     let again = !said.is_empty() || missed.any({ m => m.why is .Unseen })
-    if said.is_empty() { for id in ids { let _ = s.later.remove(id); let _ = s.looked.insert(id.clone()) } }
+    s.learn(n, ids, missed, said)
     // Several can be on their way, so it says which one this is about.
     let bad = if said.is_empty() || name.is_empty() { said.clone() } else { "Could not download ${name}. ${said}" }
     for m in missed {
-        // Without an answer nothing was found out, so it is looked for again.
-        if m.why is .Unseen | .UnknownMarrow { let _ = s.looked.remove(m.id) } else { let _ = s.looked.insert(m.id.clone()) }
-        if comes_later(m.why) { s.later.insert(m.id.clone(), later_words(m.why)); continue }
+        if comes_later(m.why) { continue }
         // Nobody asked for what was only looked at, so there is nobody to tell.
         if ids.is_empty() || !bad.is_empty() { continue }
         let name = match s.catalogue.find(m.id) { .Some(at) => s.catalogue.entries[at].name.clone(), .None => m.id.clone() }
