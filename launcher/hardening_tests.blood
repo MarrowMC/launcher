@@ -84,10 +84,24 @@ test "picture rejects unsafe icon, face, and print keys and keeps own screenshot
             "${WORLDS[0]}:0x4@print", "${WORLDS[0]}:4x0@live",
             "${WORLDS[0]}:4097x4@print", "${WORLDS[0]}:4x4097@live",
             "../secret:4x4@print", "con:4x4@live", "Dusk:4x4@print",
+            "own/../../secret:4x4@print", "own/p1/../../secret:4x4@live", "own/../2026:4x4@print",
         ] {
             let got: Option<Picture> = try picture(dirs, Ask { key: bad.clone(), dot: 1, host: 0 })
             assert got is .None
         }
+        // Output dimensions are bounded after `ask.dot` scaling so large scale factors cannot blow up memory.
+        for (key, dot) in [
+            ("${WORLDS[0]}:4x4@print", 0u64),
+            ("${WORLDS[0]}:1025x256@print", 4u64),
+            ("${WORLDS[0]}:256x1025@live", 4u64),
+            ("${WORLDS[0]}:1x1@print", 4_097u64),
+            ("${WORLDS[0]}:2x2@print", std.u64.MAX),
+        ] {
+            let got: Option<Picture> = try picture(dirs, Ask { key: key.clone(), dot, host: 0 })
+            assert got is .None
+        }
+        let ok_scaled: Option<Picture> = try picture(dirs, Ask { key: "${WORLDS[0]}:1024x256@print", dot: 4, host: 0 })
+        assert ok_scaled is .Some(p) && p.w == 4_096 && p.h == 1_024
         let ok_print: Option<Picture> = try picture(dirs, Ask { key: "${WORLDS[0]}:4x4@print", dot: 1, host: 0 })
         let ok_own: Option<Picture> = try picture(dirs, Ask { key: "own/p1/2026-12-24_00.30.11:4x4@print", dot: 1, host: 0 })
         assert ok_print is .Some(_) && ok_own is .Some(_)

@@ -57,6 +57,7 @@ pub const SMALL_HEAD: str = ":small"
 /// Dots left of a face, for its print to fall away in.
 priv const HEAD_AIR: u64 = 120
 priv const ICON_PX: u32 = 128
+/// Largest width or height of a `@print` or `@live` image in output pixels, after `dot` scaling.
 priv const PRINT_MAX: u64 = 4_096
 
 pub const CARD: ui.Size = ui.Size { w: 640.0, h: 360.0 }
@@ -313,13 +314,13 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
         let colon = key.find(":")?
         if colon >= cut { fail std.NotFound {} }
         let name = key[0..colon].clone()
-        if marked && !is_id(name) { fail std.NotFound {} }
+        if (marked && !is_id(name)) || (name.starts_with(OWN) && own_path(dirs.home, name) is .None) { fail std.NotFound {} }
         let dims = key[colon + 1..cut].clone()
         let parts = dims.split("x")
         if parts.len() != 2 { fail std.NotFound {} }
         let w = std.num.parse_u64(parts[0]) ?? fail std.NotFound {}
         let h = std.num.parse_u64(parts[1]) ?? fail std.NotFound {}
-        if w == 0 || w > PRINT_MAX || h == 0 || h > PRINT_MAX { fail std.NotFound {} }
+        if ask.dot == 0 || w == 0 || h == 0 || w > PRINT_MAX / ask.dot || h > PRINT_MAX / ask.dot { fail std.NotFound {} }
         let to = ui.Size { w: w.to_f32(), h: h.to_f32() }
         let i = print(image.resize(crop(load(capture_path(dirs, name), is_world)?, to, cut_of(name, marked)), to.w.to_u32(), to.h.to_u32())?, ask.dot, live)
         return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
