@@ -224,6 +224,26 @@ test "Clear is one thing at a time, also once it is on its way" {
     assert s.errands.any({ e => e is .Tidy(_) })
 }
 
+test "a mod added while the cache is being cleared is fetched again for its pack" {
+    let s = one_pack()
+    s.hear(.Stocked([in_stock("ember"), in_stock("jei"), in_stock("vein")]))
+    s.packs[0].items = [Item { id: "vein", name: "Vein", version: "1.0.0" }]
+    tell(mut s, .Tidy)
+    assert s.errands.any({ e => e is .Tidy(ids) && ids == ["ember", "jei"] })
+    s.packs[0].items.push(Item { id: "ember", name: "Ember", version: "1.0.0" })
+    let n = s.gets.len()
+    s.tidied(6_700_416, [in_stock("vein")], "")
+    assert s.gets.len() == n + 1 && !s.gets[n].look && s.gets[n].pack == "p1" && [m.id.clone() for m in s.gets[n].mods] == ["ember"]
+    assert s.coming.len() == 1 && s.coming[0].name == "Ember" && s.notice is .Some(o) && o.text == "Cleared 6.3 MB."
+    // Nothing else is fetched: not what was missing before, nor what is turned off.
+    let t = one_pack()
+    t.hear(.Stocked([in_stock("ember")]))
+    t.packs[0].items = [Item { id: "rift", name: "Rift", version: "1.0.0" }, Item { id: "ember", name: "Ember", version: "1.0.0", on: false }]
+    let was = t.gets.len()
+    t.tidied(3_350_208, [], "")
+    assert t.gets.len() == was && t.coming.is_empty()
+}
+
 test "the line for unused files does not say that a pack has what it only had before" {
     let s = one_pack()
     s.hear(.Stocked([in_stock("ember")]))
