@@ -267,8 +267,9 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
     let was_front = true
     if a.shot.is_empty() && a.card.is_empty() && !a.proof && !a.time { frame_begin() }
     defer { let _ = frame_done() }
-    // When each notice was first seen.
+    // When each notice was first seen, and the latest active double-click guard.
     let noticed: Vec<(u64, u64)> = []
+    let hurried: Option<(u64, u64)> = .None
     while r.next(mut s, shell, draw, update) {
         turns += 1
         let at = std.sys.Clock.now()
@@ -438,7 +439,10 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             s.pasted_text(text, on)
             r.invalidate(.Main)
         }
-        let lands = s.lands(std.sys.Clock.now())
+        let now_ns = std.sys.Clock.now()
+        let lands = s.lands(now_ns)
+        // Guards set outside `update`, such as in `found_out`, have no `Cmds` timer of their own.
+        let hasty = s.calm(mut hurried, now_ns)
         s.now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
         // One that a press brought has a timer of its own. This is for all the others.
         let fading = s.fading()
@@ -451,7 +455,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         }
         if a.shot.is_empty() {
             s.ask_again(s.now, front, returned)
-            r.set_idle_wait_ms(if lands { LANDS_LOOK_MS } else if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+            r.set_idle_wait_ms(if lands || hasty { LANDS_LOOK_MS } else if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }
         if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 && s.out_getting == 0 { still += 1 }
         if still == SETTLED / 2 && a.over is .Some((x, y)) { let _ = r.with_window(.Main) { w => let _ = w.post_event(ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } }
@@ -493,7 +497,7 @@ pub fn main() -> u8 {
         s.user = user_dir()
         s.settings.folders = clean_folders(s.settings.folders, s.user)
         s.program = self_exe.clone()
-        if live && in_usual_home() { s.meet_links(is_unsettled(root)) }
+        if live && in_usual_home() && can_open_links() { s.meet_links(is_unsettled(root)) }
         if a.card.is_empty() && !a.proof {
             forget_packed(root)
             s.take_stock(whole_stock(root))

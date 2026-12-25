@@ -851,7 +851,8 @@ priv fn State.stop_ahead(mut s: State, plays: bool) {
 /// How far that is, in one line, or nothing when there is nothing to say.
 pub fn State.ahead_words(s: State) -> str {
     let .Some(a) = s.ahead else { return "" }
-    if s.coming.find_index({ c => c.n == a.gets && c.total > 0 }) is .Some(i) && a.here { return "Downloading mods meanwhile.${so_far(game.Progress { step: .Downloading, done: s.coming[i].done, total: s.coming[i].total })}" }
+    // Those of a pack that was made just before are on their way already, and not for this.
+    if a.here && !s.bound.is_empty() && s.coming_to(s.bound) is .Some(i) { return "Downloading mods meanwhile.${so_far(game.Progress { step: .Downloading, done: s.coming[i].done, total: s.coming[i].total })}" }
     if a.here { return "Minecraft is here. It starts as soon as you have signed in." }
     if a.got.step is .Downloading && a.got.total > 0 { return "Downloading Minecraft meanwhile.${so_far(a.got)}" }
     if a.got.step is .Ready { "" } else { "Downloading Minecraft meanwhile." }
