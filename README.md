@@ -24,6 +24,9 @@ You sign in with Microsoft, in your browser (PKCE) or with a code to type on the
 whether you own the game, and nobody plays without that. Tokens stay in the system's keychain: Credential Manager
 on Windows, Keychain on macOS, the Secret Service on Linux. There is no file to fall back to.
 
+After every update, and after every build of your own, macOS asks for your login password once before Marrow can read
+that sign-in. Press "Always Allow". This stays so until Marrow is signed with an Apple Developer ID.
+
 ## Making mods
 
 The launcher finds the mods you are working on and lists them in Browse, under Local. Put one in a pack, and Play builds it.
