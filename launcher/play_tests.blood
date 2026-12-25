@@ -1168,6 +1168,36 @@ test "a double click on Play while signed out does not begin to sign in" {
     }
 }
 
+test "Retry for a mod that was taken out since says so, and sends for nothing" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "Winter", game: GAME_LATEST, items: [item("vein")] }], 1_000_000)
+    s.post(Notice { text: "Could not download Ember.", sticky: true, retry: .Some(Retry { name: "Ember", pack: "p1", mods: [store.Wanted { id: "ember", version: "1.0.0" }] }) })
+    let serial = match s.notice { .Some(n) => n.serial, .None => 0 }
+    let sent = s.gets.len()
+    tell_it(mut s, .Answer(serial, .Retry))
+    assert s.coming.is_empty()
+    assert s.gets.len() == sent
+    let said = match s.notice { .Some(n) => n.text.clone(), .None => "" }
+    assert said == "Ember is no longer in Winter."
+    // A pack-wide retry carries the pack's own name, and must not say "Winter is no longer in Winter."
+    let ember_name = s.name_of("ember")
+    tell_it(mut s, .Steady(s.hurried))
+    s.post(Notice { text: "Could not download Winter.", sticky: true, retry: .Some(Retry { name: "Winter", pack: "p1", mods: [store.Wanted { id: "ember", version: "1.0.0" }] }) })
+    let one = match s.notice { .Some(n) => n.serial, .None => 0 }
+    tell_it(mut s, .Answer(one, .Retry))
+    assert (match s.notice { .Some(n) => n.text.clone(), .None => "" }) == "${ember_name} is no longer in Winter."
+    tell_it(mut s, .Steady(s.hurried))
+    s.post(Notice { text: "Could not download Winter.", sticky: true, retry: .Some(Retry { name: "Winter", pack: "p1", mods: [store.Wanted { id: "ember", version: "1.0.0" }, store.Wanted { id: "vault", version: "1.0.0" }] }) })
+    let two = match s.notice { .Some(n) => n.serial, .None => 0 }
+    tell_it(mut s, .Answer(two, .Retry))
+    assert (match s.notice { .Some(n) => n.text.clone(), .None => "" }) == "Those mods are no longer in Winter."
+    // Even when a pack shares the single removed mod's name, it stays clear.
+    let same = State.open(sample(), [Pack { id: "p2", name: ember_name.clone(), game: GAME_LATEST }], 1_000_000)
+    same.post(Notice { text: "Could not download ${ember_name}.", sticky: true, retry: .Some(Retry { name: ember_name.clone(), pack: "p2", mods: [store.Wanted { id: "ember", version: "1.0.0" }] }) })
+    let three = match same.notice { .Some(n) => n.serial, .None => 0 }
+    tell_it(mut same, .Answer(three, .Retry))
+    assert (match same.notice { .Some(n) => n.text.clone(), .None => "" }) == "That mod is no longer in ${ember_name}."
+}
+
 test "a double click on the way to all packs opens and plays none of them" {
     let s = State.open(sample(), [Pack { id: "p${1_000 + i}", name: "Pack ${i}", game: GAME_LATEST } for i in 0..12], 1_000_000)
     s.know(me_book())
