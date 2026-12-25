@@ -549,6 +549,23 @@ test "a row of packs names its Minecraft only when they are not all on the same 
     assert s.pack_words(0) == "1 mod · ${GAME_LATEST}" && s.pack_words(1) == "No mods yet · 26.4.0"
 }
 
+test "a small window still says who made a mod and which one is the player's own" {
+    let long = "A mod with a name that goes on for longer than any row has room"
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }, Item { id: "own", name: "Own", version: "1", dir: "/me/dev/own" }, Item { id: "rift", name: long.clone(), version: "1.0.0" }] }], 1_000_000)
+    s.show_pack(0)
+    small_window(mut s)
+    s.enter(.Pack)
+    let w = plain_scene(s)
+    let list = page_id().child("mods").child("list")
+    for row in 0..3 {
+        let .Of(i) = s.lines[row] else { assert false; return }
+        let words = list.index(row).child("mod").index(i).child("what").child("words")
+        if s.packs[0].items[i].name == long { assert w.rect_of(words.child("line")) is .None && w.rect_of(words.child("name")) is .Some(_); continue }
+        let (all, name, after) = (w.rect_of(words) ?? assert false, w.rect_of(words.child("line").child("name")) ?? assert false, w.rect_of(words.child("line").child("after")) ?? assert false)
+        assert name.h <= 22.0 && after.x >= name.x + name.w && after.x + after.w <= all.x + all.w && after.w >= 30.0
+    }
+}
+
 test "a search that finds nothing here leads to where it does" {
     let s = State.open(Catalogue.from(looks()), [], 1_000_000)
     s.show_browse()
