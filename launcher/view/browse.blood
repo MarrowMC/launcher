@@ -16,7 +16,9 @@ priv fn kin(s: State, e: Entry, fits: bool) -> str {
     // Where its key says that it is added, this says that it does not play yet.
     let wait = match s.catalogue.find(e.id, e.pack) { .Some(at) if s.waits(at) && !(s.standing(at) is .Waits) => ", not ready yet", _ => "" }
     if e.pack { return "${count_of(e.count, "mod", "mods")} on Minecraft ${e.games[0]}${wait}" }
-    let kind = "${if is_shader(e.id) { "Shader" } else if e.upstream is .Some(_) { "${e.kind.name()}, unofficial port" } else { e.kind.name() }}${wait}"
+    // Among those of one kind it says that kind, also when it is mostly for something else.
+    let most = match s.kind { .Some(one) if s.page is .Browse && e.is_of(one) => one, _ => e.kind }
+    let kind = "${if is_shader(e.id) { "Shader" } else if e.upstream is .Some(_) { "${most.name()}, unofficial port" } else { most.name() }}${wait}"
     if is_built_in(e.id) { return "${kind}, built into Bloodstream" }
     if e.needs.is_empty() { return kind }
     let first = match s.catalogue.find(e.needs[0]) { .Some(at) => s.catalogue.entries[at].name.clone(), .None => e.needs[0].clone() }
@@ -230,9 +232,8 @@ priv fn picks(mut v: ui.View<Msg>, s: State, k: Kit) {
     v.scroll("picks", ui.Box { w: .Fixed(picks_w(s.win)), h: .Fill }) { mut v =>
         v.col("all", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FOOT } }) { mut v =>
             section(mut v, "kinds", "Kind", k) { mut v =>
-                let all: u64 = 0
-                for n in s.counts { all += n }
-                pick(mut v, "all", "Everything", .Some(all), s.kind is .None, k, .Filter(.None))
+                // One that is under two kinds is still one.
+                pick(mut v, "all", "Everything", .Some(s.fitting[Sort.Mods.place()]), s.kind is .None, k, .Filter(.None))
                 // One that nobody has made anything of is not there. While searching the others stay, so
                 // that nothing jumps about under the words.
                 for kind in KINDS { if s.kinds[kind.place()] > 0 || s.kind == .Some(kind) { pick(mut v, kind.name(), kind.name(), .Some(s.counts[kind.place()]), s.kind == .Some(kind), k, .Filter(.Some(kind))) } }

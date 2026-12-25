@@ -93,6 +93,26 @@ test "all eight registry categories and permissions derived from caps" {
     assert s.found.len() == 1 && s.catalogue.entries[s.found[0]].id == "m-soc"
 }
 
+test "a mod under two categories is found under both, and is still one mod" {
+    let text = "{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"pipes\",\"name\":\"Pipes\",\"category\":\"tech\",\"categories\":[\"tech\",\"decoration\",\"tech\",\"magic\"]},{\"id\":\"lamp\",\"name\":\"Lamp\",\"category\":\"decoration\",\"categories\":[\"decoration\"]},{\"id\":\"old\",\"name\":\"Old\",\"category\":\"tech\"}]}"
+    let all = read_feed(text)?.entries()
+    // A word this launcher does not know is left out, and none counts twice.
+    assert all[0].kind is .Tech && all[0].also == [Kind.Decoration] && all[1].also.is_empty() && all[2].also.is_empty()
+    let s = opened([])
+    s.renew(all)
+    send(mut s, .Browse)
+    assert s.found.len() == 3 && s.fitting[Sort.Mods.place()] == 3
+    assert s.counts[Kind.Tech.place()] == 2 && s.counts[Kind.Decoration.place()] == 2 && s.kinds[Kind.Decoration.place()] == 2
+    send(mut s, .Filter(.Some(.Decoration)))
+    assert [s.catalogue.entries[i].id.clone() for i in s.found] == ["pipes", "lamp"]
+    // There it says why it is in this list, and elsewhere what it is mostly for.
+    assert kin(s, s.catalogue.entries[s.found[0]], true) == "Decoration"
+    send(mut s, .Filter(.Some(.Tech)))
+    assert s.found.len() == 2 && kin(s, s.catalogue.entries[s.found[0]], true) == "Tech"
+    send(mut s, .Filter(.None))
+    assert s.found.len() == 3 && kin(s, s.catalogue.entries[s.found[0]], true) == "Tech"
+}
+
 test "what the index leaves out is kept from what was known, and an open page stays on its mod" {
     let s = opened([])
     s.go(.Mod(s.catalogue.find("rift") ?? 99))

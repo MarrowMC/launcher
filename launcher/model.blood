@@ -1288,7 +1288,11 @@ pub fn State.refind(mut s: State) {
     s.laid += 1
     s.catalogue.search(s.search.value, mut s.found)
     s.kinds = [0, 0, 0, 0, 0, 0, 0, 0]
-    for i in 0..s.catalogue.entries.len() { if s.catalogue.entries[i].sort() is .Mods { s.kinds[s.catalogue.entries[i].kind.place()] += 1 } }
+    for i in 0..s.catalogue.entries.len() {
+        if !(s.catalogue.entries[i].sort() is .Mods) { continue }
+        s.kinds[s.catalogue.entries[i].kind.place()] += 1
+        for k in s.catalogue.entries[i].also { s.kinds[k.place()] += 1 }
+    }
     for i in 0..s.counts.len() { s.counts[i] = 0 }
     let picked: u64 = 0
     // How many of the player's own fit is known already.
@@ -1299,9 +1303,9 @@ pub fn State.refind(mut s: State) {
         let sort = s.catalogue.entries[entry].sort()
         s.fitting[sort.place()] += 1
         if sort != s.sort { continue }
-        let kind = s.catalogue.entries[entry].kind
-        s.counts[kind.place()] += 1
-        if s.kind is .None || s.kind == .Some(kind) { s.found[picked] = entry; picked += 1 }
+        s.counts[s.catalogue.entries[entry].kind.place()] += 1
+        for k in s.catalogue.entries[entry].also { s.counts[k.place()] += 1 }
+        if match s.kind { .Some(kind) => s.catalogue.entries[entry].is_of(kind), .None => true } { s.found[picked] = entry; picked += 1 }
     }
     s.found.truncate(picked)
     s.found_for = s.game()
