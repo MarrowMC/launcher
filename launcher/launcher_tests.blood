@@ -113,6 +113,22 @@ test "a mod under two categories is found under both, and is still one mod" {
     assert s.found.len() == 3 && kin(s, s.catalogue.entries[s.found[0]], true) == "Tech"
 }
 
+test "extra categories stop at four in all, and stay when an answer leaves them out" {
+    let text = "{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"many\",\"name\":\"Many\",\"category\":\"tech\",\"categories\":[\"tech\",\"magic\",\"decoration\",\"tech\",\"utility\",\"world\",\"social\",\"gameplay\"]},{\"id\":\"empty\",\"name\":\"Empty\",\"category\":\"tech\",\"categories\":[]},{\"id\":\"none\",\"name\":\"None\",\"category\":\"tech\",\"categories\":null}]}"
+    let all = read_feed(text)?.entries()
+    assert all[0].kind is .Tech && all[0].also == [Kind.Decoration, Kind.Utility, Kind.World] && all[0].has_kinds
+    assert all[1].also.is_empty() && !all[1].has_kinds && all[2].also.is_empty() && !all[2].has_kinds
+    // An answer that omits categories keeps what was known, without repeating a new first kind.
+    let omitted = read_entry("{\"schema\":1,\"id\":\"many\",\"name\":\"Many\",\"category\":\"tech\"}", false) ?? assert false
+    let kept = omitted.over(all[0])
+    assert kept.also == [Kind.Decoration, Kind.Utility, Kind.World] && kept.has_kinds
+    let moved = read_entry("{\"schema\":1,\"id\":\"many\",\"name\":\"Many\",\"category\":\"decoration\"}", false) ?? assert false
+    assert moved.over(all[0]).also == [Kind.Utility, Kind.World]
+    // An answer that gives only the first category clears the rest.
+    let narrowed = read_entry("{\"schema\":1,\"id\":\"many\",\"name\":\"Many\",\"category\":\"tech\",\"categories\":[\"tech\"]}", false) ?? assert false
+    assert narrowed.over(all[0]).also.is_empty() && narrowed.over(all[0]).has_kinds
+}
+
 test "what the index leaves out is kept from what was known, and an open page stays on its mod" {
     let s = opened([])
     s.go(.Mod(s.catalogue.find("rift") ?? 99))

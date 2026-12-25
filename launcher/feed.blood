@@ -19,8 +19,8 @@ pub struct Listed {
     pub name: str
     pub summary: str = ""
     pub category: str = ""
-    /// All it is sorted under, with `category` first.
-    pub categories: Vec<str> = []
+    /// All it is sorted under, with `category` first. Nothing when an answer does not say.
+    pub categories: Option<Vec<str>> = .None
     pub author: str = ""
     pub official: bool = false
     pub side: str = "both"
@@ -156,10 +156,16 @@ priv fn known_kind(category: str) -> Option<Kind> {
 /// What it is mostly for. It stands somewhere even when this launcher does not know the word.
 priv fn kind_of(category: str) -> Kind { known_kind(category) ?? .Utility }
 
-/// What else it is for, each once.
+/// The most categories one mod may have, counting its first, as the registry allows.
+priv const MAX_CATEGORIES: u64 = 4
+
+/// What else it is for, each once, up to `MAX_CATEGORIES` with `first`.
 priv fn also_of(first: Kind, categories: Vec<str>) -> Vec<Kind> {
     let out: Vec<Kind> = []
-    for c in categories { if known_kind(c) is .Some(k) && k != first && !out.contains(k) { out.push(k) } }
+    for c in categories {
+        if out.len() + 1 >= MAX_CATEGORIES { break }
+        if known_kind(c) is .Some(k) && k != first && !out.contains(k) { out.push(k) }
+    }
     move out
 }
 
@@ -233,8 +239,13 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
     let asks = if !pack && !caps.is_empty() { asks_from_caps(caps.view_of()) } else { perms }
     // The registry marks these. A page never says otherwise than its own list, marked or not.
     let reaches_out = l.needs_pc_access || latest_pc || REACHES.any({ c => asks.contains(cap_label(c)) })
+    let kind = kind_of(l.category)
+    let (also, has_kinds): (Vec<Kind>, bool) = match l.categories {
+        .Some(all) if !pack && !all.is_empty() => (also_of(kind, all), true)
+        _ => ([], false)
+    }
     .Some(Entry {
-        id: l.id.clone(), name: l.name.clone(), kind: kind_of(l.category), also: also_of(kind_of(l.category), l.categories), author: line(if l.author.is_empty() { "Unknown" } else { l.author }, NAME_MAX), official: l.official
+        id: l.id.clone(), name: l.name.clone(), kind, also, has_kinds, author: line(if l.author.is_empty() { "Unknown" } else { l.author }, NAME_MAX), official: l.official
         summary: line(l.summary, SUMMARY_MAX), about: [line(p, PART_MAX) for p in l.about if p.trim() != l.summary.trim()], releases, art, shots
         before: if before.is_empty() { .None } else { .Some(before) }
         does: [line(d, POINT_MAX) for d in l.does], presses: [Press { key: line(p.key, KEY_MAX), does: line(p.does, POINT_MAX) } for p in l.presses]
@@ -313,6 +324,10 @@ pub fn Entry.over(e: Entry, was: Entry) -> Entry {
         } else if n.ready is .None && n.version() == was.unbuilt {
             n.ready = .Some(false)
         }
+    }
+    if !n.has_kinds && n.also.is_empty() {
+        n.also = [k for k in was.also if k != n.kind]
+        n.has_kinds = was.has_kinds
     }
     if n.games[0].is_empty() { n.games = was.games.clone() }
     if n.ready is .None && n.version() == was.version() { n.ready = was.ready }
