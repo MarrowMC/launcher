@@ -41,17 +41,36 @@ pub fn is_safe(name: str) -> bool {
 
 /// Unpacks `archive` to `to`, which is made new. Nothing is left there when it fails.
 pub fn unpack(archive: str, to: str, wants: Vec<str>, program: str) needs { std.sys.Fs } fails { Flaw } {
-    let bytes = std.sys.Fs.read_regular_bounded(archive, ARCHIVE_MAX) ?? fail Flaw.Unreadable
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(archive, ARCHIVE_MAX) ?? fail Flaw.Unreadable
     let limits = zip.Options { max_entries: FILES_MAX, max_archive_bytes: ARCHIVE_MAX, max_entry_bytes: ONE_MAX, max_inflated_bytes: ALL_MAX, max_inflate_bytes: ONE_MAX }
     let all = zip.Archive.from_bytes_with(bytes.view_of(), limits) ?? fail Flaw.Unreadable
-    // Every name is looked at before the first is written.
+    // Every name and entry kind is looked at before the first is written.
     let seen: Set<str> = Set.new()
+    let files: Set<str> = Set.new()
+    let dirs: Set<str> = Set.new()
     let names: Vec<str> = []
+    let attrs: Vec<u32> = []
     for e in all.entries() {
-        let link = ((e.external_attrs >> 16) & 0xf000) == 0xa000
-        if link || !is_safe(e.path) || !seen.insert(std.text.ascii_lower_str(e.path)) { fail Flaw.Unsafe }
+        let is_dir = e.path.ends_with("/")
+        let kind = (e.external_attrs >> 16) & 0xf000
+        if kind != 0 && kind != 0x8000 && kind != 0x4000 { fail Flaw.Unsafe }
+        if (kind == 0x4000 && !is_dir) || (kind == 0x8000 && is_dir) { fail Flaw.Unsafe }
+        if !is_safe(e.path) { fail Flaw.Unsafe }
+        let bare = if is_dir { e.path[..e.path.len() - 1].clone() } else { e.path.clone() }
+        let low = std.text.ascii_lower_str(bare)
+        if !seen.insert(low.clone()) { fail Flaw.Unsafe }
+        if is_dir { let _ = dirs.insert(low.clone()) } else { let _ = files.insert(low.clone()) }
+        let parts = low.split("/")
+        let parent: str = ""
+        for j in 0..parts.len() - 1 {
+            if j > 0 { parent.push("/") }
+            parent.push(parts[j])
+            let _ = dirs.insert(parent.clone())
+        }
         names.push(e.path.clone())
+        attrs.push(e.external_attrs)
     }
+    for f in files.items_view() { if dirs.contains(f) { fail Flaw.Unsafe } }
     for n in wants { if !names.contains(n) { fail Flaw.Unwhole } }
     sweep(to)
     errdefer sweep(to)
@@ -67,9 +86,11 @@ pub fn unpack(archive: str, to: str, wants: Vec<str>, program: str) needs { std.
         let plain = all.bytes_at(i, zip.Options { max_entry_bytes: cap, max_inflated_bytes: left, max_inflate_bytes: cap, ..limits }) ?? fail Flaw.Unreadable
         if plain.len() > left { fail Flaw.Unreadable }
         left -= plain.len()
+        let kind = (attrs[i] >> 16) & 0xf000
+        let exec = names[i] == program || (kind == 0x8000 && ((attrs[i] >> 16) & 0o111) != 0)
         try {
             std.sys.Fs.make_dir_all(std.path.parent(path) ?? to)?
-            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, if names[i] == program { 0o755u32 } else { 0o644u32 })?
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, if exec { 0o755u32 } else { 0o644u32 })?
             defer std.sys.Fs.close_quiet(move fd)
             std.sys.Fs.write_all(fd, plain.view_of())?
             std.sys.Fs.sync(fd, .Stable)?

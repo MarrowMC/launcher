@@ -8,27 +8,57 @@ namespace renew
 
 /// A quarter of a second between two words about progress.
 priv const WORD_NS: u64 = 250_000_000
+priv const FIRST_JITTER_NS: u64 = 5_000_000_000
+priv const POLL_JITTER_NS: u64 = 120_000_000_000
 
-/// Folders that a package manager writes and will write again.
-priv const MANAGED: [str; 7] = ["/nix/store/", "/cellar/", "/scoop/apps/", "/winget/packages/", "/snap/", "/usr/lib/", "/opt/homebrew/"]
+/// Root-anchored system, Flatpak, Snap, and AppImage folders owned by a package manager.
+priv const MANAGED_PREFIX: [str; 10] = ["/nix/store/", "/snap/", "/var/lib/snapd/snap/", "/usr/lib/", "/usr/bin/", "/usr/local/", "/usr/share/", "/opt/homebrew/", "/app/", "/tmp/.mount_"]
+/// Package-manager folders that may live under a user directory or custom drive.
+priv const MANAGED_ANY: [str; 3] = ["/cellar/", "/scoop/apps/", "/winget/packages/"]
 
 priv fn is_managed(root: str) -> bool {
     let low = "${std.text.ascii_lower_str(root.replace("\\", "/"))}/"
-    for m in MANAGED { if low.contains(m) { return true } }
+    for m in MANAGED_PREFIX { if low.starts_with(m) { return true } }
+    for m in MANAGED_ANY { if low.contains(m) { return true } }
     false
 }
 
-/// Whether this program may change the folder it is in.
+/// Whether this program may change the folder it is in. Probes inside `p.work()` so a sealed Mac
+/// app bundle is never written to.
 pub fn can_write(p: Place) -> bool needs { std.sys.Fs } {
-    if is_managed(p.root) { return false }
-    let probe = "${p.root}/${WORK}-probe"
+    if is_managed(p.root) || !is_safe_work(p) { return false }
+    if p.root.ends_with(".app") {
+        // Blood 0.0.22 `std.sys.Stat` has no uid/gid and `std.sys.Fs` has no `access(W_OK)`, so
+        // this only rejects mode-level read-only bundles (not e.g. `root:wheel 0755` inside a
+        // writable parent directory). The swap itself still fails safely if the OS denies it.
+        let st = std.sys.Fs.lstat(p.root) ?? return false
+        if !(st.kind is .Dir) { return false }
+        if st.mode != 0u16 && (st.mode & 0o222u16) == 0u16 { return false }
+    }
+    let probe = "${p.work()}/probe"
     let ok = try {
-        std.sys.Fs.write_atomic(probe, "")?
         std.sys.Fs.make_dir_all(p.work())?
+        std.sys.Fs.write_atomic(probe, "")?
         true
     } catch { std.sys.IoError { .. } => false }
     sweep(probe)
     ok
+}
+
+priv fn jitter_ns(max_ns: u64) -> u64 needs { std.sys.Random } {
+    if max_ns == 0 { return 0 }
+    let b: Vec<u8> = std.sys.Random.bytes(8) ?? return 0
+    if b.len() < 8 { return 0 }
+    std.bytes.load_u64_be(b.view_of(), 0) % max_ns
+}
+
+priv fn first_wait(first_ns: u64) -> u64 needs { std.sys.Random } {
+    if first_ns > 0 { first_ns + jitter_ns(FIRST_JITTER_NS) } else { 0 }
+}
+
+priv fn floor_for(me: Me, c: Channel, stored: u64) -> u64 {
+    let own: Channel = if is_prerelease(me.version) { .Nightly } else { .Stable }
+    if c == own { std.num.max(stored, me.build) } else { stored }
 }
 
 priv fn seen_path(p: Place) -> str { "${p.work()}/seen.json" }
@@ -107,13 +137,16 @@ priv fn bring(p: Place, o: Offer, orders: std.sync.Channel<Order>, tell: Said ->
 
 /// One look, and whatever follows from it. A `quick` one only makes sure that what lies ready may
 /// still go in.
-priv fn look(w: Watch, c: Channel, back: bool, quick: bool, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
+priv fn look(w: Watch, c: Channel, mut cached: Option<Cached>, back: bool, quick: bool, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
     -> Look needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let p = w.place
     if staged(p) is .None { tell(.Now(.Looking)) }
-    let o = ask(w.trust, c) catch { _ => return Look { status: if staged(p) is .Some(s) { .Ready { version: s.version.clone() } } else { .Silent }, failed: true } }
+    let hit = ask_cached(w.trust, c, cached, w.me.target) catch { _ => return Look { status: if staged(p) is .Some(s) { .Ready { version: s.version.clone() } } else { .Silent }, failed: true } }
+    let o = hit.offer.clone()
+    cached = .Some(move hit)
     let seen = read_seen(p)
-    let floor = match c { .Stable => seen.stable, .Nightly => seen.nightly }
+    let stored = match c { .Stable => seen.stable, .Nightly => seen.nightly }
+    let floor = floor_for(w.me, c, stored)
     if o.build > floor {
         match c { .Stable => seen.stable = o.build, .Nightly => seen.nightly = o.build }
         let _ = write_note(seen_path(p), std.json.encode(seen))
@@ -122,18 +155,16 @@ priv fn look(w: Watch, c: Channel, back: bool, quick: bool, orders: std.sync.Cha
         if o.revoked.contains(s.version) { unstage(p) } else if quick || s.build >= o.build { return Look { status: resting(p) } }
     }
     if spoiled(p).contains(o.build) { return Look { status: resting(p) } }
-    match choose(w.me, o, floor, seen.bucket) {
+    match choose(w.me, o, c, floor, seen.bucket) {
         .Take => bring(p, o, orders, tell)
         .Older { can } => {
-            // Nobody moves to nightlies to get something older.
-            if c is .Nightly { return Look { status: .Newest } }
             if back && can { bring(p, o, orders, tell) } else { Look { status: .Older { version: o.version.clone(), can } } }
         }
         .Stay => Look { status: resting(p) }
     }
 }
 
-/// What there is to do next: something the player asked for, or the hour is up.
+/// What there is to do next: something the player asked for, or the wait is up.
 priv enum Turn { Asked(Order), Due, Over }
 
 priv fn wait_for(orders: std.sync.Channel<Order>, until: u64) -> Turn needs { std.sys.Clock, std.tasks.Tasks } {
@@ -145,16 +176,62 @@ priv fn wait_for(orders: std.sync.Channel<Order>, until: u64) -> Turn needs { st
     }
 }
 
+/// Checks whether a newer release is available when the install folder is read-only or managed,
+/// without creating `.update`, locking, downloading or staging anything on disk.
+priv fn watch_locked(w: Watch, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
+    needs { net.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let newer: Option<str> = .None
+    tell(.Now(.Locked { newer: .None }))
+    let c = w.channel
+    let cached: Option<Cached> = .None
+    let seen_stable: u64 = 0
+    let seen_nightly: u64 = 0
+    let failed: u64 = 0
+    let next = std.sys.Clock.now() + first_wait(w.first_ns)
+    loop {
+        let turn = wait_for(orders, next)
+        if turn is .Over { return }
+        if turn is .Asked(.Follow(to)) && to != c {
+            c = to
+            cached = .None
+            newer = .None
+            failed = 0
+        }
+        if turn is .Asked(.GoBack) || turn is .Asked(.Install) { continue }
+        let got: Option<Cached> = try ask_cached(w.trust, c, cached, w.me.target)
+        match move got {
+            .Some(hit) => {
+                failed = 0
+                let o = hit.offer.clone()
+                cached = .Some(move hit)
+                let stored = match c { .Stable => seen_stable, .Nightly => seen_nightly }
+                let floor = floor_for(w.me, c, stored)
+                if o.build > floor {
+                    match c { .Stable => seen_stable = o.build, .Nightly => seen_nightly = o.build }
+                }
+                newer = if is_newer(o.version, w.me.version) && !o.revoked.contains(o.version) && o.build >= floor && o.files >= w.me.files && o.share > 0 {
+                    .Some(o.version.clone())
+                } else {
+                    .None
+                }
+            }
+            .None => failed += 1
+        }
+        tell(.Now(.Locked { newer: newer.clone() }))
+        next = std.sys.Clock.now() + pause_ns(c, failed) + jitter_ns(POLL_JITTER_NS)
+    }
+}
+
 /// Runs until `orders` is closed. `tell` hears everything the window may show.
 pub fn watch(w: Watch, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
     needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let p = w.place
     drew(p, w.me)
     if !w.trust.is_live() || w.me.build == 0 { return }
-    if !can_write(p) { tell(.Now(.Locked)); return }
+    if !can_write(p) { watch_locked(w, orders, tell); return }
     if staged(p) is .Some(s) { tell(.Now(.Ready { version: s.version.clone() })) }
     let c = w.channel
-    let next = std.sys.Clock.now() + w.first_ns
+    let next = std.sys.Clock.now() + first_wait(w.first_ns)
     loop {
         let turn = wait_for(orders, next)
         if turn is .Over { return }
@@ -162,7 +239,7 @@ pub fn watch(w: Watch, orders: std.sync.Channel<Order>, tell: Said -> () from { 
         // Only one launcher at a time looks after a copy. The others ask again later.
         let .Some(fd) = hold(p, 0) else {
             tell(.Now(.Elsewhere))
-            next = std.sys.Clock.now() + pause_ns(c, 0)
+            next = std.sys.Clock.now() + pause_ns(c, 0) + jitter_ns(POLL_JITTER_NS)
             continue
         }
         defer std.sys.Fs.close_quiet(move fd)
@@ -179,11 +256,12 @@ priv fn tend(w: Watch, following: Channel, move first: Turn, orders: std.sync.Ch
     let p = w.place
     let c = following
     let turn = move first
+    let cached: Option<Cached> = .None
     let failed: u64 = 0
     loop {
-        let found = look(w, c, turn is .Asked(.GoBack), turn is .Asked(.Install), orders, tell)
+        let found = look(w, c, mut cached, turn is .Asked(.GoBack), turn is .Asked(.Install), orders, tell)
         failed = if found.failed { failed + 1 } else { 0 }
-        let next = std.sys.Clock.now() + pause_ns(c, failed)
+        let next = std.sys.Clock.now() + pause_ns(c, failed) + jitter_ns(POLL_JITTER_NS)
         // The last look may have found that what lies ready was taken back.
         if turn is .Asked(.Install) && staged(p) is .Some(_) { tell(.Go) }
         else if found.order is .None { tell(.Now(found.status.clone())) }
@@ -191,6 +269,7 @@ priv fn tend(w: Watch, following: Channel, move first: Turn, orders: std.sync.Ch
         if turn is .Over { return }
         if turn is .Asked(.Follow(to)) && to != c {
             c = to
+            cached = .None
             // What was fetched for the other channel is not what the player wants now.
             unstage(p)
         }

@@ -3,12 +3,21 @@
 namespace renew
 
 priv const SEED: u8 = 7u8
+priv const BACKUP_SEED: u8 = 9u8
 
 priv fn seed(of: u8 = SEED) -> [u8; 32] { [of; 32] }
 priv fn public_key(of: u8 = SEED) -> str { std.enc.hex_str(std.crypto.ed25519_public(seed(of))) }
 
 /// One file the service has. `cut_at` hangs up after that many bytes, once.
-priv struct Served { priv path: str, priv bytes: Vec<u8>, priv status: u64 = 200, priv cut_at: u64 = 0, priv ranges: bool = true }
+priv struct Served {
+    priv path: str
+    priv bytes: Vec<u8>
+    priv status: u64 = 200
+    priv cut_at: u64 = 0
+    priv ranges: bool = true
+    priv etag: str = ""
+    priv location: str = ""
+}
 
 priv struct Desk { priv files: Vec<Served>, priv asked: Vec<str> }
 
@@ -20,9 +29,15 @@ priv struct Wrong {
     priv says_version: str = ""
     /// Changes one byte of the signed words after signing.
     priv tampered: bool = false
+    /// Signs without the `marrow-update-v1\0` domain prefix.
+    priv no_domain: bool = false
     /// The manifest promises another archive than the signer did.
     priv other_sum: bool = false
+    /// The manifest promises another archive size than the signer did.
+    priv other_size: bool = false
     priv host: str = ""
+    priv name: str = "marrow.zip"
+    priv target: str = ""
     priv cut_at: u64 = 0
     priv files: u64 = 1
     priv share: u64 = 100
@@ -30,31 +45,56 @@ priv struct Wrong {
     /// Bytes the service sends in place of the archive.
     priv sends: str = ""
     priv ranges: bool = true
+    /// Redirects the archive request to `/cdn/<name>` on the same loopback origin.
+    priv redirect: bool = false
 }
 
 priv fn sum_of(b: Vec<u8>) -> str { std.enc.hex_str(std.crypto.sha256(b.view_of())) }
 
-priv fn target(origin: str, name: str, b: Vec<u8>) -> str {
-    "{\"url\":\"${origin}/release/marrow/files/${sum_of(b)}/${name}\",\"size\":${b.len()},\"sha256\":\"${sum_of(b)}\"}"
+priv fn target_json(origin: str, name: str, sum: str, size: u64) -> str {
+    "{\"url\":\"${origin}/release/marrow/files/${sum}/${name}\",\"size\":${size},\"sha256\":\"${sum}\"}"
 }
 
 priv fn kept(name: str, b: Vec<u8>) -> Served { Served { path: "/release/marrow/files/${sum_of(b)}/${name}", bytes: b.clone() } }
 
+priv fn sign_statement(of: u8, says: Vec<u8>, with_domain: bool) -> Vec<u8> {
+    let msg = std.bytes.Bytes.with_capacity(DOMAIN.len() + says.len())
+    if with_domain { msg.push_str(DOMAIN) }
+    msg.push_bytes(says.view_of())
+    std.crypto.ed25519_sign(seed(of), std.bytes.Bytes.into_vec(move msg))
+}
+
 /// Everything a release puts on the service.
 priv fn release(origin: str, channel: str, version: str, build: u64, archive: Vec<u8>, w: Wrong = Wrong {}) -> Vec<Served> {
     let sum = sum_of(archive)
-    let says = std.bytes.of_str("{\"app\":\"marrow\",\"artifact\":\"desktop\",\"channel\":\"${if w.says_channel.is_empty() { channel } else { w.says_channel }}\",\"version\":\"${if w.says_version.is_empty() { version } else { w.says_version }}\",\"build\":${build},\"files\":${w.files},\"targets\":{\"${target_name()}\":\"${if w.other_sum { sum_of([1u8]) } else { sum }}\"}}")
-    let sig: Vec<u8> = std.crypto.ed25519_sign(seed(w.signer), says.clone())
+    let here = if w.target.is_empty() { target_name() } else { w.target.clone() }
+    let signed_sum = if w.other_sum { sum_of([1u8]) } else { sum.clone() }
+    let signed_size = archive.len()
+    let feed_size = if w.other_size { archive.len() + 1 } else { archive.len() }
+    let says = std.bytes.of_str("{\"app\":\"marrow\",\"artifact\":\"desktop\",\"channel\":\"${if w.says_channel.is_empty() { channel } else { w.says_channel }}\",\"version\":\"${if w.says_version.is_empty() { version } else { w.says_version }}\",\"build\":${build},\"files\":${w.files},\"targets\":{\"${here}\":{\"sha256\":\"${signed_sum}\",\"size\":${signed_size}}}}")
+    let sig: Vec<u8> = sign_statement(w.signer, says, !w.no_domain)
     if w.tampered {
         let text = std.text.from_utf8_lossy(says).replace("\"build\":${build}", "\"build\":${build + 1}")
         says = std.bytes.of_str(text)
     }
+    let stmt_b64 = std.enc.base64_str(says.view_of(), .UrlNoPad)
+    let sig_hex = std.enc.hex_str(sig.view_of())
     let at = if w.host.is_empty() { origin.clone() } else { w.host.clone() }
     let gone = std.text.join(["\"${v}\"" for v in w.revoked], ",")
-    let feed = "{\"schema\":1,\"app\":\"marrow\",\"artifact\":\"desktop\",\"channel\":\"${channel}\",\"sequence\":${build},\"published_at\":\"2026-12-24T00:00:00Z\",\"release\":{\"version\":\"${version}\",\"rollout_percent\":${w.share},\"required\":false,\"distributions\":[{\"kind\":\"direct\"}],\"revoked_versions\":[${gone}],\"targets\":{\"${target_name()}\":${target(at, "marrow.zip", archive)},\"update-json\":${target(origin, "update.json", says)},\"update-sig\":${target(origin, "update.sig", sig)}}}}"
-    let zip = Served { cut_at: w.cut_at, ranges: w.ranges, ..kept("marrow.zip", archive) }
-    if !w.sends.is_empty() { zip.bytes = std.bytes.of_str(w.sends) }
-    [Served { path: "/release/marrow/desktop/${channel}.json", bytes: std.bytes.of_str(feed) }, kept("update.json", says), kept("update.sig", sig), zip]
+    let feed = "{\"schema\":1,\"app\":\"marrow\",\"artifact\":\"desktop\",\"channel\":\"${channel}\",\"sequence\":${build},\"published_at\":\"2026-12-25T00:00:00Z\",\"release\":{\"version\":\"${version}\",\"rollout_percent\":${w.share},\"revoked_versions\":[${gone}],\"statement\":\"${stmt_b64}\",\"signature\":\"${sig_hex}\",\"targets\":{\"${here}\":${target_json(at, w.name, sum, feed_size)}},\"downloads\":{\"${here}\":{\"name\":\"${w.name}\",\"size\":${feed_size},\"sha256\":\"${sum}\"}}}}"
+    let feed_bytes = std.bytes.of_str(feed)
+    let feed_etag = "\"${sum_of(feed_bytes)}\""
+    let body = if w.sends.is_empty() { archive.clone() } else { std.bytes.of_str(w.sends) }
+    let out: Vec<Served> = [Served { path: "/release/marrow/desktop/${channel}.json", bytes: feed_bytes, etag: feed_etag }]
+    if w.redirect {
+        let cdn = "/cdn/${sum}/${w.name}"
+        out.push(Served { path: "/release/marrow/files/${sum}/${w.name}", bytes: [], status: 302, location: "${origin}${cdn}" })
+        out.push(Served { path: cdn, bytes: body, cut_at: w.cut_at, ranges: w.ranges })
+    } else {
+        let zip = Served { cut_at: w.cut_at, ranges: w.ranges, bytes: body, ..kept(w.name, archive) }
+        out.push(move zip)
+    }
+    move out
 }
 
 priv fn hear(peer: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
@@ -63,12 +103,26 @@ priv fn hear(peer: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoErr
     std.text.from_utf8_lossy(heard)
 }
 
+priv fn asked_header(asked: str, name: str) -> str {
+    let want = "${name}: "
+    for l in asked.lines() {
+        if l.starts_with(want) { return l[want.len()..].trim().clone() }
+    }
+    ""
+}
+
 /// What to send back, up to where the line is meant to break.
 priv fn reply(mut d: Desk, asked: str) -> Vec<u8> {
     d.asked.push(asked.clone())
     let path = asked.split(" ").get_cloned(1) ?? ""
     for f in mut d.files {
         if f.path != path { continue }
+        if !f.etag.is_empty() && asked_header(asked, "If-None-Match") == f.etag {
+            return std.bytes.of_str("HTTP/1.1 304 Not Modified\r\nETag: ${f.etag}\r\nConnection: close\r\n\r\n")
+        }
+        if !f.location.is_empty() {
+            return std.bytes.of_str("HTTP/1.1 ${f.status} Found\r\nLocation: ${f.location}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+        }
         let from: u64 = 0
         let at = asked.find("Range: bytes=") ?? 0
         if f.ranges && at > 0 {
@@ -77,7 +131,8 @@ priv fn reply(mut d: Desk, asked: str) -> Vec<u8> {
         }
         let size = f.bytes.len()
         let head = if from > 0 { "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes ${from}-${size - 1}/${size}\r\n" } else { "HTTP/1.1 ${f.status} OK\r\n" }
-        let out = std.bytes.of_str("${head}Connection: close\r\nContent-Length: ${size - from}\r\n\r\n")
+        let tag = if f.etag.is_empty() { "" } else { "ETag: ${f.etag}\r\n" }
+        let out = std.bytes.of_str("${head}${tag}Connection: close\r\nContent-Length: ${size - from}\r\n\r\n")
         let end = if f.cut_at > 0 { f.cut_at } else { size }
         f.cut_at = 0
         out.push_bytes(f.bytes.slice(from, end))
@@ -136,7 +191,7 @@ priv layer Near: net.Net needs { std.sys.Net } {
         let status = std.num.parse_u64(head.split(" ").get_cloned(1) ?? "0") ?? 0
         let id = line.with { mut l =>
             l.count += 1
-            l.open.push(Got { id: l.count, short: body.len() < size, body: body.clone(), at: 0 })
+            l.open.push(Got { id: l.count, short: status != 304 && body.len() < size, body: body.clone(), at: 0 })
             l.count
         }
         net.Reply { id, status, headers }
@@ -158,6 +213,37 @@ priv layer Near: net.Net needs { std.sys.Net } {
         move piece
     }
     fn close(id: u64) { line.with { mut l => l.open.retain { g => g.id != id } } }
+}
+
+/// Scripted in-memory `net.Net` for testing HTTPS redirect allowlists without leaving the machine.
+priv struct Hop { priv url: str, priv status: u64 = 200, priv headers: Vec<net.Header> = [], priv body: Vec<u8> = [] }
+priv struct HopLog { priv hops: Vec<Hop>, priv asked: Vec<net.Request>, priv open: Vec<Got>, priv count: u64 }
+
+priv layer ScriptNet(move log: Shared<std.sync.Mutex<HopLog>>): net.Net {
+    fn open(req: net.Request) -> net.Reply fails { net.Fault } {
+        let got: Option<net.Reply> = Shared.with_mutex(log) { mut l =>
+            l.asked.push(req.clone())
+            let .Some(ix) = l.hops.find_index({ h => h.url == req.url }) else { return .None }
+            let h = l.hops.remove(ix) ?? return .None
+            l.count += 1
+            l.open.push(Got { id: l.count, body: h.body.clone(), at: 0, short: false })
+            .Some(net.Reply { id: l.count, status: h.status, headers: h.headers.clone() })
+        }
+        got ?? fail net.Fault.Offline
+    }
+    fn read(id: u64, max: u64) -> Vec<u8> fails { net.Fault } {
+        Shared.with_mutex(log) { mut l =>
+            for g in mut l.open {
+                if g.id != id { continue }
+                let end = std.num.min(g.at + max, g.body.len())
+                let out = g.body.slice(g.at, end)
+                g.at = end
+                return move out
+            }
+            []
+        }
+    }
+    fn close(id: u64) { Shared.with_mutex(log) { mut l => l.open.retain { g => g.id != id } } }
 }
 
 priv bundle Bench = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Random.Live, std.sys.SystemProcess, std.tasks.PoolTasks, Near }

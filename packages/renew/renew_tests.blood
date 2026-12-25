@@ -6,13 +6,14 @@ priv const OLD: str = "0.1.0"
 
 priv fn me(version: str = OLD, files: u64 = 1) -> Me { Me { version: version.clone(), build: 5, files } }
 
-priv fn asked_of(channel: Channel, files: str -> Vec<Served> from { files }, key: str = "") -> str
+priv fn asked_of(channel: Channel, files: str -> Vec<Served> from { files }, key: str = "", backup: str = "", target: str = "") -> str
     needs { net.Net, std.sys.Net, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let said = ""
     let _ = with_desk(files) { origin =>
         let t = trust(origin)
         if !key.is_empty() { t.key = key.clone() }
-        said = try { let o = ask(t, channel)?; "${o.version} ${o.build}" } catch { d => "$d" }
+        t.backup_key = backup.clone()
+        said = try { let o = ask(t, channel, target)?; "${o.version} ${o.build}" } catch { d => "$d" }
     }?
     move said
 }
@@ -22,18 +23,36 @@ priv fn stable_with(zip: Vec<u8>, w: Wrong) -> str needs { net.Net, std.sys.Net,
 }
 
 test "an honest release is believed, and every other kind is not" {
+    assert DOMAIN.len() == 17 && DOMAIN.byte(16) == 0u8
     provide { Bench } {
         let zip = pack_up([("a", "b")])
         assert stable_with(zip, Wrong {})? == "0.2.0 9"
         assert stable_with(zip, Wrong { tampered: true })? == "Doubt.Forged"
+        assert stable_with(zip, Wrong { no_domain: true })? == "Doubt.Forged"
         assert stable_with(zip, Wrong { signer: 8u8 })? == "Doubt.Forged"
         assert stable_with(zip, Wrong { other_sum: true })? == "Doubt.Forged"
+        assert stable_with(zip, Wrong { other_size: true })? == "Doubt.Forged"
         assert stable_with(zip, Wrong { says_version: "0.3.0" })? == "Doubt.Forged"
         assert stable_with(zip, Wrong { says_channel: "nightly" })? == "Doubt.WrongChannel"
         assert stable_with(zip, Wrong { host: "https://elsewhere.example" })? == "Doubt.Moved"
-        // A nightly is not a stable release, whoever signed it.
+        assert stable_with(zip, Wrong { name: "." })? == "Doubt.Moved"
+        assert stable_with(zip, Wrong { name: ".." })? == "Doubt.Moved"
+        // Backup key is accepted; a malformed backup key fails closed even when the primary signs.
+        let bk = public_key(BACKUP_SEED)
+        assert asked_of(.Stable, { at => release(at, "stable", "0.2.0", 9, zip, Wrong { signer: BACKUP_SEED }) }, "", bk)? == "0.2.0 9"
+        assert asked_of(.Stable, { at => release(at, "stable", "0.2.0", 9, zip) }, "", "not-hex")? == "Doubt.Forged"
+        assert asked_of(.Stable, { at => release(at, "stable", "0.2.0", 9, zip) }, "", "00".repeat(32))? == "Doubt.Forged"
+        // An explicit build target picks that target instead of the runtime host CPU.
+        assert asked_of(.Stable, { at => release(at, "stable", "0.2.0", 9, zip, Wrong { target: "windows-x86_64" }) }, "", "", "windows-x86_64")? == "0.2.0 9"
+        assert asked_of(.Stable, { at => release(at, "stable", "0.2.0", 9, zip, Wrong { target: "windows-x86_64" }) }, "", "", "macos-arm64")? == "Doubt.NotHere"
+        // A nightly is not a stable release, whoever signed it, and other prereleases or build tags are refused.
         assert asked_of(.Stable, { at => release(at, "stable", "0.2.0-nightly.20261224.1", 9, zip) })? == "Doubt.WrongChannel"
+        assert asked_of(.Stable, { at => release(at, "stable", "0.2.0-beta.1", 9, zip) })? == "Doubt.WrongChannel"
+        assert asked_of(.Stable, { at => release(at, "stable", "0.2.0+build.1", 9, zip) })? == "Doubt.WrongChannel"
         assert asked_of(.Nightly, { at => release(at, "nightly", "0.2.0", 9, zip) })? == "Doubt.WrongChannel"
+        assert asked_of(.Nightly, { at => release(at, "nightly", "0.2.0-beta.1", 9, zip) })? == "Doubt.WrongChannel"
+        assert asked_of(.Nightly, { at => release(at, "nightly", "0.2.0+foo-nightly.1", 9, zip) })? == "Doubt.WrongChannel"
+        assert asked_of(.Nightly, { at => release(at, "nightly", "0.2.0-beta.1-nightly.1", 9, zip) })? == "Doubt.WrongChannel"
         assert asked_of(.Nightly, { at => release(at, "nightly", "0.2.0-nightly.20261224.1", 9, zip) })? == "0.2.0-nightly.20261224.1 9"
         assert asked_of(.Nightly, { at =>
             let files = release(at, "stable", "0.2.0", 9, zip)
@@ -41,14 +60,72 @@ test "an honest release is believed, and every other kind is not" {
             move files
         })? == "Doubt.WrongChannel"
         assert asked_of(.Stable, { at => [] })? == "Doubt.Silent"
+        assert asked_of(.Stable, { at => [Served { path: "/release/marrow/desktop/stable.json", bytes: [], status: 302, location: "${at}/other.json" }] })? == "Doubt.Silent"
         assert asked_of(.Stable, { at => [Served { path: "/release/marrow/desktop/stable.json", bytes: [0x20u8 for _ in 0..200_000] }] })? == "Doubt.TooLarge"
         assert asked_of(.Stable, { at => [Served { path: "/release/marrow/desktop/stable.json", bytes: std.bytes.of_str("{\"schema\":2}") }] })? == "Doubt.Shape"
     }
 }
 
+test "a statement signed by node:crypto with the domain prefix verifies cleanly" {
+    // Generated with node:crypto sign(null, Buffer.concat([Buffer.from("marrow-update-v1\0"), raw]), priv)
+    // using an ephemeral throwaway Ed25519 key pair.
+    let pub_hex = "8a6a1baf5eed15dcd93e9d43e19365bbb81a7f420dcd7100b04b2590ed977a17"
+    let sha = "21727468030889a547c4371dec53fe27f10a2670ccb5ffa1d07c616933322389"
+    let stmt = "eyJhcHAiOiJtYXJyb3ciLCJhcnRpZmFjdCI6ImRlc2t0b3AiLCJjaGFubmVsIjoic3RhYmxlIiwidmVyc2lvbiI6IjAuMi4wIiwiYnVpbGQiOjQyLCJmaWxlcyI6MSwidGFyZ2V0cyI6eyJ3aW5kb3dzLXg4Nl82NCI6eyJzaGEyNTYiOiIyMTcyNzQ2ODAzMDg4OWE1NDdjNDM3MWRlYzUzZmUyN2YxMGEyNjcwY2NiNWZmYTFkMDdjNjE2OTMzMzIyMzg5Iiwic2l6ZSI6MjJ9LCJsaW51eC14ODZfNjQiOnsic2hhMjU2IjoiMjE3Mjc0NjgwMzA4ODlhNTQ3YzQzNzFkZWM1M2ZlMjdmMTBhMjY3MGNjYjVmZmExZDA3YzYxNjkzMzMyMjM4OSIsInNpemUiOjIyfSwibWFjb3MtYXJtNjQiOnsic2hhMjU2IjoiMjE3Mjc0NjgwMzA4ODlhNTQ3YzQzNzFkZWM1M2ZlMjdmMTBhMjY3MGNjYjVmZmExZDA3YzYxNjkzMzMyMjM4OSIsInNpemUiOjIyfX19"
+    let sig_ok = "6ad32860b374d0dfb274389f6da4ebaf48e1f30fb1f1cbc6d0b02e7335bca997840edde70e92128c876bd73ab8c7825ae7bf899dbdb0f94d3e85d11f6abaa50f"
+    let sig_raw = "6114afb2e54aa3952b8440d22457a886598bde322d63e1e335f4a97bac817cc6c957fa9753c9dedeec3f52287ccda3dc59685c288e90da4682b7d655b70dea0e"
+    provide { Bench } {
+        for (sig, want) in [(sig_ok, "0.2.0 42"), (sig_raw, "Doubt.Forged")] {
+            let got = asked_of(.Stable, { at =>
+                let file = target_json(at, "marrow-launcher-0.2.0-windows-x86_64.zip", sha, 22)
+                let body = "{\"schema\":1,\"app\":\"marrow\",\"artifact\":\"desktop\",\"channel\":\"stable\",\"sequence\":42,\"published_at\":\"2026-12-25T00:00:00Z\",\"release\":{\"version\":\"0.2.0\",\"rollout_percent\":100,\"revoked_versions\":[],\"statement\":\"${stmt}\",\"signature\":\"${sig}\",\"targets\":{\"windows-x86_64\":${file}},\"downloads\":{\"windows-x86_64\":{\"name\":\"marrow-launcher-0.2.0-windows-x86_64.zip\",\"size\":22,\"sha256\":\"${sha}\"}}}}"
+                [Served { path: "/release/marrow/desktop/stable.json", bytes: std.bytes.of_str(body) }]
+            }, pub_hex, "", "windows-x86_64")?
+            assert got == want
+        }
+    }
+}
+
+test "conditional feed checks reuse the cached offer on 304 and pick up rollout changes on 200" {
+    provide { Bench } {
+        let zip = pack_up([("a", "b")])
+        let on = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close(move on) ?? ()
+        let origin = "http://127.0.0.1:${std.sys.Net.local_port(on)?}"
+        let desk = Shared.new_mutex(Desk { files: release(origin, "stable", "0.2.0", 9, zip, Wrong { share: 25 }), asked: [] })
+        let (s1, s2, s3, same_tag, new_tag) = (0u64, 0u64, 0u64, false, false)
+        scope {
+            let server = fork { serve(on, desk) }
+            let t = trust(origin)
+            let c1: Option<Cached> = try ask_cached(t, .Stable, .None)
+            if c1 is .Some(a) {
+                s1 = a.offer.share
+                let c2: Option<Cached> = try ask_cached(t, .Stable, .Some(a.clone()))
+                if c2 is .Some(b) { s2 = b.offer.share; same_tag = b.etag == a.etag && !a.etag.is_empty() }
+                Shared.with_mutex(desk) { mut d => d.files = release(origin, "stable", "0.2.0", 9, zip, Wrong { share: 100 }) }
+                let c3: Option<Cached> = try ask_cached(t, .Stable, .Some(a.clone()))
+                if c3 is .Some(c) { s3 = c.offer.share; new_tag = c.etag != a.etag && !c.etag.is_empty() }
+            }
+            let _ = try net.send(net.Request { url: "${origin}/end" })
+            let _ = server.join()
+        }
+        let asked = Shared.with_mutex(desk) { mut d => d.asked.clone() }
+        Shared.release_mutex(move desk)
+        assert s1 == 25 && s2 == 25 && s3 == 100 && same_tag && new_tag
+        assert asked.len() == 3
+        assert !asked[0].contains("If-None-Match:")
+        assert asked[1].contains("If-None-Match: \"")
+        assert asked[2].contains("If-None-Match: \"")
+    }
+}
+
 test "without a real key and address nothing is ever asked" {
     let good = public_key()
+    let bk = public_key(BACKUP_SEED)
     assert (Trust { origin: "https://a.example", key: good.clone(), app: "marrow" }).is_live()
+    assert (Trust { origin: "https://a.example", key: good.clone(), backup_key: bk, app: "marrow" }).is_live()
+    assert !(Trust { origin: "https://a.example", key: good.clone(), backup_key: "bad", app: "marrow" }).is_live()
+    assert !(Trust { origin: "https://a.example", key: good.clone(), backup_key: "00".repeat(32), app: "marrow" }).is_live()
     for (origin, key) in [("", good.clone()), ("https://a.example", ""), ("https://a.example", "00".repeat(32)), ("http://a.example", good.clone()), ("https://a.example/x", good.clone()), ("https://me@a.example", good.clone()), ("https://a.example", "zz".repeat(32))] {
         assert !(Trust { origin: origin.clone(), key: key.clone(), app: "marrow" }).is_live()
     }
@@ -63,6 +140,7 @@ test "without a real key and address nothing is ever asked" {
             let _ = std.sync.Channel.into_vec(move orders)
         }?
         assert said == 0 && asked.is_empty()
+        assert !exists(place.work())
     }
 }
 
@@ -73,45 +151,163 @@ test "nightlies stand between the versions they lead from and to" {
     }
     assert !is_newer("0.2.0", "0.2.0")
     assert !is_newer("later", "0.2.0")
+    assert is_prerelease("0.2.0-nightly.1") && !is_prerelease("0.2.0") && !is_prerelease("later")
+    assert target_name().ends_with("-x86_64") || target_name().ends_with("-arm64")
 }
 
 priv fn offer(version: str, build: u64) -> Offer { Offer { version: version.clone(), build, files: 1, url: "", size: 1, sha256: "" } }
 
-test "an older or taken back release is left alone, and going back is only ever offered" {
-    assert choose(me(), offer("0.2.0", 9), 9, 0) is .Take
-    assert choose(me(), offer("0.1.0", 9), 0, 0) is .Stay
+test "an older or taken back release is left alone, and going back is only offered from nightly to stable" {
+    assert choose(me(), offer("0.2.0", 9), .Stable, 9, 0) is .Take
+    assert choose(me(), offer("0.1.0", 9), .Stable, 0, 0) is .Stay
     // Somebody kept an old answer, and gives it out again.
-    assert choose(me(), offer("0.2.0", 8), 9, 0) is .Stay
-    assert choose(me(), Offer { revoked: ["0.2.0"], ..offer("0.2.0", 9) }, 0, 0) is .Stay
-    assert choose(me(), Offer { share: 30, ..offer("0.2.0", 9) }, 0, 29) is .Take
-    assert choose(me(), Offer { share: 30, ..offer("0.2.0", 9) }, 0, 30) is .Stay
+    assert choose(me(), offer("0.2.0", 8), .Stable, 9, 0) is .Stay
+    assert choose(me(), Offer { revoked: ["0.2.0"], ..offer("0.2.0", 9) }, .Stable, 0, 0) is .Stay
+    assert choose(me(), Offer { share: 30, ..offer("0.2.0", 9) }, .Stable, 0, 29) is .Take
+    assert choose(me(), Offer { share: 30, ..offer("0.2.0", 9) }, .Stable, 0, 30) is .Stay
+    // A stable build never offers to downgrade to an older stable or nightly build.
+    assert choose(me("0.2.0"), offer("0.1.0", 9), .Stable, 0, 0) is .Stay
+    assert choose(me("0.2.0"), offer("0.2.0-nightly.1", 9), .Nightly, 0, 0) is .Stay
     let nightly = "0.2.0-nightly.20261224.1"
-    assert choose(me(nightly), offer("0.1.0", 9), 0, 0) == .Older { can: true }
-    assert choose(me(nightly, 2), offer("0.1.0", 9), 0, 0) == .Older { can: false }
-    assert choose(me(nightly), offer("0.2.0", 9), 0, 0) is .Take
+    assert choose(me(nightly), offer("0.1.0", 9), .Stable, 0, 0) == .Older { can: true }
+    assert choose(me(nightly, 2), offer("0.1.0", 9), .Stable, 0, 0) == .Older { can: false }
+    assert choose(me(nightly), offer("0.2.0-nightly.20261223.1", 9), .Nightly, 0, 0) is .Stay
+    assert choose(me(nightly), offer("0.2.0", 9), .Stable, 0, 0) is .Take
+    // A fresh install seeds the floor from its own build on its own channel only.
+    assert floor_for(me("0.2.0"), .Stable, 0) == 5
+    assert floor_for(me("0.2.0"), .Nightly, 0) == 0
+    assert floor_for(me(nightly), .Nightly, 0) == 5
+    assert floor_for(me(nightly), .Stable, 0) == 0
 }
 
-test "it looks every hour, more often for nightlies, and never more often after a failure" {
+test "both channels look every fifteen minutes and back off to an hour" {
     let minute: u64 = 60_000_000_000
-    assert pause_ns(.Stable, 0) == 60 * minute && pause_ns(.Stable, 5) == 60 * minute
-    assert [pause_ns(.Nightly, n) / minute for n in 0..5] == [10, 20, 40, 60, 60]
+    assert [pause_ns(.Stable, n) / minute for n in 0..4] == [15, 30, 60, 60]
+    assert [pause_ns(.Nightly, n) / minute for n in 0..4] == [15, 30, 60, 60]
 }
 
-test "a download that was cut off goes on where it stopped" {
+test "a download that was cut off goes on where it stopped, including across a 302 redirect" {
     provide { Bench } {
         let zip = pack_up([("a", "words that do not pack well: 8c1f0b7e2d")])
-        for ranges in [true, false] {
+        for (ranges, redirect) in [(true, false), (false, false), (true, true)] {
             let to = "${room("cut")}/a.zip"
             let said: Vec<str> = []
-            let asked = with_desk({ at => release(at, "stable", "0.2.0", 9, zip, Wrong { cut_at: 40, ranges }) }) { origin =>
+            let asked = with_desk({ at => release(at, "stable", "0.2.0", 9, zip, Wrong { cut_at: 40, ranges, redirect }) }) { origin =>
                 let o = ask(trust(origin), .Stable) ?? return
                 for _ in 0..2 { said.push(try { fetch(o, to) { _ => true }?; "whole" } catch { m => "$m" }) }
             }?
             assert said == ["Miss.Cut", "whole"]
             assert std.sys.Fs.read(to)? == zip
             assert asked[asked.len() - 1].contains("Range: bytes=40-\r\n")
+            assert asked[asked.len() - 1].contains("Accept-Encoding: identity\r\n")
             assert !exists("${to}.part")
         }
+    }
+}
+
+test "archive redirects follow only allowed GitHub hosts and keep Range and identity encoding" {
+    let start = "https://update.marrowmc.com/release/marrow/files/${"a".repeat(64)}/marrow.zip"
+    let gh = "https://github.com/MarrowMC/launcher/releases/download/v0.2.0/marrow-launcher-0.2.0-linux-x86_64.zip"
+    let cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=abc"
+    let obj = "https://objects.githubusercontent.com/github-production-release-asset/1/2?sig=abc"
+    let data = std.bytes.of_str("0123456789abcdef")
+    let o = Offer { version: "0.2.0", build: 9, files: 1, url: start.clone(), size: data.len(), sha256: sum_of(data) }
+    provide { std.sys.MemFs } {
+        for depot in [cdn.clone(), obj] {
+            let to = "/dl/marrow.zip"
+            std.sys.Fs.make_dir_all("/dl")?
+            std.sys.Fs.write("${to}.part", data.slice(0, 4))?
+            let log = Shared.new_mutex(HopLog {
+                hops: [
+                    Hop { url: start.clone(), status: 302, headers: [net.Header { name: "Location", value: gh.clone() }] },
+                    Hop { url: gh.clone(), status: 302, headers: [net.Header { name: "Location", value: depot.clone() }] },
+                    Hop { url: depot.clone(), status: 206, headers: [net.Header { name: "Content-Range", value: "bytes 4-15/16" }], body: data.slice(4, 16) },
+                ]
+                asked: []
+                open: []
+                count: 0
+            })
+            let ok = provide { ScriptNet(log.share()) } { try { fetch(o, to) { _ => true }?; true } catch { _ => false } }
+            let (asked, left) = Shared.with_mutex(log) { mut l => (l.asked.clone(), l.open.len()) }
+            Shared.release_mutex(move log)
+            assert ok && left == 0 && asked.len() == 3
+            for req in asked {
+                assert req.headers.len() == 2
+                assert net.header(req.headers, "accept-encoding") == .Some("identity")
+                assert net.header(req.headers, "range") == .Some("bytes=4-")
+            }
+            assert std.sys.Fs.read(to)? == data
+            std.sys.Fs.remove(to)?
+        }
+        let blocked = [
+            "https://evil.example/marrow.zip",
+            "https://github.com/other/repo/releases/download/v0.2.0/marrow.zip",
+            "https://github.com/MarrowMC/launcher/releases/download/v0.2.0/a/b.zip",
+            "https://github.com/MarrowMC/launcher/releases/download/v0.2.0/..%2fx",
+            "https://github.com/MarrowMC/launcher/releases/download/v0.2.0/marrow.zip?x=1",
+            "https://github.com/MarrowMC/launcher/releases/download/v0.2.0/marrow.zip#x",
+            "https://github.com/MarrowMC/launcher/releases/download/v0.2.0/${"a".repeat(129)}",
+            "https://user@release-assets.githubusercontent.com/a",
+            "https://@release-assets.githubusercontent.com/a",
+            "https://release-assets.githubusercontent.com:443/a",
+            "https://release-assets.githubusercontent.com:/a",
+            "https://release-assets.githubusercontent.com:8443/a",
+            "https://release-assets.githubusercontent%2ecom/a",
+            "https://release-assets.githubusercontent.com/a#frag",
+            "https://release-assets.githubusercontent.com\\@evil.example/a",
+            "https://release-assets.githubusercontent.com/a b",
+            "https://release-assets.githubusercontent.com/a\nb",
+            "//release-assets.githubusercontent.com:443/a",
+            "http://release-assets.githubusercontent.com/a",
+            "http://127.0.0.1:9999/a",
+        ]
+        for bad in blocked {
+            let log = Shared.new_mutex(HopLog {
+                hops: [Hop { url: start.clone(), status: 302, headers: [net.Header { name: "Location", value: bad.clone() }] }]
+                asked: []
+                open: []
+                count: 0
+            })
+            let got: Result<(), Miss> = provide { ScriptNet(log.share()) } { try fetch(o, "/dl/bad.zip") { _ => true } }
+            let (asked, left) = Shared.with_mutex(log) { mut l => (l.asked.clone(), l.open.len()) }
+            Shared.release_mutex(move log)
+            assert got.err() == .Some(.Cut) && asked.len() == 1 && left == 0
+        }
+        // Zero-size and oversized offers fail without opening a request; symlinked .part fails with Disk.
+        std.sys.Fs.write("/dl/real", std.bytes.of_str("keep"))?
+        std.sys.Fs.symlink("/dl/real", "/dl/s.zip.part")?
+        let empty_log = Shared.new_mutex(HopLog { hops: [], asked: [], open: [], count: 0 })
+        let z: Result<(), Miss> = provide { ScriptNet(empty_log.share()) } { try fetch(Offer { size: 0, ..o.clone() }, "/dl/z.zip") { _ => true } }
+        let big: Result<(), Miss> = provide { ScriptNet(empty_log.share()) } { try fetch(Offer { size: ARCHIVE_MAX + 1, ..o.clone() }, "/dl/b.zip") { _ => true } }
+        let sym: Result<(), Miss> = provide { ScriptNet(empty_log.share()) } { try fetch(o, "/dl/s.zip") { _ => true } }
+        let asked_n = Shared.with_mutex(empty_log) { mut l => l.asked.len() }
+        Shared.release_mutex(move empty_log)
+        assert z.err() == .Some(.Wrong) && big.err() == .Some(.Wrong) && sym.err() == .Some(.Disk) && asked_n == 0
+        // Five redirect hops succeed; a sixth is refused.
+        let five_hops: Vec<Hop> = [Hop { url: start.clone(), status: 302, headers: [net.Header { name: "Location", value: cdn.clone() }] }]
+        for _ in 0..4 { five_hops.push(Hop { url: cdn.clone(), status: 302, headers: [net.Header { name: "Location", value: cdn.clone() }] }) }
+        five_hops.push(Hop { url: cdn.clone(), status: 200, body: data.clone() })
+        let five_log = Shared.new_mutex(HopLog { hops: five_hops, asked: [], open: [], count: 0 })
+        let five_ok = provide { ScriptNet(five_log.share()) } { try { fetch(o, "/dl/five.zip") { _ => true }?; true } catch { _ => false } }
+        let five_left = Shared.with_mutex(five_log) { mut l => l.open.len() }
+        Shared.release_mutex(move five_log)
+        assert five_ok && five_left == 0
+        let six_hops: Vec<Hop> = [Hop { url: start.clone(), status: 302, headers: [net.Header { name: "Location", value: cdn.clone() }] }]
+        for _ in 0..5 { six_hops.push(Hop { url: cdn.clone(), status: 302, headers: [net.Header { name: "Location", value: cdn.clone() }] }) }
+        six_hops.push(Hop { url: cdn.clone(), status: 200, body: data.clone() })
+        let six_log = Shared.new_mutex(HopLog { hops: six_hops, asked: [], open: [], count: 0 })
+        let six_res: Result<(), Miss> = provide { ScriptNet(six_log.share()) } { try fetch(o, "/dl/six.zip") { _ => true } }
+        let (six_n, six_left) = Shared.with_mutex(six_log) { mut l => (l.asked.len(), l.open.len()) }
+        Shared.release_mutex(move six_log)
+        assert six_res.err() == .Some(.Cut) && six_n == 6 && six_left == 0
+        // Strict Content-Range parsing.
+        assert starts_at("bytes 0-0/0", 0) is .None
+        assert starts_at("bytes 0-0/1", 1) == .Some(0)
+        assert starts_at("bytes 100-199/200", 200) == .Some(100)
+        assert starts_at("bytes 100-50-199/200", 200) is .None
+        assert starts_at("bytes +10-199/200", 200) is .None
+        assert starts_at("bytes 200-199/200", 200) is .None
+        assert starts_at("bytes -199/200", 200) is .None
     }
 }
 
@@ -151,25 +347,46 @@ priv fn unpacked(dir: str, bytes: Vec<u8>, wants: Vec<str>) -> str needs { std.s
     try { unpack("${dir}/a.zip", "${dir}/new", wants, "p")?; "ok" } catch { f => "$f" }
 }
 
-test "hostile archives leave nothing behind" {
+priv fn raw_entry(path: str, data: str, mode: u32) -> zip.Entry {
+    let raw = std.bytes.of_str(data)
+    zip.Entry { path: path.clone(), method: .Stored, crc32: std.hash.crc32(raw.view_of()), uncompressed_size: raw.len(), raw_compressed: raw, version_made_by: 0x0314u16, external_attrs: mode << 16 }
+}
+
+test "hostile archives leave nothing behind, and executable bits are kept without setuid" {
     provide { Bench } {
         let dir = room("hostile")
         let to = "${dir}/new"
         assert unpacked(dir, pack_up([("../out", "x"), ("p", "x")]), ["p"])? == "Flaw.Unsafe"
         assert unpacked(dir, pack_up([("p", "x"), ("P", "y")]), ["p"])? == "Flaw.Unsafe"
+        assert unpacked(dir, pack_up([("p", "x"), ("p/", "")]), ["p"])? == "Flaw.Unsafe"
+        assert unpacked(dir, pack_up([("p", "x"), ("p/q", "y")]), ["p"])? == "Flaw.Unsafe"
+        assert unpacked(dir, pack_up([("p/q", "y"), ("p", "x")]), ["p"])? == "Flaw.Unsafe"
         assert unpacked(dir, pack_up([("p", "x")]), ["p", "art/marrow.ico"])? == "Flaw.Unwhole"
         assert unpacked(dir, std.bytes.of_str("not a zip"), ["p"])? == "Flaw.Unreadable"
-        // One name that is also a folder.
-        assert unpacked(dir, pack_up([("p", "x"), ("p/q", "y")]), ["p"])? == "Flaw.Disk"
-        let link = zip.Archive.new()
-        link.put_entry(zip.Entry { path: "p", method: .Stored, crc32: std.hash.crc32(std.bytes.of_str("/etc")), uncompressed_size: 4, raw_compressed: std.bytes.of_str("/etc"), version_made_by: 0x0314u16, external_attrs: 0xa1ff_0000u32 })?
-        assert unpacked(dir, link.to_bytes(), ["p"])? == "Flaw.Unsafe"
+        // Symlink, FIFO, dir-mode without slash, and file-mode with slash are all refused.
+        for (name, mode) in [("p", 0o120777u32), ("p", 0o010644u32), ("p", 0o040755u32), ("p/", 0o100644u32)] {
+            let bad = zip.Archive.new()
+            bad.put_entry(raw_entry(name, "", mode))?
+            assert unpacked(dir, bad.to_bytes(), [])? == "Flaw.Unsafe"
+        }
         let broken = pack_up([("p", "some words, some words, some words")])
         broken[40] = broken[40] ^ 0xffu8
         assert unpacked(dir, broken, ["p"])? == "Flaw.Unreadable"
         assert !exists(to) && !exists("${dir}/out")
-        assert unpacked(dir, pack_up([("p", "x"), ("art/b", "y")]), ["p", "art/b"])? == "ok"
+        let modes = zip.Archive.new()
+        modes.put_entry(raw_entry("p", "bin", 0o100644u32))?
+        modes.put_entry(raw_entry("run.sh", "#!/bin/sh\n", 0o104755u32))?
+        modes.put_entry(raw_entry("art/b", "y", 0o100644u32))?
+        assert unpacked(dir, modes.to_bytes(), ["p", "art/b"])? == "ok"
         assert std.sys.Fs.read_text("${to}/art/b")? == "y"
+        if !std.os.windows() {
+            let pm = std.sys.Fs.lstat("${to}/p")?.mode
+            let rm = std.sys.Fs.lstat("${to}/run.sh")?.mode
+            let bm = std.sys.Fs.lstat("${to}/art/b")?.mode
+            assert (pm & 0o111u16) != 0u16 && (pm & 0o7000u16) == 0u16
+            assert (rm & 0o111u16) != 0u16 && (rm & 0o7000u16) == 0u16
+            assert (bm & 0o111u16) == 0u16
+        }
     }
 }
 
@@ -206,7 +423,7 @@ priv fn rest_of(w: Watch, first: Option<Order>) -> (Status, bool)
 
 priv fn rests(s: Status) -> bool { !(s is .Looking) && !(s is .Fetching { .. }) && !(s is .Idle) }
 
-test "a new release ends up lying ready, and nothing installed is touched" {
+test "a new release ends up lying ready in two requests, and nothing installed is touched" {
     provide { Bench } {
         let zip = pack_up([("p", "new"), ("art/b", "y")])
         let place = installed("ready")?
@@ -219,9 +436,22 @@ test "a new release ends up lying ready, and nothing installed is touched" {
         assert all[all.len() - 1] == Status.Ready { version: "0.2.0" }
         // The next start knows without asking, and does not fetch it again.
         assert again == [Status.Ready { version: "0.2.0" }]
-        assert asked.len() == 4
+        // One request for the feed (with embedded statement and signature), one for the archive.
+        assert asked.len() == 2
         assert std.sys.Fs.read_text("${place.root}/p")? == "old" && !exists("${place.root}/art")
         assert std.sys.Fs.read_text("${place.fresh()}/p")? == "new"
+    }
+}
+
+test "a fresh install refuses a release with a lower build on its own channel" {
+    provide { Bench } {
+        let zip = pack_up([("p", "new"), ("art/b", "y")])
+        let place = installed("floor")?
+        let came: (Status, bool) = (.Idle, false)
+        let _ = with_desk({ at => release(at, "stable", "0.2.0", 4, zip) }) { origin =>
+            came = rest_of(watch_of(origin, place), .None)
+        }?
+        assert came == (.Newest, false)
     }
 }
 
@@ -234,7 +464,7 @@ test "switching channels drops what was fetched, offers the other's, and only go
         let came: Vec<(Status, bool)> = []
         let _ = with_desk({ at =>
             let all = release(at, "nightly", nightly, 9, zip)
-            for f in release(at, "stable", "0.1.0", 5, older) { all.push(Served { path: f.path.clone(), bytes: f.bytes.clone() }) }
+            for f in release(at, "stable", "0.1.0", 5, older) { all.push(Served { path: f.path.clone(), bytes: f.bytes.clone(), etag: f.etag.clone() }) }
             move all
         }) { origin =>
             let later = Watch { first_ns: FIRST_NS, ..watch_of(origin, place) }
@@ -255,6 +485,7 @@ test "switching channels drops what was fetched, offers the other's, and only go
         assert came == [(.Newest, false), (.Ready { version: nightly.clone() }, true), (.Newest, false), (.Older { version: "0.1.0", can: true }, false), (.Ready { version: "0.1.0" }, true), (.Older { version: "0.1.0", can: false }, false)]
     }
 }
+
 test "two launchers at once: one looks after updates, and the other leaves it alone" {
     provide { Bench } {
         let place = installed("two")?
@@ -269,17 +500,74 @@ test "two launchers at once: one looks after updates, and the other leaves it al
     }
 }
 
-test "a folder that is not ours to change is left alone" {
+test "a folder that is not ours to change still reports newer versions without writing to disk" {
     provide { Bench } {
-        for dir in ["C:\\Users\\a\\scoop\\apps\\marrow\\current", "/nix/store/x-marrow/bin", "/opt/homebrew/Cellar/marrow/1"] { assert is_managed(dir) }
-        assert !is_managed("C:/Users/a/Downloads/Marrow")
+        for dir in ["C:\\Users\\a\\scoop\\apps\\marrow\\current", "C:\\Users\\a\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Marrow", "/nix/store/x-marrow/bin", "/snap/marrow/current", "/opt/homebrew/Cellar/marrow/1", "/usr/lib/marrow", "/usr/bin/marrow", "/usr/local/marrow", "/usr/share/marrow", "/app/bin", "/tmp/.mount_Marrow123/usr/bin"] {
+            assert is_managed(dir)
+        }
+        for dir in ["C:/Users/a/Downloads/Marrow", "C:\\tmp\\marrow-update-trial\\app", "C:/Users/a/app/Marrow", "/home/user/app/marrow", "/home/user/usr/local/marrow"] {
+            assert !is_managed(dir)
+        }
         // The folder's own place is taken by a file, so nothing can be made in it.
         let dir = room("locked")
         std.sys.Fs.write("${dir}/Marrow", std.bytes.of_str("x"))?
         let place = Place { root: "${dir}/Marrow", program: "p", needs: [] }
         let all: Vec<Status> = []
         let asked = with_desk({ at => [] }) { origin => all = follow(watch_of(origin, place), .None, rests) }?
-        assert all == [Status.Locked] && asked.is_empty()
+        assert all == [Status.Locked { newer: .None }] && asked.is_empty()
+        // A managed folder polls cleanly, follows channel changes, and never writes `.update`.
+        let managed_root = "${dir}/scoop/apps/marrow/current"
+        std.sys.Fs.make_dir_all(managed_root)?
+        let managed = Place { root: managed_root, program: "p", needs: [] }
+        let zip = pack_up([("p", "new")])
+        let nightly = "0.3.0-nightly.20261225.1"
+        let seen: Vec<Status> = []
+        let polled = with_desk({ at =>
+            let fs = release(at, "stable", "0.2.0", 9, zip)
+            for f in release(at, "nightly", nightly, 10, zip) { fs.push(Served { path: f.path.clone(), bytes: f.bytes.clone(), etag: f.etag.clone() }) }
+            move fs
+        }) { origin =>
+            let orders = std.sync.Channel.new<Order>(4)
+            watch(watch_of(origin, managed), orders) { said =>
+                if said is .Now(st) {
+                    seen.push(st.clone())
+                    if seen.len() == 2 { let _ = orders.try_send(.Look) }
+                    else if seen.len() == 3 { let _ = orders.try_send(.Follow(.Nightly)) }
+                    else if seen.len() == 4 { orders.close() }
+                }
+            }
+            let _ = std.sync.Channel.into_vec(move orders)
+        }?
+        assert seen == [
+            Status.Locked { newer: .None },
+            Status.Locked { newer: .Some("0.2.0") },
+            Status.Locked { newer: .Some("0.2.0") },
+            Status.Locked { newer: .Some(nightly) },
+        ]
+        assert polled.len() == 3
+        assert polled[1].contains("If-None-Match: \"")
+        assert !polled[2].contains("If-None-Match:")
+        assert !exists(managed.work())
+    }
+}
+
+test "a symlinked work folder is refused, and a Mac app probe stays outside the bundle" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/real")?
+        std.sys.Fs.make_dir_all("/inst")?
+        std.sys.Fs.symlink("/real", "/inst/.update")?
+        let p = Place { root: "/inst", program: "marrow", needs: [] }
+        let held = match hold(p, 0) {
+            .Some(fd) => { std.sys.Fs.close_quiet(move fd); true }
+            .None => false
+        }
+        assert !is_safe_work(p) && !can_write(p) && !held
+        std.sys.Fs.make_dir_all("/Applications/Marrow.app/Contents/MacOS")?
+        let app = Place { root: "/Applications/Marrow.app", program: "Contents/MacOS/Marrow", needs: [] }
+        assert can_write(app)
+        assert !exists("/Applications/Marrow.app/.update-probe")
+        assert !exists("/Applications/.Marrow.app.update/probe")
+        assert exists("/Applications/.Marrow.app.update")
     }
 }
 
@@ -330,5 +618,144 @@ test "a change that was cut off anywhere is undone or finished by the next start
             assert std.sys.Fs.read_text("${r}/p")? == "old" && std.sys.Fs.read_text("${r}/art/b")? == "old"
             assert !exists("${r}/more") && !exists(place.swap_note())
         }
+    }
+}
+
+test "bundle rollback exchanges Contents only when the core was already swapped" {
+    provide { Bench } {
+        for swapped in [false, true] {
+            if swapped && std.os.windows() { continue }
+            let base = room("bundle-${if swapped { "yes" } else { "no" }}")
+            let place = Place { root: "${base}/Marrow.app", program: "Contents/MacOS/Marrow", needs: [] }
+            put(place.root, "Contents/MacOS/Marrow", if swapped { "new" } else { "old" })?
+            put(place.kept(), "Contents/MacOS/Marrow", if swapped { "old" } else { "new" })?
+            let w = Swap { from: OLD, to: "0.2.0", build: 9, moved: swapped, names: [], had: [] }
+            assert write_note(place.swap_note(), std.json.encode(w))
+            assert put_back(place, w, swapped)
+            assert std.sys.Fs.read_text("${place.root}/Contents/MacOS/Marrow")? == "old"
+            assert !exists(place.swap_note()) && !exists(place.kept())
+        }
+    }
+}
+
+test "keeper copies regular files from lib, keeps executable mode, and tidy sweeps them" {
+    provide { Bench } {
+        let place = Place { root: room("keeper-lib"), program: "marrow", needs: [] }
+        {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(place.exe()), .CreateNew, 0o755u32)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/sh\nexit 0\n"))?
+        }
+        put(place.root, "lib/libwgpu_native.so", "so-bytes")?
+        put(place.root, "lib/sub/ignored", "nested")?
+        std.sys.Fs.make_dir_all(place.work())?
+        let _ = std.sys.Fs.copy_file(place.exe(), place.keeper())?
+        copy_keeper_libs(place)?
+        assert std.sys.Fs.read_text("${place.work()}/lib/libwgpu_native.so")? == "so-bytes"
+        assert !exists("${place.work()}/lib/sub")
+        if !std.os.windows() {
+            assert (std.sys.Fs.lstat(place.keeper())?.mode & 0o111u16) != 0u16
+        }
+        // `drew` checks both version and build before removing swap.json.
+        assert write_note(place.swap_note(), std.json.encode(Swap { from: OLD, to: "0.2.0", build: 9, moved: true, names: [], had: [] }))
+        drew(place, Me { version: "0.2.0", build: 8, files: 1 })
+        assert exists(place.swap_note())
+        drew(place, Me { version: "0.2.0", build: 9, files: 1 })
+        assert !exists(place.swap_note())
+        tidy(place)
+        assert !exists(place.keeper()) && !exists("${place.work()}/lib")
+    }
+}
+
+test "feed rejects malformed base64url, uppercase signatures, invalid ETags, and uncached 304" {
+    assert is_etag("\"abc\"") && is_etag("W/\"abc\"") && is_etag("\"\"")
+    for bad in ["", "*", "abc", "w/\"abc\"", "\"a\"b\"", "\"a b\"", "\"${"a".repeat(127)}\""] {
+        assert !is_etag(bad)
+    }
+    assert suits("0.2.0-nightly.0", .Nightly) && suits("0.2.0-nightly.20261224.1", .Nightly)
+    for bad in ["0.2.0-nightly.alpha", "0.2.0-nightly.01", "0.2.0-nightly.1.02", "0.2.0-nightly.", "0.2.0-nightly.1.a"] {
+        assert !suits(bad, .Nightly)
+    }
+    let pub_hex = "8a6a1baf5eed15dcd93e9d43e19365bbb81a7f420dcd7100b04b2590ed977a17"
+    let sha = "21727468030889a547c4371dec53fe27f10a2670ccb5ffa1d07c616933322389"
+    let stmt = "eyJhcHAiOiJtYXJyb3ciLCJhcnRpZmFjdCI6ImRlc2t0b3AiLCJjaGFubmVsIjoic3RhYmxlIiwidmVyc2lvbiI6IjAuMi4wIiwiYnVpbGQiOjQyLCJmaWxlcyI6MSwidGFyZ2V0cyI6eyJ3aW5kb3dzLXg4Nl82NCI6eyJzaGEyNTYiOiIyMTcyNzQ2ODAzMDg4OWE1NDdjNDM3MWRlYzUzZmUyN2YxMGEyNjcwY2NiNWZmYTFkMDdjNjE2OTMzMzIyMzg5Iiwic2l6ZSI6MjJ9LCJsaW51eC14ODZfNjQiOnsic2hhMjU2IjoiMjE3Mjc0NjgwMzA4ODlhNTQ3YzQzNzFkZWM1M2ZlMjdmMTBhMjY3MGNjYjVmZmExZDA3YzYxNjkzMzMyMjM4OSIsInNpemUiOjIyfSwibWFjb3MtYXJtNjQiOnsic2hhMjU2IjoiMjE3Mjc0NjgwMzA4ODlhNTQ3YzQzNzFkZWM1M2ZlMjdmMTBhMjY3MGNjYjVmZmExZDA3YzYxNjkzMzMyMjM4OSIsInNpemUiOjIyfX19"
+    let sig_ok = "6ad32860b374d0dfb274389f6da4ebaf48e1f30fb1f1cbc6d0b02e7335bca997840edde70e92128c876bd73ab8c7825ae7bf899dbdb0f94d3e85d11f6abaa50f"
+    let sig_upper = std.text.ascii_upper_str(sig_ok)
+    let origin = "https://update.marrowmc.com"
+    let feed_url = "${origin}/release/marrow/desktop/stable.json"
+    let file = target_json(origin, "marrow-launcher-0.2.0-windows-x86_64.zip", sha, 22)
+    let t = Trust { origin, key: pub_hex, app: "marrow" }
+    for (s_in, sig_in) in [("${stmt}=", sig_ok.clone()), ("ab+c", sig_ok.clone()), ("ab/c", sig_ok.clone()), (" ${stmt}", sig_ok.clone()), ("${stmt}\n", sig_ok.clone()), (stmt.clone(), sig_upper)] {
+        let escaped = s_in.replace("\n", "\\n")
+        let body = "{\"schema\":1,\"app\":\"marrow\",\"artifact\":\"desktop\",\"channel\":\"stable\",\"release\":{\"version\":\"0.2.0\",\"rollout_percent\":100,\"revoked_versions\":[],\"statement\":\"${escaped}\",\"signature\":\"${sig_in}\",\"targets\":{\"windows-x86_64\":${file}}}}"
+        let log = Shared.new_mutex(HopLog { hops: [Hop { url: feed_url.clone(), body: std.bytes.of_str(body) }], asked: [], open: [], count: 0 })
+        let got: Result<Offer, Doubt> = provide { ScriptNet(log.share()) } { try ask(t, .Stable, "windows-x86_64") }
+        Shared.release_mutex(move log)
+        assert got.err() == .Some(.Forged)
+    }
+    // 304 without a cached offer is rejected as Silent; weak W/"..." ETag round-trips cleanly.
+    let good_body = "{\"schema\":1,\"app\":\"marrow\",\"artifact\":\"desktop\",\"channel\":\"stable\",\"release\":{\"version\":\"0.2.0\",\"rollout_percent\":100,\"revoked_versions\":[],\"statement\":\"${stmt}\",\"signature\":\"${sig_ok}\",\"targets\":{\"windows-x86_64\":${file}}}}"
+    let log = Shared.new_mutex(HopLog {
+        hops: [
+            Hop { url: feed_url.clone(), status: 304 },
+            Hop { url: feed_url.clone(), status: 200, headers: [net.Header { name: "ETag", value: "W/\"weak-1\"" }], body: std.bytes.of_str(good_body) },
+            Hop { url: feed_url.clone(), status: 304, headers: [net.Header { name: "ETag", value: "W/\"weak-1\"" }] },
+        ]
+        asked: []
+        open: []
+        count: 0
+    })
+    let (r0, r1, r2) = provide { ScriptNet(log.share()) } {
+        let a: Result<Cached, Doubt> = try ask_cached(t, .Stable, .None, "windows-x86_64")
+        let b: Option<Cached> = try ask_cached(t, .Stable, .None, "windows-x86_64")
+        let c: Option<Cached> = match b { .Some(prev) => try ask_cached(t, .Stable, .Some(prev.clone()), "windows-x86_64"), .None => .None }
+        (a.err(), b.is_some(), match c { .Some(x) => x.etag.clone(), .None => "" })
+    }
+    let asked = Shared.with_mutex(log) { mut l => l.asked.clone() }
+    Shared.release_mutex(move log)
+    assert r0 == .Some(.Silent) && r1 && r2 == "W/\"weak-1\""
+    assert net.header(asked[2].headers, "if-none-match") == .Some("W/\"weak-1\"")
+}
+
+test "a locked folder clears stale newer on channel switch and ignores paused or incompatible offers" {
+    provide { Bench } {
+        let dir = room("locked-switch")
+        let managed_root = "${dir}/scoop/apps/marrow/current"
+        std.sys.Fs.make_dir_all(managed_root)?
+        let managed = Place { root: managed_root, program: "p", needs: [] }
+        let zip = pack_up([("p", "new")])
+        let nightly = "0.3.0-nightly.20261225.1"
+        // Nightly has 0.3.0-nightly; Stable is 404. Switching Nightly -> Stable must clear `newer`.
+        let seen: Vec<Status> = []
+        let _ = with_desk({ at => release(at, "nightly", nightly, 10, zip) }) { origin =>
+            let orders = std.sync.Channel.new<Order>(4)
+            let w = Watch { channel: .Nightly, ..watch_of(origin, managed) }
+            watch(w, orders) { said =>
+                if said is .Now(st) {
+                    seen.push(st.clone())
+                    if seen.len() == 2 { let _ = orders.try_send(.Follow(.Stable)) }
+                    else if seen.len() == 3 { orders.close() }
+                }
+            }
+            let _ = std.sync.Channel.into_vec(move orders)
+        }?
+        assert seen == [Status.Locked { newer: .None }, Status.Locked { newer: .Some(nightly) }, Status.Locked { newer: .None }]
+        // Rollout 0% and older files shape are not advertised.
+        for (share, files) in [(0u64, 2u64), (100u64, 1u64)] {
+            let got: Vec<Status> = []
+            let _ = with_desk({ at => release(at, "stable", "0.2.0", 9, zip, Wrong { share, files }) }) { origin =>
+                let orders = std.sync.Channel.new<Order>(4)
+                let w = Watch { me: me(OLD, 2), ..watch_of(origin, managed) }
+                watch(w, orders) { said =>
+                    if said is .Now(st) {
+                        got.push(st.clone())
+                        if got.len() == 2 { orders.close() }
+                    }
+                }
+                let _ = std.sync.Channel.into_vec(move orders)
+            }?
+            assert got == [Status.Locked { newer: .None }, Status.Locked { newer: .None }]
+        }
+        assert !exists(managed.work())
     }
 }

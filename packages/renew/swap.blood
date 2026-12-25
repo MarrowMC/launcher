@@ -46,7 +46,8 @@ pub fn Place.staged_note(p: Place) -> str { "${p.work()}/ready.json" }
 /// The note that says how far a swap has come.
 pub fn Place.swap_note(p: Place) -> str { "${p.work()}/swap.json" }
 priv fn Place.spoiled_note(p: Place) -> str { "${p.work()}/spoiled.json" }
-priv fn Place.keeper(p: Place) -> str { "${p.work()}/${if std.os.windows() { "keeper.exe" } else { "keeper" }}" }
+/// The copy of the launcher that performs the swap after this window closes.
+pub fn Place.keeper(p: Place) -> str { "${p.work()}/${if std.os.windows() { "keeper.exe" } else { "keeper" }}" }
 priv fn Place.aside(p: Place) -> str { "${p.work()}/aside" }
 
 priv fn read_swap(p: Place) -> Option<Swap> needs { std.sys.Fs } {
@@ -81,6 +82,7 @@ priv fn spoil(p: Place, build: u64) needs { std.sys.Fs } {
 /// Takes the one lock on this copy of the launcher, for as long as the descriptor is open. The
 /// system lets go of it if the program dies.
 pub fn hold(p: Place, wait_ns: u64) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Clock } {
+    if !is_safe_work(p) { return .None }
     std.sys.Fs.make_dir_all(p.work()) ?? return .None
     let fd = std.sys.Fs.open("${p.work()}/lock", .ReadWriteCreate) ?? return .None
     let until = std.sys.Clock.now() + wait_ns
@@ -133,9 +135,9 @@ priv fn place_core(p: Place) needs { std.sys.Fs, std.sys.Clock } fails { std.sys
     let core = p.core()
     let (now, new, old) = ("${p.root}/${core}", "${p.fresh()}/${core}", "${p.kept()}/${core}")
     if core != p.program {
-        // A Mac app's folder changes places with the new one.
-        std.sys.Fs.exchange(new, now)?
+        // Stage the new bundle folder at `old` so the atomic exchange is the single final step.
         shift(new, old)?
+        std.sys.Fs.exchange(old, now)?
         return
     }
     let _ = std.sys.Fs.copy_file(now, old)?
@@ -161,7 +163,7 @@ priv fn move_in(p: Place, from: str, s: Staged) -> bool needs { std.sys.Fs, std.
             true
         } catch { std.sys.IoError { .. } => false }
         if !done {
-            let _ = put_back(p, w)
+            let _ = put_back(p, w, false)
             return false
         }
         w.moved = true
@@ -171,8 +173,10 @@ priv fn move_in(p: Place, from: str, s: Staged) -> bool needs { std.sys.Fs, std.
     } catch { std.sys.IoError { .. } => false }
 }
 
-/// Puts the old one back from wherever the change stopped. Doing it twice does no harm.
-priv fn put_back(p: Place, w: Swap) -> bool needs { std.sys.Fs, std.sys.Clock } {
+/// Puts the old one back from wherever the change stopped. Flat installs are idempotent; for a Mac
+/// app bundle (`core != p.program`), `core_swapped` must say whether `place_core` already exchanged
+/// `old` and `now`, and must not be passed as `true` again after `Contents` has been swapped back.
+priv fn put_back(p: Place, w: Swap, core_swapped: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let core = p.core()
     try {
         std.sys.Fs.make_dir_all(p.fresh())?
@@ -185,15 +189,15 @@ priv fn put_back(p: Place, w: Swap) -> bool needs { std.sys.Fs, std.sys.Clock } 
             if was && exists(old) { shift(old, now)? }
         }
         let (now, new, old) = ("${p.root}/${core}", "${p.fresh()}/${core}", "${p.kept()}/${core}")
-        if exists(old) && !exists(new) {
-            if core != p.program { std.sys.Fs.exchange(old, now)? } else {
-                // The one that is running can be moved out of the way, and not written over.
-                let over = try { std.sys.Fs.rename(old, now)?; true } catch { std.sys.IoError { .. } => false }
-                if !over {
-                    sweep(p.aside())
-                    shift(now, p.aside())?
-                    shift(old, now)?
-                }
+        if core != p.program {
+            if core_swapped && exists(old) { std.sys.Fs.exchange(old, now)? }
+        } else if exists(old) && !exists(new) {
+            // The one that is running can be moved out of the way, and not written over.
+            let over = try { std.sys.Fs.rename(old, now)?; true } catch { std.sys.IoError { .. } => false }
+            if !over {
+                sweep(p.aside())
+                shift(now, p.aside())?
+                shift(old, now)?
             }
         }
         std.sys.Fs.remove(p.swap_note())?
@@ -271,7 +275,7 @@ priv fn give_up(p: Place) needs { std.sys.Fs, std.sys.Clock } {
     let .Some(w) = read_swap(p) else { return }
     spoil(p, w.build)
     let _ = is_free(p)
-    let _ = put_back(p, w)
+    let _ = put_back(p, w, true)
 }
 
 /// Called before anything else of the program's is read. Finishes or undoes a change that was cut
@@ -285,14 +289,14 @@ pub fn begin(p: Place, me: Me, args: Vec<str>) -> bool needs { std.sys.Fs, std.s
     let .Some(w) = read_swap(p) else { sweep(p.swap_note()); return true }
     if me.version != w.to {
         // Moved means somebody has put another version here since, by hand.
-        if w.moved { sweep(p.swap_note()) } else { let _ = put_back(p, w) }
+        if w.moved { sweep(p.swap_note()) } else { let _ = put_back(p, w, false) }
         return true
     }
     // The program goes in last, so if this one runs, everything else is in.
     w.moved = true
     if w.starts >= STARTS_MAX {
         spoil(p, w.build)
-        if !put_back(p, w) { return true }
+        if !put_back(p, w, true) { return true }
         open_alone(p, args)
         return false
     }
@@ -302,22 +306,51 @@ pub fn begin(p: Place, me: Me, args: Vec<str>) -> bool needs { std.sys.Fs, std.s
 }
 
 /// The window has been drawn: the new one works, and the old one can go.
-pub fn drew(p: Place, me: Me) needs { std.sys.Fs } {
-    if read_swap(p) is .Some(w) && w.to == me.version { sweep(p.swap_note()) }
+pub fn drew(p: Place, me: Me) needs { std.sys.Fs, std.sys.Clock } {
+    if !exists(p.swap_note()) { return }
+    let .Some(fd) = hold(p, 2_000_000_000) else { return }
+    defer std.sys.Fs.close_quiet(move fd)
+    if read_swap(p) is .Some(w) && w.to == me.version && (me.build == 0 || w.build == me.build) {
+        sweep(p.swap_note())
+    }
 }
 
 /// Clears what earlier changes left. The lock has to be held.
 priv fn tidy(p: Place) needs { std.sys.Fs } {
     if exists(p.swap_note()) { return }
-    for path in [p.kept(), p.aside(), p.keeper()] { sweep(path) }
+    for path in [p.kept(), p.aside(), p.keeper(), "${p.work()}/lib"] { sweep(path) }
     if staged(p) is .None { unstage(p) }
+}
+
+/// Copies regular files from `lib/` beside the program into the work folder so a Linux keeper with
+/// `RPATH=$ORIGIN/lib` keeps loading its shared libraries while `lib/` is moved mid-swap.
+priv fn copy_keeper_libs(p: Place) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let from = "${p.root}/lib"
+    let to = "${p.work()}/lib"
+    sweep(to)
+    let is_dir = try { std.sys.Fs.lstat(from)?.kind is .Dir } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { false } else { fail std.sys.io(kind, from) }
+    }
+    if !is_dir { return }
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        let src = "${from}/${e.name}"
+        if std.sys.Fs.lstat(src)?.kind is .File {
+            let _ = std.sys.Fs.copy_file(src, "${to}/${e.name}")?
+        }
+    }
 }
 
 /// Leaves a keeper behind to put in what is ready. This program should end now.
 pub fn hand_off(p: Place, me: Me, open: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
-    if staged(p) is .None || exists(p.swap_note()) { return false }
+    if !is_safe_work(p) || staged(p) is .None || exists(p.swap_note()) { return false }
     let keeper = p.keeper()
-    let copied = try { sweep(keeper); let _ = std.sys.Fs.copy_file(p.exe(), keeper)?; true } catch { std.sys.IoError { .. } => false }
+    let copied = try {
+        sweep(keeper)
+        let _ = std.sys.Fs.copy_file(p.exe(), keeper)?
+        copy_keeper_libs(p)?
+        true
+    } catch { std.sys.IoError { .. } => false }
     if !copied { return false }
     let cmd = std.sys.argv_command([keeper, SWAP, p.exe(), me.version.clone(), if open { OPEN } else { "" }])
     let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }

@@ -1,5 +1,5 @@
 /// What this launcher is. The one place its version is written, and the only file a release changes
-/// before it is built: `RELEASE` and `BUILD` are stamped by the run that makes the release.
+/// before it is built: `RELEASE`, `BUILD` and `TARGET` are stamped by the run that makes the release.
 namespace launcher
 
 pub const VERSION: str = "0.0.1"
@@ -10,10 +10,16 @@ pub const VERSION: str = "0.0.1"
 pub const BUILD: u64 = 0
 pub const RELEASE: str = ""
 
-/// Where new versions come from, as `https://` and a host, and the Ed25519 key they are signed
-/// with, as 64 hex digits. There is neither yet, and nothing is asked of anybody without both.
+/// The target this binary was built for, such as `windows-x86_64`, stamped by the release run so an
+/// x86_64 binary running on an ARM64 host keeps updating to its own target. Empty uses the host.
+pub const TARGET: str = ""
+
+/// Where new versions come from, as `https://` and a host, and the Ed25519 keys they are signed
+/// with, as 64 lowercase hex digits. Nothing is asked of anybody without both `ORIGIN` and
+/// `PUBLIC_KEY`.
 pub const ORIGIN: str = ""
 pub const PUBLIC_KEY: str = ""
+pub const BACKUP_PUBLIC_KEY: str = ""
 
 /// The shape of what the launcher keeps in the player's folder. It goes up by one whenever an older
 /// launcher would read those files wrongly or lose something in them, and a launcher that knows
@@ -21,3 +27,12 @@ pub const PUBLIC_KEY: str = ""
 pub const FILES_SHAPE: u64 = 1
 
 priv const APP: str = "marrow"
+
+priv fn user_agent_for(version: str, target: str) -> str {
+    let here = if target.is_empty() { renew.target_name() } else { target.clone() }
+    let dash = here.find("-") ?? return "MarrowLauncher/${version} (${here})"
+    "MarrowLauncher/${version} (${here[..dash]}; ${here[dash + 1..]})"
+}
+
+/// The standard RFC 9110 `User-Agent` header for this launcher build.
+pub fn user_agent() -> str { user_agent_for(VERSION, TARGET) }
