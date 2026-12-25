@@ -179,11 +179,13 @@ priv fn brings_list(mut v: ui.View<Msg>, s: State, items: Vec<Item>, w: f32, k: 
             let warns = match known { .Some(at) => { let got = asks_at(s.catalogue.entries[at], items[i].version); !danger_from(got.asks, got.outside).is_empty() }, .None => false }
             // One that nobody knows is called by its id, and that without what the launcher puts before it.
             let name = if known is .None && is_shader(items[i].id) { bare_id(items[i].id) } else { items[i].name.clone() }
+            let later = match known { .Some(at) if items[i].version.is_empty() || items[i].version == s.catalogue.entries[at].version() => s.waits_for(items[i].id), _ => "" }
             v.row_at("item", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], CARD_ICON, k) } else { letter(mut v, "block", name, CARD_ICON, k) }
                 v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
                     v.text("name", name, k.strong)
                     if !about.is_empty() { v.text("about", about, if warns { k.small_warn } else { k.small }) }
+                    if !later.is_empty() { v.text("later", later, k.small) }
                 }
             }
         }
