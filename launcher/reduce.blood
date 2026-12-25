@@ -310,7 +310,7 @@ pub fn State.starter(s: State) -> Option<u64> {
 priv fn play_ready(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     if entry >= s.catalogue.entries.len() || !s.catalogue.entries[entry].pack { return }
     let id = s.catalogue.entries[entry].id.clone()
-    if s.packs.find_index({ p => p.from == id }) is .Some(ix) { if s.playing is .None { s.spend_once() }; s.play_pack(ix); play(mut s, mut cmds); return }
+    if s.packs.find_index({ p => p.from == id }) is .Some(ix) { s.play_pack(ix); play(mut s, mut cmds); return }
     add(mut s, entry, mut cmds)
     let name = id_of(id, true)
     if !s.coming.any({ c => c.seeks && c.ids.contains(name) }) { return }
@@ -409,6 +409,8 @@ priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
     say(mut s, mut cmds, text, .Some(move gone))
 }
 
+/// Plays the open pack because its key was pressed. That is another game than the one something was
+/// allowed for that never began.
 priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>, move into: Into = .Menu) {
     if s.playing is .Some(p) {
         let name = ""
@@ -417,6 +419,7 @@ priv fn play(mut s: State, mut cmds: ui.Cmds<Msg>, move into: Into = .Menu) {
         if s.at is .Some(ix) && (!s.runs(ix) || !(into is .Menu)) { say(mut s, mut cmds, "${name} is being played. Close it first.") }
         return
     }
+    s.spend_once()
     begin(mut s, move into, mut cmds)
 }
 
@@ -658,8 +661,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Grant(i) => if s.page is .Pack && s.tab is .Setup && s.at is .Some(ix) && s.granted_for == s.packs[ix].id && i < s.granted.len() {
             let key = s.granted[i].clone()
             if s.packs[ix].trusted.contains(key) {
-                s.packs[ix].trusted.retain { t => t != key }
-                if s.once_for == s.packs[ix].id { s.once.retain { t => t != key } }
+                s.packs[ix].trusted.retain { t => t != key && !(t.starts_with(MAY) && mod_of(t) == key) }
+                if s.once_for == s.packs[ix].id { s.once.retain { t => t != key && !(t.starts_with(MAY) && mod_of(t) == key) } }
                 // What was allowed for this version goes with it, so the next game asks about all of it.
                 if s.packs[ix].item_of_trust(key) is .Some(at) {
                     let id = s.packs[ix].items[at].id.clone()
@@ -669,6 +672,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
                 s.touch(ix)
             } else if s.packs[ix].item_of_trust(key) is .Some(_) {
+                // What it was allowed when the switch was still on is what it is allowed again.
+                for t in s.granted { if t.starts_with(MAY) && mod_of(t) == key && !s.packs[ix].trusted.contains(t) { s.packs[ix].trusted.push(t.clone()) } }
                 s.packs[ix].trusted.push(key)
                 s.touch(ix)
             }
@@ -712,7 +717,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let fix = t.fix.clone()
             let before = s.packs[ix].clone()
             let said = s.mend(ix, fix)
-            if fix is .Back { into, .. } && s.playing is .None { begin(mut s, into.clone(), mut cmds) } else { play(mut s, mut cmds, if t.asks() { s.aim.clone() } else { .Menu }) }
+            let into: Into = match fix { .Back { into, .. } => into.clone(), _ => if t.asks() { s.aim.clone() } else { .Menu } }
+            if s.playing is .None { begin(mut s, move into, mut cmds) } else { play(mut s, mut cmds, move into) }
             if !said.is_empty() { say(mut s, mut cmds, said, .Some(move before)) }
         }
         .AllowOnce => {
@@ -762,7 +768,6 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayReady(entry) => if entry < s.catalogue.entries.len() && !s.spent.contains(id_of(s.catalogue.entries[entry].id, true)) { play_ready(mut s, entry, mut cmds) }
         .WithLook(on) => s.with_look = on
         .PlayAt(ix) => if ix < s.packs.len() {
-            if s.playing is .None { s.spend_once() }
             s.trail.clear()
             s.play_pack(ix)
             play(mut s, mut cmds)
@@ -1093,8 +1098,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Undo => if s.undoable() is .Some(serial) { undo(mut s, serial) }
         .Answer(serial, how) => answer_notice(mut s, serial, how, mut cmds)
         .Expire(serial) => if s.fading().contains(serial) { s.unsay { o => o.serial == serial } }
-        .Play => { if s.playing is .None { s.spend_once() }; play_seen(mut s, mut cmds) }
-        .EnterWorld(folder) => if is_save(folder) { if s.playing is .None { s.spend_once() }; play_seen(mut s, mut cmds, .World(folder)) }
+        .Play => play_seen(mut s, mut cmds)
+        .EnterWorld(folder) => if is_save(folder) { play_seen(mut s, mut cmds, .World(folder)) }
         .CopyWorld(i) => s.copy_world(i)
         .UseRelease { entry, i } => s.choose(entry, i)
         .Enter(i) => if i < s.worlds.len() && s.playing is .None { s.spend_once(); begin(mut s, s.worlds[i].way(), mut cmds) }

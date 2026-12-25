@@ -10,8 +10,9 @@ priv struct Release {
     pub mc: str = "26.4.1"
     pub yanked: bool = false
     pub needs_pc_access: bool = false
-    /// Everything it asks the game for, without the dots: `Render`, `WorldWrite`, `Fs`.
-    pub caps: Vec<str> = []
+    /// Everything it asks the game for, without the dots: `Render`, `WorldWrite`, `Fs`. Nothing at all
+    /// when the entry does not say, which is not the same as asking for nothing.
+    pub caps: Option<Vec<str>> = .None
     /// What its built files expect of Marrow, unless one says otherwise.
     pub sdk_schema_hash: str = ""
     pub layers: Vec<Layer>
@@ -84,7 +85,7 @@ priv fn entry_caps(e: Entry, version: str) -> Vec<str> {
     let out: Vec<str> = []
     for r in e.versions {
         if r.version != version { continue }
-        for c in r.caps {
+        for c in r.caps ?? [] {
             let name = bare_cap(c)
             if !name.is_empty() && !out.contains(name) { out.push(name) }
         }
@@ -97,7 +98,7 @@ priv fn entry_caps(e: Entry, version: str) -> Vec<str> {
 priv fn entry_asks_for(e: Entry, version: str, cap: str) -> bool {
     let want = bare_cap(cap)
     if want.is_empty() { return false }
-    e.versions.any({ r => r.version == version && r.caps.any({ c => bare_cap(c) == want }) })
+    e.versions.any({ r => r.version == version && (r.caps ?? []).any({ c => bare_cap(c) == want }) })
 }
 
 /// What version `to` asks for that `from` did not, deduplicated and without leading dots. When
@@ -107,13 +108,13 @@ priv fn entry_gained(e: Entry, from: str, to: str) -> Vec<str> {
     let is_now = e.versions.find_index({ r => r.version == to }) ?? return []
     let had: Set<str> = Set.new()
     if e.versions.find_index({ r => r.version == from }) is .Some(was) {
-        for c in e.versions[was].caps {
+        for c in e.versions[was].caps ?? [] {
             let name = bare_cap(c)
             if !name.is_empty() { let _ = had.insert(name) }
         }
     }
     let out: Vec<str> = []
-    for c in e.versions[is_now].caps {
+    for c in e.versions[is_now].caps ?? [] {
         let name = bare_cap(c)
         if !name.is_empty() && !had.contains(name) && !out.contains(name) { out.push(name) }
     }

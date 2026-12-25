@@ -14,13 +14,40 @@ pub struct Bench { pub tools: Option<smith.Tools> = .None, pub tried: Vec<Tried>
 /// What to load, or why it cannot be.
 priv enum Benched { Ready(Bench), Not(Word) }
 
-/// One that cannot be played at all.
-priv struct Unbuilt { priv id: str, priv why: smith.Error }
+/// One that cannot be played at all, or not before the player has answered `asks`.
+priv struct Unbuilt { priv id: str, priv why: smith.Error, priv asks: Vec<str> = [] }
 
 /// The mods of a pack that come from the registry.
 priv fn from_registry(s: Start) -> Start { Start { mods: [i.clone() for i in s.mods if i.dir.is_empty()], ..s.clone() } }
 
 priv fn stuck_on(id: str, a: game.Advice) -> Word { .Stuck { said: a.said.clone(), todo: a.todo.clone(), log: "", fix: .Without([id.clone()]) } }
+
+/// What this mod needs a yes for and has none, as keys of `Pack.trusted`, and what of it reaches
+/// outside Minecraft. A yes was for what its folder asked for then, and no more.
+priv fn unasked(m: smith.Made, trusted: Vec<str>) -> (Vec<str>, Vec<str>) {
+    let key = local_trust_key(m.dir)
+    let caps = m.caps.clone()
+    if m.unclear { caps.push(UNCLEAR.clone()) }
+    let reach = [c.clone() for c in reach_from(caps) if !trusted.contains(key) || !trusted.contains(may(key, c))]
+    let wary: Vec<str> = []
+    if !reach.is_empty() {
+        wary.push(key.clone())
+        for c in reach { wary.push(may(key, c)) }
+    }
+    if caps.any({ c => is_mic_cap(c) }) && !trusted.contains(hears(key)) { wary.push(hears(key)) }
+    (wary, reach)
+}
+
+/// Looks at its folder once more, since a whole download can lie between the question and the build.
+priv fn still_allowed(m: smith.Made, s: Start, tell: std.sync.Sink<Word>) needs { std.sys.Fs } fails { Unbuilt } {
+    for now in smith.look(m.dir) {
+        if now.id != m.id { continue }
+        let (keys, reach) = unasked(now, s.trusted)
+        if keys.is_empty() { return }
+        let _ = tell.send(.Could([(local_trust_key(m.dir), reach.clone())]))
+        fail Unbuilt { id: m.id.clone(), why: .Stopped, asks: keys.clone() }
+    }
+}
 
 /// Reads the folders again, since much can have happened to them since the mods were added.
 priv fn look_up_own(s: Start) -> Own needs { std.sys.Fs } { look_up_own_with(s).0 }
@@ -40,13 +67,9 @@ priv fn look_up_own_with(s: Start) -> (Own, Vec<(str, Vec<str>)>) needs { std.sy
             let on = if m.games.is_empty() { "does not say which Minecraft it is for" } else { "says it is for Minecraft ${m.games[m.games.len() - 1]}" }
             return (.Not(stuck_on(i.id, game.Advice { said: "${m.name} ${on}.", todo: "Once it runs on ${s.game}, add that to mc in its marrow.blood." })), [])
         }
-        let key = local_trust_key(m.dir)
-        let reach = reach_from(m.caps)
-        if !reach.is_empty() && !s.trusted.contains(key) {
-            wary.push(key.clone())
-            could.push((key.clone(), move reach))
-        }
-        if m.caps.any({ c => is_mic_cap(c) }) && !s.trusted.contains(hears(key)) { wary.push(hears(key)) }
+        let (keys, reach) = unasked(m, s.trusted)
+        for key in keys { wary.push(key.clone()) }
+        if !reach.is_empty() { could.push((local_trust_key(m.dir), reach.clone())) }
         all.push(m)
     }
     (if wary.is_empty() { .All(all) } else { .Not(.Wary(wary)) }, move could)
@@ -60,6 +83,7 @@ priv fn build_each(home: str, s: Start, marrow: str, mods: Vec<smith.Made>, into
     let gone: smith.Error = match no_tools { .Some(e) => e.clone(), .None => .Stopped }
     let tried: Vec<Tried> = []
     for m in mods {
+        still_allowed(m, s, tell)?
         let _ = tell.send(.Building(m.name.clone()))
         ring(s.host)
         let trusted = s.trusted.contains(local_trust_key(m.dir))
@@ -71,6 +95,8 @@ priv fn build_each(home: str, s: Start, marrow: str, mods: Vec<smith.Made>, into
                 .Err(smith.Failed { why: gone.clone(), last: smith.last_good(home, m, marrow, s.game, trusted) })
             }
         }
+        // It can have been saved once more while it was built.
+        still_allowed(m, s, tell)?
         match r {
             .Ok(c) => {
                 let _ = tell.send(.Built { dir: m.dir.clone(), said: "", todo: "" })
@@ -155,6 +181,6 @@ priv fn build_own(home: str, s: Start, marrow: str, mods: Vec<smith.Made>, order
     steps.release()
     match move got {
         .Ok(b) => .Ready(b)
-        .Err(u) => if u.why is .Stopped { .Not(.Closed) } else { .Not(stuck_on(u.id, u.why.advice())) }
+        .Err(u) => if !u.asks.is_empty() { .Not(.Wary(u.asks.clone())) } else if u.why is .Stopped { .Not(.Closed) } else { .Not(stuck_on(u.id, u.why.advice())) }
     }
 }

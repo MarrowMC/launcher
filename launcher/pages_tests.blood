@@ -405,6 +405,12 @@ test "a mod that does not say what it asks for is never called harmless, alone o
     let page = read_entry("{\"schema\":1,\"id\":\"glow\",\"name\":\"Glow\",\"versions\":[{\"version\":\"0.0.1\",\"caps\":[]}]}", false) ?? assert false
     let whole = page.over(s.catalogue.entries[glow])
     assert whole.told && whole.unknown().is_empty() && s.catalogue.entries[glow].over(whole).told
+    // That was about its 0.0.1. The next version may ask for anything.
+    let next = told_shop("\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"latest\":\"0.0.2\"}]", false).catalogue.entries[0].over(whole)
+    assert next.version() == "0.0.2" && !next.told && next.unknown() == [UNTOLD]
+    // What is said of the whole mod counts for a newest version that does not say.
+    let all = read_entry("{\"schema\":1,\"id\":\"glow\",\"name\":\"Glow\",\"caps\":[\"Fs\"],\"versions\":[{\"version\":\"0.0.1\",\"caps\":[]},{\"version\":\"0.0.2\"}]}", false) ?? assert false
+    assert all.told && all.asks == [cap_label("Fs")] && all.outside()
 }
 
 test "in a small window what nobody can say for sure stands at the top of the page too" {

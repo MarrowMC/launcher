@@ -257,9 +257,15 @@ priv fn has_content(top: str, all: Vec<Source>) -> bool needs { std.sys.Fs } {
 }
 priv const CODE_MAX: u64 = 4_194_304
 
+/// Whether a mod may ask for something `now` that it did not ask for `then`.
+priv fn wants_more(now: Made, then: Made) -> bool { (now.unclear && !then.unclear) || now.caps.any({ c => !then.caps.contains(c) }) }
+
 /// Builds the whole mod as it would be for the next start, and says what the game lacks of it.
 priv fn look_closer(home: str, t: Tools, m: Made, game: str, trusted: bool, playing: Clot, halt: std.sync.Atomic<bool>) -> Option<Said>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    // Whoever plays was asked about what it wanted when the game began. A build that wants more is not
+    // made before they are asked again, or it could be played as the last good one some day.
+    if look(m.dir).any({ now => now.id == m.id && wants_more(now, m) }) { return .Some(.NeedsRestart { why: ASKS_WHY }) }
     let r: Result<Clot, Error> = try build_at(home, t, m, game, trusted, false, halt)
     if halt.load(.Relaxed) || std.tasks.scope_cancelled() { return .None }
     match r {

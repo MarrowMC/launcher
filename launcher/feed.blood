@@ -170,7 +170,7 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
     let perms = [line(p, 48) for p in l.permissions ?? []]
     let releases: Vec<Release> = []
     let mods: Vec<PartOf> = []
-    let latest_caps: Vec<str> = []
+    let latest_caps: Option<Vec<str>> = .None
     let latest_pc = false
     let told = pack || l.permissions is .Some(_) || !l.caps.is_empty()
     for i in 0..l.versions.len() {
@@ -187,13 +187,13 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
             for m in v.mods { if is_id(m.id) { mods.push(m.clone()) } }
             if picked is .None {
                 told = told || v.caps is .Some(_)
-                latest_caps = v.caps.clone() ?? []
+                latest_caps = v.caps.clone()
                 latest_pc = v.needs_pc_access
             }
         }
         if picked == .Some(at) {
             told = told || v.caps is .Some(_)
-            latest_caps = v.caps.clone() ?? []
+            latest_caps = v.caps.clone()
             latest_pc = v.needs_pc_access
         }
         releases.push(Release { version: line(v.version, 32), notes: line(v.notes, PART_MAX), at: line(v.released, 10), game: v.mc.clone(), mods: [m.clone() for m in v.mods if pack && is_id(m.id)], asks: r_asks, reaches_out: r_out, has_caps })
@@ -213,7 +213,8 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
     } else if releases.is_empty() { "" } else { releases[0].version.clone() }
     let count = if mods.is_empty() { l.mod_count } else { mods.len() }
     let game = if !l.mc.is_empty() { l.mc.clone() } else if !releases.is_empty() && !releases[0].game.is_empty() { releases[0].game.clone() } else { mc.clone() }
-    let caps = if !latest_caps.is_empty() { latest_caps } else if releases.is_empty() { l.caps.clone() } else { [] }
+    // A version that does not say goes by what is said of the whole mod.
+    let caps = latest_caps ?? l.caps
     let asks = if !pack && !caps.is_empty() { asks_from_caps(caps.view_of()) } else { perms }
     // The registry marks these. A page never says otherwise than its own list, marked or not.
     let reaches_out = l.needs_pc_access || latest_pc || REACHES.any({ c => asks.contains(cap_label(c)) })
@@ -307,10 +308,11 @@ pub fn Entry.over(e: Entry, was: Entry) -> Entry {
     if n.presses.is_empty() { n.presses = was.presses.clone() }
     if n.before is .None { n.before = was.before.clone() }
     if n.shots.len() < was.shots.len() { n.shots = was.shots.clone() }
-    if n.asks.is_empty() {
+    // What one version asks for says nothing about another.
+    if n.asks.is_empty() && n.version() == was.version() {
         n.asks = was.asks.clone()
         n.told = n.told || was.told
-        if n.version() == was.version() { n.reaches_out = n.reaches_out || was.outside() }
+        n.reaches_out = n.reaches_out || was.outside()
     }
     if !n.reach().is_empty() { n.reaches_out = true }
     if n.releases.is_empty() { n.releases = was.releases.clone() }
