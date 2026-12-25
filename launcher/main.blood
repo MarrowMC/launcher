@@ -119,15 +119,21 @@ priv fn roll(mut r: ui.app.Runner<Win, Msg>, mut s: State, last: u64) -> u64 nee
 /// Draws everything at the scale that suits the window. Changing the scale also resizes the window
 /// to hold as many points as before, so it is put back to the size the player gave it, and told so,
 /// since a size the program chose is not announced.
-priv fn fit(mut r: ui.app.Runner<Win, Msg>, mut s: State) needs { ui.WindowHost } {
+priv fn fit(mut r: ui.app.Runner<Win, Msg>, mut s: State) needs { ui.WindowHost, Frame } {
     let fits = scale_for(s.win.w * s.zoom, s.win.h * s.zoom).to_f32() / 1_000.0
     if fits == s.zoom { return }
     let shrink = s.zoom / fits
     let (w_pt, h_pt) = ((s.win.w * shrink + 0.5).to_u32(), (s.win.h * shrink + 0.5).to_u32())
     let took = false
+    let stood = frame_keep()
     let _ = r.with_window(.Main) { mut w =>
         took = w.set_ui_scale((fits * 1_000.0).to_u64())
-        if took {
+        if took && s.framed {
+            let (w_now, h_now) = frame_put(stood, fits)
+            if w_now > 0.0 && h_now > 0.0 {
+                let _ = w.post_event(ui.engine.EV_RESIZE, 0, ((w_now + 0.5).to_i32()) * 16, ((h_now + 0.5).to_i32()) * 16)
+            }
+        } else if took {
             w.set_logical_size(w_pt, h_pt)
             let _ = w.post_event(ui.engine.EV_RESIZE, 0, (w_pt * 16).to_i32(), (h_pt * 16).to_i32())
         }
@@ -220,7 +226,7 @@ priv struct Long {
 }
 
 priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: std.sync.Channel<str>, asks: std.sync.Sink<Ask>, ready: std.sync.Channel<Picture>, chores: std.sync.Sink<Sent>, news: std.sync.Channel<News>, long: Long, words: std.sync.Channel<Word>, began: u64) -> u8
-    needs { ui.WindowHost, Front, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    needs { ui.WindowHost, Front, Frame, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let opening = std.sys.Clock.now()
     let r = if a.shot.is_empty() && !a.proof { ui.app.Runner.open<Win, Msg>() } else { ui.app.Runner.open_headless<Win, Msg>() }
     defer r.close()
@@ -234,6 +240,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
     let turned = opened
     let rolled = opened
     let was_front = true
+    if a.shot.is_empty() && a.card.is_empty() && !a.proof && !a.time { frame_begin() }
+    defer { let _ = frame_done() }
     let noticed: u64 = 0
     let noticed_at = opened
     while r.next(mut s, shell, draw, update) {
@@ -263,7 +271,12 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             r.invalidate(.Main)
             let _ = long.hosts.try_send(host)
             let _ = long.drawn.try_send(host)
-            if a.shot.is_empty() { dress("${art_dir()}/marrow.ico") }
+            if a.shot.is_empty() { dress("${art_dir()}/marrow.ico"); s.framed = frame_done() }
+        }
+        if s.framed && a.shot.is_empty() {
+            let full = frame_full()
+            if full != s.full { s.full = full; r.invalidate(.Main) }
+            for what in std.mem.take(mut s.sills) { frame_act(what) }
         }
         if std.mem.replace(mut s.forward, false) { come_forward() }
         // Somebody who was away from the library may have been making something.
@@ -413,7 +426,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
 
 pub fn main() -> u8 {
     // The system's own environment is for one thread. This copy of it is for them all.
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, Bell, Front, Clip, account.Secrets.Live, account.Keychain, account.Turns.Live, game.Machine.Live, game.Kernel, store.Host } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, Bell, Front, Frame, Clip, account.Secrets.Live, account.Keychain, account.Turns.Live, game.Machine.Live, game.Kernel, store.Host } {
         if kept_house() { return 0 }
         let began = std.sys.Clock.now()
         let a = read_args()
@@ -444,6 +457,8 @@ pub fn main() -> u8 {
         if a.shot.is_empty() || a.live { s.queue_refresh(); s.seek_made() }
         s.win.w = a.size.w
         s.win.h = a.size.h
+        // The first frame has the keys already, and a picture of the window shows them too.
+        s.framed = std.os.windows() && a.card.is_empty()
         match a.page {
             "browse" => s.show_browse()
             "modpacks" => { s.sort = .Packs; s.refind(); s.show_browse() }
