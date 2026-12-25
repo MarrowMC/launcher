@@ -56,9 +56,21 @@ test "a mod whose version is chosen while it is on its way is not sent for twice
     assert s.packs[0].items[0].version == "1.0.0"
     s.fetch_missing(0)
     assert s.gets.len() == n && s.coming.len() == 1
+    // A later Settled for another mod of the same pack does not wipe what this download found.
+    s.hear(.Settled { id: "p1", game: GAME_LATEST, marrow: s.packs[0].marrow.clone(), mods: [("shrine", "2.0.0"), ("ember", "")] })
+    assert s.coming[0].found.len() == 1 && s.coming[0].found[0].id == "ember" && s.coming[0].found[0].version == "1.0.0"
+    s.fetch_missing(0)
+    assert s.gets.len() == n && s.coming.len() == 1
     // An older one that the player picks meanwhile is another file.
     let older = Item { version: "0.8.0", ..s.packs[0].items[0].clone() }
     assert s.coming_for(s.packs[0], older) is .None && s.coming_for(s.packs[0], s.packs[0].items[0]) == .Some(0)
+    // An unversioned download for another Marrow of the same pack does not cover the new Marrow.
+    let m = one_pack()
+    m.packs[0].marrow = "0.3.6"
+    m.stocked = true
+    tell(mut m, .AddEntry(ember))
+    m.packs[0].use_marrow("0.3.7")
+    assert m.coming_for(m.packs[0], m.packs[0].items[0]) is .None
     // Stop means all of it.
     s.call_off(s.coming[0].n)
     assert s.coming.is_empty()

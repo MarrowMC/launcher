@@ -474,8 +474,12 @@ pub fn State.hear(mut s: State, move w: Word) {
             for (mod, version) in mods { if !version.is_empty() { had.insert(mod.clone(), version.clone()) } }
             if had.is_empty() { return }
             for i in 0..s.coming.len() {
-                let c = s.coming[i]
-                if c.pack == id && c.game == game && c.marrow == marrow { s.coming[i].found = [store.Wanted { id: m.0.clone(), version: m.1.clone() } for m in mods] }
+                if s.coming[i].pack != id || s.coming[i].game != game || s.coming[i].marrow != marrow { continue }
+                for (mod, version) in mods {
+                    if version.is_empty() || !s.coming[i].mods.any({ w => w.id == mod && w.version.is_empty() }) { continue }
+                    s.coming[i].found.retain { f => f.id != mod }
+                    s.coming[i].found.push(store.Wanted { id: mod.clone(), version: version.clone() })
+                }
             }
             for i in 0..s.packs.len() {
                 if s.packs[i].id != id || s.packs[i].game != game || s.packs[i].marrow != marrow { continue }
