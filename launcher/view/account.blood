@@ -19,12 +19,13 @@ priv fn waiting(mut v: ui.View<Msg>, ink: ui.Color) {
     v.decorative()
 }
 
-/// What the page says and the keys under it, in the dark on the left, as on Play.
-priv fn say_who(mut v: ui.View<Msg>, title: str, title_st: ui.StyleId, line: str, tone: Tone, k: Kit, small: bool = false, keys: |mut ui.View<Msg>| -> ()) {
+/// What the page says and the keys under it, in the dark on the left, as on Play. `one_line` is how wide and tall a title is that must stay on one.
+priv fn say_who(mut v: ui.View<Msg>, title: str, title_st: ui.StyleId, line: str, tone: Tone, k: Kit, small: bool = false, one_line: Option<ui.Size> = .None, keys: |mut ui.View<Msg>| -> ()) {
     let ink = match tone { .Calm | .Working => k.soft, .Warn => v.style(type_st(FACE_TEXT, PT_BODY, k.look.warn)), .Danger => v.style(type_st(FACE_TEXT, PT_BODY, k.look.danger)) }
     v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
         // Set small, it is as wide as the keys under it, and goes on in a second line.
-        if small { v.col("name", ui.Box { max_w: SMALL_TITLE_W }) { mut v => v.text("title", title, title_st) } } else { v.text("title", title, title_st) }
+        if one_line is .Some(room) { v.text_box("title", title, .Fixed(room.w), .Fixed(room.h), title_st) }
+        else if small { v.col("name", ui.Box { max_w: SMALL_TITLE_W }) { mut v => v.text("title", title, title_st) } } else { v.text("title", title, title_st) }
         v.row("say", ui.Box { max_w: ASIDE_W, align: .Center, gap: 10.0 }) { mut v =>
             if tone is .Working { waiting(mut v, k.look.soft) }
             v.text("line", line, ink)
@@ -134,6 +135,27 @@ priv const HEAD_TALL: f32 = 712.0
 
 priv fn is_head_large(win: ui.WindowInfo) -> bool { page_w(win) >= HEAD_FROM && win.h >= HEAD_TALL }
 
+/// How wide the page is between its edge and the face, with some air before that. The face is as wide
+/// as it is tall, and the rest of its picture is dark.
+priv fn name_room(win: ui.WindowInfo) -> f32 { page_w(win) - 2.0 * EDGE - HEAD_SIZE.h * (if is_head_large(win) { 1.0 } else { 0.5 }) - 16.0 }
+
+/// At most how wide a name is, in parts of the size it is set in. No letter of Geist is wider than
+/// what is counted for it here, and what is not a plain letter counts by its bytes.
+priv fn name_ems(name: str) -> f32 {
+    let ems = 0.0
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        ems += if b == 'W' { 1.0 } else if b == 'M' || b == 'm' || b == 'w' { 0.92 } else if b == 'i' || b == 'l' || b == 'j' || b == 't' || b == 'f' || b == 'r' || b == 'I' { 0.42 } else if b >= 'A' && b <= 'Z' { 0.78 } else if b < 128u8 { 0.68 } else { 0.5 }
+    }
+    ems
+}
+
+/// The largest size at which a whole name has room beside the face.
+priv fn name_size(win: ui.WindowInfo, name: str) -> f32 {
+    for pt in [PT_TITLE, PT_HEAD] { if name_ems(name) * pt <= name_room(win) { return pt } }
+    PT_HERO
+}
+
 priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
     v.stack("account", ui.Box { h: .Fill, style: k.clip }) { mut v =>
         if s.entering is .Some(e) {
@@ -149,10 +171,10 @@ priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
                 else { v.image("head", ui.Size { w: HEAD_SIZE.w / 2.0, h: HEAD_SIZE.h / 2.0 }, s.image("${a.uuid}${SMALL_HEAD}", "@head")) }
                 v.decorative()
             }
-            // A long name is set smaller where it would run into the face.
-            let room = page_w(s.win) - 2.0 * EDGE - HEAD_SIZE.w / 2.0
-            let small = page_w(s.win) < HEAD_FROM && a.name.len().to_f32() * NAME_LETTER > room
-            say_who(mut v, a.name, if small { k.head } else { k.title }, "Active account", .Calm, k) { mut v =>
+            // A long name, or one of wide letters, is set smaller where it would run into the face.
+            let pt = name_size(s.win, a.name)
+            let tall: f32 = if pt == PT_TITLE { NAME_H } else if pt == PT_HEAD { NAME_SMALL_H } else { 24.0 }
+            say_who(mut v, a.name, v.style(type_st(FACE_STRONG, pt, k.look.bone)), "Active account", .Calm, k, false, .Some(ui.Size { w: name_room(s.win), h: tall })) { mut v =>
                 hero(mut v, "add", "Add account", false, k.quiet, .SignIn(s.way), .Some(.Plus))
                 hero(mut v, "out", "Sign out", false, k.quiet, .SignOut)
             }
