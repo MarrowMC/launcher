@@ -483,6 +483,9 @@ pub fn main() -> u8 {
         let root = home()
         let live = a.shot.is_empty() && a.card.is_empty() && !a.time && !a.proof
         if live && hand_over(root, a.link) { return 0 }
+        let key: Option<std.os.Fd> = if live { key_of(root) } else { .None }
+        defer put_down(move key)
+        if !is_my_turn(key, TURN_NS, { left => hand_over(root, a.link, left) }) { return 0 }
         let self_exe = std.sys.Process.self_path() ?? ""
         let here = place_of(self_exe)
         if live && !self_exe.is_empty() && !renew.begin(here, myself(), if a.link.is_empty() { [] } else { [a.link.clone()] }) { return 0 }
@@ -620,6 +623,10 @@ pub fn main() -> u8 {
             long.drawn.close()
             long.wishes.close()
             if live { let _ = hand_over(root, GOODBYE) }
+            // Once every pack is written and the port file is gone, another window may have the home.
+            let _ = keeper.join()
+            let _ = one_only.join()
+            leave_home(key)
             long.knocks.close()
             long.starts.close()
             // What is on its way stops, and carries on from there the next time it is asked for.
@@ -632,10 +639,8 @@ pub fn main() -> u8 {
             let _ = door.join()
             let _ = games.join()
             let _ = loads.join()
-            let _ = one_only.join()
             let _ = renewer.join()
             asks_tx.close()
-            let _ = keeper.join()
             let _ = one.join()
             let _ = two.join()
             let _ = three.join()
