@@ -46,7 +46,17 @@ priv const MODS_MAX: u64 = 2_000
 priv const NAME_MAX: u64 = 64
 
 pub fn Pack.shared(p: Pack) -> Shared {
-    Shared { name: p.name.clone(), game: p.game.clone(), art: if p.art.starts_with(OWN) || p.art.starts_with(FAR) { WORLDS[0].clone() } else { p.art.clone() }, mods: [SharedMod { i: m.id.clone(), v: m.version.clone(), on: true } for m in p.items if m.on && m.dir.is_empty() && !is_shader(m.id)], shaders: [SharedMod { i: bare_id(m.id), v: m.version.clone() } for m in p.items if m.on && m.dir.is_empty() && is_shader(m.id) && !is_packed(m.id)] }
+    Shared { name: shared_name(p.name), game: p.game.clone(), art: if p.art.starts_with(OWN) || p.art.starts_with(FAR) { WORLDS[0].clone() } else { p.art.clone() }, mods: [SharedMod { i: m.id.clone(), v: m.version.clone(), on: true } for m in p.items if m.on && m.dir.is_empty() && !is_shader(m.id)], shaders: [SharedMod { i: bare_id(m.id), v: m.version.clone() } for m in p.items if m.on && m.dir.is_empty() && is_shader(m.id) && !is_packed(m.id)] }
+}
+
+/// What a pack is called where it is shared. Its own name may be longer than whoever opens it takes,
+/// and then this is the start of it.
+priv fn shared_name(name: str) -> str {
+    let out = ""
+    for c in name.chars() { std.text.push_scalar(mut out, if c < 32u32 || c == 127u32 { 32u32 } else { c }) }
+    let clean = out.trim().clone()
+    if clean.is_empty() { return "Shared pack" }
+    if clean.len() <= NAME_MAX { clean } else { clean[0..clean.floor_char_boundary(NAME_MAX)].trim().clone() }
 }
 
 /// The pack as bytes, or nothing when it is too large to hand over this way.
