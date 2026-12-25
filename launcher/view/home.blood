@@ -3,9 +3,9 @@
 namespace launcher
 
 /// Words in the dark at the left of a page, halfway down it.
-priv fn words(mut v: ui.View<Msg>, title: str, line: str, k: Kit, keys: |mut ui.View<Msg>| -> ()) {
+priv fn words(mut v: ui.View<Msg>, title: str, line: str, k: Kit, small: bool = false, keys: |mut ui.View<Msg>| -> ()) {
     v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-        v.text("title", title, k.title)
+        v.text("title", title, if small { k.head } else { k.title })
         // Beside the bone, never over it.
         v.col("say", ui.Box { max_w: ASIDE_W }) { mut v => v.text("line", line, k.soft) }
         v.spacer("air", .Fixed(1.0), .Fixed(16.0))
@@ -13,22 +13,34 @@ priv fn words(mut v: ui.View<Msg>, title: str, line: str, k: Kit, keys: |mut ui.
     }
 }
 
-/// In a small window it stands further out, past the edge, so that no key lies on it.
+/// In a small window it is a smaller print that stands a little past the edge and the foot, so that
+/// no key lies on it.
 priv fn bone(mut v: ui.View<Msg>, s: State) {
-    let id = s.image("marrow", "@bone")
-    let out = std.num.clamp(BONE_FROM - page_w(s.win), 0.0, BONE_OUT)
-    if out == 0.0 || id == ui.ImageId.none() { stand(mut v, "bone", id, BONE_SIZE); return }
+    if is_bone_large(s.win) { stand(mut v, "bone", s.image("marrow", "@bone"), BONE_SIZE); return }
+    let id = s.image("marrow:small", "@bone")
+    if id == ui.ImageId.none() { return }
     let arrive = v.style(ui.Style { fade_enter: true, clip_children: true })
     v.row("art", ui.Box { h: .Fill, align: .End, justify: .End }) { mut v =>
-        v.col("bone", ui.Box { w: .Fixed(BONE_SIZE.w - out), align: .Start, style: arrive }) { mut v =>
-            v.image("print", BONE_SIZE, id)
+        v.col("bone", ui.Box { w: .Fixed(SMALL_BONE_SIZE.w - bone_out(s.win)), h: .Fixed(SMALL_BONE_SIZE.h - BONE_DOWN), align: .Start, style: arrive }) { mut v =>
+            v.image("print", SMALL_BONE_SIZE, id)
             v.decorative()
         }
     }
 }
 
-priv const BONE_FROM: f32 = 820.0
-priv const BONE_OUT: f32 = 108.0
+/// Whether the large bone is clear of the keys. It leans to the left toward its foot, so a low
+/// window has to be wider for that.
+priv fn is_bone_large(win: ui.WindowInfo) -> bool { win.w + BONE_LEAN * win.h >= BONE_ROOM }
+priv const BONE_LEAN: f32 = 0.385
+priv const BONE_ROOM: f32 = 1_392.0
+
+/// How much of the small one stands below the page.
+priv const BONE_DOWN: f32 = 42.0
+/// The page width at which it has just enough room.
+priv const BONE_CLEAR: f32 = 752.0
+
+/// How much of it stands past the edge, where there is only the bone's dark.
+priv fn bone_out(win: ui.WindowInfo) -> f32 { std.num.max(BONE_CLEAR - page_w(win), 0.0) }
 
 /// The other packs, a press away, along the foot of the page.
 priv fn others(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {

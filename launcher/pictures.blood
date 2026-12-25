@@ -45,6 +45,9 @@ pub const STAGE: ui.Size = ui.Size { w: 1280.0, h: 720.0 }
 pub const DOT: f32 = 2.0
 pub const BONE_SIZE: ui.Size = ui.Size { w: 800.0, h: 760.0 }
 pub const BONE: str = "marrow@bone"
+/// The same bone printed smaller, for a window where the large one would stand behind the keys.
+pub const SMALL_BONE: str = "marrow:small@bone"
+pub const SMALL_BONE_SIZE: ui.Size = ui.Size { w: 400.0, h: 380.0 }
 /// Dots across a player's face, 28 to each of its own, and its size in points.
 priv const HEAD_DOTS: u64 = 224
 pub const HEAD_SIZE: ui.Size = ui.Size { w: 688.0, h: 448.0 }
@@ -314,6 +317,11 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
         let i = enlarge(load("${dir}/bone.png")?, ask.dot)
         return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
     }
+    if key == SMALL_BONE {
+        // Printed again in whole dots, as dots that are only made smaller would blur.
+        let i = print(image.resize(load("${dir}/bone.png")?, (SMALL_BONE_SIZE.w / DOT).to_u32(), (SMALL_BONE_SIZE.h / DOT).to_u32())?, ask.dot, false)
+        return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
+    }
     let to = if key.ends_with("@stage") { STAGE } else { CARD }
     let whole = load(capture_path(dirs, art), is_world)?
     let fit = image.resize(crop(whole, to, marked), to.w.to_u32(), to.h.to_u32())?
@@ -328,7 +336,7 @@ priv fn art_named(key: str) -> str {
 }
 
 /// Whether a key is made from a capture, and not from a pack, a face, a world's own icon or the bone.
-priv fn is_captured(key: str) -> bool { !key.starts_with(CODE) && !key.starts_with(MADE) && key != BONE && !key.ends_with("@face") && !key.ends_with("@head") && !key.starts_with(PLACE) }
+priv fn is_captured(key: str) -> bool { !key.starts_with(CODE) && !key.starts_with(MADE) && key != BONE && key != SMALL_BONE && !key.ends_with("@face") && !key.ends_with("@head") && !key.starts_with(PLACE) }
 
 /// The picture for a key, if there is any. A capture that did not come, or cannot be read, gives way
 /// to one of Marrow's worlds. A maker's own picture does not, since that would say something false.
