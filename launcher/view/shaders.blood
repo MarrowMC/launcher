@@ -5,7 +5,9 @@ namespace launcher
 priv const CARD_GUTTER: f32 = 32.0
 /// Between a card's picture and its words, and around both when the pointer is there.
 priv const CARD_GAP: f32 = 12.0
-priv const CARD_FOOT: f32 = 44.0
+/// Its name beside its key, and then two lines about it.
+priv const CARD_FOOT: f32 = KEY_H + 4.0 + ABOUT_H
+priv const ABOUT_H: f32 = 40.0
 /// Below a card.
 priv const CARD_AIR: f32 = 12.0
 
@@ -48,12 +50,12 @@ priv fn shader_card(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit)
         v.on_click(.OpenMod(entry))
         look_at(mut v, s, entry, size, false, k)
         let gap = if wide(s.win) { 24.0 } else { 12.0 }
-        v.row("foot", ui.Box { h: .Fixed(CARD_FOOT), align: .Center, gap }) { mut v =>
-            v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
-                v.text("name", e.name, k.strong)
-                line_about(mut v, if s.fits(entry) { e.summary.clone() } else { kin(s, e, false) }, std.num.max(size.w - gap - WAY_W, 0.0), k.soft)
+        v.col("foot", ui.Box { h: .Fixed(CARD_FOOT), gap: 4.0 }) { mut v =>
+            v.row("line", ui.Box { h: .Fixed(KEY_H), align: .Center, gap }) { mut v =>
+                v.text_box("name", e.name, .Fill, .Fixed(20.0), k.strong)
+                row_key(mut v, s, entry, k)
             }
-            row_key(mut v, s, entry, k)
+            v.text_box("about", shorter(if s.fits(entry) { e.summary.clone() } else { kin(s, e, false) }, letters_in(size.w, 2)), .Fill, .Fixed(ABOUT_H), k.soft)
         }
     }
     heed(mut v, k.focus, v.scope_id().child("card"))
