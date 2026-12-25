@@ -194,6 +194,40 @@ test "a published pack says in a line what each mod in it is for" {
     }
 }
 
+test "a mod that a pack has but that is not here can be downloaded on its own page" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.0.1" }, Item { id: "rift", name: "Rift", version: "0.0.1" }] }], 1_000_000)
+    s.at = .Some(0)
+    let ember = s.catalogue.find("ember") ?? 99
+    s.catalogue.entries[ember].releases = []
+    s.catalogue.entries[ember].latest = "0.0.1"
+    s.go(.Mod(ember))
+    let column = page_id().child("about").child("stays").child("column").child("key")
+    let get = column.child("aside").child("get")
+    // Until it is known what is here, nothing is offered.
+    assert plain_scene(s).rect_of(get) is .None
+    s.stocked = true
+    let w = plain_scene(s)
+    assert w.rect_of(get) is .Some(_) && version_words(s, s.catalogue.entries[ember]) == "Version 0.0.1"
+    let was = rect(w, column)
+    s.gets = []
+    w.input_with(mut s, .Activate { id: get }, paint, react)
+    // Only this one is sent for, in the version that the pack has, and the pack stays as it was.
+    assert s.gets.len() == 1 && s.gets[0].mods.len() == 1 && s.gets[0].mods[0].id == "ember" && s.gets[0].mods[0].version == "0.0.1"
+    assert s.packs[0].items.len() == 2 && s.standing(ember) is .Coming(_) && version_words(s, s.catalogue.entries[ember]) == "Version 0.0.1"
+    let on_way = plain_scene(s)
+    assert on_way.rect_of(get) is .None && rect(on_way, column) == was
+    // A second press asks for nothing twice, nor does one on a mod that is off or here.
+    tell_it(mut s, .GetOne(ember))
+    assert s.gets.len() == 1
+    s.coming.clear()
+    s.packs[0].items[0].on = false
+    tell_it(mut s, .GetOne(ember))
+    s.packs[0].items[0].on = true
+    s.hear(.Stocked([store.Stock { id: "ember", version: "0.0.1", bytes: 1, schema: "" }]))
+    tell_it(mut s, .GetOne(ember))
+    assert s.gets.len() == 1 && plain_scene(s).rect_of(get) is .None
+}
+
 test "Added has an edge that shows it can be pressed" {
     let look = look()
     for just in [false, true] {

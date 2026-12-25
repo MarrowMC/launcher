@@ -236,7 +236,7 @@ priv fn release_keys(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit
                 v.row("way", ui.Box { w: .Fixed(WAY_W), h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v =>
                     match s.release_way(entry, i) {
                         .None => {}
-                        .Using => v.text("using", if s.standing(entry) is .Off { "Added (off)" } else { "In use" }, k.soft)
+                        .Using => v.text("using", if s.standing(entry) is .Off { "Added (off)" } else if s.lies_elsewhere(entry) || s.standing(entry) is .Coming(_) { "Added" } else { "In use" }, k.soft)
                         .Checking => v.text("checking", "Checking", k.soft)
                         .Waits => v.text("waits", "Not ready", k.soft)
                         .Use => press(mut v, "use", "Use", .Fixed(WAY_W), KEY_H, k.quiet, .UseRelease { entry, i })
@@ -566,6 +566,11 @@ priv fn in_your_packs(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
 /// Which version there is: the one the pack on hand has, or else by the registry or by what is here.
 priv fn version_words(s: State, e: Entry) -> str {
     if is_built_in(e.id) { return "Built into Bloodstream" }
+    if !e.pack && s.catalogue.find(e.id) is .Some(entry) && s.used_here(e.id) is .Some(has) {
+        let number = if has.is_empty() { e.version() } else { has }
+        // It is not in use before it is here.
+        if (s.standing(entry) is .Coming(_) || s.lies_elsewhere(entry)) && !number.is_empty() { return "Version ${number}" }
+    }
     if !e.pack && s.used_here(e.id) is .Some(has) && !has.is_empty() && has != e.version() { return "Version ${has} ${if s.at is .Some(at) && s.packs[at].items.any({ it => it.id == e.id && !it.on }) { "added (off)" } else { "in use" }}" }
     if !e.version().is_empty() { return "Version ${e.version()}" }
     match s.stock_at.lookup(e.id) { .Some(i) => "Version ${s.stock[i].version}", .None => "Not released yet" }

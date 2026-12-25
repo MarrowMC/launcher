@@ -40,7 +40,7 @@ priv fn State.slides(mut s: State, mut cmds: ui.Cmds<Msg>) {
 priv fn Msg.lands(m: Msg) -> bool {
     match m {
         .OpenMod(_) | .OpenItem(_) | .OpenMade(_) | .OpenPack(_) | .PlayAt(_) => true
-        .AddEntry(_) | .AddLook(_) | .AddMade(_) | .AddPacked(_) | .UseRelease { .. } | .GetPack(_) => true
+        .AddEntry(_) | .AddLook(_) | .AddMade(_) | .AddPacked(_) | .UseRelease { .. } | .GetPack(_) | .GetOne(_) => true
         .LeaveOut(_) | .DropMade(_) | .DropPacked(_) | .Remove(_) | .Toggle(_) | .CallOff(_) => true
         .LetGo(_) | .DropFolder(_) | .HideMade(_) | .Unhide(_) => true
         .Update | .UpdateOne(_) | .Grow => true
@@ -891,6 +891,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .GetPack(ix) => if ix < s.packs.len() && !s.spent.contains(s.packs[ix].id) && s.missing(ix) > 0 {
             s.just = if s.focus.is_none() { s.packs[ix].id.clone() } else { "" }
             s.fetch_missing(ix)
+        }
+        .GetOne(entry) => if entry < s.catalogue.entries.len() && !s.spent.contains(s.catalogue.entries[entry].id) && s.at is .Some(ix) && s.lies_elsewhere(entry) {
+            // The key that shows how far it is stands above this one, away from the pointer.
+            s.just = ""
+            let needs = s.with_needs(entry)
+            s.fetch(ix, s.catalogue.entries[entry].name.clone(), [i.clone() for i in s.packs[ix].items if s.to_come(i) && needs.any({ n => n.id == i.id })])
         }
         .ShowNews => if !s.answered_now {
             s.answered_now = true
