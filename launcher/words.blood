@@ -328,6 +328,18 @@ pub fn askers(p: Pack, f: Fix) -> Vec<str> {
     [i.id.clone() for i in p.items if i.on && keys.any({ k => p.is_asked(i, k) })]
 }
 
+/// Takes back a question about the pack at `ix` once a mod it is about is off or out of the pack. The
+/// next press on Play asks again about whatever is left.
+pub fn State.unask(mut s: State, ix: u64) {
+    let .Some(t) = s.trouble else { return }
+    if t.id != s.packs[ix].id || !t.asks() { return }
+    let p = s.packs[ix].clone()
+    if asked_keys(t.fix).all({ k => p.items.any({ i => i.on && p.is_asked(i, k) }) }) { return }
+    s.trouble = .None
+    s.unseen = false
+    s.unsay { n => n.leads }
+}
+
 /// The mods of the pack that a question is about, and those that do nothing without them.
 pub fn State.asked_of(s: State, p: Pack, f: Fix) -> Vec<str> {
     let out = askers(p, f)
