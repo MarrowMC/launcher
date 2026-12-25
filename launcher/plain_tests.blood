@@ -346,9 +346,21 @@ test "however much is said at once, both notices and their keys stay in the wind
         for n in on.on_show() {
             let r = w.rect_of(all.index(n.serial)) ?? assert false
             let key = w.rect_of(all.index(n.serial).child(if n.undoes() { "undo" } else { "dismiss" })) ?? assert false
-            assert r.y >= SILL_H && r.y + r.h <= on.win.h && key.y >= SILL_H && key.y + key.h <= on.win.h
+            assert r.y >= SILL_H && r.y + r.h <= on.win.h && r.w <= NOTICE_W
+            assert key.y >= SILL_H && key.y + key.h <= on.win.h && key.x >= r.x && key.x + key.w <= r.x + r.w
         }
     } }
+    // Many short lines also roll, and a very low window still caps max_h instead of dropping it.
+    let tall = State.open(sample(), [], 1_000_000)
+    tall.framed = true
+    small_window(mut tall)
+    tall.note(std.text.repeat("x\n", 40), true)
+    let all = ui.key("root").child("notice").child("float")
+    let tr = plain_scene(tall).rect_of(all.index(tall.serial)) ?? assert false
+    assert tr.y >= SILL_H && tr.y + tr.h <= tall.win.h
+    tall.win.h = 80.0
+    let low = plain_scene(tall).rect_of(all.index(tall.serial)) ?? assert false
+    assert low.h <= NOTICE_H
 }
 
 priv fn alpha_of(w: ui.Scene<Msg>, id: ui.Id) -> f32 { match w.slab.v.decl.find(id) { .Some(n) => w.slab.shown.alpha[n.to_u64()], .None => -1.0 } }
