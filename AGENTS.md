@@ -19,12 +19,12 @@ Rules, hygiene standards, and ecosystem contracts for `MarrowMC/launcher`. Keep 
   - **Verify before use:** Verify exact byte size and BLAKE3-256 digest on every downloaded archive. Reject any mod archive containing `.dll`, `.so`, `.dylib`, `.exe`, `.class`, `.jar`, or `.wasm` (registry mod `code` archives are source-only; prebuilt `clot-{windows-x86_64,linux-x86_64,macos-arm64}` layers are allowed strictly from `https://github.com/MarrowMC/registry/releases/download/` with matching `sdk_schema_hash`, exact size, and BLAKE3-256).
   - **Surface capabilities clearly:** Show every capability a mod requests (including `.InputWrite`, `.MenuWrite`, `.WorldWrite`, `.Net`, and privileged host capabilities `.Fs`, `.NetRaw`, `.Process`), and warn when an update adds a new capability.
 
-## UI and Design (`DESIGN_BIBLE.md`)
-Follow `MarrowMC/marrow`'s `site/docs/specs/DESIGN_BIBLE.md`:
-- **Palette:** Neutral deepslate surfaces (`#0c0c0c`, `#141414`, `#222222`). No neon `#55ff55` or muddy plastic cards.
-- **Geometry:** `0px` sharp corners, `2px` pixel bevels, single top-left light source, and never nest 3 bevels deep. No rounded iOS pill toggles or stacks of floating bordered web cards.
-- **Typography:** `Mojangles` Regular `400` for headings and chrome, `Geist` for reading prose, `Geist Mono` for code/logs/versions. Sentence case for labels and headings.
-- **Restraint:** Progressive disclosure, co-located controls, crisp `GL_NEAREST` pixel art where applicable, and clean launcher-scale icon readability (`32px` / `48px`).
+## UI and Design (`docs/design.md`)
+`docs/design.md` is the one source for how the launcher looks and reads. `MarrowMC/marrow`'s `site/docs/specs/DESIGN_BIBLE.md` is for the site and for what is drawn in the game. The launcher shares its crimson with both.
+- **Palette:** Warm black ground `#0e0d0e`, bone `#ece2cd` for the main key, one crimson `#b81d34` (`#cf253e` under the pointer) for Play and what is live, and `#f2cf76` / `#f17471` / `#6bd586` for warn, danger and ok. Every colour has a name in `launcher/tokens.blood`, and a view paints no other.
+- **Geometry:** One corner, `4px`, for keys, fields, rows, pictures and what floats. Keys are raised with a darker lower edge, fields are cut in. No rounded pill toggles or stacks of floating bordered web cards.
+- **Typography:** `Geist` for everything the launcher says, `Geist Mono` for codes, folders and compiler errors. No pixel face. Sentence case for labels and headings.
+- **Restraint:** Progressive disclosure, co-located controls, crisp `GL_NEAREST` pixel art where applicable, and clean launcher-scale icon readability (`32px` / `48px`). Nothing on a page moves because something was pressed.
 
 ## Security and Desktop Etiquette
 - **Secrets and auth tokens:** Never commit, log, print, or include in crash reports any Microsoft/Xbox/Minecraft access or refresh tokens, OAuth client secrets, `.env` files, `accounts.json`, or `.marrow/control.json` Bearer tokens. Store user credentials in the OS keychain/credential store (not plaintext).
