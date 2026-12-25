@@ -121,16 +121,16 @@ priv fn doing(s: State, p: Playing) -> str {
     if p.stopping { return if p.at is .Running { "Closing. The game is saving your world." } else { "Stopping. What has arrived is kept." } }
     match p.at {
         .Checking => "One moment."
-        .Tools => if p.got.total == 0 { "Getting Marrow's build tools." } else { "Getting Marrow's build tools. ${p.got.done / MB} of ${std.num.max(p.got.total / MB, 1)} MB." }
+        .Tools => if p.got.total == 0 { "Downloading Marrow's build tools." } else { "Downloading Marrow's build tools. ${p.got.done / MB} of ${std.num.max(p.got.total / MB, 1)} MB." }
         .Building => if s.smithing.is_empty() { "Building your mod." } else { "Building ${s.smithing}." }
         .Starting => "Starting Minecraft."
         .Running => { let m = (s.now - std.num.min(p.since, s.now)) / 60; if m == 0 { "Playing now." } else { "Playing for ${count_of(m, "minute", "minutes")}." } }
-        .Bringing => if p.got.step is .Waiting { "Waiting for another download." } else if p.got.total == 0 { "Getting mods." } else { "Getting mods. ${size_small(p.got.done)} of ${size_small(p.got.total)}." }
+        .Bringing => if p.got.step is .Waiting { "Waiting for another download." } else if p.got.total == 0 { "Downloading mods." } else { "Downloading mods. ${size_small(p.got.done)} of ${size_small(p.got.total)}." }
         .Getting => match p.got.step {
-            .Downloading => "Getting Minecraft. ${p.got.done / MB} of ${p.got.total / MB} MB${if p.got.speed >= MB { ", ${p.got.speed / MB} MB/s" } else { "" }}."
+            .Downloading => "Downloading Minecraft. ${p.got.done / MB} of ${p.got.total / MB} MB${if p.got.speed >= MB { ", ${p.got.speed / MB} MB/s" } else { "" }}."
             .Unpacking => "Unpacking Minecraft."
             .Waiting => "Waiting for another download."
-            .Looking | .Ready => "Looking at what is already here."
+            .Looking | .Ready => "Checking files."
         }
     }
 }
@@ -212,7 +212,7 @@ priv fn worlds(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
                 if face == ui.ImageId.none() { block(mut v, "block", s, p.art, 32.0) } else { pictured(mut v, "face", ui.Size { w: 32.0, h: 32.0 }, face); v.decorative() }
                 v.text_box("name", w.name, .Fill, .Fixed(20.0), k.strong)
                 v.row("go", ui.Box { w: .Hug, style: near }) { mut v => mark(mut v, "mark", .Play, k.look.marrow_mark) }
-                v.text("at", if w.server.is_empty() { ago(s.now, w.at) } else { "Server" }, k.small)
+                v.text("at", if w.server.is_empty() { ago_alone(s.now, w.at) } else { "Server" }, k.small)
             }
             heed(mut v, k.focus, v.id_at("world", i))
         }
@@ -288,7 +288,7 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 v.row("also", ui.Box { h: .Fixed(18.0), align: .Center }) { mut v => link(mut v, k, "edit", "Edit pack", k.link_small, .EditPack) }
             } else if now is .None && trouble is .Some(t) && !t.log.is_empty() {
                 v.row("also", ui.Box { h: .Fixed(18.0), align: .Center, gap: 20.0 }) { mut v =>
-                    link(mut v, k, "log", "Open the log", k.link_small, .ReadLog)
+                    link(mut v, k, "log", "Open log", k.link_small, .ReadLog)
                     link(mut v, k, "copy", "Copy log", k.link_small, .CopyLog)
                 }
             }
@@ -315,7 +315,7 @@ priv fn home_page(mut v: ui.View<Msg>, s: State, k: Kit) {
                 .None => words(mut v, "Build a pack.", "Pick mods and press Play. Marrow does the rest.", k) { mut v =>
                     hero(mut v, "new", "New pack", true, k.bone, .NewPack, .Some(.Plus))
                     hero(mut v, "browse", "Browse mods", false, k.quiet, .Browse)
-                    hero(mut v, "open", "Open a shared pack", false, k.quiet, .OpenShared)
+                    hero(mut v, "open", "Import", false, k.quiet, .OpenShared)
                 }
             }
         }
@@ -357,7 +357,7 @@ priv fn first(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
         }
         v.row("also", ui.Box { h: .Fixed(18.0), align: .Center, gap: 20.0 }) { mut v =>
             link(mut v, k, "packs", "Browse packs", k.link_small, .BrowseFor(.Packs))
-            link(mut v, k, "open", "Open a shared pack", k.link_small, .OpenShared)
+            link(mut v, k, "open", "Import", k.link_small, .OpenShared)
         }
     }
 }
@@ -378,7 +378,7 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
                 // Which Minecraft it is on says something only when another pack is on another one.
                 let on = if s.packs.any({ q => q.game != p.game }) { " on Minecraft ${p.game}" } else { "" }
                 v.text_box("about", "${if p.items.is_empty() { "No mods yet" } else { count_on(p.items) }}${on}", .Fill, .Fixed(20.0), k.soft)
-                if s.runs(i) { v.text("now", "Being played now", k.small_lit) }
+                if s.runs(i) { v.text("now", "Running", k.small_lit) }
                 else {
                     v.row("past", ui.Box { gap: 10.0 }) { mut v =>
                         v.text("played", if p.played == 0 { "Never played" } else { "Played ${ago(s.now, p.played)}" }, k.small)
@@ -388,12 +388,13 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
                 }
             }
         }
+        // Before the keys, so that they stand together while nobody points at the row.
+        away(mut v, "Edit", EDIT_W, k, .EditAt(i)) { mut _v => () }
         if s.is_short(i) { pack_get(mut v, s, i, 120.0, KEY_H, k) }
         else if wide(s.win) {
             brought(mut v, s, [m.id.clone() for m in p.items if m.on], k)
             v.spacer("air", .Fixed(4.0), .Fixed(1.0))
         }
-        away(mut v, "Edit", EDIT_W, k, .EditAt(i)) { mut _v => () }
         if s.runs(i) { press(mut v, "show", "Open", .Fixed(96.0), KEY_H, k.quiet, .OpenPack(i)) }
         else { press(mut v, "play", "Play", .Fixed(96.0), KEY_H, k.quiet_play, .PlayAt(i), .Some(.Play)) }
     }
@@ -413,7 +414,7 @@ priv fn packs_page(mut v: ui.View<Msg>, s: State, k: Kit) {
                 v.row("sought", ui.Box { max_w: 220.0 }) { mut v => finder(mut v, "well", "find", "Find a pack", .Sought, s.sought, .Fill, PLAY_H, k) { move c => .Sought(move c) } }
             }
         }
-        press(mut v, "open", "Open a shared pack", .Hug, PLAY_H, k.quiet, .OpenShared)
+        press(mut v, "open", "Import", .Hug, PLAY_H, k.quiet, .OpenShared)
         press(mut v, "new", "New pack", .Hug, PLAY_H, k.bone, .NewPack, .Some(.Plus))
     }
     v.col("packs", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * EDGE, pad: ui.Insets { left: 0.0, top: SHELF_AIR, right: 0.0, bottom: 0.0 }, style: k.clip }) { mut v =>

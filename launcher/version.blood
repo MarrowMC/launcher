@@ -34,6 +34,29 @@ priv fn together(names: Vec<str>) -> str {
 
 /// What turns `from` into `to`, in words, or nothing when they hold the same mods.
 pub fn changes(from: Vec<Item>, to: Vec<Item>) -> str {
+    let groups = sorted_changes(from, to)
+    let verbs = ["Added", "Removed", "Updated", "Turned on", "Turned off"]
+    let said = ""
+    for g in 0..groups.len() {
+        if groups[g].is_empty() { continue }
+        if !said.is_empty() { said.push(" ") }
+        said.push("${verbs[g]} ${together(groups[g])}.")
+    }
+    move said
+}
+
+/// The same before it is done: `adds Vault and removes JEI`.
+pub fn would_change(from: Vec<Item>, to: Vec<Item>) -> str {
+    let groups = sorted_changes(from, to)
+    let verbs = ["adds", "removes", "updates", "turns on", "turns off"]
+    let parts = ["${verbs[g]} ${together(groups[g])}" for g in 0..groups.len() if !groups[g].is_empty()]
+    let said = ""
+    for i in 0..parts.len() { said.push("${if i == 0 { "" } else if i + 1 == parts.len() { " and " } else { ", " }}${parts[i]}") }
+    move said
+}
+
+/// The names of what is new, gone, of another version, turned on and turned off.
+priv fn sorted_changes(from: Vec<Item>, to: Vec<Item>) -> [Vec<str>; 5] {
     let was: Map<str, u64> = Map.new()
     for i in 0..from.len() { was.insert(from[i].id.clone(), i) }
     let stay: Set<str> = Set.new()
@@ -50,14 +73,7 @@ pub fn changes(from: Vec<Item>, to: Vec<Item>) -> str {
         }
     }
     for item in from { if !stay.contains(item.id) { groups[1].push(item.name.clone()) } }
-    let verbs = ["Added", "Removed", "Updated", "Turned on", "Turned off"]
-    let said = ""
-    for g in 0..groups.len() {
-        if groups[g].is_empty() { continue }
-        if !said.is_empty() { said.push(" ") }
-        said.push("${verbs[g]} ${together(groups[g])}.")
-    }
-    move said
+    move groups
 }
 
 /// The mods a version has that the one before did not, or has another version of.
