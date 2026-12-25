@@ -9,7 +9,9 @@ In development. The first version, `0.0.1`, is being prepared. `CHANGELOG.md` sa
 
 - **Game:** unmodified Minecraft Java Edition `26.4.1` on JDK 25. The launcher gets both.
 - **Systems:** Windows x86_64 is the one it is built and tested on. On Linux x86_64 it builds, passes its tests and
-  has played a world, but only in a container without a real graphics card or desktop. The code for macOS, and for arm64, has not been verified.
+  has played a world, but only in a container without a real graphics card or desktop.
+  On macOS (Apple Silicon) it builds, passes its tests and opens, but playing there has not been tried. There is no
+  build for Linux on arm64.
 - **Mods:** a mod from the registry can be played once the registry has a build of it for your kind of computer.
   Not every mod has one yet. The launcher builds only the mods you are making yourself.
 - **Sign-in:** for testing only. `packages/account/stand_in.blood` uses Minecraft's own client ID and has to be
@@ -60,9 +62,9 @@ The app may use any package. No package uses the app.
 - `launcher/native`: C, for the launcher's own title bar on Windows.
 - `packages/account/native`: C and Objective-C, for each system's keychain.
 - `scripts/*.ps1`: PowerShell, for building, packing and capturing on Windows.
-- `scripts/*.sh`: Bash, for building and packing on Linux. They use Python 3 to unpack the renderer and the icon.
+- `scripts/*.sh`: Bash, for building and packing on Linux and macOS. They use Python 3 for archives and the icon.
 - `scripts/*.mjs` and `scripts/*.py`: Node, and Python with Pillow. They refresh the catalogue the launcher ships
-  with, lay captures side by side, and stand in for a release service in a test. Building needs neither.
+  with, lay captures side by side, sign releases, and stand in for a release service in a test. Building needs neither.
 - On Linux, [wgpu-native](https://github.com/gfx-rs/wgpu-native): the renderer, written in Rust. `scripts/env.sh`
   downloads one fixed version and checks its SHA-256.
 
@@ -90,6 +92,9 @@ blood test launcher                # packages/account needs an unlocked keyring
 bash scripts/pack.sh               # out/marrow-linux, as players get it
 ```
 
+On macOS you need the Xcode command line tools. The steps are the same without `scripts/env.sh`, and
+`bash scripts/pack-mac.sh` makes `out/marrow-macos/Marrow.app`.
+
 Two tests in `launcher/bench_live_tests.blood` play the real game: one plays a mod being made and saves into it, the
 other downloads a published pack. They do nothing, and still pass, unless `MARROW_BENCH_LIVE` names a folder set up as the
 file describes. Other live tests say in their comments what they need.
@@ -100,7 +105,10 @@ file describes. Other live tests say in their comments what they need.
 2. Run the `Release` workflow on `main`. For each system it checks, tests, packs, and starts what it packed. Then it makes
    a draft with the files, their checksums and the notes. It takes Marrow's client ID from `MARROW_MSA_CLIENT_ID`, a
    secret or variable of the repository. Without one nobody can sign in with what it builds, and the draft says so.
-3. Read the draft, and publish it by hand. That makes the tag.
+3. If the draft was made without the signing key, sign it on the computer that has it, with
+   `node scripts/sign-release.mjs sign-draft --tag v0.0.1 --repo MarrowMC/launcher --key <file>`. Launchers only
+   take a signed version as an update.
+4. Read the draft, and publish it by hand. That makes the tag.
 
 `scripts/notices.ps1` writes the notices of the renderer for Linux again when its version changes. It needs cargo.
 
