@@ -604,8 +604,15 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Stuck { said, todo, log, fix } => {
             s.spend_once()
             s.latest = ""
-            s.again = ""
             s.old_code = false
+            let again = std.mem.take(mut s.again)
+            if !again.is_empty() && s.packs.find_index({ p => p.id == again }) is .Some(ix) {
+                // It closed because it is to start again, and what there is to say stands beside that.
+                s.playing = .None
+                s.start_at(ix, .Menu)
+                s.note(said, true)
+                return
+            }
             if s.playing is .Some(p) {
                 // The game broke and nobody can say over what. Whatever is new in the pack comes
                 // first, and then its Marrow.
