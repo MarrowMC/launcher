@@ -43,26 +43,42 @@ test "a pack counts what is on, on Play as where it is shared" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: all.clone() }], 1_000_000)
     assert about(s, s.packs[0]) == "1 mod, never played."
     assert s.packs[0].shared().mods.len() == 1 && count_on(all) == "1 mod" && count_on([all[1].clone()]) == "Everything off"
+    let with_shaders: Vec<Item> = [all[0].clone(), Item { id: "shader/~solstice", name: "Solstice", version: "0.0.2" }, Item { id: "shader/amber", name: "Amber", version: "1", on: false }]
+    assert count_on(with_shaders) == "1 mod and 1 shader"
 }
 
 test "a question names what each mod could do, and those alike share a sentence" {
-    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: i.clone(), name: i.clone(), version: "1" } for i in ["one", "two", "three"]] }], 1_000_000)
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: i.clone(), name: i.clone(), version: "1" } for i in ["one", "two", "three", "ember"]] }], 1_000_000)
     s.hear(.Could([("one", ["Fs", "NetRaw"]), ("two", ["Fs", "NetRaw"]), ("three", ["Process"])]))
     assert s.wary_words("p1", ["one", "two", "three", hears("three")]) == "one and two can read and write your files and use the internet. three can start other programs and hear your microphone."
-    // What an update has just been said to do is not said again.
-    let new: Vec<store.Gain> = [store.Gain { id: "one", version: "2", caps: ["Fs"] }]
+    // What an update has just been said to do is not said again, matched by capability name rather than phrasing.
+    let new: Vec<store.Gain> = [store.Gain { id: "one", version: "2", caps: [".Fs", "the internet"] }]
     assert s.wary_words("p1", ["one"], new) == "one can use the internet."
+    // Empty or unknown capabilities never hide outside access, and unknown ones stay visible beside known ones.
+    s.hear(.Could([("one", []), ("two", ["FutureCap"]), ("three", ["Fs", "FutureCap"])]))
+    assert s.wary_words("p1", ["one"]) == "one can reach outside Minecraft."
+    assert s.wary_words("p1", ["two"]) == "two can reach outside Minecraft and use FutureCap."
+    assert s.wary_words("p1", ["two"], [store.Gain { id: "two", version: "2", caps: ["FutureCap"] }]) == "two can reach outside Minecraft."
+    assert s.wary_words("p1", ["three"]) == "three can read and write your files and use FutureCap."
+    // Without a report for the exact version being played, the catalogue's latest version is never guessed.
+    let at = s.catalogue.find("ember") ?? assert false
+    s.catalogue.entries[at].asks = [cap_label("NetRaw")]
+    assert s.wary_words("p1", ["ember"]) == "ember can reach outside Minecraft."
+    // Starting another run clears what the previous run reported.
+    s.book = me_book()
+    s.start_at(0)
+    assert s.wary_words("p1", ["three"]) == "three can reach outside Minecraft."
 }
 
 test "Enter leaves what went wrong and what is asked alone" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
     s.book = me_book()
     s.play_pack(0)
-    for fix in [Fix.Allow(["ember"]), Fix.Nothing, Fix.MoreMemory] {
+    for fix in [Fix.Allow(["ember"]), Fix.AllowCaps { trust: ["ember"], caps: ["ember@2:Fs"] }, Fix.Nothing, Fix.MoreMemory] {
         s.trouble = .Some(Trouble { id: "p1", said: "x", todo: "y", log: "", fix: fix.clone() })
         let w = plain_scene(s)
         w.input_with(mut s, .Key { key: .Enter }, paint, react)
-        assert s.starts.is_empty() && s.trouble is .Some(_) && s.packs[0].trusted.is_empty()
+        assert s.starts.is_empty() && s.trouble is .Some(_) && s.packs[0].trusted.is_empty() && s.approved.lookup("p1") is .None
     }
     // Another pack has nothing to do with it.
     s.play_pack(1)
@@ -71,19 +87,70 @@ test "Enter leaves what went wrong and what is asked alone" {
     assert s.starts.len() == 1
 }
 
+test "a double click on Play does not grant access when a question lands under the pointer" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1" }] }], 1_000_000)
+    s.book = me_book()
+    s.play_pack(0)
+    tell_it(mut s, .Play)
+    s.hear(.Wary(["ember"]))
+    tell_it(mut s, .Mend)
+    assert s.packs[0].trusted.is_empty() && s.trouble is .Some(_)
+    tell_it(mut s, .Steady)
+    tell_it(mut s, .Mend)
+    assert s.packs[0].trusted == ["ember"] && s.trouble is .None
+    // A second question right after allowing the first is also guarded until steady.
+    s.hear(.AskCaps { gains: [store.Gain { id: "ember", version: "2", caps: ["Process"] }], wary: [] })
+    tell_it(mut s, .Mend)
+    assert s.approved.lookup("p1") is .None && s.trouble is .Some(_)
+    tell_it(mut s, .Steady)
+    tell_it(mut s, .Mend)
+    assert s.approved.lookup("p1") == .Some(["ember@2:Process"])
+}
+
 test "after trouble the same can be tried again beside its cure, and no key moves" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "A mod with a very long name", version: "1" }] }], 1_000_000)
     s.ram_mb = 32_768
     small_window(mut s)
     let keys = page_id().child("home").child("words").child("top").child("keys")
     let was = plain_scene(s).rect_of(keys.child("edit")) ?? assert false
-    for fix in [Fix.Without(["ember"]), Fix.MoreMemory, Fix.Allow(["ember"])] {
-        let asks = fix is .Allow(_)
+    for fix in [Fix.Without(["ember"]), Fix.MoreMemory, Fix.Allow(["ember"]), Fix.AllowCaps { trust: ["ember"], caps: ["ember@2:Fs"] }] {
+        let asks = fix is .Allow(_) | .AllowCaps { .. }
         s.trouble = .Some(Trouble { id: "p1", said: "Something long enough went wrong here to need a second line.", todo: "And this is what can be done about it, which is long as well.", log: if asks { "" } else { "x" }, fix: fix.clone() })
         let w = plain_scene(s)
         assert w.rect_of(keys.child("edit")) == .Some(was)
         assert (w.rect_of(keys.child("retry")) is .Some(_)) == !asks
         if !asks { assert w.rect_of(keys.child("log")) is .Some(l) && l.x + l.w <= WINDOW_MIN_W }
+    }
+}
+
+test "a long permission question stays below the top edge and scrolls without moving keys" {
+    let items: Vec<Item> = [Item { id: "m${i}", name: "Mod Number ${i}", version: "1" } for i in 0..8]
+    let s = State.open(sample(), [Pack { id: "p1", name: "My long winter pack", game: GAME_LATEST, items }], 1_000_000)
+    s.framed = true
+    let top = page_id().child("home").child("words").child("top")
+    let ids: Vec<str> = ["m0", "m1", "m2", "m3", "m4", "m5", "m6", hears("m7")]
+    let caps: Vec<(str, Vec<str>)> = [("m0", ["Fs"]), ("m1", ["NetRaw"]), ("m2", ["Process"]), ("m3", ["Fs", "NetRaw"]), ("m4", ["Fs", "Process"]), ("m5", ["NetRaw", "Process"]), ("m6", ["Fs", "NetRaw", "Process"])]
+    for h in [WINDOW_MIN_H, WORLDS_FROM] {
+        s.win = ui.WindowInfo { w: WINDOW_MIN_W, h, ..s.win }
+        s.trouble = .None
+        let was = plain_scene(s).rect_of(top.child("keys").child("edit")) ?? assert false
+        s.playing = .Some(Playing { id: "p1" })
+        s.hear(.Could(caps.clone()))
+        s.hear(.Wary(ids.clone()))
+        let w = plain_scene(s)
+        let title = w.rect_of(top.child("said").child("title")) ?? assert false
+        let say_id = top.child("said").child(turn_key("say", s.trouble_turn))
+        let say = w.rect_of(say_id) ?? assert false
+        assert title.y >= SILL_H && w.rect_of(top.child("keys").child("edit")) == .Some(was)
+        w.input_with(mut s, .Wheel { x: say.x + 20.0, y: say.y + 20.0, dy: 120.0, precise: true }, paint, react)
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+        assert w.scroll_of(say_id) > 0.0
+        // A new question on the same pack starts back at its first line.
+        s.playing = .Some(Playing { id: "p1" })
+        s.hear(.Wary(ids.clone()))
+        w.invalidate()
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+        assert w.scroll_of(top.child("said").child(turn_key("say", s.trouble_turn))) == 0.0
     }
 }
 

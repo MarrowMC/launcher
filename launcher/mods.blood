@@ -133,13 +133,24 @@ priv fn look_up_mods(home: str, s: Start, schema: store.Schema, marrow: str, ord
         let _ = tell.send(.Without([l.id.clone() for l in p.lost]))
         ring(s.host)
     }
-    let wary = [f.mod.id.clone() for f in p.mods if f.mod.needs_pc_access && !s.trusted.contains(f.mod.id)]
-    for id in store.that_ask(home, p, "Mic") {
-        let key = hears(id)
-        if !s.trusted.contains(key) && !wary.contains(key) { wary.push(key) }
+    let wary: Vec<str> = []
+    let ears: Vec<str> = []
+    let could: Vec<(str, Vec<str>)> = []
+    for f in p.mods {
+        let caps = store.caps_of(home, f.mod.id, f.mod.version)
+        let reach = reach_from(caps)
+        let outside = f.mod.needs_pc_access || reach.any({ c => is_reach(c) })
+        if outside && !s.trusted.contains(f.mod.id) && !wary.contains(f.mod.id) {
+            wary.push(f.mod.id.clone())
+            could.push((f.mod.id.clone(), move reach))
+        }
+        if caps.any({ c => is_mic_cap(c) }) {
+            let key = hears(f.mod.id)
+            if !s.trusted.contains(key) && !ears.contains(key) { ears.push(key) }
+        }
     }
+    for key in ears { wary.push(key.clone()) }
     let gained = pack_gains(home, s, p, last)
-    let could: Vec<(str, Vec<str>)> = [(id.clone(), [c.clone() for c in REACHES if store.that_ask(home, p, c).contains(id)]) for id in wary if !id.starts_with(HEARS)]
     if !could.is_empty() { let _ = tell.send(.Could(could)) }
     if !gained.is_empty() { return .Not(.AskCaps { gains: move gained, wary: move wary }) }
     if !wary.is_empty() { return .Not(.Wary(move wary)) }

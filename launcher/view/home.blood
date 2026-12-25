@@ -203,15 +203,26 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let again = !cure.is_empty() && !asks && !(trouble is .Some(t) && t.fix is .Back { .. })
     let line = match now { .Some(q) => doing(s, q), .None => match trouble { .Some(t) => t.said.clone(), .None => about(s, p) } }
     let long = is_long(s.win, p.name)
+    let title_h = if long { NAME_LONG_H } else { NAME_H }
+    let said_h = ready_top(s.win) + SAID_H
+    let top_air = if s.framed { SILL_H } else { 24.0 }
+    // Keeps a long explanation scrollable below the title instead of pushing it off the top edge.
+    let say_max = std.num.max(said_h - top_air - title_h - 12.0 - 12.0 - 18.0, 20.0)
     v.col("words", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: 0.0 } }) { mut v =>
         v.col("top", ui.Box { gap: 12.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
             // A long name and what went wrong grow upward, so the keys stand where they always do.
-            v.col("said", ui.Box { h: .Fixed(ready_top(s.win) + SAID_H), justify: .End, gap: 12.0 }) { mut v =>
-                v.text_box("title", p.name, .Fixed(dark_w(s.win) + FAINT_W), .Fixed(if long { NAME_LONG_H } else { NAME_H }), if long { k.head } else { k.title })
-                v.col("say", ui.Box { gap: 8.0, max_w: ASIDE_W }) { mut v =>
-                    // Only trouble may take more than the one line.
-                    if now is .None && trouble is .Some(_) { v.text("line", line, k.body) } else { v.text_box("line", line, .Fill, .Fixed(20.0), k.soft) }
-                    if now is .None && trouble is .Some(t) { v.text("todo", t.todo, k.soft) }
+            v.col("said", ui.Box { h: .Fixed(said_h), justify: .End, gap: 12.0 }) { mut v =>
+                v.text_box("title", p.name, .Fixed(dark_w(s.win) + FAINT_W), .Fixed(title_h), if long { k.head } else { k.title })
+                // Only trouble may take more than the one line.
+                if now is .None && trouble is .Some(t) {
+                    v.scroll(turn_key("say", s.trouble_turn), ui.Box { gap: 8.0, max_w: ASIDE_W, max_h: say_max }) { mut v =>
+                        v.text("line", line, k.body)
+                        v.text("todo", t.todo, k.soft)
+                    }
+                } else {
+                    v.col("say", ui.Box { gap: 8.0, max_w: ASIDE_W }) { mut v =>
+                        v.text_box("line", line, .Fill, .Fixed(20.0), k.soft)
+                    }
                 }
                 v.col("room", ui.Box { h: .Fixed(18.0), justify: .Center }) { mut v =>
                     if now is .Some(q) && (q.at is .Getting || q.at is .Bringing || q.at is .Tools) && q.got.step is .Downloading { channel(mut v, q.got.share(), k) }

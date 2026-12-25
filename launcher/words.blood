@@ -431,11 +431,32 @@ pub fn State.hear(mut s: State, move w: Word) {
 /// What reaches outside Minecraft.
 priv const REACHES: [str; 3] = ["Fs", "NetRaw", "Process"]
 
-/// What a mod could do outside Minecraft, as far as anybody has said.
-priv fn State.reach_of(s: State, id: str) -> Vec<str> {
-    if s.could.lookup(id) is .Some(caps) { return caps.clone() }
-    match s.catalogue.find(id) { .Some(at) => s.catalogue.entries[at].reach(), .None => [] }
+/// A capability name without surrounding whitespace or an optional leading dot.
+priv fn bare_cap_name(cap: str) -> str {
+    let trimmed = cap.trim()
+    if trimmed.starts_with(".") { trimmed[1..].clone() } else { trimmed.clone() }
 }
+
+/// Whether a bare capability name is one of the known capabilities that reach outside Minecraft.
+priv fn is_reach(name: str) -> bool { REACHES.any({ r => r == name }) }
+
+/// Known outside-Minecraft capabilities in canonical order, plus any unrecognized capability so a
+/// future one is never dropped beside a known one.
+priv fn reach_from(caps: Vec<str>) -> Vec<str> {
+    let bare: Vec<str> = []
+    for raw in caps {
+        let name = bare_cap_name(raw)
+        if !name.is_empty() && !bare.contains(name) { bare.push(name) }
+    }
+    let out: Vec<str> = []
+    for c in REACHES { if bare.contains(c) { out.push(c.clone()) } }
+    for name in bare { if cap_label(name).is_empty() { out.push(name.clone()) } }
+    move out
+}
+
+/// What the exact version about to be played could do outside Minecraft, as Play reported it.
+/// Never falls back to the catalogue's latest version, so a missing report fails closed.
+priv fn State.reach_of(s: State, id: str) -> Vec<str> { s.could.lookup(id) ?? [] }
 
 /// What the mods the player is asked about could do, each by its name. Those that could do the same
 /// share a sentence. What `known` names already is left out.
@@ -445,17 +466,30 @@ pub fn State.wary_words(s: State, pack: str, ids: Vec<str>, known: Vec<store.Gai
     let groups: Vec<(str, Vec<str>)> = []
     for key in keys {
         let told: Vec<str> = []
-        for g in known { if g.id == key { for c in g.caps { told.push(cap_words(c)) } } }
+        for g in known {
+            if g.id != key { continue }
+            for c in g.caps {
+                let name = bare_cap_name(c)
+                if !name.is_empty() && !told.contains(name) { told.push(name) }
+            }
+        }
         let deeds: Vec<str> = []
         if ids.contains(key) {
             let caps = s.reach_of(key)
-            if caps.is_empty() { deeds.push("reach outside Minecraft") }
-            for c in caps { deeds.push(cap_words(c)) }
+            if !caps.any({ c => is_reach(bare_cap_name(c)) }) { deeds.push("reach outside Minecraft") }
+            for c in caps {
+                let name = bare_cap_name(c)
+                if !name.is_empty() && told.contains(name) { continue }
+                let word = cap_words(c)
+                if !deeds.contains(word) { deeds.push(word) }
+            }
         }
-        if ids.contains(hears(key)) { deeds.push(cap_words("Mic")) }
-        let left = [d.clone() for d in deeds if !told.contains(d)]
-        if left.is_empty() { continue }
-        let does = either(left)
+        if ids.contains(hears(key)) && !told.contains("Mic") {
+            let word = cap_words("Mic")
+            if !deeds.contains(word) { deeds.push(word) }
+        }
+        if deeds.is_empty() { continue }
+        let does = either(deeds)
         match groups.find_index({ g => g.0 == does }) {
             .Some(i) => groups[i].1.push(s.called(pack, key))
             .None => groups.push((does, [s.called(pack, key)]))
@@ -624,6 +658,7 @@ pub fn State.start(mut s: State, move into: Into = .Menu) {
 pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     if ix >= s.packs.len() { return }
     s.trouble = .None
+    s.could = Map.new()
     s.unseen = false
     if s.notice is .Some(n) && n.leads { s.notice = .None }
     let .Some(who) = s.me() else {
