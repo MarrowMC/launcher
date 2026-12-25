@@ -109,6 +109,7 @@ priv fn patient(name: str) -> Command needs { std.sys.Env, std.sys.Fs } fails { 
 
 /// Ends a process, and says whether there was one.
 priv fn end_it(pid: u32) -> bool needs { std.sys.Process } {
+    if pid == 0u32 { return false }
     if !std.os.windows() { return try { std.sys.Process.kill(pid.to_u64(), 9)?; true } catch { std.os.Errno { .. } => false } }
     let out = std.sys.Process.run_status(std.sys.argv_command(["taskkill.exe", "/F", "/PID", "${pid}"])) ?? return false
     out.status is .Code { code: 0 }
@@ -138,8 +139,22 @@ test "no game starts once the launcher is closing, and one that runs is left" {
             // Should it have started after all, it does not stay.
             let began = news.try_recv()
             if began is .Ok(.Started { pid }) { let _ = end_it(pid) }
-            assert end is .Err(.Stopped) && began is .Err(_)
+            assert end is .Err(.Stopped) && began is .Err(_) && !std.sys.Fs.exists(note_path(c.dir))?
         }
+        // A cancelled scope also keeps a new game from starting, even with orders still open.
+        let open_orders = std.sync.Channel.new<Order>(1)
+        defer open_orders.release()
+        let open_news = std.sync.Channel.new<News>(8)
+        defer open_news.release()
+        let open_tell = open_news.sink()
+        defer open_tell.release()
+        let cancelled: Result<End, Error> = scope {
+            std.tasks.scope_token().cancel()
+            try play(c, open_orders, open_tell)
+        }
+        let started = open_news.try_recv()
+        if started is .Ok(.Started { pid }) { let _ = end_it(pid) }
+        assert cancelled is .Err(.Stopped) && started is .Err(_) && !std.sys.Fs.exists(note_path(c.dir))?
         let orders = std.sync.Channel.new<Order>(1)
         defer orders.release()
         let news = std.sync.Channel.new<News>(8)
@@ -153,7 +168,7 @@ test "no game starts once the launcher is closing, and one that runs is left" {
             orders.close()
             game.join()
         }
-        assert end_it(pid) && end is .Ok(.Left)
+        assert pid != 0u32 && end_it(pid) && end is .Ok(.Left) && soon_over(c.dir)
         std.sys.Fs.remove_tree(c.dir)?
     }
 }

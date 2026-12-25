@@ -42,6 +42,9 @@ priv fn pack_dir(home: str, id: str) -> str { "${home}/instances/${id}" }
 priv const STEPS_KEPT: u64 = 256
 priv const LOOK_NS: u64 = 100_000_000
 
+/// Whether the launcher is closing or this worker's scope has been cancelled.
+priv fn is_closing(orders: std.sync.Channel<game.Order>) -> bool { orders.is_closed() || std.tasks.scope_cancelled() }
+
 /// Whether the player stopped it, or the launcher is closing. The second lasts, however many steps
 /// ask: an order is gone once the step that is just ending has taken it, but its channel stays closed.
 priv fn is_to_stop(orders: std.sync.Channel<game.Order>) -> bool { orders.try_recv() is .Ok(_) || orders.is_closed() }
@@ -135,6 +138,7 @@ priv fn pass_news(news: std.sync.Channel<game.News>, pids: std.sync.Sink<u32>, h
 
 priv fn stay_with(home: str, s: Start, c: game.Command, b: Bench, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> game.End
     needs { net.Net, game.Machine, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } fails { game.Error } {
+    if is_closing(orders) { fail .Stopped }
     let news = std.sync.Channel.new<game.News>(STEPS_KEPT)
     let into = news.sink()
     let pids = std.sync.Channel.new<u32>(1)
@@ -228,9 +232,11 @@ priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, 
     }
     if would_miss(home, whole, mods) is .Some(w) { return w.clone() }
     if too_old_for(whole, mods, target) is .Some(w) { return w.clone() }
+    if is_closing(orders) { return .Closed }
     if put_shaders(home, s, tell) is .Some(w) { return w.clone() }
+    if is_closing(orders) { return .Closed }
     if put_packed(home, s, target) is .Some(w) { return w.clone() }
-    if orders.is_closed() { return .Closed }
+    if is_closing(orders) { return .Closed }
     let pass = try { let_in(home, s.uuid)? } catch { e => return .NoPass(e) }
     play_as(home, whole, own, pick, mods, move pass, orders, tell)?
 }
@@ -285,6 +291,7 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
     fails { game.Error } {
     let Pass { name, key } = move pass
     defer std.crypto.Secret.wipe(move key)
+    if is_closing(orders) { return .Closed }
     let s = from_registry(whole)
     let ready = get_game(home, s, pick, orders, tell)?
     let target = if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() }
@@ -292,11 +299,14 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
     if !game.is_plain_version(had) || (had != target && pick.needed) { fail .NoMarrow }
     let marrow = (game.Runtime { dir: "${runtime_dir(home)}/${had}" }).check(s.game, game.Platform.here())?
     let (host, blood) = game.read_parts(last_answer(home, "runtime.json") ?? "", had)
+    if is_closing(orders) { return .Closed }
     try { bring_mods(home, s, mods, store.Core { marrow: had.clone(), host, blood }, orders, tell)? } catch {
         store.Error.Stopped => return .Closed
         e => return stuck(e.advice())
     }
+    if is_closing(orders) { return .Closed }
     let built = match build_own(home, whole, had, own, orders, tell) { .Ready(b) => b.clone(), .Not(w) => return w.clone() }
+    if is_closing(orders) { return .Closed }
     // Without them the game starts all the same, as Minecraft comes.
     try { bring_settings(home, s.id, ordinary_game())? } catch { std.sys.IoError { .. } => () }
     let _ = tell.send(.With { id: s.id.clone(), marrow: had })
@@ -308,6 +318,7 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
     for one in built.tried { loaded.push(game.Loaded { id: one.made.id.clone(), path: one.clot.path.clone() }) }
     let clots = [l.path.clone() for l in loaded]
     let setup = game.Setup { dir: pack_dir(home, s.id), memory_mb: s.memory_mb, world, server, clots, live: !own.is_empty() && built.tools.is_some(), headless: s.headless, marrow_home: marrow_home_for(home, s) }
+    if is_closing(orders) { return .Closed }
     // Expose the token only right before building the launch command, not across downloads or builds.
     let token = std.text.from_utf8_slice(key.expose_bytes()) ?? ""
     let c = game.command(ready, setup, game.Player { name, uuid: s.uuid.clone(), token }, .Some(marrow), game.Machine.memory())?
@@ -429,8 +440,9 @@ pub fn run_games(home: str, starts: std.sync.Channel<Start>, orders: std.sync.Ch
     loop {
         let s = try { starts.recv()? } catch { std.sync.ChannelClosed {} => return }
         while orders.try_recv() is .Ok(_) {}
-        if orders.is_closed() { return }
+        if is_closing(orders) { return }
         if s.ahead == 0 { scrub_packs(home, s.id) }
+        if is_closing(orders) { return }
         let word: Word = if s.ahead > 0 { get_ahead(home, s, orders, tell) } else { try { play_one(home, s, orders, tell)? } catch {
             game.Error.Stopped => .Closed
             e => {
