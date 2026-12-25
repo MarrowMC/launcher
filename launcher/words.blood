@@ -344,12 +344,19 @@ pub fn State.hear(mut s: State, move w: Word) {
                 return
             }
             s.entering = .None
+            let wanted: Option<u64> = match s.playing { .Some(p) => s.packs.find_index({ q => q.id == p.id }), .None => .None }
             s.playing = .None
             s.turned = if e is .Cancelled { .None } else { .Some(e) }
             // Whoever does not have the game has no use for its files either.
             if e is .NotOwned { s.stop_ahead(false) }
             s.want_print()
-            if s.turned is .Some(_) && !(s.page is .Account) { s.go(.Account) }
+            if s.turned is .None { return }
+            if !(s.page is .Account) { s.go(.Account) }
+            // Whoever pressed Play and has to sign in again is still on the way to that pack.
+            if wanted is .Some(ix) {
+                s.bound = s.packs[ix].id.clone()
+                if !(e is .NotOwned) { s.get_ahead(ix) }
+            }
         }
         .Getting(p) => s.advance(.Getting, p)
         .Ahead { n, got } => if s.ahead is .Some(a) && a.n == n { s.ahead = .Some(Ahead { n, got, gets: a.gets }) }

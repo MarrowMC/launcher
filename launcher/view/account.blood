@@ -111,10 +111,17 @@ priv fn help_words(e: account.Error) -> str {
     }
 }
 
+/// What the page asks for: to sign in, and for which pack when there is one.
+priv fn sign_words(s: State) -> str {
+    let to = s.bound_name()
+    if to.is_empty() { "Sign in to play." } else { "Sign in to play ${to}" }
+}
+
 /// Why nobody was let in, and the ways on from there.
 priv fn turned_away(mut v: ui.View<Msg>, s: State, e: account.Error, k: Kit) {
+    let bound = !s.bound_name().is_empty()
     // What is about the account stays so. The rest passes.
-    say_who(mut v, "Sign in to play.", k.title, account.words(e), if e.is_final() { .Danger } else { .Warn }, k) { mut v =>
+    say_who(mut v, sign_words(s), if bound { k.head } else { k.title }, account.words(e), if e.is_final() { .Danger } else { .Warn }, k, bound) { mut v =>
         hero(mut v, "sign", again_words(e), true, k.bone, .SignIn(s.way))
         if account.help(e) is .Some(url) { hero(mut v, "help", help_words(e), false, k.quiet, .Visit(url.clone())) }
     }
@@ -151,8 +158,8 @@ priv fn account_page(mut v: ui.View<Msg>, s: State, k: Kit) {
         bone(mut v, s)
         if s.turned is .Some(e) { turned_away(mut v, s, e, k); to_pack(mut v, s, k); return }
         let line = if s.way is .Code { "Use the Microsoft account you own Minecraft with. You get a short code for their page." } else { "Use the Microsoft account you own Minecraft with. It opens in your browser." }
-        let to = s.bound_name()
-        say_who(mut v, if to.is_empty() { "Sign in to play." } else { "Sign in to play ${to}" }, if to.is_empty() { k.title } else { k.head }, line, .Calm, k, !to.is_empty()) { mut v => hero(mut v, "sign", "Sign in", true, k.bone, .SignIn(s.way)) }
+        let bound = !s.bound_name().is_empty()
+        say_who(mut v, sign_words(s), if bound { k.head } else { k.title }, line, .Calm, k, bound) { mut v => hero(mut v, "sign", "Sign in", true, k.bone, .SignIn(s.way)) }
         to_pack(mut v, s, k)
     }
 }
