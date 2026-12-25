@@ -18,6 +18,7 @@ The first version of the Marrow Launcher, to try out. It gets Minecraft `26.4.1`
 - **Sharing** a pack takes a link or a picture. Before you add one, you see every mod in it.
 - **Links** from marrowmc.com open in the launcher. You can turn that off in Settings.
 - **Updates** are looked for while the launcher is open, and go in when you close it.
+- **Bugs and ideas** go to a form on GitHub, from Settings or right where a start failed. Your version and system are filled in, and after a crash the end of the log. Nobody else can read it until you submit the form.
 
 You need a Microsoft account that owns Minecraft: Java Edition.
 
