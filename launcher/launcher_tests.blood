@@ -658,6 +658,20 @@ test "a link to something newer than the catalogue waits for the registry, and s
     assert !s.errands.any({ e => e is .Picture(_) })
 }
 
+test "a link that cannot be opened gets an answer, and leaves the page and what waits alone" {
+    for (link, look) in [("marrow://install/shader-look?name=Warm&warmth=0.2", true), ("https://marrowmc.com/shaders/shared/?name=Warm", true), ("marrow://install/shared?name=Empty&mods=", false), ("marrow://install/world/x", false), ("marrow://install/mod/..%2Fx", false)] {
+        let s = opened([])
+        s.go(.Browse)
+        s.errands.clear()
+        s.follow(link)
+        assert s.page is .Browse && s.offered is .None && s.errands.is_empty() && s.late is .None
+        assert said(s) == if look { "Marrow can't open shared shader settings yet. The shaders themselves are in Browse." } else { "Marrow can't open that link." }
+    }
+    let s = opened([])
+    s.follow("")
+    assert said(s).is_empty()
+}
+
 test "a stale refresh does not drop a waiting link, and repeated unknown links are bounded" {
     let s = opened([])
     // An unsent startup refresh answers for a link passed on the same start.
