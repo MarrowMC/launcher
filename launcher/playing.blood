@@ -260,6 +260,12 @@ priv fn would_miss(home: str, s: Start, mods: store.Plan) -> Option<Word> needs 
     .Some(.Missed { worlds: move worlds, mods: move lost, keys: move keys, into: s.into.clone() })
 }
 
+/// The `-Dmarrow.home` folder for a run: the pack's own Bloodstream folder when it lists registry
+/// shaders, or `home` otherwise so `HostCoreRuntime` never falls back to a stale default on macOS.
+priv fn marrow_home_for(home: str, s: Start) -> str {
+    if listed_shaders(s).is_empty() { home.clone() } else { shader_home(home, s.id) }
+}
+
 /// The rest of it, once it is known who plays: gets the game, builds the player's own mods, starts
 /// it all and stays until it is over.
 priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods: store.Plan, move pass: Pass, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Word
@@ -271,7 +277,7 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
     let ready = get_game(home, s, pick, orders, tell)?
     let target = if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() }
     let had = if game.has_marrow(runtime_dir(home), pick.want, s.game, game.Platform.here()) { pick.want.clone() } else { pick.have.clone() }
-    if had.is_empty() || (had != target && pick.needed) { fail .NoMarrow }
+    if !game.is_plain_version(had) || (had != target && pick.needed) { fail .NoMarrow }
     let marrow = (game.Runtime { dir: "${runtime_dir(home)}/${had}" }).check(s.game, game.Platform.here())?
     let (host, blood) = game.read_parts(last_answer(home, "runtime.json") ?? "", had)
     try { bring_mods(home, s, mods, store.Core { marrow: had.clone(), host, blood }, orders, tell)? } catch {
@@ -289,7 +295,7 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
     for f in mods.mods { for l in f.mod.layers { loaded.push(game.Loaded { id: f.mod.id.clone(), path: l.path(home) }) } }
     for one in built.tried { loaded.push(game.Loaded { id: one.made.id.clone(), path: one.clot.path.clone() }) }
     let clots = [l.path.clone() for l in loaded]
-    let setup = game.Setup { dir: pack_dir(home, s.id), memory_mb: s.memory_mb, world, server, clots, live: !own.is_empty() && built.tools.is_some(), headless: s.headless, marrow_home: if listed_shaders(s).is_empty() { "" } else { shader_home(home, s.id) } }
+    let setup = game.Setup { dir: pack_dir(home, s.id), memory_mb: s.memory_mb, world, server, clots, live: !own.is_empty() && built.tools.is_some(), headless: s.headless, marrow_home: marrow_home_for(home, s) }
     // Expose the token only right before building the launch command, not across downloads or builds.
     let token = std.text.from_utf8_slice(key.expose_bytes()) ?? ""
     let c = game.command(ready, setup, game.Player { name, uuid: s.uuid.clone(), token }, .Some(marrow), game.Machine.memory())?

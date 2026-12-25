@@ -1,0 +1,142 @@
+namespace launcher
+
+test "MARROW_CLIENT only overrides development builds" {
+    let custom = "11111111-2222-3333-4444-555555555555"
+    assert client_for(0, .Some(custom.clone())).id == custom
+    assert client_for(0, .None).id == CLIENT
+    assert client_for(1, .Some(custom.clone())).id == CLIENT
+    assert client_for(42, .None).id == CLIENT
+}
+
+test "is_uuid accepts only 32-hex and 36-char hyphenated UUIDs" {
+    for good in [
+        "0123456789abcdef0123456789abcdef",
+        "0123456789ABCDEF0123456789ABCDEF",
+        "01234567-89ab-cdef-0123-456789abcdef",
+        "01234567-89AB-CDEF-0123-456789ABCDEF",
+    ] {
+        assert is_uuid(good)
+    }
+    for bad in [
+        "", "good", "con", "../secret", "0123456789abcdef0123456789abcde",
+        "0123456789abcdef0123456789abcdef0", "0123456789abcdef0123456789abcdeg",
+        "01234567-89ab-cdef-0123-456789abcde", "01234567-89ab-cdef-0123-456789abcdeg",
+        "012345678-9ab-cdef-0123-456789abcdef", "01234567_89ab_cdef_0123_456789abcdef",
+        "01234567/89ab/cdef/0123/456789abcdef", "0123456789abcdef-0123456789abcdef000",
+    ] {
+        assert !is_uuid(bad)
+    }
+}
+
+test "skin helpers refuse non-UUID account ids before touching disk" {
+    provide { FakeSite.Live, std.sys.MemFs } {
+        let png = image.png_encode(image.Image { w: 64, h: 64, pixels: [180u8 for _ in 0u64..16_384] })?
+        let url = "https://textures.minecraft.net/texture/0123456789abcdef"
+        FakeFiles.put(url, png)
+        let bad = account.Account { uuid: "../escape", name: "Al", skin: url.clone() }
+        assert !keep_skin("/m", bad)
+        assert keep_skins("/m", [bad]).is_empty()
+        assert !(std.sys.Fs.exists("/m/skins")?) && !(std.sys.Fs.exists("/m/escape.png")?)
+
+        let id = "0123456789abcdef0123456789abcdef"
+        let good = account.Account { uuid: id.clone(), name: "Al", skin: url }
+        assert keep_skin("/m", good)
+        assert std.sys.Fs.exists("/m/skins/${id}.png")?
+    }
+}
+
+test "picture rejects unsafe icon, face, and print keys and keeps own screenshots working" {
+    provide { std.sys.MemFs } {
+        let dirs = Dirs { art: "/a", kept: "/k", home: "/m" }
+        std.sys.Fs.make_dir_all("/a")?
+        std.sys.Fs.make_dir_all("/k")?
+        std.sys.Fs.make_dir_all("/m/skins")?
+        std.sys.Fs.make_dir_all("/m/instances/p1/screenshots")?
+        let safe_px = image.png_encode(image.Image { w: 8, h: 8, pixels: [10u8 for _ in 0u64..256] })?
+        let secret_px = image.png_encode(image.Image { w: 8, h: 8, pixels: [222u8 for _ in 0u64..256] })?
+        let skin = image.png_encode(image.Image { w: 64, h: 64, pixels: [150u8 for _ in 0u64..16_384] })?
+        std.sys.Fs.write("/a/${WORLDS[0]}-icon.png", safe_px)?
+        std.sys.Fs.write("/a/${WORLDS[0]}.webp", safe_px)?
+        std.sys.Fs.write("/secret-icon.png", secret_px)?
+        std.sys.Fs.write("/secret.webp", secret_px)?
+        std.sys.Fs.write("/m/secret.png", skin)?
+        std.sys.Fs.write("/m/skins/good.png", skin)?
+        std.sys.Fs.write("/m/skins/01234567-89ab-cdef-0123-456789abcdef.png", skin)?
+        std.sys.Fs.write("/m/instances/p1/screenshots/2026-12-24_00.30.11.png", safe_px)?
+
+        for bad in ["../secret@icon", "con@icon", "Dusk@icon", "@icon"] {
+            let got: Option<Picture> = try picture(dirs, Ask { key: bad.clone(), dot: 1, host: 0 })
+            assert got is .None
+            let .Some(fb) = picture_or_world(dirs, Ask { key: bad.clone(), dot: 1, host: 0 }) else { assert false; return }
+            assert fb.rgba[0] == 10u8
+        }
+
+        for bad in ["../secret@face", "../secret@head", "../secret:small@head", "good@face", "con@face"] {
+            let got: Option<Picture> = try picture(dirs, Ask { key: bad.clone(), dot: 1, host: 0 })
+            assert got is .None
+        }
+        let dashed: Option<Picture> = try picture(dirs, Ask { key: "01234567-89ab-cdef-0123-456789abcdef@face", dot: 1, host: 0 })
+        assert dashed is .Some(_)
+
+        for bad in [
+            "${WORLDS[0]}@x:4x4@print", "${WORLDS[0]}:4@print", "${WORLDS[0]}:4x4x4@print",
+            "${WORLDS[0]}:ax4@print", "${WORLDS[0]}:4xb@live", "${WORLDS[0]}:99999999999999999999999x4@print",
+            "${WORLDS[0]}:0x4@print", "${WORLDS[0]}:4x0@live",
+            "${WORLDS[0]}:4097x4@print", "${WORLDS[0]}:4x4097@live",
+            "../secret:4x4@print", "con:4x4@live", "Dusk:4x4@print",
+        ] {
+            let got: Option<Picture> = try picture(dirs, Ask { key: bad.clone(), dot: 1, host: 0 })
+            assert got is .None
+        }
+        let ok_print: Option<Picture> = try picture(dirs, Ask { key: "${WORLDS[0]}:4x4@print", dot: 1, host: 0 })
+        let ok_own: Option<Picture> = try picture(dirs, Ask { key: "own/p1/2026-12-24_00.30.11:4x4@print", dot: 1, host: 0 })
+        assert ok_print is .Some(_) && ok_own is .Some(_)
+    }
+}
+
+test "read_packs skips folders that are not valid pack ids" {
+    provide { std.sys.MemFs } {
+        let good = Pack { id: "p1", name: "Good", game: GAME_LATEST }
+        write_pack("/m", good)?
+        for bad in ["BadCase", "-lead", "con", "nul", "a.b", "a b"] {
+            std.sys.Fs.make_dir_all("/m/instances/${bad}")?
+            let p = Pack { id: bad.clone(), name: "No", game: GAME_LATEST }
+            std.sys.Fs.write("/m/instances/${bad}/pack.json", std.bytes.of_str(std.json.encode(p)))?
+        }
+        let (packs, bad_count) = read_packs("/m")
+        assert packs.len() == 1 && packs[0].id == "p1" && bad_count == 0
+    }
+}
+
+test "other_games_for skips Documents on macOS and keeps CurseForge on Windows and Linux" {
+    let win = other_games_for(true, false, "C:/Users/user", "C:/Users/user/AppData/Roaming", "C:/Users/user/AppData/Roaming/.minecraft")
+    assert win.contains("C:/Users/user/curseforge/minecraft/Install")
+    let linux = other_games_for(false, false, "/home/user", "/home/user/.local/share", "/home/user/.minecraft")
+    assert linux.contains("/home/user/Documents/curseforge/minecraft/Install")
+    let mac = other_games_for(false, true, "/Users/user", "/Users/user/Library/Application Support", "/Users/user/Library/Application Support/minecraft")
+    assert !mac.any({ p => p.contains("/Documents/") })
+    assert mac == [
+        "/Users/user/Library/Application Support/minecraft",
+        "/Users/user/Library/Application Support/ModrinthApp/meta",
+        "/Users/user/Library/Application Support/PrismLauncher",
+    ]
+}
+
+test "marrow_home_for always passes home when a pack has no registry shaders" {
+    let bare = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "0123456789abcdef0123456789abcdef", memory_mb: 2_048 }
+    assert marrow_home_for("/m", bare) == "/m"
+    let with_zip = Start { shaders: [Item { id: "${PACKED}BSL.zip", name: "BSL", version: "" }], ..bare.clone() }
+    assert marrow_home_for("/m", with_zip) == "/m"
+    let with_look = Start { shaders: [Item { id: "${SHADER}amber", name: "Amber", version: "1.0.0", on: false }], ..bare }
+    assert marrow_home_for("/m", with_look) == "/m/instances/p1/bloodstream"
+}
+
+test "rail keeps Play below the top titlebar strip when framed or on macOS" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.framed = false
+    let play = plain_scene(s).rect_of(ui.key("root").child("body").child("rail").child("play")) ?? assert false
+    assert play.y == (if std.os.macos() { SILL_H } else { 24.0 })
+    s.framed = true
+    let framed_play = plain_scene(s).rect_of(ui.key("root").child("body").child("rail").child("play")) ?? assert false
+    assert framed_play.y == SILL_H
+}

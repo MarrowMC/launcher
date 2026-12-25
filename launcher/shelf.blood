@@ -238,13 +238,21 @@ priv fn ordinary_game() -> str needs { std.sys.Env } {
     if std.os.windows() { "${apps}/.minecraft" } else if std.os.macos() { "${apps}/minecraft" } else { "${user}/.minecraft" }
 }
 
+priv fn other_games_for(windows: bool, macos: bool, user: str, apps: str, official: str) -> Vec<str> {
+    let out: Vec<str> = [official.clone()]
+    // On macOS nobody may look into Documents without a system prompt, matching `errands.blood`.
+    if windows { out.push("${user}/curseforge/minecraft/Install") }
+    else if !macos { out.push("${user}/Documents/curseforge/minecraft/Install") }
+    out.push("${apps}/ModrinthApp/meta")
+    out.push("${apps}/PrismLauncher")
+    move out
+}
+
 /// Where other launchers on this computer keep Minecraft's own files. Those are the same for
 /// everyone, so what is there need not be downloaded again.
 priv fn other_games() -> Vec<str> needs { std.sys.Env } {
     let (user, apps) = user_places() ?? return []
-    let official = ordinary_game()
-    let curse = if std.os.windows() { "${user}/curseforge/minecraft/Install" } else { "${user}/Documents/curseforge/minecraft/Install" }
-    [official, curse, "${apps}/ModrinthApp/meta", "${apps}/PrismLauncher"]
+    other_games_for(std.os.windows(), std.os.macos(), user, apps, ordinary_game())
 }
 
 pub fn read_pack(path: str) -> Pack needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -259,7 +267,7 @@ pub fn read_packs(root: str) -> (Vec<Pack>, u64) needs { std.sys.Fs } {
     let bad: u64 = 0
     let dirs: Vec<std.sys.DirEntry> = std.sys.Fs.list("${root}/instances") ?? []
     for d in dirs {
-        if !(d.kind is .Dir) { continue }
+        if !(d.kind is .Dir) || !is_pack_id(d.name) { continue }
         let path = "${root}/instances/${d.name}/pack.json"
         if !(std.sys.Fs.exists(path) ?? false) { continue }
         let read: Option<Pack> = try read_pack(path)

@@ -57,6 +57,7 @@ pub const SMALL_HEAD: str = ":small"
 /// Dots left of a face, for its print to fall away in.
 priv const HEAD_AIR: u64 = 120
 priv const ICON_PX: u32 = 128
+priv const PRINT_MAX: u64 = 4_096
 
 pub const CARD: ui.Size = ui.Size { w: 640.0, h: 360.0 }
 
@@ -284,14 +285,17 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
     let is_world = key.starts_with(PLACE)
     let marked = !key.starts_with(OWN) && !key.starts_with(FAR) && !is_world
     if key.ends_with("@icon") {
-        let cut = "${dir}/${art}-icon.png"
-        let i = if marked && std.sys.Fs.exists(cut)? { load(cut)? } else {
+        if marked && !is_id(art) { fail std.NotFound {} }
+        let icon = "${dir}/${art}-icon.png"
+        let i = if marked && std.sys.Fs.exists(icon)? { load(icon)? } else {
             image.resize(crop(load(capture_path(dirs, art), is_world)?, ui.Size { w: 1.0, h: 1.0 }, cut_of(art, marked)), ICON_PX, ICON_PX)?
         }
         return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
     }
     if key.ends_with("@face") || key.ends_with("@head") {
-        let png = std.sys.Fs.read_regular_bounded_nofollow(skin_path(dirs.home, art_named(key)), account.SKIN_BYTES)?
+        let uuid = art_named(key)
+        if !is_uuid(uuid) { fail std.NotFound {} }
+        let png = std.sys.Fs.read_regular_bounded_nofollow(skin_path(dirs.home, uuid), account.SKIN_BYTES)?
         let large = key.ends_with("@head")
         let half: u64 = if art.ends_with(SMALL_HEAD) { 2 } else { 1 }
         let small = account.face(png.view_of(), if large { HEAD_DOTS / half } else { ICON_PX.to_u64() }) ?? fail std.NotFound {}
@@ -307,9 +311,17 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
     if live || key.ends_with("@print") {
         // `<art>:<w>x<h>`, in dots.
         let colon = key.find(":")?
-        let size = [std.num.parse_u64(n) ?? 1 for n in "${key[colon + 1..cut]}".split("x")]
-        let to = ui.Size { w: size[0].to_f32(), h: size[1].to_f32() }
-        let i = print(image.resize(crop(load(capture_path(dirs, "${key[0..colon]}"), is_world)?, to, cut_of(key[0..colon], marked)), to.w.to_u32(), to.h.to_u32())?, ask.dot, live)
+        if colon >= cut { fail std.NotFound {} }
+        let name = key[0..colon].clone()
+        if marked && !is_id(name) { fail std.NotFound {} }
+        let dims = key[colon + 1..cut].clone()
+        let parts = dims.split("x")
+        if parts.len() != 2 { fail std.NotFound {} }
+        let w = std.num.parse_u64(parts[0]) ?? fail std.NotFound {}
+        let h = std.num.parse_u64(parts[1]) ?? fail std.NotFound {}
+        if w == 0 || w > PRINT_MAX || h == 0 || h > PRINT_MAX { fail std.NotFound {} }
+        let to = ui.Size { w: w.to_f32(), h: h.to_f32() }
+        let i = print(image.resize(crop(load(capture_path(dirs, name), is_world)?, to, cut_of(name, marked)), to.w.to_u32(), to.h.to_u32())?, ask.dot, live)
         return Picture { key: key.clone(), w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels }
     }
     if key == BONE {
