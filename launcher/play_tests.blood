@@ -127,6 +127,19 @@ test "what was allowed for one game is new again for the next" {
     }
 }
 
+test "what was allowed for one game is over when nobody was let in to play it" {
+    for e in [account.Error.Offline, account.Error.SignInAgain] {
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+        s.start()
+        s.hear(.Wary(["ember"]))
+        tell_it(mut s, .AllowOnce)
+        assert s.starts[1].trusted == ["ember"]
+        s.hear(.Turned(e.clone()))
+        s.start()
+        assert s.starts.len() == 3 && s.starts[2].trusted.is_empty()
+    }
+}
+
 test "a pack can be played without the mods that ask, and without what leans on them" {
     let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein"), Item { id: "own", name: "Own", version: "1", dir: "/dev/own" }] })
     let lean = s.packs[0].items.find_index({ i => i.leans_on(s.catalogue, "ember") })
