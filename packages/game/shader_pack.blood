@@ -191,7 +191,26 @@ priv const KIND: str = "source_kind"
 priv const PACK: str = "zip_pack"
 priv const PACK_ID: str = "zip_pack_id"
 priv const LISTED: str = "look"
-priv const CHOICE: [str; 6] = [KIND, PACK, PACK_ID, LISTED, "pack", "enabled"]
+priv const PRESET: str = "pack"
+priv const CHOICE: [str; 6] = [KIND, PACK, PACK_ID, LISTED, PRESET, "enabled"]
+
+/// The first Bloodstream that brings its Signature Shaders, and the Marrow that draws them is
+/// `SHADER_PACKS_FROM`.
+pub const PRESETS_FROM: str = "0.0.2"
+/// The number Bloodstream gives the first of them. The others follow in this order.
+priv const PRESET_FIRST: u64 = 31
+priv const PRESETS: [str; 14] = [
+    "solstice", "aetherblock", "sunlit-meadow", "neon-rain", "sumi-e", "borealis", "cathode-98",
+    "ashen-hollow", "halcyon-35", "diorama", "comic-pop", "prism", "mirage", "flashline",
+]
+
+/// The Signature Shader a setting names. The launcher writes its id, which can be newer than this
+/// list, and Bloodstream its number.
+priv fn preset_of(val: str) -> Option<str> {
+    let n = std.num.parse_u64(val) ?? return if is_look_id(val) { .Some(val.clone()) } else { .None }
+    if n < PRESET_FIRST || n >= PRESET_FIRST + PRESETS.len() { return .None }
+    .Some(PRESETS[n - PRESET_FIRST].clone())
+}
 
 priv fn is_comment(trimmed: str) -> bool {
     trimmed.is_empty() || trimmed.starts_with("#") || trimmed.starts_with(";") || trimmed.starts_with("//")
@@ -222,24 +241,32 @@ priv fn is_zip_kind(kind: str) -> bool {
     kind.eq_ignore_ascii_case("zip") || kind.eq_ignore_ascii_case("external_zip_pack") || kind.eq_ignore_ascii_case("external")
 }
 
-/// How the game looks: one of the registry's shaders by its id, or a shader pack by its file's name.
-/// `Other` is what the game chose for itself: nothing, or one of those that Bloodstream brings.
-@derive(Eq, Show) pub enum Look { Other, Listed(str), Packed(str) }
+priv fn is_preset_kind(kind: str) -> bool {
+    kind.eq_ignore_ascii_case("builtin") || kind.eq_ignore_ascii_case("builtin_ldr_preset") || kind.eq_ignore_ascii_case("preset")
+}
+
+/// How the game looks: one of the registry's shaders by its id, a shader pack by its file's name, or
+/// a Signature Shader by its id. `Other` is what the game chose for itself: nothing, or one of the
+/// plainer ones that Bloodstream brings.
+@derive(Eq, Show) pub enum Look { Other, Listed(str), Packed(str), Preset(str) }
 
 /// The look that Bloodstream's settings name.
 pub fn chosen_look(settings: str) -> Look {
     let kind = ""
     let listed = ""
     let packed = ""
+    let preset = ""
     for line in settings.lines() {
         if line.trim().starts_with("[") { break }
         let .Some((key, val)) = split_kv(line) else { continue }
         if key == KIND { kind = val }
         else if key == LISTED { listed = val }
         else if key == PACK || key == PACK_ID { packed = val }
+        else if key == PRESET { preset = val }
     }
     if !packed.is_empty() && (kind.is_empty() || is_zip_kind(kind)) { return .Packed(packed) }
     if !listed.is_empty() && (kind.is_empty() || kind.eq_ignore_ascii_case("look")) { return .Listed(listed) }
+    if (kind.is_empty() || is_preset_kind(kind)) && preset_of(preset) is .Some(id) { return .Preset(id) }
     .Other
 }
 
@@ -256,6 +283,10 @@ pub fn choose_look(settings: str, look: Look) -> Option<str> {
         .Packed(name) => {
             if !is_pack_name(name) { return .None }
             "${KIND} = zip\n${PACK} = ${name}\n"
+        }
+        .Preset(id) => {
+            if !is_look_id(id) { return .None }
+            "${KIND} = builtin\n${PRESET} = ${id}\n"
         }
     }
     let out = ""
@@ -279,6 +310,7 @@ pub fn Look.same(a: Look, b: Look) -> bool {
     match (a, b) {
         (.Listed(x), .Listed(y)) => !x.is_empty() && x == y
         (.Packed(x), .Packed(y)) => same_pack(x, y)
+        (.Preset(x), .Preset(y)) => x == y
         _ => false
     }
 }

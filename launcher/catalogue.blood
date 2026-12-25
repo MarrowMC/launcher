@@ -111,18 +111,31 @@ pub fn Catalogue.from(move entries: Vec<Entry>) -> Catalogue {
         c.ids.insert(id_of(e.id, e.pack), i)
     }
     c.entries = move entries
+    for i in 0..c.entries.len() {
+        let id = c.entries[i].suggests.clone()
+        if is_shader(id) { c.entries[i].suggests = c.shader_id(bare_id(id)) }
+    }
     move c
 }
 
-/// The catalogue once `fresh` has arrived, keeping what was known that it does not say.
+/// The catalogue once `fresh` has arrived, keeping what was known that it does not say. As long as
+/// the registry lists no shader that is in Bloodstream itself, those the launcher came with stay,
+/// and they always come before the other shaders.
 pub fn Catalogue.renewed(c: Catalogue, fresh: Vec<Entry>) -> Catalogue {
-    Catalogue.from([match c.find(e.id, e.pack) { .Some(at) => e.over(c.entries[at]), .None => e.clone() } for e in fresh])
+    let own: Vec<Entry> = if fresh.any({ f => is_built_in(f.id) }) { [] } else { [e.clone() for e in c.entries if is_built_in(e.id)] }
+    let all = [e.clone() for e in fresh if !is_shader(e.id)]
+    for e in own { all.push(e.clone()) }
+    for e in fresh { if is_built_in(e.id) { all.push(e.clone()) } }
+    for e in fresh { if is_shader(e.id) && !is_built_in(e.id) { all.push(e.clone()) } }
+    Catalogue.from([match c.find(e.id, e.pack) { .Some(i) => e.over(c.entries[i]), .None => e.clone() } for e in all])
 }
 
 /// Puts what an entry's own page says in its place.
 pub fn Catalogue.tell(mut c: Catalogue, e: Entry) {
     let .Some(at) = c.find(e.id, e.pack) else { return }
     c.entries[at] = e.over(c.entries[at])
+    let id = c.entries[at].suggests.clone()
+    if is_shader(id) { c.entries[at].suggests = c.shader_id(bare_id(id)) }
 }
 
 pub fn Catalogue.find(c: Catalogue, id: str, pack: bool = false) -> Option<u64> { c.ids.lookup(id_of(id, pack)) }

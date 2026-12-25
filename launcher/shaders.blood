@@ -9,7 +9,7 @@ pub const SHADER: str = "shader/"
 pub fn is_shader(id: str) -> bool { id.starts_with(SHADER) }
 
 /// The id the registry knows a shader by.
-priv fn bare_id(id: str) -> str { if is_shader(id) { id[SHADER.len()..].clone() } else { id.clone() } }
+priv fn bare_id(id: str) -> str { if is_built_in(id) { id[INSIDE.len()..].clone() } else if is_shader(id) { id[SHADER.len()..].clone() } else { id.clone() } }
 
 /// `3 mods`, `1 shader`, or `3 mods and 1 shader`.
 pub fn mods_and_shaders(mods: u64, shaders: u64) -> str {
@@ -54,7 +54,8 @@ pub fn Tuning.held(t: Tuning) -> Tuning {
 @derive(std.Json)
 pub struct ListedTuning { pub version: str, pub mc: str = "", pub released: str = "", pub notes: str = "", pub yanked: bool = false, pub params: Option<Tuning> = .None }
 
-/// A shader as the registry has it, in its index and in `shaders/<id>.json`.
+/// A shader as the registry has it, in its index and in `shaders/<id>.json`. The `latest` of a
+/// Signature Shader is the first Bloodstream that has it.
 @derive(std.Json)
 pub struct ListedShader {
     pub id: str
@@ -70,14 +71,18 @@ pub struct ListedShader {
     pub after: Option<str> = .None
     pub latest: Option<str> = .None
     pub versions: Vec<ListedTuning> = []
+    pub about: Vec<str> = []
 }
 
-/// The only kind Bloodstream can read so far. Any other is left out.
+/// The only kind of file Bloodstream can read so far, and the kind it brings itself. Any other is
+/// left out.
 priv const LOOK: str = "look"
+priv const SIGNATURE: str = "signature"
 
 /// A shader as an entry, or nothing when it is not one this launcher could put in a pack.
 pub fn ListedShader.entry(l: ListedShader, mc: str) -> Option<Entry> {
-    if l.kind != LOOK || !is_id(l.id) || !tidy(l.name, NAME_MAX) { return .None }
+    let built_in = l.kind == SIGNATURE
+    if (!built_in && l.kind != LOOK) || !is_id(l.id) || !tidy(l.name, NAME_MAX) { return .None }
     let releases: Vec<Release> = []
     for i in 0..l.versions.len() {
         // The registry keeps the newest last.
@@ -86,15 +91,15 @@ pub fn ListedShader.entry(l: ListedShader, mc: str) -> Option<Entry> {
         releases.push(Release { version: line(v.version, 32), notes: line(v.notes, PART_MAX), at: line(v.released, 10), game: v.mc.clone() })
     }
     let named = l.latest ?? ""
-    let latest = if !named.is_empty() && !l.versions.any({ r => r.version == named && r.yanked }) {
+    let latest = if built_in { if store.is_version(named) { named.clone() } else { game.PRESETS_FROM.clone() } } else if !named.is_empty() && !l.versions.any({ r => r.version == named && r.yanked }) {
         line(named, 32)
     } else if releases.is_empty() { "" } else { releases[0].version.clone() }
     let art = art_of(l.after ?? "")
     let before = art_of(l.before ?? "")
     let game = if !releases.is_empty() && !releases[0].game.is_empty() { releases[0].game.clone() } else { mc.clone() }
     .Some(Entry {
-        id: "${SHADER}${l.id}", name: l.name.clone(), kind: .Visuals, author: line(if l.author.is_empty() { "Unknown" } else { l.author }, NAME_MAX), official: l.official
-        summary: line(l.summary, SUMMARY_MAX), releases, latest, art: art.clone()
+        id: "${if built_in { INSIDE } else { SHADER }}${l.id}", name: l.name.clone(), kind: .Visuals, author: line(if l.author.is_empty() { "Unknown" } else { l.author }, NAME_MAX), official: l.official
+        summary: line(l.summary, SUMMARY_MAX), about: [line(p, PART_MAX) for p in l.about], releases, latest, art: art.clone()
         shots: if art.is_empty() { [] } else { [Shot { art, same_spot: true }] }
         before: if before.is_empty() { .None } else { .Some(before) }
         needs: if is_id(l.r#requires) { [l.r#requires.clone()] } else { [] }
@@ -223,7 +228,7 @@ priv fn write_looks(dir: str, files: Vec<(str, str)>) needs { std.sys.Fs } fails
 }
 
 /// The shaders of a pack that are the registry's, on or off.
-priv fn listed_shaders(s: Start) -> Vec<Item> { [i.clone() for i in s.shaders if !is_packed(i.id)] }
+priv fn listed_shaders(s: Start) -> Vec<Item> { [i.clone() for i in s.shaders if !is_packed(i.id) && !is_built_in(i.id)] }
 
 /// Puts a pack's shaders where Bloodstream looks, or says what is in the way. Like a mod, one never
 /// goes missing without a word.

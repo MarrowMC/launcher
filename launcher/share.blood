@@ -26,7 +26,11 @@ pub fn SharedMod.item(m: SharedMod, c: Catalogue) -> Item {
 /// Everything in it, mods first.
 pub fn Shared.items(s: Shared, c: Catalogue) -> Vec<Item> {
     let out = [m.item(c) for m in s.mods]
-    for l in s.shaders { out.push((SharedMod { i: "${SHADER}${l.i}", v: l.v.clone() }).item(c)) }
+    for l in s.shaders {
+        let id = c.shader_id(l.i)
+        let v = if l.v.is_empty() && is_built_in(id) { match c.find(id) { .Some(at) => c.entries[at].version(), .None => "" } } else { l.v.clone() }
+        out.push((SharedMod { i: id, v }).item(c))
+    }
     move out
 }
 

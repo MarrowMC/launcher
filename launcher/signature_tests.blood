@@ -1,0 +1,277 @@
+/// Bloodstream's own Signature Shaders: in the list, in a pack, in its settings and in what is shared.
+namespace launcher
+
+priv const SOLSTICE: str = "shader/~solstice"
+priv const BOREALIS: str = "shader/~borealis"
+/// How the running game says that Solstice is on.
+priv const IN_GAME: str = "\"shader_pack_id\":\"solstice\""
+
+/// The registry as it was before it listed any of them.
+priv const LIVE: str = "{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"bloodstream\",\"name\":\"Bloodstream\",\"category\":\"visuals\",\"latest\":\"0.0.2\",\"builds\":[\"windows-x86_64\",\"linux-x86_64\",\"macos-arm64\"]}],\"shaders\":[{\"id\":\"amber-dusk\",\"name\":\"Amber Dusk\",\"kind\":\"look\",\"requires\":\"bloodstream\",\"latest\":\"0.0.1\"},{\"id\":\"odd\",\"name\":\"Odd\",\"kind\":\"zip\"}]}"
+
+priv fn entries_in(text: str) -> Vec<Entry> { let f: Option<Feed> = try read_feed(text); match f { .Some(x) => x.entries(), .None => [] } }
+/// The catalogue the launcher ships with.
+priv fn shipped_with() -> Catalogue needs { std.sys.Fs } { Catalogue.from(entries_in(std.sys.Fs.read_text("launcher/catalogue.json") ?? "")) }
+priv fn sig_shop() -> State needs { std.sys.Fs } { State.open(shipped_with().renewed(entries_in(LIVE)), one(), 1_000_000) }
+priv fn blood_at(version: str) -> store.Stock { store.Stock { id: BLOODSTREAM.clone(), version: version.clone(), bytes: 9, schema: "" } }
+priv fn blood_in(s: State) -> str { match s.packs[0].index(BLOODSTREAM) { .Some(i) => s.packs[0].items[i].version.clone(), .None => "" } }
+
+test "the Signature Shaders come first among the shaders, with their pictures, and can be found" {
+    provide { std.sys.SystemFs } {
+        let c = shipped_with()
+        let all = [e.clone() for e in c.entries if is_shader(e.id)]
+        let own = [e.clone() for e in all if is_built_in(e.id)]
+        assert own.len() == 14 && all.len() == 19 && all[0].id == SOLSTICE && all[13].id == "shader/~flashline"
+        for e in own {
+            assert e.art.starts_with("bs-v2-") && e.before is .Some(b) && b.starts_with("bs-v2-van-")
+            assert !e.summary.is_empty() && !e.about.is_empty() && e.needs == [BLOODSTREAM] && e.runs_on(GAME_LATEST)
+        }
+        let s = sig_shop()
+        tell_it(mut s, .List(.Shaders))
+        assert s.catalogue.entries[s.found[0]].id == SOLSTICE
+        s.search.set("aurora")
+        s.refind()
+        assert s.found.len() == 1 && s.catalogue.entries[s.found[0]].id == BOREALIS
+    }
+}
+
+test "news from the registry leaves the Signature Shaders where they are" {
+    provide { std.sys.SystemFs } {
+        let c = shipped_with().renewed(entries_in(LIVE))
+        let ids = [e.id.clone() for e in c.entries]
+        assert ids.len() == 16 && ids[0] == BLOODSTREAM && ids[1] == SOLSTICE && ids[15] == "shader/amber-dusk"
+        assert c.entries[1].name == "Solstice"
+        let twice = c.renewed(entries_in(LIVE))
+        assert [e.id.clone() for e in twice.entries] == ids
+        // Opening one asks the registry nothing more.
+        let s = sig_shop()
+        s.go(.Mod(at_of(s, SOLSTICE)))
+        assert !s.errands.any({ e => e is .Detail { .. } })
+    }
+}
+
+test "a Signature Shader is only ever added, with the Bloodstream it is in, and is never a download itself" {
+    provide { std.sys.SystemFs } {
+        let s = sig_shop()
+        let at = at_of(s, SOLSTICE)
+        s.take_stock([])
+        assert s.standing(at) is .Add
+        tell_it(mut s, .AddEntry(at))
+        // The newest Bloodstream that fits the pack's Marrow is chosen on the way.
+        assert s.packs[0].has(SOLSTICE) && s.packs[0].has(BLOODSTREAM) && blood_in(s) == "" && note(s) == "Added Solstice and Bloodstream to A."
+        assert s.standing(at) is .Held
+        s.fetch_missing(0)
+        for g in s.gets { assert g.shaders.is_empty() && !g.mods.any({ m => m.id != BLOODSTREAM }) }
+        assert [i.id.clone() for i in s.packs[0].items if s.to_come(i)] == [BLOODSTREAM]
+        let p = s.packs[0]
+        s.hear(.Settled { id: p.id.clone(), game: p.game.clone(), marrow: p.marrow.clone(), mods: [(BLOODSTREAM.clone(), "0.0.2")] })
+        assert blood_in(s) == "0.0.2"
+        // With Bloodstream here there is nothing left to get for another one.
+        let before = s.gets.len()
+        s.take_stock([blood_at("0.0.2")])
+        tell_it(mut s, .AddEntry(at_of(s, BOREALIS)))
+        assert s.gets.len() == before && s.packs[0].has(BOREALIS)
+        tell_it(mut s, .Undo)
+        assert !s.packs[0].has(BOREALIS) && s.packs[0].has(SOLSTICE)
+    }
+}
+
+test "an older Bloodstream is brought up to one that has them, and Undo takes it back" {
+    provide { std.sys.SystemFs } {
+        let s = sig_shop()
+        s.packs[0].items = [Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.1" }]
+        s.take_stock([blood_at("0.0.1")])
+        let at = at_of(s, SOLSTICE)
+        tell_it(mut s, .AddEntry(at))
+        assert blood_in(s) == "0.0.2" && note(s) == "Added Solstice to A. Bloodstream is at 0.0.2 now."
+        s.fetch_missing(0)
+        assert !s.gets.is_empty() && s.gets[0].mods[0].id == BLOODSTREAM && s.gets[0].mods[0].version == "0.0.2"
+        tell_it(mut s, .Undo)
+        assert blood_in(s) == "0.0.1" && !s.packs[0].has(SOLSTICE)
+        // A pack keeps its Marrow, and this one is too old for the newer Bloodstream.
+        s.packs[0].marrow = "0.3.5"
+        assert s.packs[0].raise_bloodstream(s.catalogue, game.PRESETS_FROM).is_empty() && blood_in(s) == "0.0.1"
+        // Only to the library it is Bloodstream too.
+        let t = sig_shop()
+        t.at = .Some(0)
+        t.loose = true
+        t.take_stock([blood_at("0.0.1")])
+        tell_it(mut t, .AddEntry(at_of(t, SOLSTICE)))
+        assert [m.id.clone() for m in t.gets[0].mods] == [BLOODSTREAM] && t.packs[0].items.is_empty() && t.standing(at_of(t, SOLSTICE)) is .Add
+        t.take_stock([blood_at("0.0.2")])
+        assert t.standing(at_of(t, SOLSTICE)) is .Held
+    }
+}
+
+test "the game starts with the Signature Shader that is on, and the last one chosen wins" {
+    provide { std.sys.MemFs } {
+        let dir = "/m/instances/p1"
+        std.sys.Fs.make_dir_all("${dir}/config")?
+        std.sys.write_text(choice_path(dir), "bloom = 2\nsource_kind = builtin\npack = 4\n")?
+        settle_look(dir, [SOLSTICE])?
+        assert read_choice_text(dir)? == "bloom = 2\nsource_kind = builtin\npack = solstice\n"
+        settle_look(dir, [SOLSTICE, LOOK_AMBER])?
+        assert read_choice_text(dir)? == "bloom = 2\nsource_kind = look\nlook = amber\n"
+        settle_look(dir, [SOLSTICE, LOOK_AMBER, BOREALIS])?
+        assert game.chosen_look(read_choice_text(dir)?) == .Preset("borealis")
+        // Bloodstream writes them by number. One that was picked in the game stays.
+        std.sys.write_text(choice_path(dir), "source_kind = builtin\npack = 44\n")?
+        settle_look(dir, [SOLSTICE, LOOK_AMBER, BOREALIS])?
+        assert game.chosen_look(read_choice_text(dir)?) == .Preset("flashline")
+        // The one that is on goes, and the last of the others takes its place.
+        std.sys.write_text(choice_path(dir), "source_kind = builtin\npack = 36\n")?
+        settle_look(dir, [SOLSTICE, LOOK_AMBER])?
+        assert game.chosen_look(read_choice_text(dir)?) == .Listed("amber")
+        settle_look(dir, [SOLSTICE])?
+        assert game.chosen_look(read_choice_text(dir)?) == .Preset("solstice")
+        settle_look(dir, [])?
+        assert game.chosen_look(read_choice_text(dir)?) is .Other && !read_choice_text(dir)?.contains("pack")
+    }
+}
+
+test "a Signature Shader the registry has since this launcher was made is found, added, shared and played" {
+    provide { std.sys.SystemFs } {
+        let told = LIVE.replace("}]}", "},{\"id\":\"solstice\",\"name\":\"Solstice\",\"kind\":\"signature\",\"requires\":\"bloodstream\",\"latest\":\"0.0.2\"},{\"id\":\"first-snow\",\"name\":\"First Snow\",\"summary\":\"Soft.\",\"kind\":\"signature\",\"requires\":\"bloodstream\",\"latest\":\"0.0.3\",\"after\":\"https://marrowmc.com/media/bs-v3-first-snow.webp\"}]}")
+        let c = shipped_with().renewed(entries_in(told))
+        // Once the registry lists them it says which there are.
+        // They stay first, wherever the registry has them.
+        assert [e.id.clone() for e in c.entries if is_shader(e.id)] == [SOLSTICE, "shader/~first-snow", "shader/amber-dusk"] && c.entries[1].before is .Some(_)
+        let s = State.open(c, one(), 1_000_000)
+        let at = at_of(s, "shader/~first-snow")
+        assert s.catalogue.entries[at].version() == "0.0.3" && !s.catalogue.entries[at].art.is_empty()
+        tell_it(mut s, .AddEntry(at))
+        assert s.packs[0].has("shader/~first-snow") && s.packs[0].link().ends_with("&shader=first-snow")
+        let back = Shared.read(s.packs[0].shared().bytes() ?? [])?.items(s.catalogue)
+        assert back[1].id == "shader/~first-snow" && back[1].name == "First Snow"
+        // It says which Bloodstream it needs.
+        let it = s.packs[0].items[s.packs[0].index("shader/~first-snow") ?? 9].clone()
+        assert too_old_for(shader_start([it.clone()]), planned("0.0.2"), "0.3.6") is .Some(w) && w is .Stuck { said, .. } && said == "First Snow needs Bloodstream 0.0.3 or newer, and this pack has 0.0.2."
+        assert too_old_for(shader_start([it]), planned("0.0.3"), "0.3.6") is .None
+    }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/m/instances/p1/config")?
+        settle_look("/m/instances/p1", ["shader/~first-snow"])?
+        assert read_choice_text("/m/instances/p1")? == "source_kind = builtin\npack = first-snow\n"
+    }
+}
+
+priv fn sun(on: bool = true) -> Item { Item { id: SOLSTICE, name: "Solstice", version: "0.0.2", on } }
+priv fn planned(version: str) -> store.Plan { store.Plan { game: GAME_LATEST.clone(), mods: [store.Found { mod: store.Mod { id: BLOODSTREAM.clone(), version: version.clone(), layers: [] }, here: [] }], lost: [], left: 0, offline: false } }
+
+test "Play asks the registry for no Signature Shader, and says when something is too old for one" {
+    provide { std.sys.MemFs, Alone } {
+        let words = std.sync.Channel.new<Word>(8)
+        defer std.sync.Channel.release(move words)
+        let tell = words.sink()
+        defer std.sync.Sink.release(move tell)
+        assert put_shaders("/m", shader_start([sun()]), tell) is .None && listed_shaders(shader_start([sun()])).is_empty()
+    }
+    let s = shader_start([sun()])
+    assert too_old_for(s, planned("0.0.2"), "0.3.6") is .None
+    assert too_old_for(s, planned("0.0.1"), "0.3.6") is .Some(w) && w is .Stuck { said, fix, .. } && said == "Solstice needs Bloodstream 0.0.2 or newer, and this pack has 0.0.1." && fix is .Newest(ids) && ids == [BLOODSTREAM]
+    assert too_old_for(s, planned("0.0.1"), "0.3.5") is .Some(w) && w is .Stuck { said, fix, .. } && said.contains("needs Marrow 0.3.6") && fix is .Without(ids) && ids == [SOLSTICE]
+    assert too_old_for(shader_start([sun(false)]), planned("0.0.1"), "0.3.5") is .None
+    let own = Start { mods: [Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.1", dir: "/dev/bloodstream" }], ..s }
+    assert too_old_for(own, store.Plan { game: GAME_LATEST.clone(), mods: [], lost: [], left: 0, offline: false }, "0.3.6") is .Some(w) && w is .Stuck { fix, .. } && fix is .Without(_)
+}
+
+test "a shared pack brings its Signature Shader along, as a code and as a link" {
+    provide { std.sys.SystemFs } {
+        let s = sig_shop()
+        tell_it(mut s, .AddEntry(at_of(s, SOLSTICE)))
+        let p = s.packs[0].clone()
+        let back = Shared.read(p.shared().bytes() ?? [])?
+        let items = back.items(s.catalogue)
+        assert [i.id.clone() for i in items] == [BLOODSTREAM, SOLSTICE] && items[1].name == "Solstice"
+        assert p.link().ends_with("mods=bloodstream&shader=solstice")
+        let .Some(Link.Shared(l)) = read_link(p.link()) else { assert false; return }
+        let linked = l.items(s.catalogue)
+        assert [i.id.clone() for i in linked] == [BLOODSTREAM, SOLSTICE] && linked[1].version == game.PRESETS_FROM
+        assert read_link("https://marrowmc.com/shaders/solstice/") == .Some(Link.Shader("solstice"))
+        // An unversioned Signature Shader in a pack still refuses Bloodstream before 0.0.2.
+        let bare = Item { id: SOLSTICE, name: "Solstice", version: "" }
+        assert too_old_for(shader_start([bare]), planned("0.0.1"), "0.3.6") is .Some(w) && w is .Stuck { said, .. } && said == "Solstice needs Bloodstream 0.0.2 or newer, and this pack has 0.0.1."
+    }
+}
+
+test "Signature Shader edge cases: unbuilt or disabled Bloodstream, page Download, and pack detail" {
+    provide { std.sys.SystemFs } {
+        // An unbuilt Bloodstream is not chosen over a pack's working older one.
+        let unbuilt = sig_shop()
+        let bs_at = at_of(unbuilt, BLOODSTREAM)
+        unbuilt.catalogue.entries[bs_at].ready = .Some(false)
+        unbuilt.packs[0].items = [Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.1" }]
+        assert unbuilt.packs[0].raise_bloodstream(unbuilt.catalogue, game.PRESETS_FROM).is_empty() && blood_in(unbuilt) == "0.0.1"
+
+        // A disabled older Bloodstream is turned on and fetched when a Signature Shader is added.
+        let off = sig_shop()
+        off.packs[0].items = [Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.1", on: false }]
+        off.take_stock([blood_at("0.0.1")])
+        tell_it(mut off, .AddEntry(at_of(off, SOLSTICE)))
+        assert off.packs[0].items[0].on && blood_in(off) == "0.0.2"
+        assert off.gets.len() == 1 && off.gets[0].mods.len() == 1 && off.gets[0].mods[0].id == BLOODSTREAM && off.gets[0].mods[0].version == "0.0.2"
+
+        // Download on a Signature Shader's page still fetches Bloodstream when only 0.0.1 is cached.
+        let get = sig_shop()
+        get.packs[0].items = [sun(), Item { id: BLOODSTREAM, name: "Bloodstream", version: "" }]
+        get.take_stock([blood_at("0.0.1")])
+        tell_it(mut get, .GetEntry(at_of(get, SOLSTICE)))
+        assert get.gets.len() == 1 && get.gets[0].pack == get.packs[0].id && get.gets[0].mods[0].id == BLOODSTREAM && get.gets[0].mods[0].version == ""
+        let pinned = sig_shop()
+        pinned.packs[0].items = [sun(), Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.1" }]
+        pinned.take_stock([blood_at("0.0.1")])
+        tell_it(mut pinned, .GetEntry(at_of(pinned, SOLSTICE)))
+        assert pinned.gets.len() == 1 && pinned.gets[0].pack.is_empty() && pinned.gets[0].mods[0].id == BLOODSTREAM
+
+        // A pack's own detail page keeps a suggested Signature Shader's built-in id.
+        let c = shipped_with()
+        let .Some(pack_at) = c.find("marrow-starter", true) else { assert false; return }
+        let detail = Entry { suggests: "shader/solstice", ..c.entries[pack_at].clone() }
+        c.tell(detail)
+        assert c.entries[pack_at].suggests == SOLSTICE && c.holding(SOLSTICE).contains(pack_at)
+    }
+}
+
+/// Needs `MARROW_BENCH_LIVE`, as in `bench_live_tests.blood`, and the network. The game answers
+/// questions only when somebody is making a mod, so `whereami` comes along.
+test "a Signature Shader is on in the real game" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host } {
+        let home = std.sys.Env.var_non_empty("MARROW_BENCH_LIVE") ?? return
+        let pack = "bench-live-pack-${std.os.current_pid()}"
+        stage_live_pack(home, pack)?
+        defer { std.sys.Fs.remove_tree(pack_dir(home, pack)) ?? () }
+        let scratch = std.r#test.TempDir.with_prefix("marrow-bench-mod")?
+        defer std.r#test.TempDir.close_quiet(move scratch)
+        let dir = "${scratch.path().replace("\\", "/")}/whereami"
+        copy_tree("${home}/work/whereami", dir)?
+        let marrow = live_marrow()
+        let raw_schema = schema_of(home, marrow)
+        let p = store.plan(home, [store.Wanted { id: BLOODSTREAM, version: game.PRESETS_FROM }], GAME_LATEST, to_store_schema(raw_schema))?
+        assert p.lost.is_empty() && p.mods.len() == 1
+        let words = std.sync.Channel.new<Word>(1_000)
+        defer words.release()
+        let tell = words.sink()
+        defer tell.release()
+        let orders = std.sync.Channel.new<game.Order>(4)
+        defer orders.release()
+        let ask = orders.sink()
+        defer ask.release()
+        let s = Start { host: 0, id: pack.clone(), game: GAME_LATEST.clone(), marrow: marrow.clone(), uuid: "00000000000000000000000000000001", memory_mb: 3_072, mods: [Item { id: BLOODSTREAM, name: "Bloodstream", version: game.PRESETS_FROM.clone() }, Item { id: "whereami", name: "Whereami", version: "0.1.0", dir }], shaders: [sun()], into: .World("flat"), headless: true }
+        let own = match look_up_own(s) { .All(all) => all.clone(), .Not(_) => [] }
+        assert own.len() == 1
+        assert too_old_for(s, p, marrow) is .None && put_shaders(home, s, tell) is .None && put_packed(home, s, marrow) is .None
+        let state = ""
+        let last: Result<Word, game.Error> = scope {
+            let player = fork {
+                let pass = Pass { name: "Tester", key: std.crypto.Secret.new(std.bytes.of_str("not-a-real-token")) }
+                play_as(home, s, own, Pick { have: marrow.clone(), want: "", schema: raw_schema.clone() }, p, move pass, orders, tell)?
+            }
+            if (wait_for(words, "speaking") { w => w is .Speaking }) { state = told_when(home, pack, "state", IN_GAME) }
+            let _ = ask.try_send(.Stop)
+            player.join()
+        }
+        for l in state.split(",") { if l.contains("pack") || l.contains("shader") { std.sys.Stdio.eprintln("  ${l.trim()}") } }
+        std.sys.Stdio.eprintln("  settings after the game: ${read_choice_text(pack_dir(home, pack))?}")
+        assert last is .Ok(.Closed) && state.contains(IN_GAME)
+    }
+}

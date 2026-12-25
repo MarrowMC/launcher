@@ -51,16 +51,29 @@ priv fn stage_live_pack(home: str, pack: str) needs { std.sys.Fs } fails { std.s
     std.sys.write_text("${dir}/options.txt", "tutorialStep:none\nnarrator:0\nsoundCategory_master:0.0\n")?
 }
 
+priv fn game_log(home: str, pack: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } { told_by_game(home, pack, "logs") }
+
 /// What the running game says of itself, by Marrow's own command.
-priv fn game_log(home: str, pack: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn told_by_game(home: str, pack: str, what: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let tools: Option<smith.Tools> = try { smith.tools_here(home, live_marrow(), game.Platform.here())? } catch { e => .None }
     let .Some(t) = tools else { return "" }
     let cmd = std.sys.command(t.marrow)
-    for a in ["drive", "logs", "--game-dir", pack_dir(home, pack)] { std.sys.arg(mut cmd, a) }
+    for a in ["drive", what.clone(), "--game-dir", pack_dir(home, pack)] { std.sys.arg(mut cmd, a) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) ?? return ""
     let _ = child.wait_within(10_000_000_000) ?? .None
     let out = child.close() ?? return ""
     out.stdout.clone()
+}
+
+/// The same once it says `part`, or what it said last after about two minutes.
+priv fn told_when(home: str, pack: str, what: str, part: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let said = ""
+    for _ in 0..120 {
+        said = told_by_game(home, pack, what)
+        if said.contains(part) { break }
+        std.tasks.sleep(std.time.millis(500)) ?? break
+    }
+    move said
 }
 
 priv fn logged(home: str, pack: str, word: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {

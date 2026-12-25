@@ -107,7 +107,8 @@ priv fn State.pressed(mut s: State, entry: u64) { s.just = if s.focus.is_none() 
 /// Downloads an entry and what it needs, and adds them to nothing.
 priv fn get_only(mut s: State, entry: u64) {
     if s.catalogue.entries[entry].pack || !s.fits(entry) { return }
-    let new = [i.clone() for i in s.with_needs(entry) if !s.here(i.id) || i.id == s.catalogue.entries[entry].id]
+    let inside = is_built_in(s.catalogue.entries[entry].id)
+    let new = [i.clone() for i in s.with_needs(entry) if !s.here(i.id) || inside || i.id == s.catalogue.entries[entry].id]
     s.pressed(entry)
     s.fetch(.None, s.catalogue.entries[entry].name.clone(), new)
 }
@@ -116,6 +117,14 @@ priv fn get_only(mut s: State, entry: u64) {
 priv fn get_entry(mut s: State, entry: u64) {
     let id = s.catalogue.entries[entry].id.clone()
     if s.target() is .Some(ix) && s.packs[ix].has(id) {
+        if is_built_in(id) {
+            let from = s.catalogue.entries[entry].version()
+            let fits_marrow = s.packs[ix].marrow.is_empty() || !newer(game.SHADER_PACKS_FROM, s.packs[ix].marrow)
+            let want = [i.clone() for i in s.packs[ix].items if fits_marrow && i.id == BLOODSTREAM && i.on && i.dir.is_empty() && (i.version.is_empty() || !newer(from, i.version))]
+            if !want.is_empty() { s.pressed(entry); s.fetch(.Some(ix), s.catalogue.entries[entry].name.clone(), want); return }
+            get_only(mut s, entry)
+            return
+        }
         let needs = s.with_needs(entry)
         s.pressed(entry)
         s.fetch(.Some(ix), s.catalogue.entries[entry].name.clone(), [i.clone() for i in s.packs[ix].items if needs.any({ n => n.id == i.id }) && (i.id == id || s.to_come(i))])
@@ -159,12 +168,13 @@ priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = fals
     }
     let before = s.packs[ix].clone()
     let added = s.packs[ix].add(s.catalogue, entry)
+    let raised = if is_built_in(s.catalogue.entries[entry].id) { s.packs[ix].raise_bloodstream(s.catalogue, s.catalogue.entries[entry].version()) } else { "" }
+    let woken: Vec<str> = if added.is_empty() && raised.is_empty() { [] } else { s.packs[ix].wake(s.catalogue, s.catalogue.entries[entry].id) }
     s.pressed(entry)
     let needs = s.with_needs(entry)
-    s.fetch(.Some(ix), s.catalogue.entries[entry].name.clone(), [i.clone() for i in s.packs[ix].items if needs.any({ n => n.id == i.id }) && (added.contains(i.id) || !s.here(i.id))])
-    if added.is_empty() { return }
-    let woken = s.packs[ix].wake(s.catalogue, s.catalogue.entries[entry].id)
-    if is_shader(s.catalogue.entries[entry].id) { say_shader(mut s, mut cmds, ix, entry, added, woken, move before); return }
+    s.fetch(.Some(ix), s.catalogue.entries[entry].name.clone(), [i.clone() for i in s.packs[ix].items if needs.any({ n => n.id == i.id }) && (added.contains(i.id) || !raised.is_empty() || !s.here(i.id))])
+    if added.is_empty() && raised.is_empty() { return }
+    if is_shader(s.catalogue.entries[entry].id) { say_shader(mut s, mut cmds, ix, entry, added, woken, move before, raised); return }
     s.touch(ix)
     s.remod(true)
     let name = s.catalogue.entries[entry].name
@@ -219,12 +229,13 @@ priv fn add_made(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
 priv fn and_woke(woken: Vec<str>) -> str { if woken.is_empty() { "" } else { ", and turned ${together(woken)} on" } }
 
 /// Says what came with a shader.
-priv fn say_shader(mut s: State, mut cmds: ui.Cmds<Msg>, ix: u64, entry: u64, added: Vec<str>, woken: Vec<str>, move before: Pack) {
+priv fn say_shader(mut s: State, mut cmds: ui.Cmds<Msg>, ix: u64, entry: u64, added: Vec<str>, woken: Vec<str>, move before: Pack, raised: str = "") {
     let names: Vec<str> = [s.catalogue.entries[entry].name.clone()]
     for it in s.packs[ix].items { if it.id != s.catalogue.entries[entry].id && added.contains(it.id) { names.push(it.name.clone()) } }
     s.touch(ix)
     s.remod(true)
-    say(mut s, mut cmds, "Added ${together(names)} to ${s.packs[ix].name}${and_woke(woken)}.", .Some(move before))
+    let newer = if raised.is_empty() { "" } else { " Bloodstream is at ${raised} now." }
+    say(mut s, mut cmds, "Added ${together(names)} to ${s.packs[ix].name}${and_woke(woken)}.${newer}", .Some(move before))
 }
 
 /// What is left in a pack that needs a thing just taken out of it, if anything.

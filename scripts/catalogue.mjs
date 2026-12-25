@@ -37,11 +37,13 @@ const mods = CATALOG_MODS.map((m) => {
     shots: [...m.gallery.slice(0, 1), ...(more.also ?? []), ...m.gallery.slice(1)].filter(ours).map((g) => ({ art: art(g), title: g.caption ?? "", same_spot: (more.same ?? []).includes(name(g.src)) })) }
 })
 const packs = CATALOG_PACKS.map((p) => { art(p.banner); const { schema, owners, ...e } = read(`${registry}/packs/${p.id}.json`); return { ...e, about: p.overview } })
-const shaders = readdirSync(`${registry}/shaders`).filter((f) => f.endsWith(".json")).map((f) => {
-  const { schema, owners, ...e } = read(`${registry}/shaders/${f}`)
-  for (const src of [e.before, e.after]) if (src) art({ src })
-  return e
-})
+// Those inside Bloodstream come first, in its own order. Their pictures stay on the site, and the
+// launcher fetches them like those of any new shader.
+const listed = readdirSync(`${registry}/shaders`).filter((f) => f.endsWith(".json")).map((f) => read(`${registry}/shaders/${f}`))
+const inside = listed.filter((e) => e.kind === "signature").sort((a, b) => (a.preset ?? Number.MAX_SAFE_INTEGER) - (b.preset ?? Number.MAX_SAFE_INTEGER))
+const looks = listed.filter((e) => e.kind !== "signature")
+for (const e of looks) for (const src of [e.before, e.after]) if (src) art({ src })
+const shaders = [...inside, ...looks].map(({ schema, owners, preset, category, ...e }) => e)
 writeFileSync(`${root}catalogue.json`, JSON.stringify({ schema: 1, mc: read(`${registry}/runtime.json`).mc, mods, packs, shaders }, null, 1))
 for (const [n, at] of media) {
   if (aim[n]) [at.focus, at.zoom] = aim[n]
