@@ -189,6 +189,13 @@ test "what becomes of a sign-in says nothing about the game that runs" {
         s.hear(.NoPass(e))
         assert s.playing is .None
     }
+    // A failed sign-in while idle still clears any waiting one-game approval.
+    let idle = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+    idle.once_for = "p1"
+    idle.once = ["ember"]
+    idle.once_asked = [Asked { id: "ember", version: "1.0.0", caps: ["Fs"] }]
+    idle.hear(.Turned(.NotOwned))
+    assert idle.once.is_empty() && idle.once_asked.is_empty()
 }
 
 test "a mod switched off and on again in a pack's settings may do what it did before" {
@@ -196,6 +203,9 @@ test "a mod switched off and on again in a pack's settings may do what it did be
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "own", name: "Own", version: "1", dir: "/dev/own" }], trusted: [key.clone(), may(key, "Fs"), hears(key)] }], 1_000_000)
     s.show_pack(0)
     tell_it(mut s, .Show(.Setup))
+    let may_at = s.granted.find_index({ g => g == may(key, "Fs") }) ?? 99
+    tell_it(mut s, .Grant(may_at))
+    assert s.packs[0].trusted.len() == 3
     let at = s.granted.find_index({ g => g == key }) ?? 99
     tell_it(mut s, .Grant(at))
     assert s.packs[0].trusted == [hears(key)]

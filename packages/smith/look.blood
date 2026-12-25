@@ -117,7 +117,15 @@ priv fn read_made(dir: str, all: Vec<std.sys.DirEntry>, m: Manifest) -> Made nee
         // What one of them may do, the file they are built into may do.
         for e in inside {
             if !(e.kind is .Dir) { continue }
-            let one = read_manifest(read_small("${dir}/mods/${e.name}/${MANIFEST}", MANIFEST_MAX)) ?? Manifest { head: "" }
+            let path = "${dir}/mods/${e.name}/${MANIFEST}"
+            let raw = read_small(path, MANIFEST_MAX)
+            let one = match read_manifest(raw) {
+                .Some(m) => m
+                .None => {
+                    let present = !raw.is_empty() || match try std.sys.Fs.lstat(path) { .Ok(st) => !(st.kind is .Dir), .Err(_) => false }
+                    Manifest { head: "", unclear: present }
+                }
+            }
             unclear = unclear || one.unclear
             for c in one.caps { if !caps.contains(c) { caps.push(c.clone()) } }
         }

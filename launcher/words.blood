@@ -109,7 +109,7 @@ priv const LANDED_NS: u64 = 600_000_000
 /// brought, or a question about the open pack.
 priv fn State.question_here(s: State) -> u64 {
     if s.page is .Open { return if s.offered is .Some(_) { s.offer_turn * 2 + 1 } else { 0 } }
-    if s.page is .Home && s.at is .Some(ix) && s.trouble is .Some(t) && t.waits() && s.packs[ix].id == t.id { s.trouble_turn * 2 + 2 } else { 0 }
+    if s.page is .Home && s.at is .Some(ix) && ix < s.packs.len() && s.trouble is .Some(t) && t.waits() && s.packs[ix].id == t.id { s.trouble_turn * 2 + 2 } else { 0 }
 }
 
 /// Notes when a question comes into view, be it new or on a page that was just opened. It stands where
@@ -403,7 +403,10 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Turned(e) => {
             // The page already moved on when the player called it off, perhaps to the next try. A game
             // that runs meanwhile goes on in any case.
-            if !(e is .Cancelled) { s.turned_away(e, .None) }
+            if !(e is .Cancelled) {
+                if s.playing is .None { s.spend_once() }
+                s.turned_away(e, .None)
+            }
         }
         .NoPass(e) => {
             s.spend_once()

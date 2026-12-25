@@ -119,7 +119,9 @@ pub fn caps_of(home: str, id: str, version: str) -> Vec<str> needs { std.sys.Fs 
 /// Whether the registry's last word on `id` says what that version asks for, be it nothing. One that
 /// is listed without it is not known.
 pub fn knows(home: str, id: str, version: str) -> bool needs { std.sys.Fs } {
-    last_told(home, id) is .Some(e) && e.versions.any({ r => r.version == version && r.caps is .Some(_) })
+    let .Some(e) = last_told(home, id) else { return false }
+    // Duplicate entries for the same version must all state `caps` so none can slip past.
+    e.versions.any({ r => r.version == version }) && e.versions.all({ r => r.version != version || r.caps is .Some(_) })
 }
 
 /// The mods of a plan that ask for `cap` (with or without a leading dot), as far as the

@@ -296,7 +296,7 @@ test "a mod of which nobody can say what it asks for is asked about" {
 test "a version that is listed without what it asks for is asked about, and one that says nothing is not" {
     provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
         let tame = release_of("1.0.0", "").replace("\"needs_pc_access\":true", "\"needs_pc_access\":false")
-        for (page, asks) in [(tame.replace("\"caps\":[],", ""), true), (tame.replace("\"caps\":[]", "\"caps\":null"), true), (tame, false)] {
+        for (page, asks) in [(tame.replace("\"caps\":[],", ""), true), (tame.replace("\"caps\":[]", "\"caps\":null"), true), (tame.clone(), false)] {
             let s = one_mod("ember", "Ember", page)
             assert asked_now(mut s) == (if asks { "Ember can reach outside Minecraft." } else { "" })
             if !asks { continue }
@@ -309,6 +309,10 @@ test "a version that is listed without what it asks for is asked about, and one 
             s.packs[0].items[0].version = "2.0.0"
             assert asked_now(mut s) == "Ember can reach outside Minecraft."
         }
+        // Duplicate entries for one version do not hide one that omits `caps`.
+        let bare = tame.replace("\"caps\":[],", "")
+        let dup = one_mod("ember", "Ember", "${bare},${tame}")
+        assert !store.knows("/m", "ember", "1.0.0") && asked_now(mut dup) == "Ember can reach outside Minecraft."
     }
 }
 

@@ -108,6 +108,9 @@ priv fn Reader.pass(mut r: Reader) -> bool {
         r.skip()
         let b = r.peek()
         if r.at >= r.text.len() { return false }
+        // Raw and triple-quoted strings have different escape rules, so do not guess where they end.
+        if b == 'r' && r.at + 1 < r.text.len() && r.text.byte(r.at + 1) == '"' { return false }
+        if b == '"' && r.at + 2 < r.text.len() && r.text.byte(r.at + 1) == '"' && r.text.byte(r.at + 2) == '"' { return false }
         if b == '"' { if r.quoted() is .None { return false } } else if b == '[' || b == '{' || b == '(' {
             deep += 1
             r.at += 1
