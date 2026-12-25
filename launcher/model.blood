@@ -428,6 +428,8 @@ pub struct State {
     /// Something was added a moment ago. The key that the keyboard was on is gone with that, so a second
     /// Enter would be heard by the page.
     pub added_now: bool = false
+    /// How often the rows of a list were laid out again.
+    pub laid: u64 = 0
     /// What the last press was about, for a moment: ids, or the folder of one's own mod. Its key says
     /// something else by now, which a double click does not mean.
     pub spent: Vec<str> = []
@@ -1169,6 +1171,7 @@ pub fn State.recent(s: State) -> Vec<u64> {
 
 /// Lays the packs out again, staying where it was if `keep`.
 pub fn State.reshelve(mut s: State, keep: bool) {
+    s.laid += 1
     let was = s.racks.offset()
     let part = fold(s.sought.value.trim())
     s.shelf = [i for i in s.recent() if fold(s.packs[i].name).contains(part)]
@@ -1223,6 +1226,7 @@ pub fn State.finds_within(s: State) -> bool { s.at is .Some(ix) && (s.packs[ix].
 /// if `keep`.
 pub fn State.remod(mut s: State, keep: bool) {
     let .Some(ix) = s.at else { return }
+    s.laid += 1
     let was = s.mods.offset()
     let part = fold(s.within.value.trim())
     let names = [fold(i.name) for i in s.packs[ix].items]
@@ -1248,6 +1252,7 @@ pub fn State.remod(mut s: State, keep: bool) {
 /// Runs the search again and returns to its first result. Mods that do not run on the pack's
 /// Minecraft go last.
 pub fn State.refind(mut s: State) {
+    s.laid += 1
     s.catalogue.search(s.search.value, mut s.found)
     s.kinds = [0, 0, 0, 0, 0, 0, 0, 0]
     for i in 0..s.catalogue.entries.len() { if s.catalogue.entries[i].sort() is .Mods { s.kinds[s.catalogue.entries[i].kind.place()] += 1 } }

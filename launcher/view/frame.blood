@@ -61,6 +61,14 @@ priv const BAR_AIR: f32 = 4.0
 /// Never so short that it is missed.
 priv const BAR_LEAST: f32 = 32.0
 
+/// Has Blood look again for what is under a pointer that rests. It does so by itself only for what
+/// it moved, and the rows of a list move by being drawn elsewhere. Without this the row that was
+/// there stays lit, and the way out of the one that is there now is unseen and can be pressed.
+priv fn tracked(mut v: ui.View<Msg>, s: State) {
+    let _ = v.spring("rolled", match s.page_rolled() { .Some(r) => r.at, .None => 0.0 }, ui.motion.INSTANT)
+    let _ = v.spring("laid", (s.laid % 1_000).to_f32(), ui.motion.INSTANT)
+}
+
 pub fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
     let k = Kit.new(mut v, s.look, s.focus)
     if s.card is .Some(shared) {
@@ -87,6 +95,7 @@ pub fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
         v.row("body", ui.Box { h: .Fill }) { mut v =>
             rail(mut v, s, k)
             v.col("page", ui.Box { h: .Fill, style: k.clip }) { mut v =>
+                if is_list(s) { tracked(mut v, s) }
                 match s.page {
                     .Home => home_page(mut v, s, k)
                     .Packs => packs_page(mut v, s, k)
