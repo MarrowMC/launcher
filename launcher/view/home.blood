@@ -121,13 +121,13 @@ priv fn doing(s: State, p: Playing) -> str {
     if p.stopping { return if p.at is .Running { "Closing. The game is saving your world." } else { "Stopping. What has arrived is kept." } }
     match p.at {
         .Checking => "One moment."
-        .Tools => if p.got.total == 0 { "Downloading Marrow's build tools." } else { "Downloading Marrow's build tools. ${p.got.done / MB} of ${std.num.max(p.got.total / MB, 1)} MB." }
+        .Tools => "Downloading Marrow's build tools.${so_far(p.got)}"
         .Building => if s.smithing.is_empty() { "Building your mod." } else { "Building ${s.smithing}." }
         .Starting => "Starting Minecraft."
         .Running => { let m = (s.now - std.num.min(p.since, s.now)) / 60; if m == 0 { "Playing now." } else { "Playing for ${count_of(m, "minute", "minutes")}." } }
-        .Bringing => if p.got.step is .Waiting { "Waiting for another download." } else if p.got.total == 0 { "Downloading mods." } else { "Downloading mods. ${size_small(p.got.done)} of ${size_small(p.got.total)}." }
+        .Bringing => if p.got.step is .Waiting { "Waiting for another download." } else { "Downloading mods.${so_far(p.got)}" }
         .Getting => match p.got.step {
-            .Downloading => "Downloading Minecraft. ${p.got.done / MB} of ${p.got.total / MB} MB${if p.got.speed >= MB { ", ${p.got.speed / MB} MB/s" } else { "" }}."
+            .Downloading => "Downloading Minecraft.${so_far(p.got)}${if p.got.speed >= MB { " ${p.got.speed / MB} MB/s." } else { "" }}"
             .Unpacking => "Unpacking Minecraft."
             .Waiting => "Waiting for another download."
             .Looking | .Ready => "Checking files."
@@ -136,6 +136,17 @@ priv fn doing(s: State, p: Playing) -> str {
 }
 
 priv const MB: u64 = 1_048_576
+
+/// ` 12.3 of 412 MB.` after what is being downloaded, or nothing before its size is known. Both are
+/// in the unit of the whole, which keeps the line short.
+pub fn so_far(got: game.Progress) -> str {
+    if got.total == 0 { return "" }
+    let unit = if got.total < MB { 1_024 } else if got.total < 1_024 * MB { MB } else { 1_024 * MB }
+    let n = got.done / unit
+    let done = if unit < MB || n >= 100 { "${n}" } else { "${n}.${got.done % unit * 10 / unit}" }
+    " ${done} of ${size_small(got.total)}."
+}
+
 priv const CHANNEL_W: f32 = 320.0
 
 /// What runs a pack, as short as it can be said.
@@ -258,7 +269,7 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                         v.text("todo", t.todo, k.soft)
                     }
                 } else {
-                    v.col("say", ui.Box { gap: 8.0, max_w: ASIDE_W }) { mut v =>
+                    v.col("say", ui.Box { gap: 8.0, max_w: dark_w(s.win) + FAINT_W }) { mut v =>
                         v.text_box("line", line, .Fill, .Fixed(20.0), k.soft)
                     }
                 }

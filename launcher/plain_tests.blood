@@ -61,7 +61,7 @@ priv const BONE_HEAD_AT: f32 = 229.0
 test "small mods on their way are counted in what they weigh" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
     let p = Playing { id: "p1", at: .Bringing, got: game.Progress { step: .Downloading, done: 12_288, total: 204_800 } }
-    assert doing(s, p) == "Downloading mods. 12 KB of 200 KB."
+    assert doing(s, p) == "Downloading mods. 12 of 200 KB."
     assert doing(s, Playing { id: "p1", at: .Bringing, got: game.Progress { step: .Downloading } }) == "Downloading mods."
 }
 
@@ -762,4 +762,21 @@ test "what an update would do is said before it is done" {
     assert would_change([a.clone(), b.clone()], [a.clone(), c.clone()]) == "adds C and removes B"
     assert would_change([a.clone()], [a.clone()]) == ""
     assert ago_alone(200_000, 100_000) == "Yesterday" && ago_alone(200_000, 190_000) == "2h ago"
+}
+
+test "a small download never says 0 of 0 MB, whatever it is" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    let small = game.Progress { step: .Downloading, done: 12_288, total: 614_400 }
+    assert doing(s, Playing { id: "p1", at: .Getting, got: small }) == "Downloading Minecraft. 12 of 600 KB."
+    assert doing(s, Playing { id: "p1", at: .Tools, got: small }) == "Downloading Marrow's build tools. 12 of 600 KB."
+    let large = game.Progress { step: .Downloading, done: 12_900_000, total: 432_013_312, speed: 9_000_000 }
+    assert doing(s, Playing { id: "p1", at: .Getting, got: large }) == "Downloading Minecraft. 12.3 of 412 MB. 8 MB/s."
+    // However little has arrived, it is told in the unit of the whole.
+    assert so_far(game.Progress { step: .Downloading, done: 524_288, total: 432_013_312 }) == " 0.5 of 412 MB."
+    assert so_far(game.Progress { step: .Downloading, done: 178_257_920, total: 432_013_312 }) == " 170 of 412 MB."
+    assert so_far(game.Progress { step: .Downloading, done: 524_288_000, total: 1_610_612_736 }) == " 0.4 of 1.5 GB."
+    // Before its size is known there is nothing to say about it.
+    for at in [Stage.Getting, Stage.Tools, Stage.Bringing] { assert !doing(s, Playing { id: "p1", at, got: game.Progress { step: .Downloading } }).contains("0") }
+    s.ahead = .Some(Ahead { n: 1, got: small })
+    assert s.ahead_words() == "Downloading Minecraft meanwhile. 12 of 600 KB."
 }
