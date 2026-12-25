@@ -27,7 +27,8 @@ const extra = {
 const aim = { "standalone-laserio-beams": ["36% 60%", 3], "mod-rs2-blocks": ["50% 47%", 1.9], "mod-enderio-conduit": ["50% 55%", 1.7], "bench-marrow-mdi": ["50% 45%", 1.2] }
 // Mods of others keep their pictures with themselves. The launcher fetches those when it is online.
 const ours = (m) => m && existsSync(`${marrow}/site/public/media/${file(m.src)}.webp`)
-const mods = CATALOG_MODS.map((m) => {
+// In the registry's own order, so that nothing in the list moves when its answer arrives.
+const mods = [...CATALOG_MODS].sort((a, b) => (a.id < b.id ? -1 : 1)).map((m) => {
   const more = extra[m.id] ?? {}
   if (ours(m.cover)) art(m.cover)
   if (more.before) art({ src: "standalone-sunset-vanilla.webp" })
