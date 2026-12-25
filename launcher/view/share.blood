@@ -45,11 +45,15 @@ priv fn card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
     }
 }
 
-/// The card on a page, with a fine edge around it, since its foot is almost as dark as the page. The
-/// saved picture has none.
+/// The card on a page, with a fine edge on it, since its foot is almost as dark as the page. The saved
+/// picture has none. The edge lies on the card and not around it, so both are as wide as the page has
+/// room for in the smallest window.
 priv fn framed_card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
-    let edge = v.style(ui.Style { bg: .Some(k.look.raised_edge) })
-    v.col("framed", ui.Box { w: .Fixed(CARD_W + 2.0), pad: ui.Insets.xy(1.0, 1.0), style: edge }) { mut v => card(mut v, s, p, k) }
+    v.stack("framed", ui.Box { w: .Fixed(CARD_W), h: .Fixed(card_h(s.code_len)) }) { mut v =>
+        card(mut v, s, p, k)
+        v.rect("edge", ui.Box { h: .Fill, style: v.style(ui.Style { border_w: 1.0, border: .Some(k.look.raised_edge) }) })
+        v.decorative()
+    }
 }
 
 /// What of a pack stays out of what is shared, and why.
@@ -153,7 +157,7 @@ priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
         }
     }
     // What it brings stands beside its card where there is room, and otherwise before it.
-    if page_w(s.win) - 2.0 * EDGE >= CARD_W + 2.0 + BRINGS_GAP + SIDE_W {
+    if page_w(s.win) - 2.0 * EDGE >= CARD_W + BRINGS_GAP + SIDE_W {
         v.row("whole", ui.Box { gap: BRINGS_GAP }) { mut v =>
             framed_card(mut v, s, shared, k)
             brings_list(mut v, s, items, SIDE_W, k)
