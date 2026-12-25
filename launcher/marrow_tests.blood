@@ -25,6 +25,96 @@ test "a pack keeps its Marrow until the player takes a newer one, and can go bac
     assert s.packs[0].marrow == "0.3.3" && s.marrow_next(s.packs[0]) == "0.3.10"
 }
 
+test "a mod that needs a newer Marrow than the pack has says so, and one press gives it that" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "Factory", game: GAME_LATEST, marrow: "0.3.8" }], 1_000_000)
+    s.stocked = true
+    s.at = .Some(0)
+    s.newest.insert(GAME_LATEST.clone(), "0.3.9")
+    let at = s.catalogue.find("ember") ?? assert false
+    s.go(.Mod(at))
+    send(mut s, .AddEntry(at))
+    let asked = s.gets[s.gets.len() - 1].clone()
+    assert asked.marrow == "0.3.8" && [m.id.clone() for m in asked.mods] == ["ember"]
+    s.hear(.Fetched { n: asked.n, ids: ["ember"], missed: [Missed { id: "ember", why: .NewerMarrow { from: "0.3.9" } }], said: "" })
+    assert s.needs_marrow("ember") == "0.3.9" && s.marrow_with("ember") == "0.3.9" && s.waits_for("ember") == "Needs Marrow 0.3.9"
+    assert about(s, s.packs[0]) == "1 mod, needs a newer Marrow." && about_marrow(s, s.packs[0]).ends_with(" Ember needs it.")
+    assert s.notice is .Some(n) && n.text == "Ember needs a newer Marrow than Factory has." && n.raises == "p1"
+    // Hearing it once more does not say it twice.
+    let sent = s.gets.len()
+    let old = s.clone()
+    send(mut s, .Answer(s.serial, .Raise))
+    assert s.packs[0].marrow == "0.3.9" && s.packs[0].marrow_was == "0.3.8" && s.waits_for("ember").is_empty()
+    assert s.gets.len() == sent + 1 && s.gets[sent].marrow == "0.3.9" && [m.id.clone() for m in s.gets[sent].mods] == ["ember"]
+    assert s.notice is .Some(n) && n.text == "Factory plays with Marrow 0.3.9 from now on." && n.undoes() && !s.older.any({ o => !o.raises.is_empty() })
+    // Undo gives it the old one back, and it is found out anew what that cannot play.
+    send(mut s, .Steady(0))
+    s.answered_now = false
+    send(mut s, .Answer(s.serial, .Undo))
+    assert s.packs[0].marrow == "0.3.8" && s.packs[0].has("ember") && s.later_for == "0.3.8"
+    let look = s.gets[s.gets.len() - 1].clone()
+    assert look.look && look.marrow == "0.3.8"
+    s.hear(.Fetched { n: look.n, ids: [], missed: [Missed { id: "ember", why: .NewerMarrow { from: "0.3.9" } }], said: "" })
+    assert s.marrow_with("ember") == "0.3.9" && !(s.notice is .Some(n) && !n.raises.is_empty())
+    // The key on its own page does the same as the one on the notice.
+    s = old.clone()
+    let w = plain_scene(s)
+    let ways = page_id().child("about").child("stays").child("column").child("key")
+    assert w.rect_of(ways.child("aside").child("marrow")) is .Some(_)
+    send(mut s, .MarrowTo(s.marrow_with("ember")))
+    assert s.packs[0].marrow == "0.3.9" && s.notice is .Some(n) && n.raises.is_empty() && !s.older.any({ o => !o.raises.is_empty() })
+    // Whoever takes it out again needs no newer Marrow, and is not asked any more.
+    s = old.clone()
+    send(mut s, .LeaveOut(at))
+    assert s.packs[0].items.is_empty() && !(s.notice is .Some(n) && !n.raises.is_empty()) && !s.older.any({ o => !o.raises.is_empty() })
+    // Nothing is offered that would not help, and nothing for a mod that is off.
+    s = old.clone()
+    s.newest.insert(GAME_LATEST.clone(), "0.3.8")
+    assert s.marrow_with("ember").is_empty() && s.waits_for("ember") == "Needs Marrow 0.3.9"
+    s = old.clone()
+    s.packs[0].items[0].on = false
+    assert s.want_newer(s.packs[0]).is_empty()
+    // A second raise notice for the same pack replaces the first, while a plain one keeps it.
+    s = old.clone()
+    s.post(Notice { text: "Ember needs a newer Marrow than Factory has.", sticky: true })
+    assert s.older.any({ o => o.raises == "p1" })
+    s.post(Notice { text: "Rift needs a newer Marrow than Factory has.", sticky: true, raises: "p1" })
+    assert s.notice is .Some(n) && n.raises == "p1" && !s.older.any({ o => o.raises == "p1" })
+    // Empty or unchanged Marrow changes nothing and posts no notice.
+    let before_serial = s.serial
+    send(mut s, .MarrowTo(""))
+    send(mut s, .MarrowTo("0.3.8"))
+    assert s.packs[0].marrow == "0.3.8" && s.serial == before_serial && !s.slid
+    // A copy of the player's own does not ask to update Marrow.
+    s = old.clone()
+    s.packs[0].items[0].dir = "/me/dev/ember"
+    assert plain_scene(s).rect_of(ways.child("aside").child("marrow")) is .None
+}
+
+test "the second half of a double click neither gives a pack another Marrow nor does anything after that" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "Factory", game: GAME_LATEST, marrow: "0.3.8" }], 1_000_000)
+    s.stocked = true
+    s.at = .Some(0)
+    s.newest.insert(GAME_LATEST.clone(), "0.3.9")
+    let at = s.catalogue.find("ember") ?? assert false
+    s.packs[0].items.push(Item { id: "ember", name: "Ember", version: "0.0.1" })
+    // The page of a mod comes up under the pointer, and its key with it.
+    s.go(.Browse)
+    send(mut s, .OpenMod(at))
+    send(mut s, .MarrowTo("0.3.9"))
+    assert s.page is .Mod(_) && s.packs[0].marrow == "0.3.8"
+    send(mut s, .Steady(s.hurried))
+    send(mut s, .MarrowTo("0.3.9"))
+    assert s.packs[0].marrow == "0.3.9"
+    // In the settings the way back comes to the place of the key, and on the page of a mod its update.
+    let sent = s.gets.len()
+    send(mut s, .MarrowTo("0.3.8"))
+    send(mut s, .UpdateOne(at))
+    assert s.packs[0].marrow == "0.3.9" && s.gets.len() == sent
+    send(mut s, .Steady(s.hurried))
+    send(mut s, .MarrowTo("0.3.8"))
+    assert s.packs[0].marrow == "0.3.8"
+}
+
 test "a pack that was played before plays on without a network, with the builds in its lock" {
     let clot = "clot-${if std.os.windows() { "windows" } else if std.os.macos() { "macos" } else { "linux" }}-${if std.os.host_cpu() is .X86_64 { "x86_64" } else { "arm64" }}"
     let aa = store.Schema { hash: "0x00000000000000AA" }

@@ -11,6 +11,54 @@ pub fn State.marrow_next(s: State, p: Pack) -> str {
     if !p.marrow.is_empty() && game.is_newer(v, p.marrow) { v } else { "" }
 }
 
+/// From which Marrow on `id` can be played, when that of the open pack is too old for it.
+pub fn State.needs_marrow(s: State, id: str) -> str {
+    let .Some(from) = s.from_marrow.lookup(id) else { return "" }
+    if s.later.lookup(id) == .Some(later_words(.NewerMarrow { from: from.clone() })) { from } else { "" }
+}
+
+/// What the open pack has on and cannot play before its Marrow is newer.
+pub fn State.want_newer(s: State, p: Pack) -> Vec<Item> { [i.clone() for i in p.items if i.on && i.dir.is_empty() && !s.needs_marrow(i.id).is_empty()] }
+
+/// The Marrow that the open pack can take to play `id`, or nothing when there is no need or no way.
+pub fn State.marrow_with(s: State, id: str) -> str {
+    let from = s.needs_marrow(id)
+    if from.is_empty() || s.at is .None { return "" }
+    let next = match s.at { .Some(ix) => s.marrow_next(s.packs[ix]), .None => "" }
+    if next.is_empty() || game.is_newer(from, next) { "" } else { next }
+}
+
+/// Gives a pack another Marrow. What it only lacked a newer one for is sent for at once.
+pub fn State.give_marrow(mut s: State, ix: u64, version: str) {
+    if version.is_empty() || version == s.packs[ix].marrow { return }
+    let open = s.at == .Some(ix)
+    let up = game.is_newer(version, s.packs[ix].marrow)
+    let left: Vec<Item> = if open && up { s.want_newer(s.packs[ix]) } else { [] }
+    s.packs[ix].use_marrow(version)
+    s.touch(ix)
+    let (id, name) = (s.packs[ix].id.clone(), s.packs[ix].name.clone())
+    s.unsay { n => n.raises == id }
+    if !open { return }
+    s.judge_for(version)
+    if !left.is_empty() { s.fetch(ix, if left.len() == 1 { left[0].name.clone() } else { name }, left) }
+}
+
+/// Says of what was just added, and could be played with a newer Marrow, that it needs one.
+pub fn State.tell_marrow(mut s: State, ids: Vec<str>, missed: Vec<Missed>) {
+    let .Some(ix) = s.at else { return }
+    let next = s.marrow_next(s.packs[ix])
+    let names: Vec<str> = []
+    for m in missed {
+        if !(m.why is .NewerMarrow { from } && ids.contains(m.id) && !next.is_empty() && !game.is_newer(from, next)) { continue }
+        if s.packs[ix].items.any({ i => i.id == m.id && i.on && i.dir.is_empty() }) && !s.needs_marrow(m.id).is_empty() { names.push(s.name_of(m.id)) }
+    }
+    if names.is_empty() { return }
+    s.post(Notice { text: "${some_of(names)} ${if names.len() == 1 { "needs" } else { "need" }} a newer Marrow than ${s.packs[ix].name} has.", sticky: true, raises: s.packs[ix].id.clone() })
+}
+
+/// All of them by name, or how many mods it is when that would be too long.
+priv fn some_of(names: Vec<str>) -> str { if names.len() > 3 { "${names.len()} mods" } else { together(names) } }
+
 pub fn Pack.use_marrow(mut p: Pack, version: str) {
     if version.is_empty() || version == p.marrow { return }
     p.marrow_was = p.marrow.clone()
@@ -47,8 +95,9 @@ priv fn about_marrow(s: State, p: Pack) -> str {
     let next = s.marrow_next(p)
     if p.marrow.is_empty() { return "When you first play it, it takes the newest Marrow its mods are ready for, and keeps that one." }
     if next.is_empty() { return "Up to date. Updates only when you choose." }
+    let need = if s.at is .Some(ix) && s.packs[ix].id == p.id { [i.name.clone() for i in s.want_newer(p)] } else { [] }
     let held = s.held_back(p)
-    let why = if held.is_empty() { "" } else { " Newer versions of ${if held.len() > 3 { "${held.len()} mods" } else { together(held) }} may need it." }
+    let why = if !need.is_empty() { " ${some_of(need)} ${if need.len() == 1 { "needs" } else { "need" }} it." } else if held.is_empty() { "" } else { " Newer versions of ${some_of(held)} may need it." }
     "Marrow ${next} is out. This pack stays on ${p.marrow} until you update it.${why}"
 }
 

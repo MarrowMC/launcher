@@ -182,8 +182,8 @@ priv fn known_schema(home: str, told: str, version: str) -> game.Schema needs { 
     game.installed_schema(runtime_dir(home), version)
 }
 
-priv fn to_store_schema(s: game.Schema) -> store.Schema {
-    store.Schema { hash: s.hash.clone(), op_counts: s.op_counts.clone(), bmod_abi: s.bmod_abi, compatible_hashes: s.compatible_hashes.clone() }
+priv fn to_store_schema(s: game.Schema, version: str) -> store.Schema {
+    store.Schema { version: version.clone(), hash: s.hash.clone(), op_counts: s.op_counts.clone(), bmod_abi: s.bmod_abi, compatible_hashes: s.compatible_hashes.clone() }
 }
 
 /// Whether falling back from `want` to the installed Marrow is unsafe for a pack's mods.
@@ -213,8 +213,8 @@ priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, 
     let target = if pick.want.is_empty() { pick.have.clone() } else { pick.want.clone() }
     let raw_schema = if s.mods.is_empty() { known_schema(home, last_answer(home, "runtime.json") ?? "", target) } else { schema_of(home, target) }
     let told = last_answer(home, "runtime.json") ?? ""
-    let schema = to_store_schema(raw_schema)
-    let have_schema = to_store_schema(known_schema(home, told, pick.have))
+    let schema = to_store_schema(raw_schema, target)
+    let have_schema = to_store_schema(known_schema(home, told, pick.have), pick.have)
     pick.schema = raw_schema
     pick.needed = needs_wanted(!s.mods.is_empty(), pick.want, have_schema, schema)
     let mods = match look_up_mods(home, s, schema, target, orders, tell) {

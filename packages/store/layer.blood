@@ -18,6 +18,8 @@ priv const ABI_V4_MIN_OP_COUNTS: [u32; 13] = [17, 12, 3, 4, 4, 43, 24, 18, 27, 5
 /// The SDK schema and `.bmod` ABI a Marrow release accepts.
 @derive(Eq, Show)
 pub struct Schema {
+    /// The release these belong to, or empty when nobody said.
+    pub version: str = ""
     /// The release's `0x`-prefixed 16-hex `sdk_schema_hash`, or empty when unknown.
     pub hash: str = ""
     /// Per-service SDK opcode counts for additive ABI v4+ prefix matching, or empty when omitted.
@@ -175,6 +177,13 @@ priv fn layer_fit(l: Layer, needs: str, runtime: Schema) -> Fit {
 
 /// Whether Marrow release `a` is newer than `b` by SemVer precedence. An empty or unreadable
 /// version counts as oldest, so ties (including two unreadable versions) return `false`.
+/// Whether `v` is a bounded, plain, parseable SemVer Marrow release.
+priv fn is_marrow_version(v: str) -> bool {
+    if !is_version(v) { return false }
+    let _ = semver.Version.parse(v) ?? return false
+    true
+}
+
 priv fn is_newer_marrow(a: str, b: str) -> bool {
     let va = semver.Version.parse(a) ?? return false
     let vb = semver.Version.parse(b) ?? return true
@@ -186,12 +195,15 @@ priv fn is_newer_marrow(a: str, b: str) -> bool {
 /// (`select_layers_for_host`): takes the first exact `sdk_schema_hash` match (case-insensitive,
 /// layer hash before `usual`), or else the newest compatible older ABI v4+ build by
 /// `marrow_version` SemVer (empty or unreadable counts as oldest; ties keep the first seen).
-/// Nothing is guessed when a hash or ABI is missing or invalid.
+/// Nothing is guessed when a hash or ABI is missing or invalid. When none fits and some were
+/// built by a Marrow newer than `schema.version`, the oldest of those is named.
 priv fn built_for_here(layers: Vec<Layer>, usual: str, schema: Schema) -> Layer fails { Why } {
     let kind = built_kind()
     let why: Why = .NoBuild
     let best_idx: Option<u64> = .None
     let best_needs = ""
+    let from = ""
+    let known_ver = is_marrow_version(schema.version)
     for i in 0..layers.len() {
         let l: view Layer = layers[i]
         if l.kind != kind { continue }
@@ -213,10 +225,15 @@ priv fn built_for_here(layers: Vec<Layer>, usual: str, schema: Schema) -> Layer 
                     best_needs = move needs
                 }
             }
-            .None => { why = .OtherMarrow }
+            .None => {
+                why = .OtherMarrow
+                let made = l.marrow_version.clone()
+                if known_ver && is_version(made) && is_newer_marrow(made, schema.version) && (from.is_empty() || is_newer_marrow(from, made)) { from = move made }
+            }
         }
     }
     if best_idx is .Some(b) { return Layer { sdk_schema_hash: best_needs, ..layers[b].clone() } }
+    if !from.is_empty() { fail .NewerMarrow { from } }
     fail why
 }
 

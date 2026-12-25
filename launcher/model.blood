@@ -254,6 +254,8 @@ pub struct Notice {
     pub news: bool = false
     /// It tells of something that did not arrive, and this sends for it again.
     pub retry: Option<Retry> = .None
+    /// The pack whose Marrow is too old for something that was added, and which this gives the newest.
+    pub raises: str = ""
 }
 
 /// What to send for once more: these versions, for that pack or only for the library. Without any it
@@ -265,7 +267,7 @@ pub struct Retry { pub name: str, pub pack: str = "", pub mods: Vec<store.Wanted
 pub fn Retry.all_of(r: Retry, ids: Vec<str>) -> bool { !r.mods.is_empty() && r.mods.all({ m => ids.contains(m.id) }) }
 
 /// What a key on a notice does about it.
-@derive(Copy, Eq, Show) pub enum NoticeKey { Undo, Retry, Dismiss }
+@derive(Copy, Eq, Show) pub enum NoticeKey { Undo, Retry, Raise, Dismiss }
 
 /// Whether this notice offers an Undo action.
 pub fn Notice.undoes(n: Notice) -> bool { n.before is .Some(_) || !n.hid.is_empty() || !n.back.is_empty() }
@@ -286,9 +288,9 @@ priv fn covers_retry(old: Option<Retry>, new: Option<Retry>) -> bool {
 /// change too, so that one goes.
 priv fn State.outlasts(s: State, o: Notice, n: Notice) -> bool {
     if (o.leads && n.leads) || (o.news && n.news) { return false }
-    if o.text == n.text && !o.undoes() && (!s.stays(o) || s.stays(n)) && (!o.leads || n.leads) && (!o.news || n.news) && covers_retry(o.retry, n.retry) { return false }
+    if o.text == n.text && !o.undoes() && (!s.stays(o) || s.stays(n)) && (!o.leads || n.leads) && (!o.news || n.news) && (o.raises.is_empty() || o.raises == n.raises) && covers_retry(o.retry, n.retry) { return false }
     if o.before is .Some(a) && n.before is .Some(b) && a.id == b.id { return false }
-    if (!o.hid.is_empty() && o.hid == n.hid) || (!o.back.is_empty() && o.back == n.back) { return false }
+    if (!o.hid.is_empty() && o.hid == n.hid) || (!o.back.is_empty() && o.back == n.back) || (!o.raises.is_empty() && o.raises == n.raises) { return false }
     s.stays(o) || o.undoes()
 }
 
@@ -504,6 +506,8 @@ pub struct State {
     pub later: Map<str, str> = Map.new()
     pub looked: Set<str> = Set.new()
     pub later_for: str = ""
+    /// From which Marrow on those of them can be played that the pack's own is too old for.
+    pub from_marrow: Map<str, str> = Map.new()
     /// The mods that were asked about and the Marrow that was for, until the answer is here.
     pub asked_of: Vec<AskedOf> = []
     /// The newest version a pack can play of a mod that has a newer one, by `newer_key`, or empty.
@@ -1354,6 +1358,7 @@ pub fn State.reveal(mut s: State) {
 pub fn State.touch(mut s: State, ix: u64) {
     s.packs[ix].forget_gone()
     let pack = s.packs[ix].id.clone()
+    if s.at == .Some(ix) && s.want_newer(s.packs[ix]).is_empty() { s.unsay { n => n.raises == pack } }
     let has_approved = s.approved.contains(pack)
     let has_once = s.once_for == pack && (!s.once.is_empty() || !s.once_asked.is_empty())
     if has_approved || has_once {

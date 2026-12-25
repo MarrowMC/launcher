@@ -327,10 +327,11 @@ pub fn State.doubt(mut s: State) {
 }
 
 /// Starts anew with what cannot be played yet when that is for another Marrow.
-priv fn State.judge_for(mut s: State, marrow: str) {
+pub fn State.judge_for(mut s: State, marrow: str) {
     if marrow == s.later_for { return }
     s.later_for = marrow.clone()
     s.later = Map.new()
+    s.from_marrow = Map.new()
     s.looked = Set.new()
 }
 
@@ -381,6 +382,7 @@ priv fn State.learn(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, sa
     }
     for m in missed {
         if m.why is .Unseen | .UnknownMarrow { let _ = s.looked.remove(m.id) } else { let _ = s.looked.insert(m.id.clone()) }
+        if m.why is .NewerMarrow { from } { s.from_marrow.insert(m.id.clone(), from.clone()) }
         if comes_later(m.why) { s.later.insert(m.id.clone(), later_words(m.why)) }
         else if !(m.why is .Unseen) { let _ = s.later.remove(m.id) }
     }
@@ -404,6 +406,7 @@ pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, s
     s.learn(n, ids, missed, said)
     // Several can be on their way, so it says which one this is about.
     let bad = if said.is_empty() || name.is_empty() { said.clone() } else { "Could not download ${name}. ${said}" }
+    if !ids.is_empty() { s.tell_marrow(ids, missed) }
     for m in missed {
         if comes_later(m.why) { continue }
         // Nobody asked for what was only looked at, so there is nobody to tell.
