@@ -49,6 +49,8 @@ pub struct Entry {
     /// What it asks Marrow for, and whether any of that is outside the game.
     pub asks: Vec<str> = []
     pub reaches_out: bool = false
+    /// Whether anybody has said what it asks for. Asking for nothing is something else.
+    pub told: bool = true
     /// Whether its latest version is built for this computer, or nothing when nobody has said.
     pub ready: Option<bool> = .None
     /// A newer version of a pack that is out and not built for this computer yet, or empty.
@@ -112,8 +114,15 @@ priv fn unknown_asks(asks: [str]) -> Vec<str> { [a.clone() for a in asks if !CAP
 /// among them, so it is never folded away.
 pub fn Entry.inside(e: Entry) -> Vec<str> { inside_asks(e.asks.view_of()) }
 
-/// The permissions that nobody here can say anything about.
-pub fn Entry.unknown(e: Entry) -> Vec<str> { unknown_asks(e.asks.view_of()) }
+/// What stands in place of its permissions when nobody has said any.
+pub const UNTOLD: str = "Does not say what it asks for"
+
+/// The permissions that nobody here can say anything about, and whether that is all of them.
+pub fn Entry.unknown(e: Entry) -> Vec<str> {
+    let out = unknown_asks(e.asks.view_of())
+    if !e.told { out.push(UNTOLD.clone()) }
+    move out
+}
 
 /// Warning line for a mod that can reach outside Minecraft.
 pub const REACHES_OUT: str = "Can reach outside Minecraft"
