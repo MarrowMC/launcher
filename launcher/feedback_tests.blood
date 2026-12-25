@@ -161,6 +161,16 @@ test "report redaction removes tokens, paths, usernames, and UUIDs" {
     assert out.contains("-Duser.name=\"<name>\"") && out.contains("MY_USERNAME=keep")
     assert out.contains("[\"--username\", \"<name>\", \"--uuid\"]")
     assert out.contains("Setting user: <name>") && out.contains("Echo_Ridge2")
+    // Custom home containing an account name is replaced whole, and launch-flag identities and
+    // underscore-adjacent UUIDs are scrubbed everywhere via `without_accounts` and `without_uuids`.
+    let ordered = redact_report(
+        "at D:/Private/Echo_Ridge/marrow/c.log --username TempHero --uuid fedcba9876543210fedcba9876543210; bye TempHero fedcba98-7654-3210-fedc-ba9876543210 player_22222222-3333-4444-5555-666666666666",
+        "",
+        "D:/Private/Echo_Ridge/marrow",
+        who,
+    )
+    assert ordered.contains("at <marrow>/c.log") && !ordered.contains("D:/Private")
+    assert !ordered.contains("TempHero") && !ordered.contains("fedcba98") && ordered.contains("player_<id>")
 }
 
 test "prepare_report reads only logs inside instances and copies redacted log when trimmed" {
@@ -350,6 +360,12 @@ test "Feedback row in Settings and Report link on Play fit cleanly at 800x540" {
         }
     }
 
+    // Wide Settings keeps the Feedback row aligned with the centered column.
+    s.win = ui.WindowInfo { w: 1_912.0, h: 1_050.0, ..s.win }
+    s.enter(.Settings)
+    let wide_row = plain_scene(s).rect_of(settings_rows().child("feedback")) ?? assert false
+    assert wide_row.x == RAIL_W + edge_of(s.win) && wide_row.x + wide_row.w == RAIL_W + column_w(s.win) - EDGE
+
     // Play trouble state at 800x540: with a log, without a log, and hidden on questions.
     small_window(mut s)
     s.enter(.Home)
@@ -361,6 +377,13 @@ test "Feedback row in Settings and Report link on Play fit cleanly at 800x540" {
     let rep = w.rect_of(also.child("report")) ?? assert false
     assert log.x >= RAIL_W + EDGE && log.x + log.w <= copy.x && copy.x + copy.w <= rep.x
     assert rep.x + rep.w <= RAIL_W + EDGE + KEYS_CLEAR && rep.y + rep.h <= WINDOW_MIN_H
+
+    // Also fits beside Edit pack, Open log, and Copy log when a failure offers a fix.
+    s.trouble = .Some(Trouble { id: "p1", said: "Out of memory.", todo: "Give it more.", log: "/a/b.log", fix: .MoreMemory })
+    let four = plain_scene(s)
+    let f_edit = four.rect_of(also.child("edit")) ?? assert false
+    let f_rep = four.rect_of(also.child("report")) ?? assert false
+    assert f_edit.x >= RAIL_W + EDGE && f_edit.x + f_edit.w < f_rep.x && f_rep.x + f_rep.w <= RAIL_W + EDGE + KEYS_CLEAR
 
     s.trouble = .Some(Trouble { id: "p1", said: "Could not start.", todo: "Try again.", log: "", fix: .Nothing })
     let no_log = plain_scene(s)

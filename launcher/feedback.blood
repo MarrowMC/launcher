@@ -26,7 +26,6 @@ priv const MODS_LIST_MAX: u64 = 12
 priv const MODS_TEXT_MAX: u64 = 180
 priv const MIN_LOG_ENC: u64 = 80
 priv const LINE_SNAP_MAX: u64 = 120
-priv const SETTING_USER: str = "Setting user: "
 priv const CHAT_MARK: str = "[CHAT]"
 priv const CONNECTING_TO: str = "Connecting to "
 priv const LOGGED_IN_AT: str = "] logged in with entity id "
@@ -147,9 +146,9 @@ priv fn without_local_items(said: str, items: Vec<Item>, made: Vec<smith.Made>, 
         if !it.dir.is_empty() {
             if !dirs.contains(it.dir) { dirs.push(it.dir.clone()) }
             let labels: Vec<str> = [it.name.clone(), it.id.clone()]
-            let dir_key = plain_dir(it.dir)
+            let dir_key = smith.folder_key(it.dir)
             for m in made {
-                if plain_dir(m.dir) == dir_key && m.id == it.id { labels.push(m.name.clone()) }
+                if smith.folder_key(m.dir) == dir_key && m.id == it.id { labels.push(m.name.clone()) }
             }
             for label in labels {
                 let clean = label.trim()
@@ -228,10 +227,6 @@ pub fn State.report(s: State, kind: ReportKind, with_trouble: bool) -> Report {
 
 priv fn is_unreserved(b: u8) -> bool {
     (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~'
-}
-
-priv fn is_hex_byte(b: u8) -> bool {
-    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }
 
 priv fn encoded_byte_len(b: u8) -> u64 { if is_unreserved(b) { 1 } else { 3 } }
@@ -559,73 +554,14 @@ priv fn scrub_report_eq(text: str, key_eq: str, with: str) -> str {
     move out
 }
 
-priv fn scrub_word(text: str, word: str, with: str, any_case: bool = false) -> str {
-    if word.is_empty() || word == with { return text.clone() }
-    let low = if any_case { std.text.ascii_lower_str(text) } else { text.clone() }
-    let want = if any_case { std.text.ascii_lower_str(word) } else { word.clone() }
-    let out = ""
-    let at: u64 = 0
-    loop {
-        let hit = low.find_from(want, at) ?? break
-        let end = hit + want.len()
-        let alone = (hit == 0 || !is_word_byte(text.byte(hit - 1))) && (end == text.len() || !is_word_byte(text.byte(end)))
-        out.push(text[at..hit])
-        out.push(if alone { with } else { text[hit..end] })
-        at = end
-    }
-    if at == 0 { return text.clone() }
-    out.push(text[at..])
-    move out
-}
-
-priv fn is_all_hex(s: str) -> bool {
-    for i in 0..s.len() { if !is_hex_byte(s.byte(i)) { return false } }
-    true
-}
-
-priv fn without_report_accounts(text: str, who: Vec<account.Account>) -> str {
-    let out = text.clone()
-    let names = [a.name.clone() for a in who]
-    // Minecraft prints its active player name once at startup; later matches may be chat.
-    if (try text.find(SETTING_USER)) is .Ok(at) {
-        let from = at + SETTING_USER.len()
-        let end = from
-        while end < text.len() && text.byte(end) != '\n' && text.byte(end) != '\r' { end += 1 }
-        let name = text[from..end].trim().clone()
-        if !name.is_empty() && !names.contains(name) { names.push(move name) }
-    }
-    for name in names { out = scrub_word(out, name, "<name>") }
-    for a in who {
-        let id = a.uuid.clone()
-        out = scrub_word(out, id, "<id>", true)
-        if id.len() == 32 && is_all_hex(id) {
-            out = scrub_word(out, "${id[0..8]}-${id[8..12]}-${id[12..16]}-${id[16..20]}-${id[20..]}", "<id>", true)
-        } else if id.len() == 36 && is_uuid_at(id, 0) {
-            out = scrub_word(out, id.replace("-", ""), "<id>", true)
-        }
-    }
-    move out
-}
-
-priv fn is_uuid_at(text: str, at: u64) -> bool {
-    if at + 36 > text.len() { return false }
-    if text.byte(at + 8) != '-' || text.byte(at + 13) != '-' || text.byte(at + 18) != '-' || text.byte(at + 23) != '-' { return false }
-    if at > 0 && is_word_byte(text.byte(at - 1)) { return false }
-    if at + 36 < text.len() && is_word_byte(text.byte(at + 36)) { return false }
-    for k in 0..36u64 {
-        if k == 8 || k == 13 || k == 18 || k == 23 { continue }
-        if !is_hex_byte(text.byte(at + k)) { return false }
-    }
-    true
-}
-
 priv fn without_uuids(text: str) -> str {
     if text.len() < 36 { return text.clone() }
     let out = ""
     let done: u64 = 0
     let i: u64 = 0
-    while i + 36 <= text.len() {
-        if is_uuid_at(text, i) {
+    let len = text.len()
+    while i + 36 <= len {
+        if is_dashed_uuid_at(text, i) && (i == 0 || !is_hex_byte(text.byte(i - 1))) && (i + 36 == len || !is_hex_byte(text.byte(i + 36))) {
             out.push(text[done..i])
             out.push("<id>")
             i += 36
@@ -782,23 +718,28 @@ priv fn without_chat_and_servers(text: str) -> str {
 }
 
 /// Redacts text for a public bug report: drops `[CHAT]` lines and server addresses, applies
-/// `sendable` (tokens, auth schemes, home folder, and `username=` lines), then also scrubs a custom
-/// `home` folder, `--username`/`--uuid`/`--quickPlayMultiplayer`/`--server` flags, inline
-/// `username=`/`user.name=`/`-Duser.name=`, signed-in account names/ids, and standalone hyphenated
-/// UUIDs.
+/// `sendable_from` (tokens, auth schemes, home folder, and `username=` lines), scrubs a custom
+/// `home` folder, server flags, and inline `username=`/`user.name=`/`-Duser.name=`, removes account
+/// names and ids via `without_accounts` in one linear pass, then scrubs any remaining
+/// `--username`/`--uuid` flag values and standalone hyphenated UUIDs.
 pub fn redact_report(text: str, user: str, home: str, who: Vec<account.Account> = []) -> str {
     // Drop chat before scanning for `Setting user:` so chat cannot spoof the active player name.
     let out = without_chat_and_servers(text)
-    out = sendable(out, user)
+    // Scrub tokens and folders before account names so a custom `home` containing a player name is
+    // still replaced as a whole path.
+    out = sendable_from(out, user)
     out = without_dir(out, home, "<marrow>")
-    out = scrub_report_flag(out, "--username", "<name>")
-    out = scrub_report_flag(out, "--uuid", "<id>")
     out = scrub_report_flag(out, "--quickplaymultiplayer", "<server>")
     out = scrub_report_flag(out, "--server", "<server>")
     out = scrub_report_eq(out, "username=", "<name>")
     out = scrub_report_eq(out, "user.name=", "<name>")
     out = scrub_report_eq(out, "-duser.name=", "<name>")
-    out = without_report_accounts(out, who)
+    // Run `without_accounts` before scrubbing `--username`/`--uuid` so it can learn a signed-out
+    // player's identity from launch flags and remove it everywhere; the flag scrubs after it still
+    // catch quoted, oversized, non-word, or repeated values.
+    out = without_accounts(out, who)
+    out = scrub_report_flag(out, "--username", "<name>")
+    out = scrub_report_flag(out, "--uuid", "<id>")
     without_uuids(out)
 }
 
