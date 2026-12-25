@@ -16,6 +16,8 @@ on:
       - .github/workflows/release.yml
       - scripts/env.*
       - scripts/pack.*
+      - scripts/stamp.ps1
+      - scripts/notes.sh
       - workspace.blood
 
 permissions:
@@ -66,7 +68,9 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != pull_request ] && gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>/dev/null; then
             echo "::notice::v$version is published already"; wanted=false
           fi
-          if [ -n "$CLIENT" ] || grep -qE "CLIENT: str = \"[0-9a-f-]{36}\"" launcher/door.blood; then sign_in=own
+          # The same rule as in scripts/stamp.ps1: an ID of nothing but zeros is none.
+          source=$(sed -nE 's/^priv const CLIENT: str = "([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})"$/\1/p' launcher/door.blood)
+          if [ -n "$CLIENT" ] || [ -n "${source//[0-]/}" ]; then sign_in=own
           elif [ "$STAND_IN" != true ]; then sign_in=none
           elif [ "$PRIVATE" = true ]; then sign_in=stand_in
           else echo "::error::a public repository never offers a launcher with the ID of Minecraft itself"; exit 1
