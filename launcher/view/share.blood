@@ -45,11 +45,15 @@ priv fn card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
     }
 }
 
-/// The card on a page, with a fine edge around it, since its foot is almost as dark as the page. The
-/// saved picture has none.
+/// The card on a page, with a fine edge on it, since its foot is almost as dark as the page. The saved
+/// picture has none. The edge lies on the card and not around it, so both are as wide as the page has
+/// room for in the smallest window.
 priv fn framed_card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
-    let edge = v.style(ui.Style { bg: .Some(k.look.raised_edge) })
-    v.col("framed", ui.Box { w: .Fixed(CARD_W + 2.0), pad: ui.Insets.xy(1.0, 1.0), style: edge }) { mut v => card(mut v, s, p, k) }
+    v.stack("framed", ui.Box { w: .Fixed(CARD_W), h: .Fixed(card_h(s.code_len)) }) { mut v =>
+        card(mut v, s, p, k)
+        v.rect("edge", ui.Box { h: .Fill, style: v.style(ui.Style { border_w: 1.0, border: .Some(k.look.raised_edge) }) })
+        v.decorative()
+    }
 }
 
 /// What of a pack stays out of what is shared, and why.
@@ -84,8 +88,6 @@ priv fn share_page(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 for i in 0..out.len() { v.row_at("out", i, ui.Box {}) { mut v => v.text("words", out[i], k.soft) } }
                 if linked && !s.code.is_empty() && s.packs[ix].shared().mods.any({ m => !m.v.is_empty() }) { v.text("versions", "The link brings the newest version of each mod. The picture keeps yours.", k.soft) }
                 if !s.own_art.is_empty() && !s.code.is_empty() { v.text("own", "Your screenshot is only on the picture. The pack made from it gets one of Marrow's.", k.soft) }
-                let shaders = [i.clone() for i in s.packs[ix].items if i.on && is_shader(i.id) && !is_packed(i.id)]
-                if linked && shaders.len() > 1 { v.text("shaders", "Marrow opens the link with ${if shaders.len() == 2 { "both" } else { "all ${shaders.len()}" }} shaders. The page in a browser shows only ${shaders[0].name}.", k.soft) }
             }
             v.row("keys", ui.Box { h: .Fixed(PLAY_H), align: .Center, gap: 12.0 }) { mut v =>
                 if !linked { v.row("none", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v => v.text("words", no_link_words(s.packs[ix], s.code.is_empty()), k.soft) } }
@@ -153,7 +155,7 @@ priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
         }
     }
     // What it brings stands beside its card where there is room, and otherwise before it.
-    if page_w(s.win) - 2.0 * EDGE >= CARD_W + 2.0 + BRINGS_GAP + SIDE_W {
+    if page_w(s.win) - 2.0 * EDGE >= CARD_W + BRINGS_GAP + SIDE_W {
         v.row("whole", ui.Box { gap: BRINGS_GAP }) { mut v =>
             framed_card(mut v, s, shared, k)
             brings_list(mut v, s, items, SIDE_W, k)

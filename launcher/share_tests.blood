@@ -8,15 +8,23 @@ test "what stays out of a shared pack is said, with the reason" {
     assert left_out(p) == ["Own is only on this computer, so it stays out of what you share.", "Rift and JEI are off, so they are left out."]
     p.items = [p.items[0].clone()]
     assert left_out(p).is_empty()
-    // A fine edge stands around the picture on the page.
-    let s = State.open(sample(), [p.clone()], 1_000_000)
+}
+
+test "the picture of a pack has a fine edge on it, and both keep to the page in the smallest window" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1" }] }], 1_000_000)
+    small_window(mut s)
     s.show_pack(0)
     s.go(.Share)
-    let w = plain_scene(s)
-    let framed = page_id().child("share").child("all").child("framed")
-    let edge = w.rect_of(framed) ?? assert false
-    let inside = w.rect_of(framed.child("card")) ?? assert false
-    assert inside.x == edge.x + 1.0 && inside.y == edge.y + 1.0 && inside.w + 2.0 == edge.w && inside.h + 2.0 == edge.h
+    let shared = page_id().child("share").child("all").child("framed")
+    let own = plain_scene(s)
+    s.follow("https://marrowmc.com/packs/shared/?name=Winter&mods=ember")
+    let opened = plain_scene(s)
+    let offered = page_id().child(turn_key("offer", s.offer_turn)).child("all").child("framed")
+    for (w, framed) in [(own, shared), (opened, offered)] {
+        let card = w.rect_of(framed.child("card")) ?? assert false
+        assert w.rect_of(framed.child("edge")) == .Some(card) && card.w == CARD_W
+        assert card.x == RAIL_W + EDGE && card.x + card.w <= s.win.w - EDGE
+    }
 }
 
 priv fn open_keys() -> ui.Id { page_id().child("open").child("all").child("keys") }
