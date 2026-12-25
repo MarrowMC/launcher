@@ -101,6 +101,33 @@ test "Play on a pack whose game still runs from before says so and starts nothin
     assert s.playing is .None && s.notice is .None
 }
 
+test "every step that follows hears that the launcher is closing, not only the one that ends" {
+    provide { std.tasks.PoolTasks, Bell } {
+        let orders = std.sync.Channel.new<game.Order>(4)
+        let ask = orders.sink()
+        let words = std.sync.Channel.new<Word>(4)
+        let tell = words.sink()
+        let heard: Vec<bool> = []
+        for turn in 0..4 {
+            // A press on Stop is for one step, and closing the launcher for all of them.
+            if turn == 0 { let _ = ask.try_send(.Stop) }
+            if turn == 2 { let _ = ask.try_send(.Leave); ask.close() }
+            let steps = std.sync.Channel.new<game.Progress>(1)
+            steps.close()
+            heard.push(scope {
+                pass_progress(steps, std.tasks.scope_token(), 0, tell, { => is_to_stop(orders) }, { p => .Getting(p) })
+                std.tasks.scope_cancelled()
+            })
+            steps.release()
+        }
+        ask.release()
+        orders.release()
+        tell.release()
+        words.release()
+        assert heard == [true, false, true, true]
+    }
+}
+
 test "a shader pack that a game from before was given stays until that has ended" {
     provide { std.sys.MemFs, Noon } {
         std.sys.Fs.make_dir_all("h/instances/p1/bloodstream")?

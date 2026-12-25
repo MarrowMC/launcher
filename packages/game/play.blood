@@ -517,10 +517,12 @@ priv fn ask_to_close(pid: u32) needs { std.sys.Env, std.sys.Process } {
     } else { std.sys.Process.kill(pid.to_u64(), 15) ?? return }
 }
 
-/// Starts the game and blocks until it ends or is left. News is dropped when nobody takes it, and
+/// Starts the game and blocks until it ends or is left. Once `orders` is closed the launcher is
+/// closing: then no game starts, and one that runs is left. News is dropped when nobody takes it, and
 /// the file has everything.
 pub fn play(c: Command, orders: std.sync.Channel<Order>, tell: std.sync.Sink<News>) -> End
     needs { Machine, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
+    if orders.is_closed() || std.tasks.scope_cancelled() { fail .Stopped }
     let child = start(c)?
     let pid = child.pid()
     leave_note(c.dir, pid)
@@ -546,7 +548,7 @@ pub fn play(c: Command, orders: std.sync.Channel<Order>, tell: std.sync.Sink<New
         let now = std.sys.Clock.now() / 1_000_000
         if asked is .Some(since) && now > since + POLITE_MS { break }
         let order = orders.try_recv()
-        if order is .Ok(.Leave) || std.tasks.scope_cancelled() {
+        if order is .Ok(.Leave) || order is .Err(.Closed) || std.tasks.scope_cancelled() {
             match child.detach() {
                 .Ok(_) => {}
                 .Err(e) => {
