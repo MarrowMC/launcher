@@ -445,10 +445,16 @@ pub fn State.take_stock(mut s: State, all: Vec<store.Stock>) {
 /// Takes in how the removal of a shader pack of the player's own went. The file waits a little, for
 /// whoever wants it back.
 pub fn State.dropped(mut s: State, id: str, stock: Vec<store.Stock>, error: str) {
-    let said = "Removed ${s.name_of(id)}."
+    let said = "Removed ${s.name_of(id)}.${s.saved_with(id)}"
     s.take_stock(stock)
     if !error.is_empty() { s.note(error.clone()); return }
     s.post(Notice { text: said, back: id.clone() })
+}
+
+/// Which saved version of a pack still plays `id`, if there is one.
+priv fn State.saved_with(s: State, id: str) -> str {
+    for p in s.packs { for v in p.versions { if v.items.any({ it => it.id == id && it.dir.is_empty() }) { return " Version ${v.n} of ${p.name} needs it." } } }
+    ""
 }
 
 /// Whether Undo of this one brings back a pack that has the mod or shader.

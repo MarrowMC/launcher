@@ -109,13 +109,38 @@ test "only a file with shaders in it is kept, and it can be let go again" {
         drop_packed(root, BSL)?
         drop_packed(root, BSL)?
         assert kept_packed(root).is_empty()
-        // It can be had back until the next one goes, or Marrow starts again.
+        // It can be had back until Marrow starts again.
         regain_packed(root, "shader/+../../x")?
         regain_packed(root, BSL)?
         assert kept_packed(root) == kept
         drop_packed(root, BSL)?
         forget_packed(root)
         assert (try regain_packed(root, BSL)) is .Err(_) && kept_packed(root).is_empty()
+    }
+}
+
+test "two shader packs whose files have one name are both kept" {
+    let root = if std.os.windows() { "C:" } else { "" }
+    provide { std.sys.MemFs } {
+        let home = "${root}/home"
+        let other = tiny()
+        other[47] = 'w'
+        std.sys.Fs.make_dir_all("${root}/a")?
+        std.sys.Fs.make_dir_all("${root}/b")?
+        std.sys.Fs.write("${root}/a/BSL_v10.zip", tiny())?
+        std.sys.Fs.write("${root}/b/BSL_v10.zip", other)?
+        assert keep_packed(home, "${root}/a/BSL_v10.zip") == .Ok(BSL)
+        assert keep_packed(home, "${root}/b/BSL_v10.zip") == .Ok("${BSL} (2)")
+        // The same file again is the one that is there.
+        assert keep_packed(home, "${root}/a/BSL_v10.zip") == .Ok(BSL) && keep_packed(home, "${root}/b/BSL_v10.zip") == .Ok("${BSL} (2)")
+        assert [k.id.clone() for k in kept_packed(home)] == [BSL, "${BSL} (2)"] && is_stem(stem_of("${BSL} (2)"))
+        assert std.sys.Fs.read("${packed_dir(home)}/BSL_v10.zip")? == tiny()
+        // A long name makes room for the number.
+        let long = std.text.repeat("x", game.SHADER_STEM_MAX)
+        std.sys.Fs.write("${root}/a/${long}.zip", tiny())?
+        std.sys.Fs.write("${root}/b/${long}.zip", other)?
+        assert keep_packed(home, "${root}/a/${long}.zip") is .Ok(_)
+        assert keep_packed(home, "${root}/b/${long}.zip") is .Ok(id) && id.ends_with("x (2)") && is_stem(stem_of(id))
     }
 }
 
@@ -168,7 +193,15 @@ test "removing, forgetting, and regaining a shader pack never follow or overwrit
         std.sys.write_text("${packed_dir(home)}/Two.zip", "two")?
         drop_packed(home, PACK_ONE)?
         drop_packed(home, PACK_TWO)?
-        assert entry_stat("${gone_dir(home)}/One.zip")?.is_none()
+        // Each waits for its own Undo.
+        assert std.sys.Fs.read_text("${gone_dir(home)}/One.zip")? == "one"
+        regain_packed(home, PACK_ONE)?
+        assert std.sys.Fs.read_text("${packed_dir(home)}/One.zip")? == "one"
+        // One that takes the name of one that went before takes its place there too.
+        drop_packed(home, PACK_ONE)?
+        std.sys.write_text("${packed_dir(home)}/One.zip", "one again")?
+        drop_packed(home, PACK_ONE)?
+        assert std.sys.Fs.read_text("${gone_dir(home)}/One.zip")? == "one again" && entry_stat("${packed_dir(home)}/One.zip")?.is_none()
         // Regaining never overwrites a replacement file or a dangling symlink.
         std.sys.write_text("${packed_dir(home)}/Two.zip", "newer")?
         regain_packed(home, PACK_TWO)?

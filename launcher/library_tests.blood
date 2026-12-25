@@ -832,6 +832,14 @@ test "local trust is keyed by normalized folder, and removal and seek guards hol
     assert !s.errands.any({ e => e is .LetGo(_) })
     tell(mut s, .LetGo("shader/+BSL_v10"))
     assert s.errands.any({ e => e is .LetGo(id) && id == "shader/+BSL_v10" }) && s.notice is .None
+    // Going back to a version that plays it would miss it, and that is said while Undo is there.
+    s.packs[0].versions = [Version { n: 3, at: 1, what: "", items: [Item { id: "shader/+BSL_v10", name: "BSL v10", version: "" }] }]
+    s.dropped("shader/+BSL_v10", [in_stock("shader/+Zed")], "")
+    assert s.notice is .Some(n) && n.text == "Removed BSL v10. Version 3 of ${s.packs[0].name} needs it." && n.back == "shader/+BSL_v10"
+    s.packs[0].versions = []
+    s.dropped("shader/+BSL_v10", [in_stock("shader/+Zed")], "")
+    assert s.notice is .Some(n) && n.text == "Removed BSL v10."
+    s.notice = .None
     // `fetch_missing` fetches when the installed version differs or is unpinned.
     s.gets.clear()
     s.packs[0].items[0].version = "2.0.0"
