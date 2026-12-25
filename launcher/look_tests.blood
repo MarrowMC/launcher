@@ -279,3 +279,55 @@ test "a window made as large as the screen shows more, and never less than a sma
         assert size.w / by >= DRAWN_W && size.h / by >= DRAWN_H
     }
 }
+
+/// What `id` says, as it is drawn.
+priv fn says(w: ui.Scene<Msg>, id: ui.Id) -> str {
+    let d = w.slab.v.decl
+    let .Some(n) = d.find(id) else { return "" }
+    let at = d.text_at[n.to_u64()].to_u64()
+    std.bytes.to_str(d.bytes[at..at + d.text_len[n.to_u64()].to_u64()]) ?? ""
+}
+
+/// Whether `cut` is all of `whole`, or ends after one of its words.
+priv fn ends_well(cut: str, whole: str) -> bool {
+    if cut == whole { return true }
+    if !cut.ends_with("...") { return false }
+    let n = cut.len() - 3
+    whole.starts_with(cut[0..n]) && (whole.byte(n) == ' ' || whole.byte(n) == ',')
+}
+
+test "no word about a mod is cut in two, after its name, on a page that lists it or when it does not build" {
+    assert parts_in("Utility, unofficial port", 40.0) == "Utility" && parts_in("Utility, unofficial port", 160.0) == "Utility, unofficial port"
+    let s = State.open(sample(), [], 1_000_000)
+    let (ember, starter) = (s.catalogue.find("ember") ?? 99, s.catalogue.find("starter", true) ?? 99)
+    s.catalogue.entries[ember].name = "Shulker Box Tooltip"
+    s.catalogue.entries[ember].upstream = .Some(Upstream { name: "Other", url: "" })
+    s.catalogue.entries[starter].mods = [PartOf { id: "ember", version: "" }]
+    let long = "Forges that burn hot and long, and tanks that hold everything there is to hold in one place, whatever the weather and whoever asks"
+    s.catalogue.entries[starter].summary = long.clone()
+    small_window(mut s)
+    s.search.set("shulker")
+    s.show_browse()
+    s.refind()
+    // The search reads the name it had before, so the row is put there by hand.
+    s.found = [ember]
+    s.list = s.result_rows()
+    let w = plain_scene(s)
+    let line = page_id().child("body").child("room").child("results").child("list").index(0).child("entry").child("what").child("words").child("line")
+    let kind = s.catalogue.entries[ember].kind.name()
+    assert says(w, line.child("kin")) == kind
+    s.go(.Mod(ember))
+    let x = plain_scene(s)
+    let about = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story").child("holding").child("entry").index(starter).child("words").child("about")
+    assert says(x, about).ends_with("...") && ends_well(says(x, about), long)
+    let error = "lib.blood, line 41: there is nothing called `glow_radius`"
+    s.take_made([in_making("Lantern")])
+    s.broken.insert(s.made[0].dir.clone(), error.clone())
+    s.go(.Browse)
+    s.show_sort(.Local)
+    s.search.set("")
+    s.research()
+    let y = plain_scene(s)
+    let why = page_id().child("body").child("room").child("results").child("list").index(0).child("made").index(0).child("what").child("words").child("why")
+    assert says(y, why).ends_with("...") && ends_well(says(y, why), error)
+}
