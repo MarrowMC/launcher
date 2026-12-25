@@ -17,8 +17,12 @@ $sdkVersion = Get-ChildItem -LiteralPath (Join-Path $sdk 'Include') -Directory |
 $env:WindowsSdkDir = $sdk
 $env:WindowsSDKVersion = $sdkVersion.Name + '\'
 
-if (-not $env:BLOOD_CC) { $env:BLOOD_CC = Join-Path $env:LOCALAPPDATA 'Programs\Blood-LLVM\21.1.8\bin\clang.exe' }
+if (-not $env:BLOOD_CC) {
+    $env:BLOOD_CC = "$env:LOCALAPPDATA\Programs\Blood-LLVM\21.1.8\bin\clang.exe", "$env:ProgramFiles\LLVM\bin\clang.exe" |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $env:BLOOD_CC) { throw 'Clang is required. Install LLVM, or name clang.exe in BLOOD_CC.' }
+}
 if (-not (Test-Path -LiteralPath $env:BLOOD_CC)) { throw "BLOOD_CC does not exist: $env:BLOOD_CC" }
 
 $bloodBin = Join-Path $env:LOCALAPPDATA 'Programs\Blood\bin'
-if (($env:Path -split ';') -notcontains $bloodBin) { $env:Path = "$bloodBin;$env:Path" }
+if (-not (Get-Command blood -ErrorAction SilentlyContinue)) { $env:Path = "$bloodBin;$env:Path" }

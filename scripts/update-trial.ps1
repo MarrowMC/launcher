@@ -22,7 +22,7 @@ function make($name, $version, $build, $channel, [switch]$Crashes) {
     $src = "$In\src"; Remove-Item $src -Recurse -Force -EA SilentlyContinue
     robocopy $from $src /E /XD out research later .git /NFL /NDL /NJH /NJS /NP | Out-Null
     $b = "$src\launcher\build.blood"
-    swap $b 'VERSION: str = "0.1.0"' "VERSION: str = `"$version`""
+    swap $b 'VERSION: str = "0.0.1"' "VERSION: str = `"$version`""
     swap $b 'BUILD: u64 = 0' "BUILD: u64 = $build"
     swap $b 'RELEASE: str = ""' "RELEASE: str = `"$channel`""
     swap $b 'ORIGIN: str = ""' "ORIGIN: str = `"http://127.0.0.1:$Port`""
