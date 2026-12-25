@@ -208,3 +208,15 @@ test "a mod is on its way to a pack only when that pack waits for this very file
     t.stocked = true
     assert t.standing(ember) == .Coming(0) && t.missing(0) == 0
 }
+
+test "a pack says when the file of a shader pack is gone, which no download brings back" {
+    let s = one_pack()
+    s.packs[0].items = [Item { id: "shader/+Zed", name: "Zed", version: "" }]
+    s.hear(.Stocked([in_stock("shader/+Zed")]))
+    s.show_pack(0)
+    let row = s.lines.find_index({ l => l is .Of(_) }) ?? 99
+    let at = page_id().child("mods").child("list").index(row).child("mod").index(0)
+    assert !plain_scene(s).a11y.speak(at).contains("File is gone")
+    s.hear(.Stocked([]))
+    assert s.missing(0) == 0 && plain_scene(s).a11y.speak(at).contains("File is gone")
+}
