@@ -1,14 +1,42 @@
 /// The frame: rail, one page beside it, and the notice above both.
 namespace launcher
 
+/// Above and below the words, so that several lines never touch the edge.
+priv const NOTICE_PAD: f32 = 8.0
+
+priv fn lines(mut v: ui.View<Msg>, all: Vec<str>, st: ui.StyleId) {
+    v.col("lines", ui.Box { w: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, NOTICE_PAD) }) { mut v =>
+        for i in 0..all.len() { v.row_at("line", i, ui.Box { w: .Hug }) { mut v => v.text("text", all[i], st) } }
+    }
+}
+
 priv fn notice(mut v: ui.View<Msg>, n: Notice, k: Kit) {
     let through = v.style(ui.Style { overlay: true, blocks_input: false })
     // Over the page alone: the places at the side can always be pressed.
     v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: RAIL_W + NOTICE_AIR, top: NOTICE_AIR, right: NOTICE_AIR, bottom: NOTICE_AIR }, style: through }) { mut v =>
         // Only what is all words and keys may fade out: pictures and marks are gone at once.
         let float = v.style(ui.Style { fade_exit: true, ..floating(k, 4.0) })
+        // What Undo is about has a line of its own with it, and the rest stands below.
+        if n.undoes() && !n.more.is_empty() {
+            v.col("float", ui.Box { w: .Hug, pad: ui.Insets { left: 16.0, top: 2.0, right: 6.0, bottom: 2.0 }, style: float }) { mut v =>
+                v.row("deed", ui.Box { min_h: NOTICE_H - 4.0, align: .Center, gap: 16.0 }) { mut v =>
+                    v.row("words", ui.Box { pad: ui.Insets.xy(0.0, NOTICE_PAD) }) { mut v => v.text("text", n.text, k.body) }
+                    press(mut v, "undo", "Undo", .Hug, KEY_H, k.quiet, .Undo)
+                }
+                hair_h(mut v, "hair", k)
+                // Without a key at its end, as much air after the words as before them.
+                v.row("rest", ui.Box { min_h: NOTICE_H - 4.0, align: .Center, gap: 16.0, pad: ui.Insets { left: 0.0, top: 0.0, right: if n.leads || n.sticky { 0.0 } else { 10.0 }, bottom: 0.0 } }) { mut v =>
+                    lines(mut v, n.more, k.soft)
+                    if n.leads { press(mut v, "look", "Show", .Hug, KEY_H, k.bone, .Trouble) }
+                    if n.sticky { press(mut v, "dismiss", if n.leads { "Later" } else { "OK" }, .Hug, KEY_H, k.quiet, .Expire(n.serial)) }
+                }
+            }
+            return
+        }
         v.row("float", ui.Box { w: .Hug, min_h: NOTICE_H, align: .Center, gap: 16.0, pad: ui.Insets { left: 16.0, top: 2.0, right: 6.0, bottom: 2.0 }, style: float }) { mut v =>
-            v.text("text", n.text, k.body)
+            let all: Vec<str> = [n.text.clone()]
+            for m in n.more { all.push(m.clone()) }
+            lines(mut v, all, k.body)
             if n.undoes() { press(mut v, "undo", "Undo", .Hug, KEY_H, k.quiet, .Undo) }
             if !n.around.is_empty() { press(mut v, "around", "Hide all ${n.around_n} in ${last_step(n.around)}", .Hug, KEY_H, k.quiet, .HideIn(n.around.clone())) }
             if n.news { press(mut v, "news", "Show", .Hug, KEY_H, k.quiet, .ShowNews) }
@@ -37,7 +65,8 @@ pub fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: '3' }, ui.Mods { cmd: true }, .Library)
         v.key(.Char { ch: '4' }, ui.Mods { cmd: true }, .Packs)
         // Enter plays as soon as the launcher is open, unless the keyboard is on something else.
-        if s.page is .Home && s.at is .Some(_) && s.playing is .None && s.focus.is_none() { v.key(.Enter, ui.Mods {}, .Play) }
+        // What went wrong or is asked wants to be read first, so it takes a press on the key itself.
+        if s.page is .Home && s.at is .Some(ix) && s.playing is .None && !(s.trouble is .Some(t) && t.id == s.packs[ix].id) && s.focus.is_none() { v.key(.Enter, ui.Mods {}, .Play) }
         if s.takes_back() { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }
         v.row("body", ui.Box { h: .Fill }) { mut v =>
             rail(mut v, s, k)
