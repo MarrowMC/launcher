@@ -309,13 +309,25 @@ test "going back from signing in keeps what another pack has come to wait for" {
     assert t.coming.is_empty() && t.ungets == [other]
 }
 
+priv const GLOW: str = "shader/glow"
+
+/// The shop, with a shader that goes with Starter.
+priv fn lit_shop() -> Catalogue {
+    let all = sample()
+    let glow = all.entries[all.find("ember") ?? 0].clone()
+    glow.id = GLOW.clone()
+    glow.name = "Glow"
+    all.entries[all.find("starter", true) ?? 0].suggests = GLOW.clone()
+    all.entries.push(move glow)
+    Catalogue.from(all.entries.clone())
+}
+
 test "one press on the first page makes the pack, with its shader, and goes on to playing" {
-    let c = sample()
+    let c = lit_shop()
     let at = c.find("starter", true) ?? 99
     for look in [true, false] {
         for known_who in [true, false] {
             let s = State.open(c.clone(), [], 1_000_000)
-            s.catalogue.entries[at].suggests = "chandelier"
             if known_who { s.know(me_book()) }
             assert s.starter() == .Some(at)
             tell_it(mut s, .WithLook(look))
@@ -329,7 +341,7 @@ test "one press on the first page makes the pack, with its shader, and goes on t
             let on = plain_scene(s)
             assert was.0 is .Some(_) && on.rect_of(keys.child("busy")) == was.0 && on.rect_of(keys.child("new")) == was.1
             s.found_out("starter", true, false)
-            assert s.packs.len() == 1 && s.packs[0].from == "starter" && s.packs[0].has("chandelier") == look && s.packs[0].draft().is_empty() && s.notice is .None && !s.hasty
+            assert s.packs.len() == 1 && s.packs[0].from == "starter" && s.packs[0].has(GLOW) == look && s.packs[0].draft().is_empty() && s.notice is .None && !s.hasty
             if known_who { assert s.page is .Home && s.starts.len() == 1 && s.starts[0].id == s.packs[0].id }
             else { assert s.page is .Account && s.bound == s.packs[0].id && s.aheads.len() == 1 && s.bound_name() == "Starter" }
         }
@@ -370,10 +382,9 @@ test "the first pack does not start behind the back of whoever went elsewhere or
 }
 
 test "the first pack comes without a shader that nobody can play here" {
-    let c = sample()
+    let c = lit_shop()
     let at = c.find("starter", true) ?? 99
-    c.entries[at].suggests = "chandelier"
-    c.entries[c.find("chandelier") ?? 0].needs = ["brazier"]
+    c.entries[c.find(GLOW) ?? 0].needs = ["brazier"]
     c.entries[c.find("brazier") ?? 0].ready = .Some(false)
     let s = State.open(move c, [], 1_000_000)
     s.know(me_book())
@@ -381,7 +392,7 @@ test "the first pack comes without a shader that nobody can play here" {
     assert plain_scene(s).rect_of(look) is .None
     tell_it(mut s, .PlayReady(at))
     s.found_out("starter", true, false)
-    assert s.starts.len() == 1 && !s.packs[0].has("chandelier") && !s.packs[0].has("brazier")
+    assert s.starts.len() == 1 && !s.packs[0].has(GLOW) && !s.packs[0].has("brazier")
     // It is offered again once there is one.
     let t = State.open(s.catalogue.clone(), [], 1_000_000)
     t.catalogue.entries[t.catalogue.find("brazier") ?? 0].ready = .Some(true)
@@ -389,9 +400,8 @@ test "the first pack comes without a shader that nobody can play here" {
 }
 
 test "a first Play that failed or was called off leaves nothing behind for a later download" {
-    let c = sample()
+    let c = lit_shop()
     let at = c.find("starter", true) ?? 99
-    c.entries[at].suggests = "chandelier"
     let mods = c.entries[at].mods.clone()
     for failed in [false, true] {
         let s = State.open(c.clone(), [], 1_000_000)
@@ -408,14 +418,13 @@ test "a first Play that failed or was called off leaves nothing behind for a lat
         tell_it(mut s, .AddEntry(at))
         tell_it(mut s, .Home)
         s.found_out("starter", true, false)
-        assert s.packs.len() == 1 && !s.packs[0].has("chandelier") && s.starts.is_empty()
+        assert s.packs.len() == 1 && !s.packs[0].has(GLOW) && s.starts.is_empty()
     }
 }
 
 test "the first pack that could not be looked up is played by Try again, with its shader" {
-    let c = sample()
+    let c = lit_shop()
     let at = c.find("starter", true) ?? 99
-    c.entries[at].suggests = "chandelier"
     let mods = c.entries[at].mods.clone()
     c.entries[at].mods = []
     let s = State.open(move c, [], 1_000_000)
@@ -427,13 +436,12 @@ test "the first pack that could not be looked up is played by Try again, with it
     s.catalogue.entries[at].mods = move mods
     tell_it(mut s, .Answer(serial, .Retry))
     s.found_out("starter", true, false)
-    assert s.packs.len() == 1 && s.packs[0].has("chandelier") && s.starts.len() == 1
+    assert s.packs.len() == 1 && s.packs[0].has(GLOW) && s.starts.len() == 1
 }
 
 test "the switch on the first page decides about the shader, whatever was chosen on the pack's own page" {
-    let c = sample()
+    let c = lit_shop()
     let at = c.find("starter", true) ?? 99
-    c.entries[at].suggests = "chandelier"
     for look in [true, false] {
         let s = State.open(c.clone(), [], 1_000_000)
         s.know(me_book())
@@ -444,14 +452,13 @@ test "the switch on the first page decides about the shader, whatever was chosen
         tell_it(mut s, .WithLook(look))
         tell_it(mut s, .PlayReady(at))
         s.found_out("starter", true, false)
-        assert s.packs.len() == 1 && s.packs[0].has("chandelier") == look && s.starts.len() == 1 && s.along.is_empty()
+        assert s.packs.len() == 1 && s.packs[0].has(GLOW) == look && s.starts.len() == 1 && s.along.is_empty()
     }
 }
 
 test "a second press on the first page's key stops nothing, and opens no browser" {
-    let c = sample()
+    let c = lit_shop()
     let at = c.find("starter", true) ?? 99
-    c.entries[at].suggests = "chandelier"
     let s = State.open(c.clone(), [], 1_000_000)
     s.know(me_book())
     let w = plain_scene(s)
