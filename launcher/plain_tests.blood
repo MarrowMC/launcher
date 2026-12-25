@@ -986,3 +986,18 @@ test "a kind says how many it has in a small window too, clear of its name" {
         assert words.x + words.w <= n.x && n.x + n.w <= row.x + row.w && n.w > 0.0
     }
 }
+
+test "a search of what is downloaded leads to the tab that has it as well" {
+    let s = State.open(Catalogue.from(looks()), [], 1_000_000)
+    let at = s.catalogue.entries.find_index({ e => e.name == "Amber Dusk" }) ?? 99
+    s.hear(.Stocked([in_stock(s.catalogue.entries[at].id)]))
+    s.show_browse()
+    s.only_here = true
+    s.search.set("amber dusk")
+    s.research()
+    let none = page_id().child("body").child("room").child("results").child("none")
+    let w = plain_scene(s)
+    assert s.found.is_empty() && w.rect_of(none.child("every")) is .Some(_)
+    w.input_with(mut s, .Activate { id: none.child("Shaders") }, paint, react)
+    assert s.sort is .Shaders && s.only_here && s.found == [at]
+}
