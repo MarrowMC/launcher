@@ -6,15 +6,18 @@ namespace game
 /// no other mod and no other Marrow changes a thing.
 @derive(Eq, Show) pub enum Cure { Unknown, Elsewhere, MoreMemory, LessMemory, Without { id: str } }
 
-pub struct Trouble { pub advice: Advice, pub cure: Cure = .Unknown, pub known: bool, pub log: str }
+/// Why a game ended badly, and what to do next. `check` is set when the next start should hash
+/// every file of the game again.
+pub struct Trouble { pub advice: Advice, pub cure: Cure = .Unknown, pub known: bool, pub check: bool = false, pub log: str }
 
-pub struct Reason { pub advice: Advice, pub cure: Cure }
+/// A recognised reason for a crash. `check` is set when every file of the game should be hashed again.
+pub struct Reason { pub advice: Advice, pub cure: Cure, pub check: bool = false }
 
 /// The end of a log is where the reason is.
 priv const TAIL: u64 = 262_144
 
 /// `once` is what the game says when it got past where `any` might have been said and meant little.
-priv struct Sign { priv any: Vec<str>, priv said: str, priv todo: str, priv cure: Cure = .Unknown, priv once: str = "" }
+priv struct Sign { priv any: Vec<str>, priv said: str, priv todo: str, priv cure: Cure = .Unknown, priv check: bool = false, priv once: str = "" }
 
 /// Minecraft tries Vulkan and OpenGL in turn, and says why each failed. One is enough to play.
 priv const DRAWS: str = "Using graphics backend "
@@ -31,7 +34,7 @@ priv fn signs() -> Vec<Sign> {
         Sign { any: ["Unrecognized option:", "Unrecognized VM option", "Conflicting collector combinations", "Multiple garbage collectors selected", "Invalid maximum heap size"], said: "Java did not accept this pack's Java arguments.", todo: "Clear them in the pack's settings.", cure: .Elsewhere }
         Sign { any: ["Pixel format not accelerated", "GLFW error 65542", "GLFW error 65543", "does not support OpenGL", "VK_ERROR_DEVICE_LOST", "VK_ERROR_INCOMPATIBLE_DRIVER", "Failed to create window", "nvoglv64.dll", "atio6axx.dll", "atidxx64.dll", "amdvlk64.dll", "nvoglv32.dll", "ig9icd64.dll", "ig11icd64.dll", "igxelpicd64.dll", "igvk64.dll"], said: "The graphics driver stopped the game.", todo: DRIVER_TODO, cure: .Elsewhere, once: DRAWS }
         Sign { any: ["No space left on device", "There is not enough space on the disk"], said: "The disk is full.", todo: "Free some space, then press Play again.", cure: .Elsewhere }
-        Sign { any: ["Could not find or load main class", "Error opening zip file or JAR manifest missing", "Unable to access jarfile", "NoClassDefFoundError: net/minecraft", "NoClassDefFoundError: com/mojang", "NoClassDefFoundError: org/lwjgl", "zip END header not found"], said: "A file of the game is missing or damaged.", todo: "Press Play again. The launcher will check every file." }
+        Sign { any: ["Could not find or load main class", "Error opening zip file or JAR manifest missing", "Unable to access jarfile", "NoClassDefFoundError: net/minecraft", "NoClassDefFoundError: com/mojang", "NoClassDefFoundError: org/lwjgl", "zip END header not found"], said: "A file of the game is missing or damaged.", todo: "Press Play again. The launcher will check every file.", check: true }
     ]
 }
 
@@ -196,7 +199,7 @@ priv fn read_kept_out(text: str, ids: Vec<str>) -> Vec<str> {
 pub fn read_trouble(text: str) -> Option<Reason> {
     for s in signs() {
         let from: u64 = if s.once.is_empty() { 0 } else { text.rfind(s.once) ?? 0 }
-        for word in s.any { if text[from..].contains(word) { return .Some(Reason { advice: Advice { said: s.said.clone(), todo: s.todo.clone() }, cure: s.cure.clone() }) } }
+        for word in s.any { if text[from..].contains(word) { return .Some(Reason { advice: Advice { said: s.said.clone(), todo: s.todo.clone() }, cure: s.cure.clone(), check: s.check }) } }
     }
     .None
 }
@@ -259,7 +262,7 @@ pub fn explain(dir: str, since: u64, mods: Vec<Loaded> = []) -> Trouble needs { 
     }
     for path in files {
         if path.is_empty() { continue }
-        if read_trouble(tail(path)) is .Some(r) { return Trouble { advice: Advice { said: r.advice.said.clone(), todo: r.advice.todo.clone() }, cure: r.cure.clone(), known: true, log: path.clone() } }
+        if read_trouble(tail(path)) is .Some(r) { return Trouble { advice: Advice { said: r.advice.said.clone(), todo: r.advice.todo.clone() }, cure: r.cure.clone(), known: true, check: r.check, log: path.clone() } }
     }
     // Nobody but Marrow has a part in this whose names begin so, and it only acts for mods.
     if !files[1].is_empty() && (head(files[1]).contains("at com.marrow.") || tail(files[1]).contains("at com.marrow.")) {
@@ -267,5 +270,5 @@ pub fn explain(dir: str, since: u64, mods: Vec<Loaded> = []) -> Trouble needs { 
     }
     let log = output_path(dir)
     for path in files { if !path.is_empty() && (std.sys.Fs.exists(path) ?? false) { log = path.clone(); break } }
-    Trouble { advice: Advice { said: "The game stopped, and we could not tell why.", todo: "Open the log, or send it to whoever made the pack." }, known: false, log }
+    Trouble { advice: Advice { said: "The game stopped, and we could not tell why.", todo: "Open the log, or send it to whoever made the pack." }, known: false, check: true, log }
 }

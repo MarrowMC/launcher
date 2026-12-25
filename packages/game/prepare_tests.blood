@@ -135,6 +135,21 @@ test "damage that keeps a file's size and time is found once the install is doub
     }
 }
 
+test "a missing or damaged file crash asks for the install to be doubted" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        open_site()
+        assert try_prepare("s", "one") is .Ok(_)
+        std.sys.Fs.write("s/versions/one/one.jar", std.bytes.of_str("client 0ne"))?
+        assert is_ready("s", "one", here()) is .Some(_)
+        std.sys.Fs.make_dir_all("p/logs")?
+        std.sys.Fs.write(output_path("p"), std.bytes.of_str("Error: Could not find or load main class net.minecraft.client.main.Main"))?
+        let t = explain("p", 0)
+        assert t.known && t.check && t.cure is .Unknown
+        if t.check { doubt("s", "one")? }
+        assert try_prepare("s", "one") is .Ok(_) && std.sys.Fs.read_text("s/versions/one/one.jar")? == "client one"
+    }
+}
+
 test "bytes that are not the promised ones never get a file's name" {
     provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
         open_site()
