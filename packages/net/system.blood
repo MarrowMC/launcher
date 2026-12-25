@@ -15,9 +15,15 @@ pub shareable extern service Native {
     fn close(id: u64) = "marrow_net_close"
     /// Wakes everyone who is waiting with `Cancelled`, for when the window closes.
     fn cancel_all() = "marrow_net_cancel_all"
+    fn set_agent(agent: [u8]) -> u32 = "marrow_net_set_agent"
 }
 /// What a program provides to reach the network.
 pub bundle Host = { Native, Net.System, Net.Redirects }
+
+/// Sets the `User-Agent` header once for the whole program, before the first request starts.
+/// Answers `false` if already set, after a request has started, or if `agent` is empty, 128 bytes
+/// or longer, or outside printable ASCII.
+pub fn set_agent(agent: str) -> bool needs { Native } { Native.set_agent(agent) == 1 }
 
 priv const LOOPBACK: u32 = 1
 priv const VERBATIM: u32 = 2
@@ -40,7 +46,7 @@ priv fn fault_of(code: u32) -> Fault {
 }
 
 /// Headers the system's client writes itself. A second opinion about any of them is a bug or an
-/// attack, and the user agent is the same for everyone.
+/// attack, and the user agent is set once for the whole program.
 priv const OWN: [str; 9] = ["connection", "content-length", "expect", "host", "te", "trailer", "transfer-encoding", "upgrade", "user-agent"]
 
 priv fn name_ok(name: str) -> bool {

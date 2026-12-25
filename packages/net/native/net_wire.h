@@ -32,6 +32,10 @@ enum {
 // Exchanges alive at once. An exchange waits in slot `id % NetSlots`, which no other live one has.
 enum { NetSlots = 512 };
 
+// Sets the User-Agent header once, before the first request starts. Returns 1 when taken, or 0 if
+// already set, after a request has started, empty, 128 bytes or longer, or outside printable ASCII.
+uint32_t marrow_net_set_agent(const uint8_t *agent, size_t len);
+
 // Sends a request and returns at once: its number, or 0 with `fault` saying why not. `headers` is
 // "Name: value\r\n" lines. The head may take `timeout_ms`, and so may each later wait for the body.
 // Redirects are answers like any other.

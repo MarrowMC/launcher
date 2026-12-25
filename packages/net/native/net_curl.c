@@ -78,11 +78,13 @@ static size_t on_header(char *line, size_t one, size_t len, void *context) {
         core_head(x, (uint32_t)status, head, head_len);
         return len;
     }
-    char *grown = realloc(x->sys.head, x->sys.head_len + len);
-    if (!grown) return 0;
-    x->sys.head = grown;
-    memcpy(grown + x->sys.head_len, line, len);
-    x->sys.head_len += len;
+    if (len) {
+        char *grown = realloc(x->sys.head, x->sys.head_len + len);
+        if (!grown) return 0;
+        x->sys.head = grown;
+        memcpy(grown + x->sys.head_len, line, len);
+        x->sys.head_len += len;
+    }
     return len;
 }
 
@@ -95,7 +97,7 @@ static size_t on_body(char *bytes, size_t one, size_t len, void *context) {
         x->sys.paused = true;
         answer = CURL_WRITEFUNC_PAUSE;
     } else {
-        if (x->start) memmove(x->buf, x->buf + x->start, x->left);
+        if (x->start && x->left) memmove(x->buf, x->buf + x->start, x->left);
         x->start = 0;
         if (x->left + len > x->cap) {
             size_t cap = x->left + len > 64 * 1024 ? BufferMax + CURL_MAX_WRITE_SIZE : 64 * 1024;
@@ -108,7 +110,7 @@ static size_t on_body(char *bytes, size_t one, size_t len, void *context) {
                 answer = 0;
             }
         }
-        if (answer) {
+        if (answer && len) {
             memcpy(x->buf + x->left, bytes, len);
             x->left += len;
         }
@@ -200,9 +202,35 @@ static void enqueue(Exchange *x) {
 }
 
 static char *text_of(const uint8_t *bytes, size_t len) {
+    if (len > 1024 * 1024 || (len && (!bytes || memchr(bytes, '\0', len)))) return NULL;
     char *text = calloc(1, len + 1);
-    if (text) memcpy(text, bytes, len);
+    if (text && len) memcpy(text, bytes, len);
     return text;
+}
+
+static bool has_userinfo(const char *url) {
+    const char *at = strstr(url, "://");
+    if (!at) return false;
+    for (at += 3; *at && *at != '/' && *at != '?' && *at != '#'; at++) {
+        if (*at == '@' || *at == '\\') return true;
+    }
+    return false;
+}
+
+static bool is_loopback(const char *url) {
+    if (strncmp(url, "http://127.0.0.1", 16) != 0) return false;
+    const char *at = url + 16;
+    if (*at == ':') {
+        at++;
+        if (*at < '1' || *at > '9') return false;
+        uint32_t port = 0;
+        while (*at >= '0' && *at <= '9') {
+            port = port * 10 + (uint32_t)(*at - '0');
+            if (port > 65535) return false;
+            at++;
+        }
+    }
+    return *at == '/' || *at == '\0';
 }
 
 static bool add_header(Exchange *x, const char *line) {
@@ -213,7 +241,9 @@ static bool add_header(Exchange *x, const char *line) {
 
 static bool set_up(Exchange *x, const char *url, const char *method, char *headers, uint32_t options) {
     CURL *e = x->sys.easy;
-    bool loopback = (options & NetLoopback) && !strncmp(url, "http://127.0.0.1", 16) && strchr(":/", url[16]);
+    if (has_userinfo(url)) return false;
+    bool loopback = (options & NetLoopback) && is_loopback(url);
+    if (!loopback && strncmp(url, "https://", 8) != 0) return false;
     // curl's own ideas about a body, which the caller has not asked for.
     bool ok = add_header(x, "Expect:") && (strcasestr(headers, "content-type:") || add_header(x, "Content-Type:"));
     char *rest = headers;
@@ -228,6 +258,8 @@ static bool set_up(Exchange *x, const char *url, const char *method, char *heade
 #endif
     ok = ok && curl_easy_setopt(e, CURLOPT_URL, url) == CURLE_OK;
     ok = ok && curl_easy_setopt(e, CURLOPT_SSLVERSION, (long)CURL_SSLVERSION_TLSv1_2) == CURLE_OK;
+    ok = ok && curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 1L) == CURLE_OK;
+    ok = ok && curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 2L) == CURLE_OK;
     ok = ok && curl_easy_setopt(e, CURLOPT_HTTPHEADER, x->sys.headers) == CURLE_OK;
     if (!ok) return false;
     if (x->request_len) {
@@ -238,7 +270,11 @@ static bool set_up(Exchange *x, const char *url, const char *method, char *heade
     }
     if (!strcmp(method, "HEAD")) curl_easy_setopt(e, CURLOPT_NOBODY, 1L);
     curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, method);
-    curl_easy_setopt(e, CURLOPT_USERAGENT, NET_AGENT);
+    char ua[128];
+    lock();
+    memcpy(ua, net_agent, sizeof ua);
+    unlock();
+    if (curl_easy_setopt(e, CURLOPT_USERAGENT, ua) != CURLE_OK) return false;
     curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(e, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);

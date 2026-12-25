@@ -136,7 +136,11 @@ static BOOL CALLBACK start_session(PINIT_ONCE once, PVOID param, PVOID *out) {
     (void)once;
     (void)param;
     (void)out;
-    HINTERNET s = WinHttpOpen(L"" NET_AGENT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+    WCHAR ua[128] = {0};
+    lock();
+    for (size_t i = 0; i < sizeof net_agent - 1 && net_agent[i]; i++) ua[i] = (uint8_t)net_agent[i];
+    unlock();
+    HINTERNET s = WinHttpOpen(ua, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                               WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
     if (!s) return FALSE;
     // Windows 10 refuses the whole option when it names TLS 1.3.
@@ -158,24 +162,51 @@ static BOOL CALLBACK start_session(PINIT_ONCE once, PVOID param, PVOID *out) {
 }
 
 static WCHAR *widen(const uint8_t *text, size_t len) {
-    if (len > 1024 * 1024) return NULL;
+    if (len > 1024 * 1024 || (len && (!text || memchr(text, '\0', len)))) return NULL;
     WCHAR *wide = calloc(len + 1, sizeof(WCHAR));
     // Blood has already refused anything that is not plain ASCII.
     for (size_t i = 0; wide && i < len; i++) wide[i] = text[i];
     return wide;
 }
 
+static bool has_userinfo(const WCHAR *url) {
+    const WCHAR *at = wcsstr(url, L"://");
+    if (!at) return false;
+    for (at += 3; *at && *at != L'/' && *at != L'?' && *at != L'#'; at++) {
+        if (*at == L'@' || *at == L'\\') return true;
+    }
+    return false;
+}
+
+static bool is_loopback_url(const WCHAR *url) {
+    if (wcsncmp(url, L"http://127.0.0.1", 16) != 0) return false;
+    const WCHAR *at = url + 16;
+    if (*at == L':') {
+        at++;
+        if (*at < L'1' || *at > L'9') return false;
+        uint32_t port = 0;
+        while (*at >= L'0' && *at <= L'9') {
+            port = port * 10 + (uint32_t)(*at - L'0');
+            if (port > 65535) return false;
+            at++;
+        }
+    }
+    return *at == L'/' || *at == L'\0';
+}
+
 static uint32_t open_request(Exchange *x, const WCHAR *url, size_t url_len, const WCHAR *method, uint32_t options) {
+    if (has_userinfo(url)) return NetInvalid;
     URL_COMPONENTS parts = {.dwStructSize = sizeof parts,
                             .dwHostNameLength = (DWORD)-1,
                             .dwUserNameLength = (DWORD)-1,
+                            .dwPasswordLength = (DWORD)-1,
                             .dwUrlPathLength = (DWORD)-1};
     if (!WinHttpCrackUrl(url, (DWORD)url_len, 0, &parts)) return NetInvalid;
     WCHAR host[256] = {0};
-    if (parts.dwUserNameLength || !parts.dwHostNameLength || parts.dwHostNameLength > 255) return NetInvalid;
+    if (parts.dwUserNameLength || parts.dwPasswordLength || !parts.dwHostNameLength || parts.dwHostNameLength > 255) return NetInvalid;
     memcpy(host, parts.lpszHostName, parts.dwHostNameLength * sizeof(WCHAR));
     bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
-    if (!secure && !((options & NetLoopback) && !wcscmp(host, L"127.0.0.1"))) return NetInvalid;
+    if (!secure && !((options & NetLoopback) && parts.nScheme == INTERNET_SCHEME_HTTP && !wcscmp(host, L"127.0.0.1") && is_loopback_url(url))) return NetInvalid;
     x->sys.connection = WinHttpConnect(session, host, parts.nPort, 0);
     if (!x->sys.connection) return fault_of(GetLastError());
     // The query follows the path in the same text, so the path runs to its end.
@@ -189,13 +220,9 @@ static bool set_up(Exchange *x, const WCHAR *method, const WCHAR *headers, size_
     HINTERNET request = x->sys.request;
     DWORD off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES;
     if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof off)) return false;
-    // The player's Windows sign-in may answer a proxy and never a server. Older systems only know
-    // how to keep it from both.
-    DWORD logon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_PROXY_ONLY;
-    if (!WinHttpSetOption(request, WINHTTP_OPTION_AUTOLOGON_POLICY, &logon, sizeof logon)) {
-        logon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
-        if (!WinHttpSetOption(request, WINHTTP_OPTION_AUTOLOGON_POLICY, &logon, sizeof logon)) return false;
-    }
+    // Never send the player's Windows sign-in automatically to a server or a proxy.
+    DWORD logon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+    if (!WinHttpSetOption(request, WINHTTP_OPTION_AUTOLOGON_POLICY, &logon, sizeof logon)) return false;
     x->sys.bodiless = !wcscmp(method, L"HEAD");
     int wait = (int)x->timeout_ms;
     // A server that is there takes a connection at once, or after a lost packet or two. This is for
