@@ -206,6 +206,17 @@ pub fn Pack.item_of_trust(p: Pack, entry: str) -> Option<u64> {
     p.items.find_index({ i => if i.dir.is_empty() { i.id == about } else { local_trust_key(i.dir) == about } })
 }
 
+/// Drops every yes to a mod that is not in the pack, however it left. One that comes back is asked
+/// about again.
+pub fn Pack.forget_gone(mut p: Pack) {
+    let ids = [i.id.clone() for i in p.items if i.dir.is_empty()]
+    let keys = [if i.dir.is_empty() { i.id.clone() } else { local_trust_key(i.dir) } for i in p.items]
+    p.trusted.retain { t => keys.contains(mod_of(t)) }
+    p.trusted_at.retain { t => ids.contains(trusted_at_id(t)) }
+    p.agreed.retain { t => ids.contains(trusted_at_id(t)) }
+    p.lent.retain { t => ids.contains(lent_id(t)) }
+}
+
 /// Whether a capability name refers to the microphone, with or without a leading dot.
 priv fn is_mic_cap(cap: str) -> bool {
     let t = cap.trim()

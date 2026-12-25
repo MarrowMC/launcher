@@ -176,6 +176,27 @@ test "Undo does not bring back what a mod of the player's own was no longer allo
     assert s.packs[0].has("own") && s.packs[0].trusted == [key]
 }
 
+test "a mod that leaves a pack in any way leaves its yes behind, and Undo brings both back" {
+    // Back to what last worked.
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")], worked: [item("vein")], trusted: ["ember", "vein"], trusted_at: ["ember@1.0.0", "vein@1.0.0"], lent: ["ember:Fs"] })
+    s.trouble = .Some(Trouble { id: "p1", said: "x", todo: "y", log: "x", fix: .AsBefore })
+    tell_it(mut s, .Mend)
+    assert !s.packs[0].has("ember") && s.packs[0].trusted == ["vein"] && s.packs[0].trusted_at == ["vein@1.0.0"] && s.packs[0].lent.is_empty()
+    tell_it(mut s, .Undo)
+    assert s.packs[0].has("ember") && s.packs[0].trusted.contains("ember") && s.packs[0].trusted_at.contains("ember@1.0.0") && s.packs[0].lent == ["ember:Fs"]
+    // Undoing the press that added it.
+    let t = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("vein")] })
+    tell_it(mut t, .AddEntry(t.catalogue.find("ember") ?? 99))
+    t.packs[0].trusted = ["ember", hears("ember")]
+    tell_it(mut t, .Undo)
+    assert !t.packs[0].has("ember") && t.packs[0].trusted.is_empty()
+    // A pack that an older launcher saved with one left over.
+    let old = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("vein")], trusted: ["ember"] }], 1_000_000)
+    old.play_pack(0)
+    tell_it(mut old, .AddEntry(old.catalogue.find("ember") ?? 99))
+    assert old.packs[0].has("ember") && old.packs[0].trusted.is_empty()
+}
+
 test "a pack can be played without the mods that ask, and without what leans on them" {
     let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein"), Item { id: "own", name: "Own", version: "1", dir: "/dev/own" }] })
     let lean = s.packs[0].items.find_index({ i => i.leans_on(s.catalogue, "ember") })
@@ -726,7 +747,7 @@ test "what a mod was allowed can be taken back in the pack's settings, and given
     let was = w.rect_of(lines.child("delete"))
     assert was is .Some(_)
     w.input_with(mut s, .Activate { id: lines.child("access0").child("keys").child("on") }, paint, react)
-    assert s.packs[0].trusted == ["mic:vein", "gone"] && s.approved.lookup("p1") == .Some(["vein@1.0.0:Net"])
+    assert s.packs[0].trusted == ["mic:vein"] && s.approved.lookup("p1") == .Some(["vein@1.0.0:Net"])
     assert s.granted.len() == 2 && plain_scene(s).rect_of(lines.child("delete")) == was
     tell_it(mut s, .Grant(0))
     assert s.packs[0].trusted.contains("ember")
