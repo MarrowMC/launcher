@@ -277,8 +277,8 @@ priv fn back(mut v: ui.View<Msg>, k: Kit, over: bool = false) {
 
 /// A key that is being worked on. It stays down, and marrow fills it from the left until it is done.
 /// Another press calls it off, but not the second half of the press that began it.
-priv fn busy(mut v: ui.View<Msg>, s: State, entry: u64, c: Coming, w: f32, h: f32, k: Kit) {
-    let just = s.just == s.catalogue.entries[entry].id
+/// `just` while the pointer that began it has not left yet.
+priv fn busy(mut v: ui.View<Msg>, just: bool, c: Coming, w: f32, h: f32, k: Kit) {
     let ground = focal(mut v, v.scope_id().child("busy"), ui.Style { radius: R_KEY, bg: .Some(k.look.shade) })
     let floor = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.floor), clip_children: true })
     let core = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.marrow_side) })
@@ -289,7 +289,7 @@ priv fn busy(mut v: ui.View<Msg>, s: State, entry: u64, c: Coming, w: f32, h: f3
         v.on_click(if just { .Nothing } else { .CallOff(c.n) })
         v.stack("floor", ui.Box { w: .Fixed(w), h: .Fixed(h - LIP), style: floor }) { mut v =>
             v.rect("marrow", ui.Box { w: .Fixed(std.f32.floor(w * c.share())), h: .Fill, style: core })
-            v.row("there", ui.Box { style: there, ..line }) { mut v => v.text("words", if c.total == 0 { "Getting" } else { "${(c.share() * 100.0).to_u64()}%" }, k.strong) }
+            v.row("there", ui.Box { style: there, ..line }) { mut v => v.text("words", if c.total == 0 { if w < GET_WORDS { "0%" } else { "Getting" } } else { "${(c.share() * 100.0).to_u64()}%" }, k.strong) }
             v.row("gone", ui.Box { style: gone, ..line }) { mut v => v.text("words", "Stop", k.strong) }
         }
         v.decorative()
@@ -298,17 +298,20 @@ priv fn busy(mut v: ui.View<Msg>, s: State, entry: u64, c: Coming, w: f32, h: f3
     heed(mut v, k.focus, v.scope_id().child("busy"))
 }
 
-/// The one key of an entry, wherever it stands: it downloads or adds it, says how far that is, and
-/// then that it is there. `long` is for an entry's own page, which has room to say more. It is as
-/// wide whatever it says, so nothing beside it ever moves.
+/// The one key of an entry, wherever it stands: it adds it to the pack, brightly, or downloads it
+/// when it goes to none, and then says that it is there. `long` is for an entry's own page, which
+/// has room to say more, and a second key for the download. It is as wide whatever it says, so
+/// nothing beside it ever moves.
 priv fn way_key(mut v: ui.View<Msg>, s: State, entry: u64, main: bool, long: bool, w: f32, h: f32, k: Kit) {
     let e = s.catalogue.entries[entry]
     let face = if main { k.bone } else { k.quiet }
     let to = if long && !e.pack && s.at is .None && !s.loose { " to a new pack" } else { "" }
-    match s.standing(entry) {
+    let stands = s.standing(entry)
+    if long && !e.pack && !s.loose && stands is .Coming(_) { stands = if s.holds(e.id) { .Held } else { .Add } }
+    match stands {
         // Nothing to press: the pack is on a Minecraft this mod does not run on yet.
         .Wrong => v.row("wrong", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v => if long { v.text("words", "Not for this Minecraft yet", k.soft) } }
-        .Coming(i) => busy(mut v, s, entry, s.coming[i], w, h, k)
+        .Coming(i) => busy(mut v, s.just == e.id, s.coming[i], w, h, k)
         .Waits => held(mut v, s, entry, if long { "Added" } else { "Not ready yet" }, false, .Fixed(w), h, k)
         .Held => match s.target() {
             .Some(_) => held(mut v, s, entry, "Added", true, .Fixed(w), h, k)
@@ -325,7 +328,7 @@ priv fn way_key(mut v: ui.View<Msg>, s: State, entry: u64, main: bool, long: boo
         }
         .Made(ix) => press(mut v, "open", if long { "Open this pack" } else { "Open" }, .Fixed(w), h, k.quiet, .OpenPack(ix))
         .Get => press(mut v, "add", "${if e.pack && long { "Download this pack" } else { "Download" }}${to}", .Fixed(w), h, face, .AddEntry(entry), .Some(.Get))
-        .Add => press(mut v, "add", "${if e.pack && long { "Add this pack" } else { "Add" }}${to}", .Fixed(w), h, face, .AddEntry(entry), .Some(.Plus))
+        .Add => press(mut v, "add", "${if e.pack && long { "Add this pack" } else { "Add" }}${to}", .Fixed(w), h, k.bone, .AddEntry(entry), .Some(.Plus))
     }
 }
 
@@ -338,10 +341,12 @@ priv fn ways(mut v: ui.View<Msg>, s: State, entry: u64, w: f32, k: Kit) {
     way_key(mut v, s, entry, true, true, w, PLAY_H, k)
     // Its place is there before the first pack is, so that nothing moves when that is made.
     if !s.catalogue.entries[entry].pack { v.row("into", ui.Box { h: .Fixed(KEY_H) }) { mut v => if s.at is .Some(ix) { into_key(mut v, s, ix, k) } } }
-    way_aside(mut v, s, entry, k)
+    way_got(mut v, s, entry, w, k)
 }
 
-priv fn way_aside(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
+/// The quieter key under those: it downloads the entry, whether it is in a pack or not, and then says
+/// that it is here.
+priv fn way_got(mut v: ui.View<Msg>, s: State, entry: u64, w: f32, k: Kit) {
     let e = s.catalogue.entries[entry]
     v.row("aside", ui.Box { h: .Fixed(ASIDE_H), align: .Center, justify: .Center }) { mut v =>
         if e.pack {
@@ -351,12 +356,32 @@ priv fn way_aside(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
         if !s.fits(entry) { return }
         let why = s.waits_for(e.id)
         if !why.is_empty() { v.text("why", why, k.small); return }
-        if s.target() is .None { return }
-        if s.here(e.id) && !s.holds(e.id) { v.text("here", "In your library", k.small) }
+        if s.loose { return }
+        if s.coming_with(e.id) is .Some(i) { busy(mut v, s.just == e.id, s.coming[i], w, KEY_H, k); return }
+        if s.here(e.id) {
+            v.row("here", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                mark(mut v, "mark", .Check, k.look.faint)
+                v.text("words", "Downloaded", k.small)
+            }
+        } else { press(mut v, "get", "Download", .Fixed(w), KEY_H, k.quiet, .GetEntry(entry), .Some(.Get)) }
     }
 }
 
-priv const ASIDE_H: f32 = 20.0
+priv const ASIDE_H: f32 = KEY_H
+
+/// A narrower key than this has only its mark.
+priv const GET_WORDS: f32 = 100.0
+
+/// Downloads all that a pack still lacks, and says how far that is. Nothing stands there when it has
+/// everything, so it goes where nothing else moves for it.
+priv fn pack_get(mut v: ui.View<Msg>, s: State, ix: u64, w: f32, h: f32, k: Kit) {
+    if s.coming_to(s.packs[ix].id) is .Some(i) { busy(mut v, s.just == s.packs[ix].id, s.coming[i], w, h, k) }
+    else if s.missing(ix) > 0 && w < GET_WORDS { cap(mut v, "get", .Fixed(w), h, .Center, 0.0, k.quiet, .GetPack(ix)) { mut v => mark(mut v, "mark", .Get, k.quiet.mark) } }
+    else if s.missing(ix) > 0 { press(mut v, "get", "Download", .Fixed(w), h, k.quiet, .GetPack(ix), .Some(.Get)) }
+}
+
+/// Whether that has anything to show.
+pub fn State.is_short(s: State, ix: u64) -> bool { s.coming_to(s.packs[ix].id) is .Some(_) || s.missing(ix) > 0 }
 
 /// The quiet word that the pack has a mod. Under the pointer it offers to take it out again, but
 /// not to a pointer that has only just put it in: that one has to leave first.

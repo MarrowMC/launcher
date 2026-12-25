@@ -112,13 +112,25 @@ priv fn get_only(mut s: State, entry: u64) {
     s.fetch(.None, s.catalogue.entries[entry].name.clone(), new)
 }
 
-/// Adds a catalogue entry to the pack that mods go to and sends for it, making a pack first when
-/// there is none. What the pack has already and is not here is only sent for.
+/// Downloads an entry and what it needs: as the pack has it, or the newest when that does not.
+priv fn get_entry(mut s: State, entry: u64) {
+    let id = s.catalogue.entries[entry].id.clone()
+    if s.target() is .Some(ix) && s.packs[ix].has(id) {
+        let needs = s.with_needs(entry)
+        s.pressed(entry)
+        s.fetch(.Some(ix), s.catalogue.entries[entry].name.clone(), [i.clone() for i in s.packs[ix].items if needs.any({ n => n.id == i.id }) && (i.id == id || s.to_come(i))])
+        return
+    }
+    get_only(mut s, entry)
+}
+
+/// Adds a catalogue entry to the pack that mods go to, making a pack first when there is none, and
+/// sends for what is not here. A published pack comes with all that is in it.
 /// What a published pack holds is `asked` of the registry each time, since what was known of it can
 /// be older than the mods in it that were taken back.
 priv fn add(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>, asked: bool = false) {
-    if s.standing(entry) is .Coming(_) { return }
     if s.catalogue.entries[entry].pack {
+        if s.standing(entry) is .Coming(_) { return }
         let e = s.catalogue.entries[entry].clone()
         for i in 0..s.packs.len() { if s.packs[i].from == e.id { s.trail.clear(); s.play_pack(i); return } }
         if !e.runs_on(GAME_LATEST) { say(mut s, mut cmds, "${e.name} runs on Minecraft ${e.games[0]}, and new packs are on ${GAME_LATEST}."); return }
@@ -668,6 +680,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let was = s.search.value.clone()
             let _ = s.search.apply_change(change)
             s.typed(.Search, was)
+        }
+        .GetEntry(entry) => if entry < s.catalogue.entries.len() { get_entry(mut s, entry) }
+        .GetPack(ix) => if ix < s.packs.len() && s.missing(ix) > 0 {
+            s.just = if s.focus.is_none() { s.packs[ix].id.clone() } else { "" }
+            s.fetch_missing(ix)
         }
         .ShowNews => s.show_news()
         .Sill(what) => s.sills.push(what)

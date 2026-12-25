@@ -36,9 +36,9 @@ pub enum Standing {
     Held
     /// It is a published pack the player has: which one.
     Made(u64)
-    /// It has to be downloaded first.
+    /// It goes to no pack, only to the library, and has to be downloaded for that.
     Get
-    /// It is here already, or it is not ready, so adding it is all there is to do.
+    /// It can go into the pack, and is downloaded with that when it is not here yet.
     Add
 }
 
@@ -107,8 +107,8 @@ pub fn State.standing(s: State, entry: u64) -> Standing {
     // The pack has the player's own of it, which comes from nowhere.
     if mine && s.target() is .Some(at) && s.packs[at].index(e.id) is .Some(i) && !s.packs[at].items[i].dir.is_empty() { return .Held }
     if s.waits(entry) { return if mine { .Waits } else { .Add } }
-    if s.here(e.id) { return if mine { .Held } else { .Add } }
-    .Get
+    if mine { return .Held }
+    if s.loose && s.target() is .None { .Get } else { .Add }
 }
 
 /// Asks what a published pack holds, to be downloaded as soon as that is known.
@@ -129,6 +129,12 @@ pub fn State.fetch(mut s: State, ix: Option<u64>, name: str, items: Vec<Item>, a
     s.tickets += 1
     s.coming.push(Coming { n: s.tickets, name: name.clone(), pack: pack.clone(), game: game.clone(), marrow: marrow.clone(), ids, mods: [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in new] })
     s.gets.push(Get { n: s.tickets, pack, mods: wants(new), shaders: [i.clone() for i in new if is_shader(i.id)], game, marrow })
+}
+
+/// What a pack has on that is not here, could be, and is not on its way.
+pub fn State.missing(s: State, ix: u64) -> u64 {
+    let p = s.packs[ix]
+    [i.id.clone() for i in p.items if s.to_come(i) && !s.comes(i.id, i.version, p.game, p.marrow)].len()
 }
 
 /// Sends for whatever a pack has on whose version is not here yet and could be.
