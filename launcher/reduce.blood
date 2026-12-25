@@ -766,6 +766,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Channel(to) => s.follow_channel(to)
         .EditPack => if s.at is .Some(_) { s.go(.Pack) }
         .EditAt(ix) => if ix < s.packs.len() {
+            s.slides(mut cmds)
             s.at = .Some(ix)
             s.tab = .Mods
             s.go(.Pack)
@@ -785,6 +786,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.attend(mut cmds, .Search)
         }
         .BrowseFor(sort) => {
+            // Only the way to packs is a thing to click. The other is a key.
+            if sort is .Packs { s.slides(mut cmds) }
             // Whoever is led here sees all there is.
             if s.sort != sort || s.only_here { s.only_here = false; s.show_sort(sort) }
             s.trail.clear()
@@ -811,7 +814,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .OpenMod(entry) => if entry < s.catalogue.entries.len() { s.slides(mut cmds); s.go(.Mod(entry)) }
         .OpenPointed => if s.moved && !s.added_now && s.cursor < s.found.len() { s.go(.Mod(s.found[s.cursor])) }
-        .OpenMaker(entry) => if entry < s.catalogue.entries.len() { s.go(.Maker(entry)) }
+        .OpenMaker(entry) => if entry < s.catalogue.entries.len() { s.slides(mut cmds); s.go(.Maker(entry)) }
         .Back => go_back(mut s, mut cmds)
         .NewPack => {
             let ix = make_pack(mut s)
