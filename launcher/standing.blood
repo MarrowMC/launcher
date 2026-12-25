@@ -355,7 +355,13 @@ pub fn State.dropped(mut s: State, id: str, stock: Vec<store.Stock>, freed: u64,
 
 /// Whether a mod of a pack still has to be downloaded, once it is known what is here. One the
 /// player builds and a file they brought come from nowhere.
-pub fn State.to_come(s: State, i: Item) -> bool { s.stocked && i.on && i.dir.is_empty() && !is_packed(i.id) && !s.here(i.id) && s.waits_for(i.id).is_empty() }
+pub fn State.to_come(s: State, i: Item) -> bool { s.stocked && i.on && i.dir.is_empty() && !is_packed(i.id) && !s.has_for(i) && s.waits_for(i.id).is_empty() }
+
+/// Whether what is here will do for a pack that has this. Another version may be here beside the one
+/// that is listed, but none that is newer than it.
+priv fn State.has_for(s: State, i: Item) -> bool {
+    match s.stock_at.lookup(i.id) { .Some(at) => i.version.is_empty() || !newer(i.version, s.stock[at].version), .None => false }
+}
 
 /// Mods of a pack that are on and cannot be played yet.
 pub fn State.unready(s: State, p: Pack) -> Vec<str> { [i.name.clone() for i in p.items if i.on && i.dir.is_empty() && !s.waits_for(i.id).is_empty()] }
