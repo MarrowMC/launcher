@@ -197,8 +197,20 @@ priv const HEARS: str = "mic:"
 /// The `Pack.trusted` key that lets the mod under `key` hear the microphone.
 priv fn hears(key: str) -> str { "${HEARS}${key}" }
 
+/// Prefix in `Pack.trusted` for one thing a mod of the player's own asked for when they said yes. Its
+/// folder can ask for more at any time, and then they are asked again.
+priv const MAY: str = "may:"
+
+/// The `Pack.trusted` key that a yes to `cap` of the mod under `key` is kept under.
+priv fn may(key: str, cap: str) -> str { "${MAY}${cap.replace(":", "_")}:${key}" }
+
 /// The key of the mod that an entry of `Pack.trusted` is about.
-priv fn mod_of(entry: str) -> str { if entry.starts_with(HEARS) { entry[HEARS.len()..].clone() } else { entry.clone() } }
+priv fn mod_of(entry: str) -> str {
+    if entry.starts_with(HEARS) { return entry[HEARS.len()..].clone() }
+    if !entry.starts_with(MAY) { return entry.clone() }
+    let colon = entry.find_from(":", MAY.len()) ?? return entry.clone()
+    entry[colon + 1..].clone()
+}
 
 /// Whether `key` is what a yes to this mod is kept under. One of the player's own can have moved
 /// further into the folder it was added from, and is still that mod.

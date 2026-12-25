@@ -405,6 +405,23 @@ test "a mod that does not say what it asks for is never called harmless, alone o
     let page = read_entry("{\"schema\":1,\"id\":\"glow\",\"name\":\"Glow\",\"versions\":[{\"version\":\"0.0.1\",\"caps\":[]}]}", false) ?? assert false
     let whole = page.over(s.catalogue.entries[glow])
     assert whole.told && whole.unknown().is_empty() && s.catalogue.entries[glow].over(whole).told
+    // That was about its 0.0.1. The next version may ask for anything.
+    let next = told_shop("\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"latest\":\"0.0.2\"}]", false).catalogue.entries[0].over(whole)
+    assert next.version() == "0.0.2" && !next.told && next.unknown() == [UNTOLD]
+    // While that next version has no build here, the one before it stays, with what that one asks for.
+    let me = store.this_system()
+    let quiet = told_shop("\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"latest\":\"0.0.1\",\"permissions\":[],\"builds\":[\"${me}\"]}]", false).catalogue.entries[0].clone()
+    let loud = told_shop("\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"latest\":\"0.0.2\",\"permissions\":[\"${ASKS_MIC}\",\"${cap_label("Fs")}\"],\"needs_pc_access\":true,\"builds\":[]}]", false).catalogue.entries[0].clone()
+    assert loud.hears() && loud.outside()
+    let stays = loud.over(quiet)
+    assert stays.version() == "0.0.1" && stays.told && stays.asks.is_empty() && stays.warns().is_empty()
+    let unsaid = quiet.clone()
+    unsaid.told = false
+    let still = loud.over(unsaid)
+    assert still.version() == "0.0.1" && still.warns().is_empty() && still.unknown() == [UNTOLD]
+    // What is said of the whole mod counts for a newest version that does not say.
+    let all = read_entry("{\"schema\":1,\"id\":\"glow\",\"name\":\"Glow\",\"caps\":[\"Fs\"],\"versions\":[{\"version\":\"0.0.1\",\"caps\":[]},{\"version\":\"0.0.2\"}]}", false) ?? assert false
+    assert all.told && all.asks == [cap_label("Fs")] && all.outside()
 }
 
 test "in a small window what nobody can say for sure stands at the top of the page too" {
