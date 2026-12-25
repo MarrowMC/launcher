@@ -1104,3 +1104,43 @@ test "revoked local trust stays revoked across Undo, once grants stay separate a
     tell_it(mut p, .Show(.Versions))
     assert p.is_still(page_id().child("versions").child("all").child("version").index(0))
 }
+
+test "a double click on Play while signed out does not begin to sign in" {
+    let sign = page_id().child("account").child("words").child("keys").child("sign")
+    for m in [Msg.Play, Msg.PlayAt(0), Msg.EnterWorld("Home")] {
+        let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+        tell_it(mut s, m.clone())
+        assert s.page is .Account && s.bound == "p1"
+        let w = plain_scene(s)
+        w.input_with(mut s, .Activate { id: sign }, paint, react)
+        assert s.entering is .None && s.knocks.is_empty()
+        tell_it(mut s, .Steady(s.hurried))
+        w.input_with(mut s, .Activate { id: sign }, paint, react)
+        assert s.entering is .Some(_) && s.knocks.len() == 1
+    }
+}
+
+test "a double click on what opens a page does nothing on that page" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")] }], 1_000_000)
+    let ember = s.catalogue.find("ember") ?? 99
+    s.enter(.Packs)
+    tell_it(mut s, .EditAt(0))
+    for m in [Msg.OpenMod(ember), Msg.Toggle(0), Msg.Remove(0)] { tell_it(mut s, m.clone()) }
+    assert s.page is .Pack && s.packs[0].items.len() == 2 && s.packs[0].items[0].on
+    // Once the moment is over they do what they say, and Play never waits for it.
+    tell_it(mut s, .Steady(s.hurried))
+    tell_it(mut s, .Toggle(0))
+    assert !s.packs[0].items[0].on
+    tell_it(mut s, .OpenMaker(ember))
+    tell_it(mut s, .OpenMod(ember))
+    assert s.page is .Maker(_)
+    tell_it(mut s, .Steady(s.hurried))
+    tell_it(mut s, .BrowseFor(.Packs))
+    tell_it(mut s, .OpenMod(ember))
+    assert s.page is .Browse
+    tell_it(mut s, .Steady(s.hurried))
+    s.know(me_book())
+    tell_it(mut s, .EditAt(0))
+    tell_it(mut s, .Play)
+    assert s.starts.len() == 1
+}
