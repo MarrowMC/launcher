@@ -101,13 +101,14 @@ priv fn shown(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, size: ui.Size
 /// How wide each capture under the large one is, and how many stand there at a time. When that is
 /// not all of them, two keys at the end bring the others.
 priv fn shot_strip(win: ui.WindowInfo, count: u64) -> (f32, u64) {
+    if count == 0 { return (0.0, 0) }
     let w = story_w(win)
     let n = count.to_f32()
     let whole = std.f32.floor((w - SHOT_GAP * (n - 1.0)) / n)
     if whole >= SHOT_MIN_W { return (std.num.min(whole, SHOT_MAX_W), count) }
     let room = w - 2.0 * (KEY_H + SHOT_GAP)
-    let fit = std.f32.floor((room + SHOT_GAP) / (SHOT_MIN_W + SHOT_GAP))
-    (std.f32.floor((room - SHOT_GAP * (fit - 1.0)) / fit), fit.to_u64())
+    let fit = std.num.clamp(std.f32.floor((room + SHOT_GAP) / (SHOT_MIN_W + SHOT_GAP)), 1.0, n)
+    (std.num.max(std.f32.floor((room - SHOT_GAP * (fit - 1.0)) / fit), 0.0), fit.to_u64())
 }
 
 /// The first capture in the strip, however wide the window is by now.
@@ -664,7 +665,7 @@ priv fn maker_page(mut v: ui.View<Msg>, s: State, one: u64, k: Kit) {
         back(mut v, k)
         v.row("line", ui.Box { h: .Fixed(KEY_H), align: .Center }) { mut v =>
             let room = std.num.min(page_w(s.win) - 2.0 * EDGE, PAGE_MAX)
-            v.text_box("name", name, .Fixed(if adds { room - INTO_W - INTO_LABEL } else { room }), .Fixed(34.0), k.head)
+            v.text_box("name", name, .Fixed(std.num.max(if adds { room - INTO_W - INTO_LABEL } else { room }, 0.0)), .Fixed(34.0), k.head)
             if adds {
                 v.row("room", ui.Box { w: .Fill }) { mut _v => () }
                 into(mut v, s, k)

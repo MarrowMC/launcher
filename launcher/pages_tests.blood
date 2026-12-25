@@ -113,6 +113,47 @@ test "many captures keep a size to see them at, and the keys beside them bring t
     // As many as fit stand there as before, with no keys.
     let win = ui.WindowInfo { w: WINDOW_W, h: WINDOW_H }
     assert shot_strip(win, 3) == (SHOT_MAX_W, 3)
+    // Empty and sub-minimum widths never divide by zero or underflow.
+    let tiny = ui.WindowInfo { w: 120.0, h: 200.0 }
+    assert shot_strip(tiny, 0) == (0.0, 0) && shot_strip(tiny, 5) == (0.0, 1)
+    let ts = State.open(sample(), [], 1_000_000)
+    ts.win = tiny
+    assert ts.strip_at(0) == 0 && ts.strip_at(5) == 0
+}
+
+test "distinct mod sets sharing a shortened summary stay separate, and pinned unknown caps stay visible" {
+    let entries: Vec<Entry> = []
+    let specs: Vec<(str, str, Vec<str>)> = [
+        ("a", "Alpha", [cap_label("Fs"), cap_label("NetRaw")]),
+        ("b", "Beta", [cap_label("Fs"), cap_label("NetRaw")]),
+        ("c", "Gamma", [cap_label("Fs")]),
+        ("d", "Delta", [cap_label("Fs")]),
+        ("e", "Epsilon", [cap_label("NetRaw")]),
+        ("f", "Zeta", [cap_label("NetRaw")]),
+    ]
+    for (id, name, asks) in specs {
+        entries.push(Entry { id: id.clone(), name: name.clone(), kind: .Tech, author: "M", summary: "s", art: "art-${id}", games: [GAME_LATEST.clone()], asks: asks.clone(), reaches_out: true, latest: "1.0.0" })
+    }
+    entries.push(Entry {
+        id: "pin", name: "Pin", kind: .Tech, author: "M", summary: "s", games: [GAME_LATEST.clone()],
+        asks: [cap_label("Hud")], latest: "2.0.0",
+        releases: [
+            Release { version: "2.0.0", notes: "", asks: [cap_label("Hud")], has_caps: true },
+            Release { version: "1.0.0", notes: "", asks: ["FutureCap", cap_label("Audio")], has_caps: true },
+        ],
+    })
+    entries.push(Entry { id: "six", name: "Six", kind: .Utility, author: "PackMaker", summary: "s", art: "", pack: true, games: [GAME_LATEST.clone()], latest: "1.0.0", suggests: "a", mods: [PartOf { id: k.clone(), version: "1.0.0" } for k in ["a", "b", "c", "d", "e", "f"]], count: 6 })
+    let s = State.open(Catalogue.from(move entries), [], 1_000_000)
+    let got = pack_asks(s, [PartOf { id: k.clone(), version: "1.0.0" } for k in ["a", "b", "c", "d", "e", "f"]])
+    assert got.warns == ["Alpha, Beta and 2 more can read and write your files.", "Alpha, Beta and 2 more can use the internet."]
+    let pinned = pack_asks(s, [PartOf { id: "pin", version: "1.0.0" }])
+    assert !pinned.known && pinned.unknown == ["FutureCap"] && pinned.inside == [cap_label("Audio")]
+    // A non-shader suggested id is ignored, and maker pages never queue "@icon" for empty art.
+    let six = s.catalogue.find("six", true) ?? 99
+    assert s.suggested(six) is .None
+    s.wanted.clear()
+    s.go(.Maker(six))
+    assert !s.wanted.contains("@icon") && s.wanted.contains("art-f@icon")
 }
 
 test "a key of several parts is written whole, on a cap that holds it" {
