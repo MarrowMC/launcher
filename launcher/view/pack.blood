@@ -81,8 +81,12 @@ priv fn item_of(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, lit: Kit) {
 /// A version, and the unsaved changes above them all.
 priv const VERSION_H: f32 = 84.0
 priv const CHANNEL: f32 = 24.0
-/// Pictures of what a version brought.
+/// Pictures of what a version brought, and room for them with one more or with how many more.
 priv const BROUGHT: u64 = 5
+priv const BROUGHT_W: f32 = 200.0
+/// Room for `Duplicate` where there are no pictures.
+priv const COPY_W: f32 = 88.0
+priv const RESTORE_W: f32 = 88.0
 
 /// The pack's own bone, seen from the side: it grows upward a version at a time, and holds marrow
 /// as far as the one in use.
@@ -135,11 +139,11 @@ priv fn version_row(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
             v.text_box("what", e.what, .Fill, .Fixed(20.0), k.soft)
             v.text("at", "${count_in(e.items)}, ${ago(s.now, e.at)}", k.small)
         }
-        if wide(s.win) { brought(mut v, s, ids, k) }
-        away(mut v, "Duplicate", 88.0, k, .CopyVersion(e.n)) { mut _v => () }
+        let roomy = wide(s.win)
+        away(mut v, "Duplicate", if roomy { BROUGHT_W } else { COPY_W }, k, .CopyVersion(e.n)) { mut v => if roomy { brought(mut v, s, ids, k) } }
         if using && s.draft.is_empty() {
-            v.row("now", ui.Box { w: .Fixed(88.0), h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v => v.text("words", "In use", k.soft) }
-        } else { press(mut v, "back", "Restore", .Fixed(88.0), KEY_H, k.quiet, .GoBack(e.n)) }
+            v.row("now", ui.Box { w: .Fixed(RESTORE_W), h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v => v.text("words", "In use", k.soft) }
+        } else { press(mut v, "back", "Restore", .Fixed(RESTORE_W), KEY_H, k.quiet, .GoBack(e.n)) }
     }
     // It opens nothing, but it has to know that the pointer is on it to show what it can do.
     v.on_input { move _ => .Pass }

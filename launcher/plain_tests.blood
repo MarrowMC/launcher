@@ -510,11 +510,35 @@ test "a pack with six mods shows all six, and one with more says how many more" 
     for n in [6u64, 7] {
         let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: ids[i].clone(), name: ids[i].clone(), version: "1.0.0" } for i in 0..n] }], 1_000_000)
         s.enter(.Packs)
-        let row = page_id().child("packs").child("list").index(0).child("pack").index(0)
+        let pack = page_id().child("packs").child("list").index(0).child("pack").index(0)
+        let row = pack.child("room").child("rest")
         let w = plain_scene(s)
+        // They end where the word that takes their place ends, and nothing is kept empty behind them.
+        let (room, play) = (w.rect_of(pack.child("room")) ?? assert false, w.rect_of(pack.child("play")) ?? assert false)
+        let strip = w.rect_of(row.child("brought")) ?? assert false
+        assert strip.x >= room.x && strip.x + strip.w == room.x + room.w && play.x - room.x - room.w <= 28.0
         let icons = [i for i in 0..n if w.rect_of(row.child("brought").child("mod").index(i)) is .Some(_)]
         assert icons.len() == (if n == 6 { 6u64 } else { 5 }) && (w.rect_of(row.child("brought").child("more")) is .Some(_)) == (n == 7)
     }
+}
+
+test "a small window keeps no empty place in a row of packs, and a version's pictures make way for Duplicate" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], 1_000_000)
+    let _ = s.packs[0].save_version(s.now, "")
+    s.enter(.Packs)
+    let pack = page_id().child("packs").child("list").index(0).child("pack").index(0)
+    assert plain_scene(s).rect_of(pack.child("room")) is .Some(_)
+    small_window(mut s)
+    let w = plain_scene(s)
+    let (what, play) = (w.rect_of(pack.child("what")) ?? assert false, w.rect_of(pack.child("play")) ?? assert false)
+    assert w.rect_of(pack.child("room")) is .None && play.x - what.x - what.w == 12.0
+    s.show_pack(0)
+    tell_it(mut s, .Show(.Versions))
+    s.win = ui.WindowInfo { w: WINDOW_W, h: WINDOW_H, ..s.win }
+    let row = page_id().child("versions").child("all").child("version").index(0)
+    let x = plain_scene(s)
+    let (room, strip, now) = (x.rect_of(row.child("room")) ?? assert false, x.rect_of(row.child("room").child("rest").child("brought")) ?? assert false, x.rect_of(row.child("now")) ?? assert false)
+    assert strip.x + strip.w == room.x + room.w && now.x - strip.x - strip.w == 16.0
 }
 
 test "a search that finds nothing here leads to where it does" {
