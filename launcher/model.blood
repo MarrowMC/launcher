@@ -604,6 +604,8 @@ pub struct State {
     pub unread: u64 = 0
     /// Files no pack uses any more.
     pub spare: store.Spare = store.Spare { files: 0, bytes: 0 }
+    /// Whether they are being deleted.
+    pub clearing: bool = false
     /// Work for the two long workers.
     pub knocks: Vec<Knock> = []
     pub starts: Vec<Start> = []
@@ -814,7 +816,8 @@ pub fn State.enter(mut s: State, to: Page) {
             // They may have made something since.
             s.seek_made()
             s.repile(true)
-            if s.found_for == s.game() { s.show_found() } else { s.refind() }
+            // A pack may have been made or deleted since.
+            if s.found_for != s.game() { s.refind() } else if s.only_here { s.refind_there(); s.show_found() } else { s.show_found() }
         }
         .Home => if s.at is .Some(ix) { s.play_pack(ix) }
         .Packs => {

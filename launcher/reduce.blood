@@ -578,7 +578,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.unfolded = !s.unfolded
             s.repile(true)
         }
-        .Unhide(i) => if i < s.settings.hidden.len() { s.unhide(s.settings.hidden[i].clone()) }
+        .Unhide(i) => if i < s.settings.hidden.len() && s.may_slide(mut cmds) { s.unhide(s.settings.hidden[i].clone()) }
         .OpenMade(i) => if i < s.made.len() { s.errands.push(.Reveal(s.made[i].dir.clone())) }
         .AddMade(i) => if i < s.made.len() && s.made[i].dir != s.left { add_made(mut s, i, mut cmds) }
         .DropMade(i) => if i < s.made.len() && s.plays_made(i) && s.at is .Some(ix) && s.packs[ix].index(s.made[i].id) is .Some(item) { s.leaves(s.made[i].dir.clone(), mut cmds); remove(mut s, item, mut cmds) }
@@ -695,7 +695,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .UpdateOne(entry) => if entry < s.catalogue.entries.len() && !s.catalogue.entries[entry].pack && s.at is .Some(ix) { update_mods(mut s, ix, s.catalogue.entries[entry].id.clone(), mut cmds) }
         .AddLook(entry) => if entry < s.catalogue.entries.len() && is_shader(s.catalogue.entries[entry].id) && s.at is .Some(_) { add(mut s, entry, mut cmds) }
         .Grow => grow(mut s, mut cmds)
-        .Tidy => if !s.errands.any({ e => e is .Tidy(_) }) { s.errands.push(.Tidy(s.idle())) }
+        .Tidy => if !s.clearing { s.clearing = true; s.errands.push(.Tidy(s.idle())) }
         .Renew => s.renew_now()
         .Channel(to) => s.follow_channel(to)
         .EditPack => if s.at is .Some(_) { s.go(.Pack) }
@@ -857,6 +857,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !s.packs[ix].save_version(s.now, s.note.value.trim()) { return }
             s.note.set("")
             s.touch(ix)
+            // An Undo from before this would take the version away too, so it goes.
+            let id = s.packs[ix].id.clone()
+            s.unsay { n => n.before is .Some(b) && b.id == id }
             say(mut s, mut cmds, "Saved version ${s.packs[ix].base}.")
         }
         .GoBack(n) => if s.at is .Some(ix) {

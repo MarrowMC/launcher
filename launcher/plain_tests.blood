@@ -265,6 +265,21 @@ test "a published pack that could not be looked up is asked for again" {
     assert s.coming.len() == 1 && s.coming[0].seeks && s.errands.any({ e => e is .Detail { .. } })
 }
 
+test "nothing is offered again for a pack that is gone" {
+    let s = failed_ember()
+    let n = s.serial
+    tell_it(mut s, .DeletePack)
+    assert s.said_as(n) is .None && s.notice is .Some(d) && d.text == "Deleted A."
+    // Neither when the download only ends afterwards.
+    let t = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    t.show_pack(0)
+    tell_it(mut t, .AddEntry(t.catalogue.find("ember") ?? 99))
+    let sent = t.coming[0].n
+    tell_it(mut t, .DeletePack)
+    t.hear(.Fetched { n: sent, ids: ["ember"], missed: [], said: "The download was cut off." })
+    assert !t.on_show().any({ o => o.retry is .Some(_) })
+}
+
 test "a later notice wipes neither an error nor an Undo, and two at most show" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: i.clone(), name: i.clone(), version: "1" } for i in ["ember", "rift"]] }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
     s.note("Something broke.", true)
@@ -291,6 +306,16 @@ test "a later notice wipes neither an error nor an Undo, and two at most show" {
     assert s.notice is .None
 }
 
+test "a version saved after a change is not lost to the Undo of that change" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("rift")] }], 1_000_000)
+    s.show_pack(0)
+    tell_it(mut s, .Remove(1))
+    tell_it(mut s, .SaveVersion)
+    assert s.packs[0].versions.len() == 1 && s.undoable() is .None
+    tell_it(mut s, .Undo)
+    assert s.packs[0].versions.len() == 1
+}
+
 test "a notice is no wider than it may be, with its words inside it" {
     let s = failed_ember()
     for small in [false, true] {
@@ -301,6 +326,41 @@ test "a notice is no wider than it may be, with its words inside it" {
         assert all.w <= NOTICE_W && words.y >= all.y + 8.0 && words.y + words.h <= all.y + all.h - 8.0
         assert words.x + words.w <= retry.x && retry.x + retry.w <= dismiss.x && dismiss.x + dismiss.w <= all.x + all.w
     }
+}
+
+test "however much is said at once, both notices and their keys stay in the window" {
+    let s = failed_ember()
+    s.framed = true
+    let more: Vec<store.Gain> = [store.Gain { id: "mod-number-${i}", version: "1", caps: ["Fs", "NetRaw", "Process"] } for i in 0..16]
+    s.hear(.Gained(more))
+    // One long notice above a short one with Undo, and then two long ones.
+    let two = s.clone()
+    two.unsay { n => n.undoes() }
+    two.note(std.text.repeat("Something else went wrong. ", 40), true)
+    for all_long in [false, true] { for small in [false, true] {
+        let on = if all_long { two.clone() } else { s.clone() }
+        if small { small_window(mut on) }
+        let w = plain_scene(on)
+        let all = ui.key("root").child("notice").child("float")
+        assert on.on_show().len() == 2
+        for n in on.on_show() {
+            let r = w.rect_of(all.index(n.serial)) ?? assert false
+            let key = w.rect_of(all.index(n.serial).child(if n.undoes() { "undo" } else { "dismiss" })) ?? assert false
+            assert r.y >= SILL_H && r.y + r.h <= on.win.h && r.w <= NOTICE_W
+            assert key.y >= SILL_H && key.y + key.h <= on.win.h && key.x >= r.x && key.x + key.w <= r.x + r.w
+        }
+    } }
+    // Many short lines also roll, and a very low window still caps max_h instead of dropping it.
+    let tall = State.open(sample(), [], 1_000_000)
+    tall.framed = true
+    small_window(mut tall)
+    tall.note(std.text.repeat("x\n", 40), true)
+    let all = ui.key("root").child("notice").child("float")
+    let tr = plain_scene(tall).rect_of(all.index(tall.serial)) ?? assert false
+    assert tr.y >= SILL_H && tr.y + tr.h <= tall.win.h
+    tall.win.h = 80.0
+    let low = plain_scene(tall).rect_of(all.index(tall.serial)) ?? assert false
+    assert low.h <= NOTICE_H
 }
 
 priv fn alpha_of(w: ui.Scene<Msg>, id: ui.Id) -> f32 { match w.slab.v.decl.find(id) { .Some(n) => w.slab.shown.alpha[n.to_u64()], .None => -1.0 } }
@@ -326,6 +386,17 @@ test "the way out of the library takes the place of what the row says, and only 
         // A press on the row does nothing, and the pointer does not promise otherwise.
         assert s.is_still(w.hovered()) == on
     }
+}
+
+test "a shader under its heading that opens nothing promises no press" {
+    let packed = "shader/+BSL_v10"
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), Item { id: packed, name: "BSL", version: "" }] }], 1_000_000)
+    s.show_pack(0)
+    assert s.lines == [.Of(0), .Shaders(1), .Of(1)]
+    let list = page_id().child("mods").child("list")
+    let w = plain_scene(s)
+    assert w.rect_of(list.index(2).child("mod").index(1)) is .Some(_)
+    assert s.is_still(list.index(2).child("mod").index(1)) && !s.is_still(list.index(0).child("mod").index(0))
 }
 
 test "a mod that needs a fix says so in a small window too" {

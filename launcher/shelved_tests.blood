@@ -206,6 +206,70 @@ test "the line for unused files is always there, and moves nothing when they are
     assert now.rect_of(all.child("folder")) is .Some(at) && was.rect_of(all.child("folder")) == .Some(at)
 }
 
+test "Clear is one thing at a time, also once it is on its way" {
+    let s = one_pack()
+    s.hear(.Stocked([in_stock("jei")]))
+    s.errands.clear()
+    tell(mut s, .Tidy)
+    assert s.errands.len() == 1
+    // The window has handed it on, and no answer is here yet.
+    s.errands.clear()
+    tell(mut s, .Tidy)
+    assert s.errands.is_empty()
+    // It broke off after the first of them. What is gone is not taken for being here.
+    s.tidied(0, [], "The disk is full.")
+    assert !s.here("jei") && s.notice is .Some(n) && n.text == "The disk is full." && s.errands.any({ e => e is .Weigh })
+    s.hear(.Stocked([in_stock("jei")]))
+    tell(mut s, .Tidy)
+    assert s.errands.any({ e => e is .Tidy(_) })
+}
+
+test "the line for unused files does not say that a pack has what it only had before" {
+    let s = one_pack()
+    s.hear(.Stocked([in_stock("ember")]))
+    s.packs[0].worked = [Item { id: "ember", name: "Ember", version: "1.0.0" }]
+    assert s.idle_bytes() == 0 && s.unused_words() == "Nothing to clear. Your packs may still need every download."
+    s.unread = 1
+    assert s.unused_words() == "Nothing is cleared while there is a pack that could not be read. It may need any download."
+}
+
+test "Downloaded forgets a pack that was deleted on another page" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "Mine", game: GAME_LATEST, from: "starter" }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    s.show_browse()
+    s.only_here = true
+    tell(mut s, .List(.Packs))
+    assert s.found.len() == 1
+    s.show_pack(0)
+    tell(mut s, .DeletePack)
+    tell(mut s, .Browse)
+    assert s.only_here && s.found.is_empty()
+}
+
+test "whoever adds a folder while something is searched for sees what is in it" {
+    let root = if std.os.windows() { "C:" } else { "" }
+    let s = one_pack()
+    s.user = "${root}/me"
+    s.show_browse()
+    s.search.set("ember")
+    s.research()
+    s.chose("${root}/away/vein", ["Vein"], ["vein"])
+    s.take_made([made_in("Vein", "${root}/away/vein")])
+    assert s.sort is .Local && shelved_names(s).contains("Vein")
+}
+
+test "a double click on Show brings back one thing" {
+    let s = one_pack()
+    s.settings.hidden = ["aa", "bb"]
+    tell(mut s, .BrowseFor(.Local))
+    tell(mut s, .Unfold)
+    tell(mut s, .Unhide(0))
+    tell(mut s, .Unhide(0))
+    assert s.settings.hidden == ["bb"]
+    tell(mut s, .Steady)
+    tell(mut s, .Unhide(0))
+    assert s.settings.hidden.is_empty()
+}
+
 test "clearing deletes nothing at all while the lock of a pack cannot be read" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
         let look = "${kept_dir("h")}/amber.json"

@@ -319,7 +319,8 @@ pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, s
         name = c.name.clone()
         if !c.mods.is_empty() {
             let also = [id.clone() for id in c.ids if !c.mods.any({ m => m.id == id })]
-            retry = .Some(Retry { name: c.name.clone(), pack: c.pack.clone(), mods: c.mods.clone(), also: also.get_cloned(0) ?? "" })
+            // A pack that was deleted meanwhile has no use for it any more.
+            if s.packs.any({ p => p.id == c.pack }) { retry = .Some(Retry { name: c.name.clone(), pack: c.pack.clone(), mods: c.mods.clone(), also: also.get_cloned(0) ?? "" }) }
         }
     }
     s.coming.retain { c => c.n != n }
@@ -383,12 +384,30 @@ pub fn State.idle(s: State) -> Vec<str> {
         && !(s.playing is .Some(_) && s.tried.any({ it => it.id == o.id && it.dir.is_empty() }))]
 }
 
+/// Takes in how clearing the unused files went. What is left is counted anew when it broke off.
+pub fn State.tidied(mut s: State, bytes: u64, stock: Vec<store.Stock>, error: str) {
+    s.clearing = false
+    s.take_stock(stock)
+    if !error.is_empty() { s.errands.push(.Weigh); s.note(error.clone()); return }
+    s.spare = store.Spare { files: 0, bytes: 0 }
+    s.note("Deleted ${size_small(bytes)}.")
+}
+
 /// How much clearing the unused files would free.
 pub fn State.idle_bytes(s: State) -> u64 {
     let ids = s.idle()
     let sum = s.spare.bytes
     for o in s.stock { if ids.contains(o.id) { sum += o.bytes } }
     sum
+}
+
+/// What Settings says about the unused files. One that is in no pack can stay all the same, as when
+/// a pack last worked with it.
+pub fn State.unused_words(s: State) -> str {
+    let n = s.idle_bytes()
+    if n > 0 { return "${size_small(n)} of downloads that no pack uses." }
+    if s.unread > 0 { return "Nothing is cleared while there is a pack that could not be read. It may need any download." }
+    "Nothing to clear. Your packs may still need every download."
 }
 
 /// Whether a mod of a pack still has to be downloaded, once it is known what is here. One the
@@ -451,8 +470,8 @@ pub fn State.chose(mut s: State, raw: str, names: Vec<str>, ids: Vec<str> = []) 
         s.repile(true)
     }
     s.reseek_made()
-    // Whoever added a folder in Browse is shown what is in it.
-    if s.page is .Browse { s.show_sort(.Local) }
+    // Whoever added a folder in Browse is shown what is in it, whatever they searched for before.
+    if s.page is .Browse { s.search.set(""); s.show_sort(.Local) }
     s.note(if names.len() == 1 { "Found ${names[0]}." } else { "Found ${names.len()} of your mods." })
 }
 
