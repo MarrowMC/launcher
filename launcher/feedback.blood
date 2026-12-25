@@ -27,6 +27,9 @@ priv const MODS_TEXT_MAX: u64 = 180
 priv const MIN_LOG_ENC: u64 = 80
 priv const LINE_SNAP_MAX: u64 = 120
 priv const SETTING_USER: str = "Setting user: "
+priv const CHAT_MARK: str = "[CHAT]"
+priv const CONNECTING_TO: str = "Connecting to "
+priv const LOGGED_IN_AT: str = "] logged in with entity id "
 priv const TRIMMED_NOTE: str = "Last lines (full redacted log copied to clipboard):\n"
 priv const COPIED_ONLY_NOTE: str = "Full redacted log copied to clipboard. Paste it here."
 
@@ -127,6 +130,73 @@ priv fn public_mods(p: Pack) -> str {
     std.text.join(parts, ", ")
 }
 
+priv fn push_local_term(mut terms: Vec<(str, str)>, needle: str, with: str) {
+    let clean = needle.trim()
+    if clean.is_empty() || terms.any({ t => t.0 == clean }) { return }
+    terms.push((clean.clone(), with.clone()))
+}
+
+/// Replaces local mod folders, names and ids (and a player's own shader `.zip` names and ids) in a
+/// failure message with generic placeholders, in one longest-first pass so placeholders are never
+/// rewritten again.
+priv fn without_local_items(said: str, items: Vec<Item>, made: Vec<smith.Made>, user: str) -> str {
+    if said.is_empty() || items.is_empty() { return said.clone() }
+    let dirs: Vec<str> = []
+    let terms: Vec<(str, str)> = []
+    for it in items {
+        if !it.dir.is_empty() {
+            if !dirs.contains(it.dir) { dirs.push(it.dir.clone()) }
+            let labels: Vec<str> = [it.name.clone(), it.id.clone()]
+            let dir_key = plain_dir(it.dir)
+            for m in made {
+                if plain_dir(m.dir) == dir_key && m.id == it.id { labels.push(m.name.clone()) }
+            }
+            for label in labels {
+                let clean = label.trim()
+                if clean.is_empty() { continue }
+                push_local_term(mut terms, "The mod ${clean}", "A local mod")
+                push_local_term(mut terms, clean, "a local mod")
+            }
+        } else if is_packed(it.id) {
+            let stem = stem_of(it.id)
+            let labels: Vec<str> = [it.name.clone(), packed_name(it.id), it.id.clone(), bare_id(it.id), stem.clone()]
+            if !stem.is_empty() { labels.push("${stem}.zip") }
+            for label in labels { push_local_term(mut terms, label, "a local shader") }
+        }
+    }
+    let out = said.clone()
+    dirs.sort_by { (a: str, b: str) -> std.Ordering => b.len().cmp(a.len()) }
+    for d in dirs {
+        out = without_dir(out, d, "<local folder>")
+        let short = folder_words(plain_dir(d), user)
+        if short.starts_with("~/") { out = without_dir(out, short, "<local folder>") }
+    }
+    if terms.is_empty() { return out }
+    terms.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => b.0.len().cmp(a.0.len()) }
+    let kept = ""
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < out.len() {
+        if i == 0 || !is_word_byte(out.byte(i - 1)) {
+            let matched = for (needle, with) in terms {
+                let end = i + needle.len()
+                if end <= out.len() && (end == out.len() || !is_word_byte(out.byte(end))) && out[i..].starts_with(needle) {
+                    kept.push(out[done..i])
+                    if i == 0 && with.starts_with("a ") { kept.push("A${with[1..]}") } else { kept.push(with) }
+                    i = end
+                    done = end
+                    break true
+                }
+            } else { false }
+            if matched { continue }
+        }
+        i = next_char_end(out, i)
+    }
+    if done == 0 { return out }
+    kept.push(out[done..])
+    move kept
+}
+
 /// Builds a `Report` from the current window state. Error text, mod list and log path are filled
 /// only when `with_trouble` is true and the open pack has a real failure.
 pub fn State.report(s: State, kind: ReportKind, with_trouble: bool) -> Report {
@@ -143,8 +213,12 @@ pub fn State.report(s: State, kind: ReportKind, with_trouble: bool) -> Report {
         r.marrow = p.marrow.clone()
         if s.ram_mb > 0 || p.memory_mb > 0 || s.settings.memory_mb > 0 { r.xmx_mb = s.memory_of(p) }
         if with_trouble && kind is .Bug && s.trouble is .Some(t) && t.id == p.id && !t.waits() {
+            let local_items: Vec<Item> = [it.clone() for it in p.items if !it.dir.is_empty() || is_packed(it.id)]
+            for it in s.tried {
+                if !it.dir.is_empty() || is_packed(it.id) { local_items.push(it.clone()) }
+            }
             r.mods = public_mods(p)
-            r.said = t.said.clone()
+            r.said = without_local_items(t.said, local_items, s.made, s.user)
             r.log = t.log.clone()
             r.who = s.book.accounts.clone()
         }
@@ -426,8 +500,15 @@ priv fn scrub_report_flag(text: str, flag: str, with: str) -> str {
         let quote: u8 = if start > after + 1 && (text.byte(start - 1) == '"' || text.byte(start - 1) == '\'') { text.byte(start - 1) } else { 0u8 }
         let end = start
         if quote != 0u8 && quoted_end(text, start, quote) is .Some(q) { end = q }
-        else { while end < text.len() && !is_token_end(text.byte(end)) { end += 1 } }
-        if end == start {
+        else {
+            if end < text.len() && text.byte(end) == '[' {
+                let c = end + 1
+                while c < text.len() && text.byte(c) > ' ' && text.byte(c) != ']' { c += 1 }
+                if c < text.len() && text.byte(c) == ']' { end = c + 1 }
+            }
+            while end < text.len() && !is_token_end(text.byte(end)) { end += 1 }
+        }
+        if end == start || text[start..end].starts_with("--") {
             out.push(text[at..after])
             at = after
             continue
@@ -558,14 +639,162 @@ priv fn without_uuids(text: str) -> str {
     move out
 }
 
-/// Redacts text for a bug report: applies `sendable` (tokens, auth schemes, home folder, and
-/// `username=` lines), then also scrubs a custom `home` folder, `--username`/`--uuid` flags,
-/// inline `username=`/`user.name=`, signed-in account names/ids, and standalone hyphenated UUIDs.
+priv fn is_digit_byte(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_trailing_punct(b: u8) -> bool {
+    b == '.' || b == ')' || b == ';' || b == '"' || b == '\''
+}
+
+/// End offset of the server address (and optional port) right after `Connecting to ` at `from`,
+/// or `from` when what follows is plain prose (such as `Connecting to session server`).
+priv fn server_span_end(line: str, from: u64) -> u64 {
+    let n = line.len()
+    let end = from
+    while end < n && line.byte(end) > ' ' && line.byte(end) != ',' { end += 1 }
+    if end == from { return from }
+    // Minecraft's `ConnectScreen` writes `Connecting to <address>, <port>`.
+    if end < n && line.byte(end) == ',' {
+        let p = end + 1
+        while p < n && (line.byte(p) == ' ' || line.byte(p) == '\t') { p += 1 }
+        let d = p
+        while d < n && is_digit_byte(line.byte(d)) { d += 1 }
+        if d > p && d - p <= 5 && (d == n || !is_word_byte(line.byte(d))) { return d }
+    }
+    // Bracketed IPv6, with or without `:port`.
+    if line.byte(from) == '[' {
+        let close = from + 1
+        while close < end && line.byte(close) != ']' { close += 1 }
+        if close < end && close > from + 1 {
+            if close + 1 < end && line.byte(close + 1) == ':' {
+                let d = close + 2
+                while d < n && is_digit_byte(line.byte(d)) { d += 1 }
+                if d > close + 2 && d - (close + 2) <= 5 && (d == n || !is_word_byte(line.byte(d))) { return d }
+            }
+            if line[from + 1..close].contains(":") { return close + 1 }
+        }
+        return from
+    }
+    // `host:port`, `ip:port`, bare IPv6, or a dotted hostname/IPv4.
+    let tok_end = end
+    while tok_end > from && is_trailing_punct(line.byte(tok_end - 1)) { tok_end -= 1 }
+    if tok_end > from && line.byte(tok_end - 1) == ':' && !(tok_end >= from + 2 && line.byte(tok_end - 2) == ':') {
+        tok_end -= 1
+    }
+    if tok_end > from && (line[from..tok_end].contains(".") || line[from..tok_end].contains(":")) { tok_end } else { from }
+}
+
+priv fn scrub_connecting(line: str) -> str {
+    let out = ""
+    let done: u64 = 0
+    let at: u64 = 0
+    loop {
+        let hit = line.find_from(CONNECTING_TO, at) ?? break
+        let from = hit + CONNECTING_TO.len()
+        if hit > 0 && is_word_byte(line.byte(hit - 1)) { at = from; continue }
+        let end = server_span_end(line, from)
+        if end == from { at = from; continue }
+        out.push(line[done..from])
+        out.push("<server>")
+        done = end
+        at = end
+    }
+    if done == 0 { return line.clone() }
+    out.push(line[done..])
+    move out
+}
+
+/// Replaces the socket address in Minecraft's `<player>[/<addr>] logged in with entity id ...`
+/// line, leaving singleplayer `[local:...]` entries alone.
+priv fn scrub_login_addr(line: str) -> str {
+    let out = ""
+    let done: u64 = 0
+    let at: u64 = 0
+    loop {
+        let hit = line.find_from(LOGGED_IN_AT, at) ?? break
+        let after = hit + LOGGED_IN_AT.len()
+        let j = hit
+        let depth: u64 = 0
+        let open: Option<u64> = .None
+        while j > at {
+            j -= 1
+            let b = line.byte(j)
+            if b <= ' ' { break }
+            if b == ']' { depth += 1 }
+            else if b == '[' {
+                if depth == 0 { open = .Some(j); break }
+                depth -= 1
+            }
+        }
+        if open is .Some(o) && line[o + 1..hit].contains("/") {
+            out.push(line[done..o + 1])
+            out.push("<server>")
+            done = hit
+        }
+        at = after
+    }
+    if done == 0 { return line.clone() }
+    out.push(line[done..])
+    move out
+}
+
+/// Drops `[CHAT]` lines and replaces server addresses in one linear pass, keeping line endings on
+/// every line that stays.
+priv fn without_chat_and_servers(text: str) -> str {
+    if !text.contains(CHAT_MARK) && !text.contains(CONNECTING_TO) && !text.contains(LOGGED_IN_AT) {
+        return text.clone()
+    }
+    let n = text.len()
+    let out = ""
+    let done: u64 = 0
+    let changed = false
+    let start: u64 = 0
+    while start < n {
+        let nl = text.find_from("\n", start) ?? n
+        let line_end = if nl > start && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+        let next = if nl < n { nl + 1 } else { n }
+        let line = text[start..line_end]
+        if line.contains(CHAT_MARK) {
+            out.push(text[done..start])
+            done = next
+            changed = true
+            start = next
+            continue
+        }
+        let has_conn = line.contains(CONNECTING_TO)
+        let has_login = line.contains(LOGGED_IN_AT)
+        if has_conn || has_login {
+            let orig = line.clone()
+            let clean = if has_conn { scrub_connecting(orig) } else { orig.clone() }
+            if has_login { clean = scrub_login_addr(clean) }
+            if clean != orig {
+                out.push(text[done..start])
+                out.push(clean)
+                out.push(text[line_end..next])
+                done = next
+                changed = true
+            }
+        }
+        start = next
+    }
+    if !changed { return text.clone() }
+    out.push(text[done..])
+    move out
+}
+
+/// Redacts text for a public bug report: drops `[CHAT]` lines and server addresses, applies
+/// `sendable` (tokens, auth schemes, home folder, and `username=` lines), then also scrubs a custom
+/// `home` folder, `--username`/`--uuid`/`--quickPlayMultiplayer`/`--server` flags, inline
+/// `username=`/`user.name=`/`-Duser.name=`, signed-in account names/ids, and standalone hyphenated
+/// UUIDs.
 pub fn redact_report(text: str, user: str, home: str, who: Vec<account.Account> = []) -> str {
-    let out = sendable(text, user)
+    // Drop chat before scanning for `Setting user:` so chat cannot spoof the active player name.
+    let out = without_chat_and_servers(text)
+    out = sendable(out, user)
     out = without_dir(out, home, "<marrow>")
     out = scrub_report_flag(out, "--username", "<name>")
     out = scrub_report_flag(out, "--uuid", "<id>")
+    out = scrub_report_flag(out, "--quickplaymultiplayer", "<server>")
+    out = scrub_report_flag(out, "--server", "<server>")
     out = scrub_report_eq(out, "username=", "<name>")
     out = scrub_report_eq(out, "user.name=", "<name>")
     out = scrub_report_eq(out, "-duser.name=", "<name>")

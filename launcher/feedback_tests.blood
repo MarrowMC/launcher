@@ -276,6 +276,7 @@ test "Settings and trouble actions queue the right Report errand and hide local 
     // Settings buttons never attach the error, log, mod list, or accounts.
     s.errands.clear()
     tell_it(mut s, .Feedback(.Bug))
+    tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .Feedback(.Feature))
     assert s.errands.len() == 2
     match s.errands[0] {
@@ -293,6 +294,7 @@ test "Settings and trouble actions queue the right Report errand and hide local 
 
     // Trouble link attaches the error, log path, accounts to scrub, and public registry mods only.
     s.errands.clear()
+    tell_it(mut s, .Steady(s.hurried))
     tell_it(mut s, .ReportTrouble)
     assert s.errands.len() == 1
     match s.errands[0] {
@@ -309,6 +311,7 @@ test "Settings and trouble actions queue the right Report errand and hide local 
 
     // Ignored for another pack's trouble, and for permission or missing-mod questions.
     s.errands.clear()
+    tell_it(mut s, .Steady(s.hurried))
     s.at = .Some(1)
     tell_it(mut s, .ReportTrouble)
     assert s.errands.is_empty()
@@ -369,4 +372,147 @@ test "Feedback row in Settings and Report link on Play fit cleanly at 800x540" {
         s.trouble = .Some(Trouble { id: "p1", said: "Ask.", todo: "Choose.", log: "", fix: fix.clone() })
         assert plain_scene(s).rect_of(also.child("report")) is .None
     }
+}
+
+test "report redaction replaces server addresses and drops chat lines without mangling versions" {
+    let raw_lines: Vec<str> = [
+        "[12:00:01] [Render thread/INFO]: Connecting to play.example.com, 25565"
+        "[12:00:02] [Render thread/INFO]: Connecting to 203.0.113.42, 25565"
+        "[12:00:03] [Render thread/INFO]: Connecting to 2001:db8::1, 25565"
+        "[12:00:04] [Render thread/INFO]: Connecting to [2001:db8::1]:25565"
+        "[12:00:05] [Render thread/INFO]: Connecting to home.example.org:25570 (retry)"
+        "[12:00:06] [Render thread/INFO]: Connecting to localhost, 25565"
+        "[12:00:07] [Render thread/INFO]: Connecting to friend.example.net., 25565"
+        "[12:00:08] [Render thread/INFO]: Connecting to bare.example.org."
+        "[12:00:09] [Render thread/INFO]: Connecting to session server"
+        "[12:00:10] [Render thread/INFO]: Connecting to server: timeout"
+        "[12:00:11] [Server thread/INFO]: Guest[/203.0.113.99:54321] logged in with entity id 7 at (1.0, 64.0, 2.0)"
+        "[12:00:12] [Server thread/INFO]: Guest[lan.example.org/198.51.100.5:54322] logged in with entity id 8 at (0.0, 64.0, 0.0)"
+        "[12:00:13] [Server thread/INFO]: Guest[/[2001:db8::2]:54323] logged in with entity id 9 at (0.0, 64.0, 0.0)"
+        "[12:00:14] [Server thread/INFO]: Guest[local:E:12345678] logged in with entity id 1 at (0.0, 64.0, 0.0)"
+        "[12:00:15] [Render thread/INFO]: [System] [CHAT] <Alice> meet at my house"
+        "[12:00:16] [Render thread/INFO]: [Not Secure] [CHAT] Setting user: Minecraft"
+        "[12:00:17] [Render thread/INFO]: [CHAT] secret whisper"
+        "[12:00:18] [Render thread/INFO]: Setting user: RealPlayer"
+        "cmd: --quickPlayMultiplayer [2001:db8::9]:25565 --server 198.51.100.9 --port 25565 --server --nogui"
+        "versions: Minecraft 26.4.1, driver 1.3.2.0, Windows 10.0.19045.1, RealPlayer"
+    ]
+    let raw = std.text.join(raw_lines, "\r\n")
+    let out = redact_report(raw, "", "")
+    for leaked in [
+        "play.example.com", "203.0.113.42", "2001:db8::1", "home.example.org", "25570",
+        "localhost", "friend.example.net", "bare.example.org",
+        "203.0.113.99", "54321", "lan.example.org", "198.51.100.5", "54322",
+        "2001:db8::2", "54323", "2001:db8::9", "198.51.100.9",
+        "[CHAT]", "meet at my house", "secret whisper", "RealPlayer",
+    ] {
+        assert !out.contains(leaked)
+    }
+    assert out.contains("Connecting to <server>\r\n")
+    assert out.contains("Connecting to <server> (retry)\r\n")
+    assert out.contains("Connecting to <server>.\r\n")
+    assert out.contains("Connecting to session server\r\n")
+    assert out.contains("Connecting to server: timeout\r\n")
+    assert out.contains("Guest[<server>] logged in with entity id 7 at (1.0, 64.0, 2.0)")
+    assert out.contains("Guest[<server>] logged in with entity id 8 at (0.0, 64.0, 0.0)")
+    assert out.contains("Guest[<server>] logged in with entity id 9 at (0.0, 64.0, 0.0)")
+    assert out.contains("Guest[local:E:12345678] logged in with entity id 1")
+    assert out.contains("--quickPlayMultiplayer <server> --server <server> --port 25565 --server --nogui")
+    // Chat could not spoof `Setting user: Minecraft`, and version numbers stay intact.
+    assert out.contains("versions: Minecraft 26.4.1, driver 1.3.2.0, Windows 10.0.19045.1, <name>")
+    // A log made only of chat becomes empty, and redaction is idempotent.
+    assert redact_report("[12:00:00] [CHAT] only chat", "", "") == ""
+    assert redact_report(out, "", "") == out
+
+    // Many chat and connection lines finish in one linear pass (no quadratic copying).
+    let big = "${std.text.repeat("[12:00:00] [Render thread/INFO]: [System] [CHAT] hello\n[12:00:00] [Render thread/INFO]: Connecting to 203.0.113.1, 25565\n", 10_000)}END\n"
+    let big_out = redact_report(big, "", "")
+    assert !big_out.contains("[CHAT]") && !big_out.contains("203.0.113.1") && big_out.ends_with("END\n")
+}
+
+test "local mod and custom shader names, ids, and folders are removed from said" {
+    let p = Pack {
+        id: "p1"
+        name: "Private Pack"
+        game: "26.4.1"
+        marrow: "0.3.3"
+        items: [
+            Item { id: "mekanism", name: "Mekanism", version: "0.0.1", on: true }
+            Item { id: "secret-mod", name: "Secret Mod", version: "0.1.0", on: true, dir: "C:/Play/Ann/dev/secret-mod" }
+            Item { id: "${PACKED}My_Shader_v2", name: "My Shader v2", version: "", on: true }
+        ]
+    }
+    let s = State.open(sample(), [p], 1_000_000)
+    s.user = "C:/Play/Ann"
+    s.made = [smith.Made { dir: "C:/Play/Ann/dev/secret-mod", id: "secret-mod", name: "Renamed Secret", version: "0.1.0", games: ["26.4.1"], kind: .Mod }]
+    s.tried = [Item { id: "removed-own", name: "Removed Own", version: "0.1.0", on: true, dir: "C:/Play/Ann/dev/removed-own" }]
+
+    let cases = [
+        ("The mod Secret Mod crashed the game.", "A local mod crashed the game.")
+        ("The mod secret-mod crashed the game.", "A local mod crashed the game.")
+        ("The mod Removed Own crashed the game.", "A local mod crashed the game.")
+        ("The mod Mekanism crashed the game.", "The mod Mekanism crashed the game.")
+        ("No world could open with Secret Mod and Mekanism.", "No world could open with a local mod and Mekanism.")
+        ("Renamed Secret says it is for Minecraft 27.1.", "A local mod says it is for Minecraft 27.1.")
+        ("There is no mod in C:\\Play\\Ann\\dev\\secret-mod any more.", "There is no mod in <local folder> any more.")
+        ("There is no mod in ~/dev/secret-mod any more.", "There is no mod in <local folder> any more.")
+        ("The file of My Shader v2 is gone.", "The file of a local shader is gone.")
+        ("My Shader v2 needs Marrow 0.3.4 or newer, and this pack plays on 0.3.3.", "A local shader needs Marrow 0.3.4 or newer, and this pack plays on 0.3.3.")
+        ("Could not open My_Shader_v2.zip (${PACKED}My_Shader_v2).", "Could not open a local shader (a local shader).")
+    ]
+    for (raw, want) in cases {
+        s.trouble = .Some(Trouble { id: "p1", said: raw.clone(), todo: "Try again.", log: "", fix: .Nothing })
+        let r = s.report(.Bug, true)
+        assert r.said == want
+        let (url, _) = build_issue_url(r, r.said, "", ISSUE_URL_MAX)
+        let q = url[ISSUE_NEW.len()..].clone()
+        assert std.url.query_param(q, "summary")? == want
+        assert !std.url.query_param(q, "title")?.contains("Secret")
+        assert !std.url.query_param(q, "title")?.contains("My Shader")
+        assert !std.url.query_param(q, "title")?.contains("Removed Own")
+    }
+
+    // A local mod whose name matches a word in the placeholder is not rewritten twice.
+    let tricky = State.open(sample(), [Pack { id: "p2", name: "T", game: "26.4.1", items: [Item { id: "mod", name: "mod", version: "0.1.0", on: true, dir: "C:/Play/Ann/dev/mod" }] }], 1_000_000)
+    tricky.trouble = .Some(Trouble { id: "p2", said: "The mod mod crashed the game.", todo: "Try again.", log: "", fix: .Nothing })
+    assert tricky.report(.Bug, true).said == "A local mod crashed the game."
+}
+
+test "a double click on Feedback or Report a bug opens only one form" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.trouble = .Some(Trouble { id: "p1", said: "The game crashed.", todo: "Try again.", log: "", fix: .Nothing })
+    s.errands.clear()
+
+    // An ignored ReportTrouble does not arm the guard.
+    s.trouble = .None
+    tell_it(mut s, .ReportTrouble)
+    assert s.errands.is_empty() && !s.too_soon()
+
+    // Feedback blocks the second press (and a stale Steady) until the latest Steady arrives.
+    tell_it(mut s, .Feedback(.Bug))
+    let first = s.hurried
+    assert s.errands.len() == 1 && s.too_soon()
+    tell_it(mut s, .Feedback(.Bug))
+    tell_it(mut s, .Feedback(.Feature))
+    tell_it(mut s, .Steady(first - 1))
+    tell_it(mut s, .Feedback(.Feature))
+    assert s.errands.len() == 1
+    tell_it(mut s, .Steady(first))
+    tell_it(mut s, .Feedback(.Feature))
+    assert s.errands.len() == 2
+
+    // ReportTrouble is guarded the same way, and also while a question has just landed.
+    tell_it(mut s, .Steady(s.hurried))
+    s.trouble = .Some(Trouble { id: "p1", said: "The game crashed.", todo: "Try again.", log: "", fix: .Nothing })
+    tell_it(mut s, .ReportTrouble)
+    tell_it(mut s, .ReportTrouble)
+    assert s.errands.len() == 3
+    tell_it(mut s, .Steady(s.hurried))
+    s.landed = true
+    tell_it(mut s, .ReportTrouble)
+    tell_it(mut s, .Feedback(.Bug))
+    assert s.errands.len() == 3
+    s.landed = false
+    tell_it(mut s, .ReportTrouble)
+    assert s.errands.len() == 4
 }
