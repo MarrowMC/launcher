@@ -254,6 +254,8 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let cure = match trouble { .Some(t) => if wide(s.win) { s.cure(p, t.fix) } else { s.short_cure(p, t.fix) }, .None => "" }
     let asks = now is .None && trouble is .Some(t) && t.asks()
     let again = !cure.is_empty() && !asks && !(trouble is .Some(t) && t.fix is .Back { .. })
+    // Two or three answers need the room. The way to edit the pack stands under them then.
+    let answers = now is .None && (asks || again || (trouble is .Some(t) && t.fix is .Back { .. }))
     let line = match now { .Some(q) => doing(s, q), .None => match trouble { .Some(t) => t.said.clone(), .None => about(s, p) } }
     let long = is_long(s.win, p.name)
     let said_h = ready_top(s.win) + SAID_H
@@ -303,17 +305,19 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                     hero(mut v, "once", "Allow once", false, k.quiet, .AllowOnce)
                     let n = s.asked_of(p, t.fix).len()
                     if n > 0 { hero(mut v, "without", if n == 1 { "Play without it" } else { "Play without them" }, false, k.quiet, .PlayWithout) }
-                } else { hero(mut v, "edit", "Edit pack", false, k.quiet, .EditPack) }
+                } else if !answers { hero(mut v, "edit", "Edit pack", false, k.quiet, .EditPack) }
                 // What would put it right may not be what they want, so the same again stays possible.
                 if now is .None && again { hero(mut v, "retry", "Try again", false, k.quiet, .Play) }
                 if now is .Some(q) && s.old_code && q.at is .Running && !q.stopping { hero(mut v, "again", "Restart game", false, k.quiet, .PlayAgain) }
             }
-            if asks {
-                v.row("also", ui.Box { h: .Fixed(18.0), align: .Center }) { mut v => link(mut v, k, "edit", "Edit pack", k.link_small, .EditPack) }
-            } else if now is .None && trouble is .Some(t) && !t.log.is_empty() {
+            let logged = now is .None && trouble is .Some(t) && !t.log.is_empty()
+            if answers || logged {
                 v.row("also", ui.Box { h: .Fixed(18.0), align: .Center, gap: 20.0 }) { mut v =>
-                    link(mut v, k, "log", "Open log", k.link_small, .ReadLog)
-                    link(mut v, k, "copy", "Copy log", k.link_small, .CopyLog)
+                    if answers { link(mut v, k, "edit", "Edit pack", k.link_small, .EditPack) }
+                    if logged {
+                        link(mut v, k, "log", "Open log", k.link_small, .ReadLog)
+                        link(mut v, k, "copy", "Copy log", k.link_small, .CopyLog)
+                    }
                 }
             }
         }
