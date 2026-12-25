@@ -767,6 +767,29 @@ test "what a save came to stands on Play, and a restart is offered until the gam
     assert s.starts.is_empty() && s.playing is .None
 }
 
+test "Restart game starts it again, also when another mod had not started" {
+    let s = one_pack()
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "A" }] }
+    let word: Word = .Stuck { said: "Rift did not start, so you played without it.", todo: "Turn it off, or look for a newer version.", log: "x.log", fix: .Without(["rift"]) }
+    s.playing = .Some(Playing { id: "p1", at: .Running })
+    s.old_code = true
+    tell(mut s, .PlayAgain)
+    s.hear(word.clone())
+    assert s.starts.len() == 1 && s.starts[0].id == "p1" && s.playing is .Some(p) && !p.stopping && !s.old_code && s.again.is_empty()
+    assert s.trouble is .None && s.notice is .Some(n) && n.text == "Rift did not start, so you played without it." && n.sticky
+    // Closing it means closing it, and then the pack's own page says so.
+    s.hear(.Speaking)
+    s.hear(word.clone())
+    assert s.starts.len() == 1 && s.playing is .None && s.trouble is .Some(t) && t.fix is .Without(_)
+    // So does Close game after Restart game.
+    s.playing = .Some(Playing { id: "p1", at: .Running })
+    tell(mut s, .PlayAgain)
+    s.hasty = false
+    tell(mut s, .Stop)
+    s.hear(word)
+    assert s.starts.len() == 1 && s.playing is .None
+}
+
 test "one's own mod takes the place of the registry's" {
     let p = Pack { id: "p", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0", on: false }], trusted: ["ember", "other"] }
     let first = in_making("Ember")
