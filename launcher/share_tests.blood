@@ -283,3 +283,16 @@ test "the page of sharing says what the link leaves out that the picture keeps" 
         assert l.mods[0].v.is_empty() && s.packs[0].shared().mods[0].v == version && s.packs[0].shared().art == "dusk"
     }
 }
+
+test "a link that brings another pack does not have it added by a press meant for the one before" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.follow("https://marrowmc.com/packs/shared/?name=Winter&mods=ember")
+    assert s.lands(5_000_000_000) && !s.lands(6_000_000_000)
+    s.follow("https://marrowmc.com/packs/shared/?name=Summer&mods=rift")
+    assert s.lands(7_000_000_000)
+    for msg in [Msg.TakeAndPlay, Msg.TakeCode, Msg.RenewCode] { tell_it(mut s, msg.clone()) }
+    assert s.packs.is_empty() && s.offered is .Some(p) && p.name == "Summer"
+    assert !s.lands(7_700_000_000)
+    tell_it(mut s, .TakeCode)
+    assert s.packs.len() == 1 && s.packs[0].name == "Summer"
+}
