@@ -370,7 +370,10 @@ pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, s
 /// Sends once more for what did not arrive, as the pack it was for has it now.
 pub fn State.fetch_again(mut s: State, r: Retry) {
     let .Some(ix) = s.packs.find_index({ p => p.id == r.pack }) else { return }
-    s.fetch(ix, r.name, [i.clone() for i in s.packs[ix].items if r.mods.any({ m => m.id == i.id })], r.also)
+    let left = [i.clone() for i in s.packs[ix].items if r.mods.any({ m => m.id == i.id })]
+    // It was taken out since.
+    if left.is_empty() && !r.mods.is_empty() { s.note("${r.name} is no longer in ${s.packs[ix].name}."); return }
+    s.fetch(ix, r.name, left, r.also)
 }
 
 /// Takes in what is on this computer now.
