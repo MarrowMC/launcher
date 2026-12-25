@@ -233,6 +233,18 @@ test "the line for unused files does not say that a pack has what it only had be
     assert s.unused_words() == "Nothing is cleared while there is a pack that could not be read. It may need any download."
 }
 
+test "Downloaded forgets a pack that was deleted on another page" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "Mine", game: GAME_LATEST, from: "starter" }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    s.show_browse()
+    s.only_here = true
+    tell(mut s, .List(.Packs))
+    assert s.found.len() == 1
+    s.show_pack(0)
+    tell(mut s, .DeletePack)
+    tell(mut s, .Browse)
+    assert s.only_here && s.found.is_empty()
+}
+
 test "clearing deletes nothing at all while the lock of a pack cannot be read" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
         let look = "${kept_dir("h")}/amber.json"
