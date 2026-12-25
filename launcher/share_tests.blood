@@ -198,3 +198,13 @@ test "a pack with a long name opens again under the start of it, by picture and 
         assert l.name == back.name && l.mods.len() == 1
     }
 }
+
+test "a link keeps all its mods and its shader at the end of a sentence, in brackets or between stars" {
+    for end in [".", ",", ")", ").", "!", "?", "'", "]", "*", "**", ";", ":", "\u{3002}", "\u{201d}"] {
+        let .Some(Link.Shared(m)) = read_link("get it (https://marrowmc.com/packs/shared/?name=Winter&mods=ember,rift${end} bye") else { assert false; return }
+        assert [i.i.clone() for i in m.mods] == ["ember", "rift"] && m.name == "Winter"
+        let .Some(Link.Shared(l)) = read_link("https://marrowmc.com/packs/shared/?name=Winter&mods=ember&shader=solstice${end}") else { assert false; return }
+        assert l.shaders.len() == 1 && l.shaders[0].i == "solstice"
+        assert read_link("marrow://install/mod/jei${end}") == .Some(Link.Mod("jei"))
+    }
+}

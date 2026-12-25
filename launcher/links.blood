@@ -18,6 +18,7 @@ pub fn read_link(text: str) -> Option<Link> {
         if end >= text.len() || text.byte(end) <= 32u8 || text.byte(end) == '"' || text.byte(end) == '>' { break }
         end += 1
     }
+    while end > start && ends_no_link(text.byte(end - 1)) { end -= 1 }
     let url = text[start..end]
     let raw_path = url[(if url.starts_with(HANDLED) { HANDLED.len() } else { SITE.len() })..].clone()
     let path = raw_path[0..raw_path.find("#") ?? raw_path.len()].clone()
@@ -41,6 +42,10 @@ pub fn read_link(text: str) -> Option<Link> {
         _ => .None
     }
 }
+
+/// Whether a link never ends with this byte. It belongs to the sentence around it, or to the marks
+/// that make it bold. Every letter that is not ASCII is written another way inside a link.
+priv fn ends_no_link(b: u8) -> bool { b >= 128u8 || b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == ')' || b == ']' || b == '}' || b == '\'' || b == '*' }
 
 /// What to say to a link that `read_link` cannot read.
 priv fn leads_nowhere(link: str) -> str {
