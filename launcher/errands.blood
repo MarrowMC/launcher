@@ -391,7 +391,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
             .Settle(s) => .Say(if write_settings(home, s) { "" } else { "Could not save your settings. Check free disk space." })
             .Link(on) => .Say(if open_links(on) { "" } else { "The system did not let Marrow open its links." })
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
-            .Tidy(ids) => try { .Tidied { bytes: clear_cache(home, ids)?, stock: whole_stock(home) } } catch { e => { let a = e.advice(); .Say("${a.said} ${a.todo}") } }
+            .Tidy(ids) => try { .Tidied { bytes: clear_cache(home, ids)?, stock: whole_stock(home) } } catch { e => { let _ = done.send(.Kept(whole_stock(home))); let a = e.advice(); .Say("${a.said} ${a.todo}") } }
             .Seek { own, known, without } => {
                 let user = user_dir()
                 let safe = [d.clone() for d in clean_folders(own, user) if check_chosen_dir(d, user) is .Some(_)]
@@ -442,8 +442,9 @@ priv fn clear_cache(home: str, ids: Vec<str>) -> u64 needs { std.sys.Clock, std.
     let _ = store.unused(home)?
     let looks = kept_looks(home)
     let freed: u64 = 0
+    let seen: Set<str> = Set.new()
     for id in ids {
-        if is_packed(id) { continue }
+        if is_packed(id) || is_built_in(id) || !seen.insert(id.clone()) { continue }
         if is_shader(id) {
             drop_look(home, id)?
             for l in looks { if l.id == id { freed += l.bytes } }

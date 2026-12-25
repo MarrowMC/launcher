@@ -209,10 +209,14 @@ test "Signature Shader edge cases: unbuilt or disabled Bloodstream, a pack's Dow
         assert get.missing(0) == 1
         tell_it(mut get, .GetPack(0))
         assert get.gets.len() == 1 && get.gets[0].pack == get.packs[0].id && get.gets[0].mods[0].id == BLOODSTREAM && get.gets[0].mods[0].version == ""
+        assert !get.is_here(at_of(get, SOLSTICE))
         let new = sig_shop()
         new.packs[0].items = [sun(), Item { id: BLOODSTREAM, name: "Bloodstream", version: "" }]
         new.take_stock([blood_at("0.0.2")])
-        assert new.missing(0) == 0
+        assert new.missing(0) == 0 && new.is_here(at_of(new, SOLSTICE))
+        // A later Signature Shader needing a newer Bloodstream still asks the pack to download it.
+        new.packs[0].items[0].version = "0.0.5"
+        assert new.missing(0) == 1
         // One that is held at 0.0.1 is raised by adding the shader.
         let pinned = sig_shop()
         pinned.packs[0].items = [Item { id: BLOODSTREAM, name: "Bloodstream", version: "0.0.1" }]

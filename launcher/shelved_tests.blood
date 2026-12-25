@@ -42,6 +42,17 @@ test "the keys and the tabs lead to one's own mods as soon as there are any" {
     let add = small.rect_of(tabs.child("beside").child("line").child("key")) ?? assert false
     let into = small.rect_of(tabs.child("into")) ?? assert false
     assert add.x >= local.x + local.w && add.x + add.w <= into.x && into.x + into.w <= WINDOW_MIN_W - EDGE
+    // Check Shaders with Local and search counts at the smallest width too.
+    s.take_made([in_making("Ember ${i}") for i in 0..12])
+    tell(mut s, .IntoNew)
+    tell(mut s, .List(.Shaders))
+    s.search.set("e")
+    s.research()
+    let sh = plain_scene(s)
+    let sl = sh.rect_of(tabs.child("local")) ?? assert false
+    let sb = sh.rect_of(tabs.child("beside").child("line").child("key")) ?? assert false
+    let si = sh.rect_of(tabs.child("into")) ?? assert false
+    assert sb.x >= sl.x + sl.w && sb.x + sb.w <= si.x && si.x + si.w <= WINDOW_MIN_W - EDGE
 }
 
 test "one Undo brings back a whole folder, and a folder with everything in it is not offered" {
@@ -207,6 +218,9 @@ test "clearing deletes nothing at all while the lock of a pack cannot be read" {
         let ids: Vec<str> = ["${SHADER}amber", "shader/+BSL_v10"]
         assert (try clear_cache("h", ids)) is .Err(store.Error.BadLock { .. }) && entry_stat(look)? is .Some(_)
         std.sys.Fs.remove(lock)?
+        // A built-in shader id never removes a look preset sharing its bare name.
+        let _ = clear_cache("h", ["shader/~amber"])?
+        assert entry_stat(look)? is .Some(_)
         let _ = clear_cache("h", ids)?
         assert entry_stat(look)? is .None && entry_stat(own)? is .Some(_)
     }

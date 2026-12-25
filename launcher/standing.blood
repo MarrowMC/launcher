@@ -515,7 +515,11 @@ pub fn State.plays_made(s: State, i: u64) -> bool {
 pub fn State.is_here(s: State, entry: u64) -> bool {
     let e = s.catalogue.entries[entry]
     if e.pack { return s.packs.any({ p => p.from == e.id }) }
-    s.here(if is_built_in(e.id) { BLOODSTREAM } else { e.id })
+    if is_built_in(e.id) {
+        let need = if e.version().is_empty() { game.PRESETS_FROM } else { e.version() }
+        return s.stock_at.lookup(BLOODSTREAM) is .Some(i) && !newer(need, s.stock[i].version)
+    }
+    s.here(e.id)
 }
 
 /// What the player knows something on this computer as.

@@ -33,9 +33,11 @@ pub fn Pack.raise_bloodstream(mut p: Pack, c: Catalogue, from: str) -> str {
 /// Whether this is a Bloodstream that takes any version, where the one that is here cannot show the
 /// Signature Shader the pack has on. A newer one is then still to be downloaded.
 pub fn State.old_for_presets(s: State, p: Pack, i: Item) -> bool {
-    if i.id != BLOODSTREAM || !i.version.is_empty() || !i.on || !i.dir.is_empty() || !p.items.any({ o => o.on && is_built_in(o.id) }) { return false }
+    if i.id != BLOODSTREAM || !i.version.is_empty() || !i.on || !i.dir.is_empty() { return false }
     if !s.stocked || !s.waits_for(BLOODSTREAM).is_empty() || (!p.marrow.is_empty() && newer(game.SHADER_PACKS_FROM, p.marrow)) { return false }
-    s.stock_at.lookup(BLOODSTREAM) is .Some(at) && newer(game.PRESETS_FROM, s.stock[at].version)
+    let .Some(at) = s.stock_at.lookup(BLOODSTREAM) else { return false }
+    let has = s.stock[at].version
+    p.items.any({ o => o.on && is_built_in(o.id) && newer(if o.version.is_empty() { game.PRESETS_FROM } else { o.version }, has) })
 }
 
 /// What is in the way when a pack has one of these on, and its Marrow or its Bloodstream is older
