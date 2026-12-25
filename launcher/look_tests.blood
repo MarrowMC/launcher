@@ -74,6 +74,22 @@ test "the red words of Delete read on their key, at rest, under the pointer and 
     for ground in [up.bg, up.hover_bg, down.bg] { assert ground is .Some(g) && contrast(s.look.danger, g) >= WORDS }
 }
 
+test "how far a download is, and the line up to the version in use, can be told from what is behind them" {
+    let versions = [Version { n, at: 1, note: "", what: "", items: [] } for n in 1..4]
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, versions, base: 3 }], 1_000_000)
+    s.show_pack(0)
+    s.tab = .Versions
+    let row = page_id().child("versions").child("all").child("version").index(1)
+    let line = painted(plain_scene(s), row.child("growth").child("above")).bg ?? assert false
+    for ground in [s.look.canvas, s.look.row_hover, s.look.raised_edge] { assert contrast(line, ground) >= MARKS }
+    s.playing = .Some(Playing { id: "p1", at: .Getting, got: game.Progress { step: .Downloading, done: 50, total: 100 } })
+    s.enter(.Home)
+    let bar = page_id().child("home").child("words").child("top").child("said").child("room").child("channel")
+    let w = plain_scene(s)
+    let (full, rest) = (painted(w, bar.child("marrow")).bg ?? assert false, painted(w, bar).bg ?? assert false)
+    assert contrast(full, rest) >= MARKS
+}
+
 test "every picture and what stands for one has the same corners as a key" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, art: "dusk", items: [Item { id: "ember", name: "Ember", version: "1.0.0" }, Item { id: "own", name: "Own", version: "1", dir: "/me/dev/own" }] }], 1_000_000)
     s.show_pack(0)
