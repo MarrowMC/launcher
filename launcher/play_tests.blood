@@ -145,6 +145,24 @@ test "Stop is said again to a game that goes on all the same" {
     assert s.stop_game
 }
 
+test "a game that was stopped asks nothing and wants nobody to sign in" {
+    let asks: Vec<Word> = [.NoPass(.SignInAgain), .NoPass(.Offline), .NoPass(.NotOwned), .Wary(["ember"]), .AskCaps { gains: [store.Gain { id: "ember", version: "2.0.0", caps: ["Fs"] }], wary: [] }, .Missed { worlds: ["Home"], mods: [Absent { id: "vein" }], keys: ["vein@Home"], into: .Menu }]
+    for w in asks {
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+        tell_it(mut s, .Play)
+        s.hasty = false
+        tell_it(mut s, .Stop)
+        s.hear(w.clone())
+        assert s.playing is .None && s.trouble is .None && s.turned is .None && s.notice is .None
+        assert s.page is .Home && s.bound.is_empty() && s.ahead is .None && s.starts.len() == 1
+        // The next press on Play is asked all the same.
+        tell_it(mut s, .Steady(s.hurried))
+        tell_it(mut s, .Play)
+        s.hear(w.clone())
+        assert s.playing is .None && (s.trouble is .Some(_) || s.turned is .Some(_))
+    }
+}
+
 test "what was allowed for one game is new again for the next" {
     provide { std.sys.MemFs } {
         let plan = store.Plan { game: GAME_LATEST, mods: [store.Found { mod: store.Mod { id: "vein", version: "2.0.0", layers: [] }, here: [] }], lost: [], left: 0, offline: false }
