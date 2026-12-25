@@ -57,8 +57,6 @@ pub const SMALL_HEAD: str = ":small"
 /// Dots left of a face, for its print to fall away in.
 priv const HEAD_AIR: u64 = 120
 priv const ICON_PX: u32 = 128
-/// Texels each corner of a card loses.
-priv const NOTCH: u64 = 4
 
 pub const CARD: ui.Size = ui.Size { w: 640.0, h: 360.0 }
 
@@ -112,18 +110,6 @@ priv fn beside(src: image.Image, air: u64) -> image.Image {
     let out = [0u8 for _ in 0..(w + air) * h * 4]
     for y in 0..h { out.copy_from_slice((y * (w + air) + air) * 4, src.pixels.view_of(), y * w * 4, w * 4) }
     image.Image { w: (w + air).to_u32(), h: h.to_u32(), pixels: out }
-}
-
-/// Cuts the corners, as the emblem's are.
-priv fn notch(mut rgba: Vec<u8>, w: u64, h: u64) {
-    for y in 0..NOTCH {
-        for x in 0..NOTCH - y {
-            for row in [y, h - 1 - y] {
-                rgba[(row * w + x) * 4 + 3] = 0u8
-                rgba[(row * w + w - 1 - x) * 4 + 3] = 0u8
-            }
-        }
-    }
 }
 
 /// The file behind a player's own picture, if `art` is one and could be.
@@ -326,7 +312,6 @@ pub fn picture(dirs: Dirs, ask: Ask) -> Picture needs { std.sys.Fs } fails { std
     let to = if key.ends_with("@stage") { STAGE } else { CARD }
     let whole = load(capture_path(dirs, art), is_world)?
     let fit = image.resize(crop(whole, to, marked), to.w.to_u32(), to.h.to_u32())?
-    notch(mut fit.pixels, fit.w.to_u64(), fit.h.to_u64())
     Picture { key: key.clone(), w: fit.w.to_u64(), h: fit.h.to_u64(), rgba: fit.pixels }
 }
 

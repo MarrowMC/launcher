@@ -23,13 +23,30 @@ What has been decided for the launcher. A change to one of these is a decision, 
 ## The look
 
 - Big plain words in the dark on the left, one printed picture on the right, one main key, one quiet key.
-- Geist only. No pixel face, and no monospace as decoration.
+- Geist for everything the launcher says. Geist Mono is for what is typed, copied or looked up letter by letter: a
+  sign-in code, a folder, what the compiler says. It is never decoration, and there is no pixel face.
+- The ground is a warm black, `#0e0d0e`, and the main key is bone, `#ece2cd`. Every colour has a name in
+  `launcher/tokens.blood`, and a view paints no other.
+- There is one crimson, `#b81d34`, and `#cf253e` under the pointer. It is for Play and for what is live. What is chosen
+  is marked in bone. Thin crimson marks on the dark are `#ea4a60`, or nobody would see them.
+- `#f2cf76` asks for a careful look, `#f17471` says that something went wrong, and `#6bd586` that all is well. Words say
+  the same, so colour is never the only sign.
+- Every word reads at 4.5 to 1 or better on what is behind it, and every mark at 3 to 1. `launcher/look_tests.blood`
+  measures that. What is off gets a quieter ink. Only its picture fades.
+- One corner, 4 points, for keys, fields, rows, pictures and what floats. What lies inside another has corners that
+  follow it.
 - The side has places with names: Play, Packs, Browse, then Settings and Account at the foot.
 - Browse has everything there is to add: Mods, Packs, Shaders and Local. A player's own shader packs stand with the other shaders. A row's key speaks only of the pack that things go to.
 - Mods and modpacks are lists: an icon, a name, who made it, a line about it, and filters beside the list.
 - A pack's world is printed in bone at rest. Full colour is for when the game is running.
 - Keys are raised, with a darker lower edge. Fields are the same idea turned over, cut into the page.
 - A choice opens over the page. Nothing on a page moves because something was pressed.
+- What a row can do besides opening shows in the place of its size or version, under the pointer or the keyboard. No room
+  is kept empty for it.
+- Notices stand at the foot, two at most, each with its own keys. One that can be undone or waits for an answer is never
+  wiped by the next.
+- A page with more than shows has a thin bar at its edge.
+- A larger window shows more. Things grow only on a screen so large that they would be lost on it.
 
 ## Sharing
 

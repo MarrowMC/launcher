@@ -19,7 +19,7 @@ priv fn card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
         v.stack("top", ui.Box { h: .Fixed(CARD_WORLD), style: k.clip }) { mut v =>
             v.image("world", cover(STAGE, CARD_W, CARD_WORLD), s.image(if s.own_art.is_empty() { p.art } else { s.own_art }, "@stage"))
             v.decorative()
-            let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x090809, 0.0), to: k.look.rail, vertical: true }) })
+            let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.with_alpha(k.look.rail, 0.0), to: k.look.rail, vertical: true }) })
             v.col("shade", ui.Box { h: .Fill, justify: .End }) { mut v =>
                 v.rect("fade", ui.Box { h: .Fixed(210.0), style: fade })
                 v.decorative()
@@ -122,7 +122,7 @@ priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
     if got.known || !got.warns.is_empty() || !got.notes.is_empty() {
         v.col("dangers", ui.Box { gap: 4.0, max_w: CARD_W }) { mut v =>
             if got.warns.is_empty() && got.known { v.text("none", "Asks for nothing outside Minecraft.", k.soft) }
-            for i in 0..got.warns.len() { v.row_at("line", i, ui.Box {}) { mut v => v.text("words", got.warns[i], k.strong) } }
+            for i in 0..got.warns.len() { v.row_at("line", i, ui.Box {}) { mut v => v.text("words", got.warns[i], k.warn) } }
             for i in 0..got.notes.len() { v.row_at("note", i, ui.Box {}) { mut v => v.text("words", got.notes[i], k.soft) } }
         }
     }
@@ -162,13 +162,15 @@ priv fn brings_list(mut v: ui.View<Msg>, s: State, items: Vec<Item>, w: f32, k: 
         for i in 0..items.len() {
             let known = s.catalogue.find(items[i].id)
             let about = match known { .Some(at) => noted_at(s.catalogue.entries[at], items[i].version), .None => "Not in the catalogue" }
+            // What nobody can say for sure is told without the colour of a warning.
+            let warns = match known { .Some(at) => { let got = asks_at(s.catalogue.entries[at], items[i].version); !danger_from(got.asks, got.outside).is_empty() }, .None => false }
             // One that nobody knows is called by its id, and that without what the launcher puts before it.
             let name = if known is .None && is_shader(items[i].id) { bare_id(items[i].id) } else { items[i].name.clone() }
             v.row_at("item", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], CARD_ICON, k) } else { letter(mut v, "block", name, CARD_ICON, k) }
                 v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
                     v.text("name", name, k.strong)
-                    if !about.is_empty() { v.text("about", about, k.small_lit) }
+                    if !about.is_empty() { v.text("about", about, if warns { k.small_warn } else { k.small }) }
                 }
             }
         }
@@ -190,7 +192,7 @@ priv fn ask(mut v: ui.View<Msg>, s: State, k: Kit) {
         press(mut v, "paste", "Paste", .Hug, PLAY_H, k.bone, .PasteCode)
         press(mut v, "choose", "Choose picture", .Hug, PLAY_H, k.quiet, .ChoosePicture)
         // Beside the keys, so that nothing moves when it comes.
-        if s.misread { v.row("not", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("words", "That is not a link to a Marrow pack. Copy it again, all of it.", k.soft) } }
+        if s.misread { v.row("not", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("words", "That is not a link to a Marrow pack. Copy it again, all of it.", k.danger) } }
     }
     if s.cards.is_empty() { return }
     v.col("found", ui.Box { w: .Fixed(CARD_W), gap: 4.0 }) { mut v =>

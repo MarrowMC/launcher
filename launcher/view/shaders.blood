@@ -29,14 +29,14 @@ priv fn card_row_h(win: ui.WindowInfo) -> f32 { card_size(win).h + CARD_REST }
 priv fn look_at(mut v: ui.View<Msg>, s: State, entry: u64, size: ui.Size, grows: bool, k: Kit) {
     let e = s.catalogue.entries[entry]
     if e.art.is_empty() {
-        let ground = v.style(ui.Style { bg: .Some(k.look.raised) })
+        let ground = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.raised) })
         v.row("none", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), align: .Center, justify: .Center, style: ground }) { mut v => v.text("words", "No picture yet", k.soft) }
         return
     }
     match e.before {
         // A card has its name right under the picture already.
         .Some(before) => compare(mut v, s, entry, before, e.art, ("Vanilla", if grows { e.name.clone() } else { "" }), size, grows, k)
-        .None => v.image("whole", size, s.image(e.art, "@stage"))
+        .None => pictured(mut v, "whole", size, s.image(e.art, "@stage"))
     }
 }
 
@@ -47,10 +47,11 @@ priv fn shader_card(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit)
     v.col("card", ui.Box { w: .Fixed(size.w + 2.0 * REACH), gap: CARD_GAP, pad: ui.Insets.all(REACH), style: ground }) { mut v =>
         v.on_click(.OpenMod(entry))
         look_at(mut v, s, entry, size, false, k)
-        v.row("foot", ui.Box { h: .Fixed(CARD_FOOT), align: .Center, gap: if wide(s.win) { 24.0 } else { 12.0 } }) { mut v =>
+        let gap = if wide(s.win) { 24.0 } else { 12.0 }
+        v.row("foot", ui.Box { h: .Fixed(CARD_FOOT), align: .Center, gap }) { mut v =>
             v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
                 v.text("name", e.name, k.strong)
-                v.text_box("summary", if s.fits(entry) { e.summary.clone() } else { kin(s, e, false) }, .Fill, .Fixed(20.0), k.soft)
+                line_about(mut v, if s.fits(entry) { e.summary.clone() } else { kin(s, e, false) }, std.num.max(size.w - gap - WAY_W, 0.0), k.soft)
             }
             row_key(mut v, s, entry, k)
         }

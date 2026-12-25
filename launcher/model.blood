@@ -178,6 +178,8 @@ pub enum Msg {
     Visit(str)
     /// Hides the notice with this serial, and no later one.
     Expire(u64)
+    /// A key on the notice with this serial.
+    Answer(u64, NoticeKey)
     Play
     /// Plays, straight into one of the worlds or servers on the page.
     Enter(u64)
@@ -208,13 +210,11 @@ pub enum Msg {
     Settled(u64)
 }
 
-/// One line at the foot of the window. `before` is the pack as it was, when Undo can restore it.
-/// A `sticky` notice stays until dismissed and is not overwritten by a later status line.
+/// One thing said at the foot of the window. `before` is the pack as it was, when Undo can restore
+/// it. A `sticky` one stays until it is answered.
 pub struct Notice {
-    pub serial: u64
+    pub serial: u64 = 0
     pub text: str
-    /// What else there is to say, a line each. Undo has nothing to do with these.
-    pub more: Vec<str> = []
     pub before: Option<Pack> = .None
     pub sticky: bool = false
     /// It is about the pack that could not be played, so its key leads there.
@@ -229,45 +229,100 @@ pub struct Notice {
     pub around_n: u64 = 0
     /// It tells of something new in the catalogue, and its key leads there.
     pub news: bool = false
+    /// It tells of something that did not arrive, and this sends for it again.
+    pub retry: Option<Retry> = .None
 }
+
+/// What to send for once more: these versions, for that pack or only for the library. Without any it
+/// is the published pack `also`, of which nothing is known yet.
+pub struct Retry { pub name: str, pub pack: str = "", pub mods: Vec<store.Wanted> = [], pub also: str = "" }
+
+/// Whether everything it would send for is among `ids`.
+pub fn Retry.all_of(r: Retry, ids: Vec<str>) -> bool { !r.mods.is_empty() && r.mods.all({ m => ids.contains(m.id) }) }
+
+/// What a key on a notice does about it.
+@derive(Copy, Eq, Show) pub enum NoticeKey { Undo, Retry, Dismiss }
 
 /// Whether this notice offers an Undo action.
 pub fn Notice.undoes(n: Notice) -> bool { n.before is .Some(_) || !n.hid.is_empty() || !n.back.is_empty() }
 
-/// What is left of a notice once the thing that Undo is about has been dealt with.
-pub fn Notice.rest(n: Notice, serial: u64) -> Option<Notice> {
-    if n.more.is_empty() { return .None }
-    .Some(Notice { serial, text: n.more[0].clone(), more: [m.clone() for m in n.more[1..]], sticky: n.sticky, leads: n.leads })
+/// Whether it stays until it is answered. What is new stays for as long as the list on the page does
+/// not have it, or whoever looked away would never know.
+priv fn State.stays(s: State, n: Notice) -> bool { n.sticky || (n.news && s.news is .Some(_)) }
+
+/// Whether `new` keeps the same Retry target as `old`, when `old` had one.
+priv fn covers_retry(old: Option<Retry>, new: Option<Retry>) -> bool {
+    let .Some(a) = old else { return true }
+    let .Some(b) = new else { return false }
+    a.pack == b.pack && a.also == b.also && a.mods.len() == b.mods.len() && a.mods.all({ m => b.mods.any({ x => x.id == m.id && x.version == m.version }) })
 }
 
-/// Whether the notice stays until it is answered. What is new stays for as long as the list on the
-/// page does not have it, or whoever looked away would never know.
-pub fn State.notice_stays(s: State) -> bool { s.notice is .Some(n) && (n.sticky || (n.news && s.news is .Some(_))) }
+/// Whether `o` still stands once `n` is said. What can be taken back and what waits for an answer
+/// does, unless the new one speaks of the same thing. A pack's earlier Undo would take back its later
+/// change too, so that one goes.
+priv fn State.outlasts(s: State, o: Notice, n: Notice) -> bool {
+    if (o.leads && n.leads) || (o.news && n.news) { return false }
+    if o.text == n.text && !o.undoes() && (!s.stays(o) || s.stays(n)) && (!o.leads || n.leads) && (!o.news || n.news) && covers_retry(o.retry, n.retry) { return false }
+    if o.before is .Some(a) && n.before is .Some(b) && a.id == b.id { return false }
+    if (!o.hid.is_empty() && o.hid == n.hid) || (!o.back.is_empty() && o.back == n.back) { return false }
+    s.stays(o) || o.undoes()
+}
 
-/// Says something that no press asked for. A pack that can still be put back stays so, beside the
-/// words that Undo belongs to.
-pub fn State.note(mut s: State, move text: str, sticky: bool = false) {
-    if text.is_empty() { return }
-    let before: Option<Pack> = match s.notice { .Some(o) => o.before.clone(), .None => .None }
-    let keep_sticky = sticky
-    let shown = move text
-    let more: Vec<str> = []
-    let leads = false
-    let hid = ""
-    let back = ""
-    if s.notice is .Some(o) && (o.sticky || o.undoes()) {
-        keep_sticky = sticky || o.sticky
-        leads = o.leads
-        hid = o.hid.clone()
-        back = o.back.clone()
-        more = o.more.clone()
-        if o.text != shown && !more.contains(shown) { more.push(shown) }
-        shown = o.text.clone()
-    }
+/// Says something, beside whatever still has to stand.
+pub fn State.post(mut s: State, move n: Notice) {
+    if n.text.is_empty() { return }
     s.serial += 1
-    // What was typed after the one before was typed after what this one still speaks of.
-    if s.notice is .Some(o) && s.wrote == o.serial { s.wrote = s.serial }
-    s.notice = .Some(Notice { serial: s.serial, text: move shown, more, before, sticky: keep_sticky, leads, hid, back })
+    let was = [o.clone() for o in s.older]
+    if s.notice is .Some(o) { was.push(o.clone()) }
+    s.older = [o.clone() for o in was if s.outlasts(o, n)]
+    s.notice = .Some(Notice { serial: s.serial, ..n })
+}
+
+/// Says something that no press asked for.
+pub fn State.note(mut s: State, move text: str, sticky: bool = false) { s.post(Notice { text, sticky }) }
+
+/// Takes every notice away that `gone` says yes to.
+pub fn State.unsay(mut s: State, gone: |Notice| -> bool) {
+    s.older.retain { o => !gone(o) }
+    if !(s.notice is .Some(n) && gone(n)) { return }
+    let last = s.older.len()
+    s.notice = if last == 0 { .None } else { .Some(s.older[last - 1].clone()) }
+    if last > 0 { s.older.truncate(last - 1) }
+}
+
+/// Those that go by themselves after a while.
+pub fn State.fading(s: State) -> Vec<u64> {
+    let out = [o.serial for o in s.older if !s.stays(o)]
+    if s.notice is .Some(n) && !s.stays(n) { out.push(n.serial) }
+    move out
+}
+
+/// What shows, the newest first: two at most. Beside the newest stands what can be taken back, since
+/// that is not for long. What waits for an answer can wait behind those, and comes back after them.
+pub fn State.on_show(s: State) -> Vec<Notice> {
+    let .Some(n) = s.notice else { return [] }
+    let out: Vec<Notice> = [n.clone()]
+    if !s.older.is_empty() { out.push(s.older[last_undo(s.older) ?? s.older.len() - 1].clone()) }
+    move out
+}
+
+/// Which of these can be taken back, the last of them first.
+priv fn last_undo(all: Vec<Notice>) -> Option<u64> {
+    let at: Option<u64> = .None
+    for i in 0..all.len() { if all[i].undoes() { at = .Some(i) } }
+    at
+}
+
+/// The newest one that Undo can do something about.
+pub fn State.undoable(s: State) -> Option<u64> {
+    if s.notice is .Some(n) && n.undoes() { return .Some(n.serial) }
+    match last_undo(s.older) { .Some(i) => .Some(s.older[i].serial), .None => .None }
+}
+
+/// The notice with this serial, if it still stands.
+pub fn State.said_as(s: State, serial: u64) -> Option<Notice> {
+    if s.notice is .Some(n) && n.serial == serial { return .Some(n.clone()) }
+    match s.older.find_index({ o => o.serial == serial }) { .Some(i) => .Some(s.older[i].clone()), .None => .None }
 }
 
 /// Writes down why a pack could not be played. Its own page says so, and from any other page this
@@ -279,8 +334,7 @@ pub fn State.fail(mut s: State, move t: Trouble, short: str) {
     s.trouble_turn += 1
     s.unseen = !seen && ix is .Some(_)
     if s.unseen && ix is .Some(i) {
-        s.serial += 1
-        s.notice = .Some(Notice { serial: s.serial, text: "${s.packs[i].name} ${short}", sticky: true, leads: true })
+        s.post(Notice { text: "${s.packs[i].name} ${short}", sticky: true, leads: true })
     }
 }
 
@@ -308,6 +362,8 @@ pub struct State {
     /// finds it as it was left. `turns` are those of the trail.
     pub turn: u64 = 0
     pub opened: u64 = 0
+    /// How far a page that is no list is rolled, as it was drawn last.
+    pub rolled: Option<Rolled> = .None
     pub turns: Vec<u64> = []
     /// Whether the system's folder window is already open on a worker.
     pub choosing: bool = false
@@ -410,7 +466,11 @@ pub struct State {
     pub cursor: u64 = 0
     /// Whether the keyboard is choosing. The cursor only shows, and Enter only adds, when it is.
     pub moved: bool = false
+    /// What was said last, and what was said before and still stands, the oldest first.
     pub notice: Option<Notice> = .None
+    pub older: Vec<Notice> = []
+    /// A key on a notice was pressed a moment ago, and another may have come under the pointer.
+    pub answered_now: bool = false
     /// A field has the keyboard and nobody asked for it, so it does not show.
     pub hushed: bool = false
     /// The player has not been to the page that says why a pack could not be played.
@@ -485,7 +545,7 @@ pub struct State {
     pub bound_for: Into = .Menu
     /// What the keyboard is on, or none while the player uses the mouse.
     pub focus: ui.Id = ui.Id.none()
-    /// The notice that stood when something was last typed in a field.
+    /// The last thing that had been said when something was typed in a field.
     pub wrote: u64 = 0
     /// The pack being played, and why the last one was not.
     pub playing: Option<Playing> = .None
@@ -548,6 +608,28 @@ pub fn State.split(s: State, id: str) -> f32 { s.splits.lookup(id) ?? SPLIT }
 pub fn page_w(win: ui.WindowInfo) -> f32 { win.w - RAIL_W }
 pub fn wide(win: ui.WindowInfo) -> bool { page_w(win) >= WIDE_FROM }
 
+/// How far something is rolled, how far it can be, and how much of it shows at once. `turn` is the
+/// page's own number, since what is known of one says nothing about the next.
+@derive(Copy, Eq)
+pub struct Rolled { pub turn: u64, pub view: f32, pub most: f32, pub at: f32 }
+
+priv fn rolled_list(l: ui.VList, turn: u64) -> Rolled {
+    let point = ui.engine.units(1.0).to_f32()
+    let view = l.view.to_f32() / point
+    Rolled { turn, view, most: l.rows.total().to_f32() / point - view, at: l.offset().to_f32() / point }
+}
+
+/// How far the page that is open is rolled, when there is more of it than shows.
+pub fn State.page_rolled(s: State) -> Option<Rolled> {
+    let r = match s.page {
+        .Browse => rolled_list(if s.sort is .Local { s.piles } else { s.list }, s.turn)
+        .Packs if !s.packs.is_empty() => rolled_list(s.racks, s.turn)
+        .Pack if s.tab is .Mods => rolled_list(s.mods, s.turn)
+        _ => s.rolled ?? return .None
+    }
+    if r.turn == s.turn && r.view > 0.0 && r.most >= 1.0 { .Some(r) } else { .None }
+}
+
 /// The print on the right of the Play page.
 pub fn print_size(win: ui.WindowInfo) -> ui.Size {
     ui.Size { w: std.f32.floor(std.num.min(page_w(win) * 0.66, page_w(win) - ASIDE_W - EDGE)), h: std.num.max(win.h, 1.0) }
@@ -589,7 +671,7 @@ pub fn State.play_pack(mut s: State, ix: u64) {
     s.page = .Home
     if s.trouble is .Some(t) && t.id == s.packs[ix].id {
         s.unseen = false
-        if s.notice is .Some(n) && n.leads { s.notice = .None }
+        s.unsay { n => n.leads }
     }
     s.worlds.clear()
     s.errands.push(.Worlds(s.packs[ix].id.clone()))

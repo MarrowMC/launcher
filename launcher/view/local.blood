@@ -5,20 +5,37 @@ namespace launcher
 /// What a shader pack of the player's own says of itself.
 priv const FROM_FILES: str = "Shader pack from your files"
 
-/// The way out of a list for a row, in the words of what it does. It shows while the pointer
-/// or the keyboard is on the row, and its place is always there.
-/// `still` is for a row that opens nothing: that has no pointer to follow, so there it always shows.
-priv fn away(mut v: ui.View<Msg>, words: str, room: f32, k: Kit, move msg: Msg, still: bool = false) {
-    v.row("room", ui.Box { w: .Fixed(room), justify: .End }) { mut v =>
-        let lit = v.scope_id().child("away") == k.focus
-        let near = v.style(ui.Style { radius: R_KEY, opacity: if lit || still { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: !still, hover_bg: .Some(k.look.key) })
-        v.row("away", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: near }) { mut v =>
-            v.on_click(move msg)
-            v.text("words", words, k.link_small)
+/// The end of a row, `w` wide, where it says something about itself. While the pointer is on the row,
+/// or the keyboard on this, the way out of the list stands there instead, in the words of what it
+/// does. So nothing is kept empty for it and nothing moves. `also` stands before it then.
+priv fn away(mut v: ui.View<Msg>, words: str, w: f32, k: Kit, move msg: Msg, rest: |mut ui.View<Msg>| -> (), also: str = "") {
+    let id = v.scope_id().child("room").child("way").child("away")
+    let lit = id == k.focus
+    let there = v.style(ui.Style { opacity: if lit { 0.0 } else { 1.0 }, hover_opacity: .Some(0.0), inherit_hover: true, clip_children: true })
+    let then = v.style(ui.Style { opacity: if lit { 1.0 } else { UNSEEN }, hover_opacity: .Some(1.0), inherit_hover: true, clip_children: true })
+    v.stack("room", ui.Box { w: .Fixed(w), h: .Fixed(AWAY_H) }) { mut v =>
+        v.col("rest", ui.Box { h: .Fill, align: .End, justify: .Center, style: there }) { mut v => rest(mut v) }
+        v.row("way", ui.Box { h: .Fill, align: .Center, justify: .End, gap: 6.0, style: then }) { mut v =>
+            if !also.is_empty() { v.text("also", also, k.small_lit) }
+            // It lights up by itself, so that a press on the row is not taken for a press on this.
+            v.row("away", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: focal(mut v, id, ui.Style { radius: R_KEY, hover_bg: .Some(k.look.key) }) }) { mut v =>
+                v.on_click(move msg)
+                v.text("words", words, k.link_small)
+            }
+            heed(mut v, k.focus, id)
         }
-        heed(mut v, k.focus, v.scope_id().child("away"))
     }
 }
+
+/// Too faint for anybody to see. Tab passes over what is not there at all.
+priv const UNSEEN: f32 = 0.004
+
+/// Two lines of small words.
+priv const AWAY_H: f32 = 38.0
+
+/// Lets a row that opens nothing know that the pointer is on it, which Blood tells only to what can
+/// be pressed.
+priv fn felt(mut v: ui.View<Msg>) { v.on_click(.Nothing) }
 
 /// The key of something of the player's own that is in the pack.
 priv fn added_key(mut v: ui.View<Msg>, s: State, just: str, id: str, move out: Msg, k: Kit) {
@@ -31,16 +48,21 @@ priv fn added_key(mut v: ui.View<Msg>, s: State, just: str, id: str, move out: M
 priv fn zip_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let o = s.stock[i]
     let packs = s.packs_with(o.id)
-    let ground = v.style(ui.Style { radius: R_KEY, clip_children: true })
+    let ground = row_st(mut v, "zip", i, k)
     v.row_at("zip", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
+        felt(mut v)
         letter(mut v, "block", s.name_of(o.id), ICON, k)
         v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
             v.text_box("name", s.name_of(o.id), .Fill, .Fixed(20.0), k.strong)
             v.text_box("about", FROM_FILES, .Fill, .Fixed(20.0), k.soft)
         }
-        if wide(s.win) { v.row("size", ui.Box { w: .Fixed(SIZE_W), h: .Fixed(18.0), justify: .End }) { mut v => v.text("words", size_small(o.bytes), k.small) } }
-        if packs > 0 { v.row("packs", ui.Box { w: .Fixed(ROOM_W), h: .Fixed(18.0), justify: .End }) { mut v => v.text("words", "In ${count_of(packs, "pack", "packs")}", k.small) } }
-        else { away(mut v, "Remove", ROOM_W, k, .LetGo(o.id.clone()), true) }
+        // What a pack has cannot be taken away from under it.
+        if packs > 0 {
+            v.col("room", ui.Box { w: .Fixed(ROOM_W), h: .Fixed(AWAY_H), align: .End, justify: .Center }) { mut v =>
+                v.text("count", "In ${count_of(packs, "pack", "packs")}", k.small)
+                v.text("size", size_small(o.bytes), k.small)
+            }
+        } else { away(mut v, "Remove", ROOM_W, k, .LetGo(o.id.clone())) { mut v => v.text("size", size_small(o.bytes), k.small) } }
         v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center }) { mut v =>
             if s.plays_packed(o.id) { added_key(mut v, s, o.id, o.id, .DropPacked(o.id.clone()), k) }
             else { press(mut v, "add", "Add", .Fixed(WAY_W), KEY_H, k.bone, .AddPacked(o.id.clone()), .Some(.Plus)) }
@@ -49,11 +71,11 @@ priv fn zip_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
 }
 
 /// Room for `In 12 packs` or the word that takes a thing away, before the key of a row.
-priv const ROOM_W: f32 = 80.0
-priv const SIZE_W: f32 = 64.0
-/// Room for `For Minecraft 26.4.1`, and for `Edited 23 days ago`.
-priv const FOR_W: f32 = 148.0
-priv const WHEN_W: f32 = 132.0
+priv const ROOM_W: f32 = 88.0
+/// Room for `Open its folder` and the word that hides it.
+priv const WHEN_W: f32 = 152.0
+/// All that stands behind the words of a row, with the air before each.
+priv fn made_end(win: ui.WindowInfo) -> f32 { 16.0 + (if wide(win) { WHEN_W } else { ROOM_W }) + 16.0 + WAY_W }
 
 /// A folder as the player would say it, from their own on.
 priv fn folder_words(dir: str, home: str) -> str {
@@ -73,45 +95,41 @@ priv fn made_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let runs = m.runs_on(s.game())
     let ground = row_st(mut v, "made", i, k)
     let broken = s.broken.lookup(m.dir) is .Some(_)
-    let dim = v.style(ui.Style { opacity: if runs { 1.0 } else { 0.5 } })
+    let quiet = kit_for(k, !runs)
     let folder = folder_words(m.dir, s.user)
     // Its own words come first, then what the registry says of it.
     let about = if !m.about.is_empty() { m.about.clone() } else { match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => "" } }
     v.row_at("made", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
         v.on_click(.OpenMade(i))
-        v.row("what", ui.Box { align: .Center, gap: 16.0, style: dim }) { mut v =>
-            if !m.icon.is_empty() { block(mut v, "block", s, made_art(m.icon), ICON) }
-            else if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) }
-            else { letter(mut v, "block", m.name, ICON, k) }
+        v.row("what", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+            faded(mut v, !runs, k) { mut v =>
+                if !m.icon.is_empty() { block(mut v, "block", s, made_art(m.icon), ICON) }
+                else if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) }
+                else { letter(mut v, "block", m.name, ICON, k) }
+            }
             v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
-                if broken && !wide(s.win) {
-                    v.row("line", ui.Box { h: .Fixed(20.0), gap: 8.0, align: .End }) { mut v =>
-                        v.text_box("name", m.name, .Fill, .Fixed(20.0), k.strong)
-                        v.text_box("fix", "Needs a fix", .Hug, .Fixed(18.0), k.small_lit)
-                    }
-                } else { titled(mut v, s, m.name, "${m.version} in ${folder}", k) }
+                titled(mut v, s, m.name, "${m.version} in ${folder}", quiet)
                 match s.broken.lookup(m.dir) {
-                    .Some(why) => v.text_box("why", why, .Fill, .Fixed(20.0), k.body)
+                    .Some(why) => v.text_box("why", why, .Fill, .Fixed(20.0), k.code_danger)
                     // Its folder has a place of its own where there is room for one.
-                    .None => v.text_box("about", if !about.is_empty() { about.clone() } else if wide(s.win) { "No description yet" } else { folder.clone() }, .Fill, .Fixed(20.0), k.soft)
+                    .None => if about.is_empty() { if wide(s.win) { v.text_box("about", "No description yet", .Fill, .Fixed(20.0), quiet.soft) } else { v.text_box("about", folder, .Fill, .Fixed(20.0), quiet.code) } } else { line_about(mut v, about, words_w(s.win, made_end(s.win)), quiet.soft) }
                 }
             }
         }
-        // Under the pointer it says what a press on the row does, in the same place.
-        if wide(s.win) {
-            let there = v.style(ui.Style { hover_opacity: .Some(0.0), inherit_hover: true })
-            let then = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
-            v.stack("when", ui.Box { w: .Fixed(WHEN_W), h: .Fixed(18.0) }) { mut v =>
-                v.row("edited", ui.Box { justify: .End, style: there }) { mut v => if broken { v.text("words", "Needs a fix", k.small_lit) } else if m.edited > 0 { v.text("words", "Edited ${ago(s.now, (m.edited / 1_000_000_000).to_u64())}", k.small) } }
-                v.row("folder", ui.Box { justify: .End, style: then }) { mut v => v.text("words", "Open its folder", k.small_lit) }
-            }
-        }
-        let last = if runs { WAY_W } else { FOR_W }
-        away(mut v, "Hide", ROOM_W + WAY_W - last, k, .HideMade(i))
-        v.row("way", ui.Box { w: .Fixed(last), align: .Center, justify: .End }) { mut v =>
+        // One for another Minecraft has no key, so what it says takes that place too.
+        let roomy = wide(s.win)
+        let room = (if roomy { WHEN_W } else { ROOM_W }) + (if runs { 0.0 } else { 16.0 + WAY_W })
+        let when = if m.edited > 0 { ago(s.now, (m.edited / 1_000_000_000).to_u64()) } else { "" }
+        away(mut v, "Hide", room, k, .HideMade(i), { mut v =>
+            if broken { v.text("fix", "Needs a fix", k.small_danger) }
             if !runs { v.text("game", if m.games.is_empty() { "Says no Minecraft" } else { "For Minecraft ${m.games[m.games.len() - 1]}" }, k.small) }
-            else if s.plays_made(i) { added_key(mut v, s, m.dir, m.id, .DropMade(i), k) }
-            else { press(mut v, "add", "Add", .Fixed(WAY_W), KEY_H, k.bone, .AddMade(i), .Some(.Plus)) }
+            if m.edited > 0 && !broken { v.text("edited", if roomy || !runs { "Edited ${when}" } else { when.clone() }, k.small) }
+        }, if roomy { "Open its folder" } else { "" })
+        if runs {
+            v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center, justify: .End }) { mut v =>
+                if s.plays_made(i) { added_key(mut v, s, m.dir, m.id, .DropMade(i), k) }
+                else { press(mut v, "add", "Add", .Fixed(WAY_W), KEY_H, k.bone, .AddMade(i), .Some(.Plus)) }
+            }
         }
     }
     heed(mut v, k.focus, v.id_at("made", i))
@@ -135,7 +153,7 @@ priv fn hidden_line(mut v: ui.View<Msg>, s: State, k: Kit) {
 /// A folder the player added, and the way to have it no longer looked in.
 priv fn folder_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     v.row_at("folder", i, ui.Box { h: .Fill, align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
-        v.text_box("name", folder_words(s.settings.folders[i], s.user), .Fill, .Fixed(20.0), k.strong)
+        v.text_box("name", folder_words(s.settings.folders[i], s.user), .Fill, .Fixed(20.0), k.code)
         link(mut v, k, "drop", "Stop looking here", k.link_small, .DropFolder(i))
     }
 }
@@ -149,7 +167,7 @@ priv fn hid_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     v.row_at("hid", i, ui.Box { h: .Fill, align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
         v.row("words", ui.Box { gap: 10.0, align: .End, style: k.clip }) { mut v =>
             v.text("name", name, k.soft)
-            if !more.is_empty() { v.text("more", more, k.small) }
+            if !more.is_empty() { v.text("more", more, k.off_code) }
         }
         link(mut v, k, "back", "Show again", k.link_small, .Unhide(i))
     }

@@ -92,7 +92,7 @@ test "a download that breaks says why, keeps Undo, and can be asked for again" {
     let ember = s.catalogue.find("ember") ?? 99
     tell(mut s, .AddEntry(ember))
     s.hear(.Fetched { n: s.coming[0].n, ids: ["ember"], missed: [], said: "The download was cut off. Check your connection and try again." })
-    assert s.notice is .Some(n) && n.text == "Added Ember to A." && n.more == ["Ember did not arrive. The download was cut off. Check your connection and try again."] && n.before is .Some(_)
+    assert said_now(s) == ["Ember did not arrive. The download was cut off. Check your connection and try again.", "Added Ember to A."] && s.undoable() is .Some(_)
     // It is in the pack, whether it is here or not, and the pack's own key asks again.
     s.stocked = true
     assert s.standing(ember) == .Held && s.missing(0) == 1
@@ -142,10 +142,13 @@ test "an update that asks for more says so in words, and can still be undone" {
     let ember = s.catalogue.find("ember") ?? 99
     tell(mut s, .AddEntry(ember))
     s.hear(.Gained([store.Gain { id: "ember", caps: ["WorldWrite", "Net", "Fancy"] }]))
-    assert s.notice is .Some(n) && n.sticky && n.more == ["Ember can now also change your worlds, talk to the server you play on and use Fancy."] && n.before is .Some(_)
+    assert s.notice is .Some(n) && n.sticky && said_now(s) == ["Ember can now also change your worlds, talk to the server you play on and use Fancy.", "Added Ember to A."] && s.undoable() is .Some(_)
     // A later download failure note does not wipe out the sticky capability warning.
     s.hear(.Fetched { n: 99, ids: ["ember"], missed: [], said: "Cut off." })
-    assert s.notice is .Some(n) && n.sticky && n.more.len() == 2 && n.more[0].contains("Ember can now also") && n.more[1].contains("Cut off.")
+    assert said_now(s) == ["Cut off.", "Added Ember to A."] && s.older.any({ o => o.sticky && o.text.contains("Ember can now also") })
+    // It shows again as soon as there is room.
+    s.unsay { o => o.undoes() }
+    assert said_now(s)[1].contains("Ember can now also")
     assert cap_words("Host") == "inspect and reload your mods" && cap_words(".Host") == "inspect and reload your mods"
     assert cap_words("Files") == "read its own config files" && cap_words(".Files") == "read its own config files"
     assert cap_words("Cache") == "store local cache data" && cap_words(".Cache") == "store local cache data"
@@ -410,15 +413,15 @@ test "news stands until it is in the list, and its key shows more than one from 
     tell(mut s, .Browse)
     s.now = 1_100
     s.take_catalogue(with_news(s, ["earshot", "farsight"]))
-    assert s.notice is .Some(n) && n.text == "earshot and 1 more are new." && s.notice_stays()
+    assert s.notice is .Some(n) && n.text == "earshot and 1 more are new." && s.fading().is_empty()
     tell(mut s, .OpenMod(0))
     tell(mut s, .ShowNews)
-    assert s.page is .Browse && s.catalogue.find("farsight") is .Some(_) && s.notice is .None && !s.notice_stays()
+    assert s.page is .Browse && s.catalogue.find("farsight") is .Some(_) && s.notice is .None
     // Any other notice goes by itself, but for those that wait for an answer.
     s.note("Saved.")
-    assert !s.notice_stays()
+    assert s.fading() == [s.serial]
     s.note("Look.", true)
-    assert s.notice_stays()
+    assert s.fading().is_empty()
 }
 test "a mod that becomes ready while the launcher is open is looked up again" {
     let s = one_pack()

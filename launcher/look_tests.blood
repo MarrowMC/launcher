@@ -1,0 +1,220 @@
+/// What can be read off the tokens: how far each ink stands from what is behind it. The least is
+/// that of WCAG 2.1: 4.5 for words, and 3 for marks.
+namespace launcher
+
+priv const WORDS: f32 = 4.5
+priv const MARKS: f32 = 3.0
+
+/// How much light a colour gives. Blood keeps colours in even steps of light already.
+priv fn light_of(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+priv fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (light_of(a), light_of(b))
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}
+
+/// Whether the contrast of the two is `is`, to two places.
+priv fn measures(a: ui.Color, b: ui.Color, is: f32) -> bool { std.f32.abs(contrast(a, b) - is) < 0.006 }
+
+test "the one crimson reads on Play, at rest and under the pointer, and its marks on every ground" {
+    let l = look()
+    assert l.marrow == ui.Color.from_rgb(0xb81d34, 1.0) && l.marrow_hover == ui.Color.from_rgb(0xcf253e, 1.0)
+    assert measures(l.bone_hover, l.marrow, 5.78) && measures(l.bone_hover, l.marrow_hover, 4.73)
+    assert contrast(l.bone_hover, l.marrow_press) > contrast(l.bone_hover, l.marrow)
+    for ground in [l.canvas, l.rail, l.floor, l.row_hover, l.row_on, l.key, l.key_hover] { assert contrast(l.marrow_mark, ground) >= MARKS }
+    assert measures(l.marrow_mark, l.key, 3.64)
+}
+
+test "every ink for words reads on whatever it stands on" {
+    let l = look()
+    for ground in [l.canvas, l.rail, l.floor, l.raised, l.row_hover, l.row_on] {
+        for ink in [l.text, l.soft, l.faint] { assert contrast(ink, ground) >= WORDS }
+    }
+    assert contrast(l.ink, l.bone) >= WORDS && contrast(l.text, l.key_hover) >= WORDS
+}
+
+/// `over` as it looks lying on `under`, in the even steps of light that Blood keeps.
+priv fn laid(over: ui.Color, under: ui.Color) -> ui.Color { ui.Color.over_srgb(under, over, over.a) }
+
+// The table of the design, a line for each pair that was too weak once.
+test "every pair of the contrast table is what it was measured to be" {
+    let l = look()
+    assert measures(l.faint, l.canvas, 5.77) && measures(l.faint, l.row_hover, 5.26)
+    // Words of something that is off, or not for this Minecraft, are that same ink.
+    assert measures(l.soft, l.canvas, 9.32) && measures(l.text, l.canvas, 16.33)
+    // A plate has to do on the whitest picture.
+    let plate = laid(l.plate, ui.Color.from_rgb(0xffffff, 1.0))
+    assert contrast(l.soft, plate) >= 5.9 && contrast(l.text, plate) >= WORDS
+    assert measures(l.canvas, l.row_hover, 1.10) && measures(l.canvas, l.raised, 1.17) && measures(l.canvas, l.row_on, 1.22)
+    // A field is told from what floats by its edge.
+    assert contrast(l.raised_edge, l.floor) > 1.4 && contrast(l.raised_edge, l.raised) > 1.3
+}
+
+test "warnings, errors and good news read on the page, on rows and on what floats" {
+    let l = look()
+    assert measures(l.warn, l.canvas, 12.90) && measures(l.danger, l.canvas, 6.91) && measures(l.ok, l.canvas, 10.61)
+    for ground in [l.canvas, l.raised, l.row_hover, l.row_on] {
+        for ink in [l.warn, l.danger, l.ok] { assert contrast(ink, ground) >= WORDS }
+    }
+}
+
+test "every picture and what stands for one has the same corners as a key" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, art: "dusk", items: [Item { id: "ember", name: "Ember", version: "1.0.0" }, Item { id: "own", name: "Own", version: "1", dir: "/me/dev/own" }] }], 1_000_000)
+    s.show_pack(0)
+    s.held.push(Held { key: "dusk@icon", id: ui.ImageId { raw: 1 } })
+    for page in [Page.Packs, Page.Pack] {
+        s.enter(page)
+        let w = plain_scene(s)
+        let seen: u64 = 0
+        for im in w.slab.v.decl.images {
+            assert w.slab.shown.clip_radii_at(im.node.to_u64()) == [R_KEY, R_KEY, R_KEY, R_KEY]
+            seen += 1
+        }
+        if page is .Packs { assert seen > 0 }
+    }
+    let w = plain_scene(s)
+    let row = page_id().child("mods").child("list").index(0).child("mod").index(0).child("what").child("art").child("block")
+    let .Some(n) = w.slab.v.decl.find(row) else { assert false; return }
+    assert w.slab.shown.style[n.to_u64()].radius == R_KEY
+}
+
+/// The face the words of `id` are set in.
+priv fn face_of(w: ui.Scene<Msg>, id: ui.Id) -> u8 { match w.slab.v.decl.find(id) { .Some(n) => w.slab.v.decl.font[n.to_u64()].face, .None => 0u8 } }
+
+test "a code, a folder and what the compiler says are set in Geist Mono, and an update needs that face too" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.page = .Account
+    s.entering = .Some(Entering { way: .Code, step: .Some(.Code { code: "FJC4VQ2B", url: "https://www.microsoft.com/link" }) })
+    let w = plain_scene(s)
+    assert face_of(w, page_id().child("account").child("words").child("title")) == FACE_CODE
+    s.entering = .None
+    s.page = .Settings
+    s.folder = "/me/marrow"
+    let x = plain_scene(s)
+    let all = page_id().child("settings").child("all")
+    assert face_of(x, all.child("folder").child("words").child("how")) == FACE_CODE && face_of(x, all.child("memory").child("words").child("how")) == FACE_TEXT
+    assert PARTS.any({ p => p == "fonts/GeistMono-Regular.ttf" })
+    provide { std.sys.MemFs } {
+        let data: Vec<u8> = [1u8]
+        let wrote = try { std.sys.Fs.make_dir_all("/f")?; std.sys.Fs.write_atomic("/f/Geist-Regular.ttf", data.view_of())?; true } catch { std.sys.IoError { .. } => false }
+        assert wrote
+        assert font_spec("/f", "Geist-Regular.ttf", "sans") == "/f/Geist-Regular.ttf"
+        assert font_spec("/f", "GeistMono-Regular.ttf", "mono") == "mono"
+        assert font_spec("", "GeistMono-Regular.ttf", "mono") == "mono"
+    }
+}
+
+test "a line about a mod ends at a word, in the library, in a pack and on a shader" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], 1_000_000)
+    s.show_pack(0)
+    for small in [false, true] {
+        if small { small_window(mut s) } else { s.win = ui.WindowInfo { w: WINDOW_W, h: WINDOW_H, ..s.win } }
+        // What a line is cut to is what the row has room for.
+        s.enter(.Pack)
+        let w = plain_scene(s)
+        let row = page_id().child("mods").child("list").index(0).child("mod").index(0)
+        let about = w.rect_of(row.child("what").child("words").child("about")) ?? assert false
+        assert std.f32.abs(about.w - words_w(s.win, ITEM_END)) <= 1.0
+        let sh = shop([])
+        sh.win = s.win
+        sh.sort = .Shaders
+        sh.refind()
+        sh.enter(.Browse)
+        let x = plain_scene(sh)
+        let card = page_id().child("body").child("room").child("results").child("list").index(0).child("at").index(0).child("card").child("foot").child("words").child("about")
+        let r = x.rect_of(card) ?? assert false
+        let gap = if wide(sh.win) { 24.0 } else { 12.0 }
+        assert std.f32.abs(r.w - (card_size(sh.win).w - gap - WAY_W)) <= 1.0
+    }
+    let long = "Forges that burn hot and long, and tanks that hold everything there is to hold in one place"
+    let cut = shorter(long, letters_in(304.0, 1))
+    assert cut.ends_with("...") && long.starts_with(cut[0..cut.len() - 3]) && long.byte(cut.len() - 3) == ' '
+    // Tiny or negative widths clamp to zero without underflowing.
+    let tiny = ui.WindowInfo { w: 0.0, h: 0.0, ..s.win }
+    assert words_w(tiny, ITEM_END) == 0.0 && letters_in(-50.0, 1) == 0 && letters_in(10.0, 0) == 0 && letters_in(10.0, 3) == 0
+    assert shorter(long, 0) == "" && shorter(long, 2) == "" && shorter(long, 3) == "..."
+}
+
+test "the line under what is chosen is as wide as that, and is not crimson" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.show_pack(0)
+    s.tab = .Setup
+    let w = plain_scene(s)
+    let tab = page_id().child("head").child("tabs").child("setup")
+    let (all, line) = (w.rect_of(tab) ?? assert false, w.rect_of(tab.child("lit")) ?? assert false)
+    assert all.w > 30.0 && line.w == all.w
+    let .Some(n) = w.slab.v.decl.find(tab.child("lit")) else { assert false; return }
+    assert w.slab.shown.style[n.to_u64()].bg == .Some(s.look.bone)
+}
+
+test "a switch and what slides in it turn their corners around one point" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0", on: true }, Item { id: "rift", name: "Rift", version: "1.0.0", on: false }] }], 1_000_000)
+    s.show_pack(0)
+    s.enter(.Pack)
+    let w = plain_scene(s)
+    for row in 0..2 {
+        let on = page_id().child("mods").child("list").index(row).child("mod").index(s.inside[row]).child("on")
+        let (all, slide) = (w.rect_of(on) ?? assert false, w.rect_of(on.child("slide")) ?? assert false)
+        let air = slide.y - all.y
+        assert air == SWITCH_AIR && (slide.x - all.x == air || all.x + all.w - slide.x - slide.w == air)
+        let .Some(n) = w.slab.v.decl.find(on.child("slide")) else { assert false; return }
+        assert w.slab.shown.style[n.to_u64()].radius == R_KEY - air
+    }
+}
+
+test "a pack's name keeps its weight when it is chosen" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    s.show_pack(0)
+    s.enter(.Browse)
+    s.open_choices()
+    let w = plain_scene(s)
+    let list = ui.key("root").child("choices").child("place").child("panel").child("packs")
+    for row in 0..s.choices.len() {
+        let name = list.index(row).child("pack").index(s.choices[row]).child("name")
+        assert w.rect_of(name) is .Some(_) && face_of(w, name) == FACE_TEXT
+    }
+}
+
+test "a page that has more than shows says how much, and where one is in it" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "m${i}", name: "M${i}", version: "1" } for i in 0..40] }], 1_000_000)
+    s.show_pack(0)
+    s.enter(.Pack)
+    let bar = ui.key("root").child("roll").child("bar")
+    let top = plain_scene(s).rect_of(bar) ?? assert false
+    assert top.y == HEAD_H + BAR_AIR && top.x + top.w + BAR_AIR == s.win.w && top.h >= BAR_LEAST
+    tell_it(mut s, .Scroll(1_000_000.0))
+    let end = plain_scene(s).rect_of(bar) ?? assert false
+    assert end.h == top.h && std.f32.abs(end.y + end.h + BAR_AIR - s.win.h) <= 1.0
+    // One that shows whole has none, and what was known of another page is no word about this one.
+    s.packs[0].items.truncate(2)
+    s.show_pack(0)
+    assert plain_scene(s).rect_of(bar) is .None
+    s.enter(.Settings)
+    s.rolled = .Some(Rolled { turn: s.turn, view: 600.0, most: 200.0, at: 50.0 })
+    assert plain_scene(s).rect_of(bar) is .Some(_)
+    s.rolled = .Some(Rolled { turn: s.turn - 1, view: 600.0, most: 200.0, at: 50.0 })
+    assert plain_scene(s).rect_of(bar) is .None
+    // Zero, tiny, and stale-tall scroll views never produce a negative offset or overflow their track.
+    for view in [0.0f32, 2.0 * BAR_AIR] {
+        s.rolled = .Some(Rolled { turn: s.turn, view, most: 200.0, at: 100.0 })
+        assert plain_scene(s).rect_of(bar) is .None
+    }
+    s.rolled = .Some(Rolled { turn: s.turn, view: 24.0, most: 200.0, at: 200.0 })
+    let short = plain_scene(s).rect_of(bar) ?? assert false
+    assert short.h == 24.0 - 2.0 * BAR_AIR && short.y >= 0.0 && short.y + short.h <= s.win.h
+    s.rolled = .Some(Rolled { turn: s.turn, view: s.win.h + 200.0, most: 200.0, at: 0.0 })
+    let tall = plain_scene(s).rect_of(bar) ?? assert false
+    assert tall.y >= 0.0
+}
+
+test "a window made as large as the screen shows more, and never less than a smaller one did" {
+    assert scale_for(WINDOW_MIN_W, WINDOW_MIN_H) == 1_000 && scale_for(WINDOW_W, WINDOW_H) == 1_000
+    assert scale_for(1920.0, 1040.0) == 1_000 && scale_for(1920.0, 1200.0) == 1_000
+    assert scale_for(2560.0, 1400.0) == 1_250 && scale_for(3840.0, 2100.0) == 1_500
+    // Where it does grow there is still far more room than the window has at first.
+    let large = [ui.Size { w: 2560.0, h: 1400.0 }, ui.Size { w: 3840.0, h: 2100.0 }]
+    for size in large {
+        let by = scale_for(size.w, size.h).to_f32() / 1_000.0
+        assert size.w / by >= DRAWN_W && size.h / by >= DRAWN_H
+    }
+}

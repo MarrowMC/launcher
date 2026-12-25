@@ -199,6 +199,9 @@ test "a long permission question stays below the top edge and scrolls without mo
     }
 }
 
+/// What shows at the foot of the window, the newest first.
+priv fn said_now(s: State) -> Vec<str> { [n.text.clone() for n in s.on_show()] }
+
 test "Undo takes back its own deed, and what else was said stays" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1" }] }], 1_000_000)
     s.show_pack(0)
@@ -207,15 +210,95 @@ test "Undo takes back its own deed, and what else was said stays" {
     small_window(mut s)
     let float = ui.key("root").child("notice").child("float")
     let w = plain_scene(s)
-    let deed = w.rect_of(float.child("deed")) ?? assert false
-    let rest = w.rect_of(float.child("rest")) ?? assert false
-    let undo = w.rect_of(float.child("deed").child("undo")) ?? assert false
-    assert undo.y >= deed.y && undo.y + undo.h <= deed.y + deed.h && rest.y >= deed.y + deed.h
+    let deed = w.rect_of(float.index(s.serial - 1)) ?? assert false
+    let rest = w.rect_of(float.index(s.serial)) ?? assert false
+    assert w.rect_of(float.index(s.serial).child("undo")) is .None && w.rect_of(float.index(s.serial - 1).child("undo")) is .Some(_)
+    assert rest.y + rest.h + NOTICE_GAP <= deed.y && deed.h == NOTICE_H && deed.y + deed.h + NOTICE_AIR == s.win.h
     tell_it(mut s, .Undo)
     assert s.packs[0].has("ember") && s.notice is .Some(n) && n.text == "The download was cut off." && !n.undoes()
 }
 
-test "a row that opens nothing shows its way out, whatever the pointer is on" {
+/// How much of the row's end shows: what it says of itself, and the way out of the list.
+priv fn ends(w: ui.Scene<Msg>, room: ui.Id) -> (f32, f32) { (alpha_of(w, room.child("rest")), alpha_of(w, room.child("way"))) }
+priv fn failed_ember() -> State {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.show_pack(0)
+    tell_it(mut s, .AddEntry(s.catalogue.find("ember") ?? 99))
+    s.hear(.Fetched { n: s.coming[0].n, ids: ["ember"], missed: [], said: "The download was cut off. Check your connection and try again." })
+    s.gets.clear()
+    move s
+}
+
+test "what did not arrive waits for an answer, and Retry sends for the same once more" {
+    let s = failed_ember()
+    let n = s.serial
+    assert s.coming.is_empty() && s.said_as(n) is .Some(o) && o.sticky && o.retry is .Some(_)
+    // Neither what is said later nor time takes it away.
+    tell_it(mut s, .CopyLink)
+    assert s.said_as(n) is .Some(_) && !s.fading().contains(n)
+    tell_it(mut s, .Answer(n, .Retry))
+    assert s.said_as(n) is .None && s.coming.len() == 1 && s.coming[0].pack == "p1" && s.gets[0].mods.len() == 1 && s.gets[0].mods[0].id == "ember" && s.gets[0].mods[0].version == s.packs[0].items[0].version
+    // Asked for again by the pack's own key, it has nothing left to offer.
+    let t = failed_ember()
+    t.stocked = true
+    tell_it(mut t, .GetPack(0))
+    assert t.said_as(t.serial) is .None && t.gets.len() == 1
+}
+
+test "a published pack that could not be looked up is asked for again" {
+    let s = State.open(sample(), [], 1_000_000)
+    let at = s.catalogue.find("starter", true) ?? 99
+    s.catalogue.entries[at].mods.clear()
+    tell_it(mut s, .AddEntry(at))
+    s.found_out("starter", true, false)
+    if s.catalogue.entries[at].known() { return }
+    assert s.notice is .Some(n) && n.retry is .Some(_) && s.coming.is_empty()
+    s.errands.clear()
+    tell_it(mut s, .Answer(s.serial, .Retry))
+    assert s.coming.len() == 1 && s.coming[0].seeks && s.errands.any({ e => e is .Detail { .. } })
+}
+
+test "a later notice wipes neither an error nor an Undo, and two at most show" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: i.clone(), name: i.clone(), version: "1" } for i in ["ember", "rift"]] }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    s.note("Something broke.", true)
+    s.show_pack(0)
+    tell_it(mut s, .Remove(1))
+    let undo = s.serial
+    assert said_now(s) == ["Removed rift.", "Something broke."]
+    // What can be taken back is not for long, so the error waits behind it.
+    s.note("Saved.")
+    assert said_now(s) == ["Saved.", "Removed rift."] && s.older.len() == 2
+    tell_it(mut s, .Expire(s.serial))
+    assert said_now(s) == ["Removed rift.", "Something broke."]
+    // Another change to the same pack would be taken back by the first Undo as well.
+    s.slid = false
+    tell_it(mut s, .Remove(0))
+    assert s.said_as(undo) is .None && s.undoable() == .Some(s.serial)
+    // The second half of a double click does not reach what came down in its place.
+    let (last, error) = (s.serial, s.older[0].serial)
+    tell_it(mut s, .Answer(last, .Undo))
+    tell_it(mut s, .Answer(error, .Dismiss))
+    assert s.packs[0].has("ember") && said_now(s) == ["Something broke."]
+    tell_it(mut s, .Steady)
+    tell_it(mut s, .Answer(error, .Dismiss))
+    assert s.notice is .None
+}
+
+test "a notice is no wider than it may be, with its words inside it" {
+    let s = failed_ember()
+    for small in [false, true] {
+        if small { small_window(mut s) }
+        let w = plain_scene(s)
+        let float = ui.key("root").child("notice").child("float").index(s.serial)
+        let (all, words, retry, dismiss) = (w.rect_of(float) ?? assert false, w.rect_of(float.child("words")) ?? assert false, w.rect_of(float.child("retry")) ?? assert false, w.rect_of(float.child("dismiss")) ?? assert false)
+        assert all.w <= NOTICE_W && words.y >= all.y + 8.0 && words.y + words.h <= all.y + all.h - 8.0
+        assert words.x + words.w <= retry.x && retry.x + retry.w <= dismiss.x && dismiss.x + dismiss.w <= all.x + all.w
+    }
+}
+
+priv fn alpha_of(w: ui.Scene<Msg>, id: ui.Id) -> f32 { match w.slab.v.decl.find(id) { .Some(n) => w.slab.shown.alpha[n.to_u64()], .None => -1.0 } }
+
+test "the way out of the library takes the place of what the row says, and only on the row pointed at" {
     let s = State.open(sample(), [], 1_000_000)
     s.hear(.Stocked([in_stock("ember"), in_stock("shader/+BSL_v10")]))
     tell_it(mut s, .BrowseFor(.Shaders))
@@ -223,12 +306,19 @@ test "a row that opens nothing shows its way out, whatever the pointer is on" {
     let own = s.stock.find_index({ o => o.id == "shader/+BSL_v10" }) ?? 99
     let line = page_id().child("body").child("room").child("results").child("list").index(0).child("zip").index(own)
     let row = w.rect_of(line) ?? assert false
-    let key = line.child("room").child("away")
-    let r = w.rect_of(key) ?? assert false
-    // Pointing at the row next to it changes nothing about this one.
-    w.input_with(mut s, .Move { x: row.x + 20.0, y: row.y - 20.0 }, paint, react)
-    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
-    assert w.rect_of(key) == .Some(r) && s.catalogue.find(s.stock[own].id) is .None
+    let room = line.child("room")
+    // This one is in no catalogue, so it opens nothing, and follows the pointer all the same.
+    assert s.catalogue.find(s.stock[own].id) is .None
+    let was = (w.rect_of(room), w.rect_of(room.child("way").child("away")))
+    assert ends(w, room) == (1.0, UNSEEN)
+    for on in [true, false] {
+        w.input_with(mut s, .Move { x: row.x + 20.0, y: row.y + if on { 20.0 } else { -20.0 } }, paint, react)
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+        assert ends(w, room) == (if on { (0.0, 1.0) } else { (1.0, UNSEEN) })
+        assert (w.rect_of(room), w.rect_of(room.child("way").child("away"))) == was
+        // A press on the row does nothing, and the pointer does not promise otherwise.
+        assert s.is_still(w.hovered()) == on
+    }
 }
 
 test "a mod that needs a fix says so in a small window too" {
@@ -241,11 +331,12 @@ test "a mod that needs a fix says so in a small window too" {
         s.refit()
         let at = s.pile.find_index({ p => p == .Made(0) }) ?? 99
         let w = plain_scene(s)
-        let line = page_id().child("body").child("room").child("results").child("list").index(at).child("made").index(0).child("what").child("words").child("line")
-        let lr = w.rect_of(line) ?? assert false
-        let nr = w.rect_of(line.child("name")) ?? assert false
-        let fr = w.rect_of(line.child("fix")) ?? assert false
-        assert fr.w > 60.0 && nr.x + nr.w <= fr.x && fr.x + fr.w <= lr.x + lr.w
+        let row = page_id().child("body").child("room").child("results").child("list").index(at).child("made").index(0)
+        let room = row.child("room")
+        let words = w.rect_of(row.child("what").child("words")) ?? assert false
+        let fix = w.rect_of(room.child("rest").child("fix")) ?? assert false
+        // However long the name is, it ends before that.
+        assert fix.w > 60.0 && ends(w, room).0 == 1.0 && words.x + words.w <= fix.x
     }
 }
 
@@ -536,4 +627,125 @@ test "large packs keep warnings and keys reachable in small and wide windows" {
     let col = page_id().child("about").child("stays").child("column")
     if ww.rect_of(col.child("side")) is .Some(sr) { assert sr.y + sr.h <= s.win.h }
     else { assert ww.rect_of(col.child(turn_key("rest", s.turn))) is .Some(_) }
+}
+
+test "Tab reaches what a row shows only under the pointer, and Enter does it" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], 1_000_000)
+    s.show_pack(0)
+    s.go(.Pack)
+    let away = page_id().child("mods").child("list").index(0).child("mod").index(0).child("room").child("way").child("away")
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    for _ in 0..40 {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        w.input_with(mut s, .Key { key: .Tab }, paint, react)
+        s.focus = w.focused()
+        w.invalidate()
+        if s.focus == away { break }
+    }
+    assert s.focus == away
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let room = page_id().child("mods").child("list").index(0).child("mod").index(0).child("room")
+    assert ends(w, room) == (0.0, 1.0)
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert s.packs[0].items.is_empty()
+}
+
+test "notices stay scoped to their own pack, keep sticky and Retry, and ignore stale or mismatched answers" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    let ember = s.catalogue.find("ember") ?? 99
+    s.show_pack(0)
+    tell_it(mut s, .AddEntry(ember))
+    s.hear(.Fetched { n: s.coming[0].n, ids: ["ember"], missed: [], said: "Cut off." })
+    let r1 = s.serial
+    // Another pack fetching the same mod or failing with the same words keeps the first pack's Retry.
+    s.show_pack(1)
+    tell_it(mut s, .AddEntry(ember))
+    assert s.said_as(r1) is .Some(_)
+    s.hear(.Fetched { n: s.coming[0].n, ids: ["ember"], missed: [], said: "Cut off." })
+    let r2 = s.serial
+    assert s.said_as(r1) is .Some(_) && s.said_as(r2) is .Some(_)
+    // A fading note with the same words, an empty say, Expire, or a wrong NoticeKey never clears a sticky Retry.
+    s.note("Ember did not arrive. Cut off.")
+    let cmds = ui.Cmds.new<Msg>()
+    say(mut s, mut cmds, "")
+    tell_it(mut s, .Expire(r1))
+    tell_it(mut s, .Answer(r1, .Undo))
+    assert s.said_as(r1) is .Some(_) && !s.answered_now
+    s.note("Look.", true)
+    let warn = s.serial
+    tell_it(mut s, .Answer(warn, .Retry))
+    tell_it(mut s, .Expire(warn))
+    assert s.said_as(warn) is .Some(_) && !s.answered_now
+    // Retry fetches only without granting trust or starting a game, and does nothing once the mod is gone.
+    s.gets.clear()
+    tell_it(mut s, .Answer(r1, .Retry))
+    assert s.gets.len() == 1 && s.gets[0].pack == "p1" && s.starts.is_empty() && s.packs[0].trusted.is_empty() && s.approved.is_empty()
+    // The double-click guard also holds HideIn and ShowNews until Steady.
+    tell_it(mut s, .HideIn("/me/dev/work"))
+    assert s.settings.hidden.is_empty()
+    tell_it(mut s, .Steady)
+    s.packs[1].remove("ember")
+    s.gets.clear()
+    tell_it(mut s, .Answer(r2, .Retry))
+    assert s.gets.is_empty() && s.said_as(r2) is .None
+    // Deleting a pack drops its stale leads and retry notices, and a new pack in the same second gets a fresh id.
+    let t = failed_ember()
+    let tr = t.serial
+    t.fail(Trouble { id: "p1", said: "Stopped.", todo: "Retry.", log: "" }, "stopped by itself.")
+    t.show_pack(0)
+    tell_it(mut t, .DeletePack)
+    assert t.said_as(tr) is .None && !t.older.any({ n => n.leads })
+    let u = State.open(sample(), [], 1_000_000)
+    tell_it(mut u, .NewPack)
+    let first = u.packs[0].id.clone()
+    tell_it(mut u, .DeletePack)
+    tell_it(mut u, .NewPack)
+    let second = u.packs[0].id.clone()
+    assert first != second
+    tell_it(mut u, .Undo)
+    assert u.packs.len() == 2 && u.packs.any({ p => p.id == first }) && u.packs.any({ p => p.id == second })
+    // Seeking a published pack again clears its earlier lookup-failed Retry notice.
+    let v = State.open(sample(), [], 1_000_000)
+    let starter = v.catalogue.find("starter", true) ?? 99
+    v.catalogue.entries[starter].mods.clear()
+    tell_it(mut v, .AddEntry(starter))
+    v.found_out("starter", true, false)
+    let vr = v.serial
+    assert v.said_as(vr) is .Some(o) && o.retry is .Some(_)
+    tell_it(mut v, .AddEntry(starter))
+    assert v.said_as(vr) is .None
+}
+
+test "row ends fit without clipping, negative edit times stay safe, and is_still checks bounds" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.0.1" }] }], 10_000_000)
+    let m = in_making("Lantern")
+    m.edited = -5_000_000_000
+    s.take_made([m])
+    tell_it(mut s, .BrowseFor(.Local))
+    let at = s.pile.find_index({ p => p == .Made(0) }) ?? 99
+    let w = plain_scene(s)
+    let room = page_id().child("body").child("room").child("results").child("list").index(at).child("made").index(0).child("room")
+    let (rr, also, hide) = (w.rect_of(room) ?? assert false, w.rect_of(room.child("way").child("also")) ?? assert false, w.rect_of(room.child("way").child("away")) ?? assert false)
+    assert also.x >= rr.x && also.x + also.w <= hide.x && hide.x + hide.w <= rr.x + rr.w
+    assert w.rect_of(room.child("rest").child("edited")) is .None
+    // Small window with a broken local mod and a pack row waiting for download.
+    small_window(mut s)
+    s.broken.insert("/me/dev/Lantern", "main.blood:1: expected type")
+    s.refit()
+    let sw = plain_scene(s)
+    let (srr, fix) = (sw.rect_of(room) ?? assert false, sw.rect_of(room.child("rest").child("fix")) ?? assert false)
+    assert fix.x >= srr.x && fix.x + fix.w <= srr.x + srr.w
+    s.stocked = true
+    s.show_pack(0)
+    s.enter(.Pack)
+    let pw = plain_scene(s)
+    let proom = page_id().child("mods").child("list").index(0).child("mod").index(0).child("room")
+    let (prr, ver) = (pw.rect_of(proom) ?? assert false, pw.rect_of(proom.child("rest").child("version")) ?? assert false)
+    assert ver.x >= prr.x && ver.x + ver.w <= prr.x + prr.w
+    // Stale indices or another tab never trap in is_still.
+    s.inside = [99]
+    assert !s.is_still(page_id().child("mods").child("list").index(0).child("mod").index(99))
+    s.at = .Some(99)
+    assert !s.is_still(page_id().child("mods").child("list").index(0).child("mod").index(0))
 }

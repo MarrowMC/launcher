@@ -1,13 +1,17 @@
 /// What is in a pack: its mods, its versions and its settings.
 namespace launcher
 
+/// Air around the slide. Its corners turn around the same point as those of its channel, so theirs
+/// are smaller by just this.
+priv const SWITCH_AIR: f32 = 3.0
+
 /// A channel with a slide in it. It holds marrow when on.
 /// `what` it is that is on or off, for whoever hears the page instead of seeing it.
 priv fn switch(mut v: ui.View<Msg>, key: str, what: str, on: bool, k: Kit, move msg: Msg) {
     let l = k.look
-    let channel = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY, bg: .Some(if on { l.marrow_side } else { l.floor }), hover_bg: .Some(if on { l.marrow_press } else { l.key }) })
-    let slide = v.style(ui.Style { radius: 3.0, animate: true, bg: .Some(if on { l.bone_hover } else { l.faint }) })
-    v.row(key, ui.Box { w: .Fixed(40.0), h: .Fixed(22.0), align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.xy(3.0, 0.0), style: channel }) { mut v =>
+    let channel = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY, bg: .Some(if on { l.marrow_side } else { l.key }), hover_bg: .Some(if on { l.marrow_press } else { l.key_hover }) })
+    let slide = v.style(ui.Style { radius: R_KEY - SWITCH_AIR, animate: true, bg: .Some(if on { l.bone_hover } else { l.faint }) })
+    v.row(key, ui.Box { w: .Fixed(SWITCH_W), h: .Fixed(22.0), align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.xy(SWITCH_AIR, 0.0), style: channel }) { mut v =>
         v.on_click(move msg)
         v.rect("slide", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: slide })
     }
@@ -18,46 +22,51 @@ priv fn switch(mut v: ui.View<Msg>, key: str, what: str, on: bool, k: Kit, move 
 /// What one of the player's own mods says of itself, or else where it is, or what is wrong with it.
 priv fn own_line(mut v: ui.View<Msg>, s: State, dir: str, k: Kit) {
     match s.broken.lookup(dir) {
-        .Some(why) => v.text_box("why", why, .Fill, .Fixed(20.0), k.body)
+        .Some(why) => v.text_box("why", why, .Fill, .Fixed(20.0), k.code_danger)
         .None => {
             let about = match s.made_at(dir) { .Some(at) => s.made[at].about.clone(), .None => "" }
-            v.text_box("dir", if about.is_empty() { folder_words(dir, s.user) } else { about }, .Fill, .Fixed(20.0), k.soft)
+            if about.is_empty() { v.text_box("dir", folder_words(dir, s.user), .Fill, .Fixed(20.0), k.code) } else { line_about(mut v, about, words_w(s.win, ITEM_END), k.soft) }
         }
     }
 }
 
-/// Room for `Remove`.
-priv const OUT_W: f32 = 72.0
+/// Room for `Not downloaded`, `0.0.1 to 0.0.2` or the way out of the pack.
+priv const OUT_W: f32 = 112.0
+/// That and the switch, with the air before each.
+priv const ITEM_END: f32 = 16.0 + OUT_W + 16.0 + SWITCH_W
+priv const SWITCH_W: f32 = 40.0
 
-priv fn item_of(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
+/// What a row of a pack says at its end: how far it is, what keeps it, or its version.
+priv fn how_it_is(mut v: ui.View<Msg>, s: State, p: Pack, it: Item, k: Kit) {
+    let why = if it.on && it.dir.is_empty() { s.waits_for(it.id) } else { "" }
+    let on_way = s.coming_with(it.id)
+    if on_way is .Some(at) && s.coming[at].total > 0 { v.text_box("version", "${(s.coming[at].share() * 100.0).to_u64()}%", .Hug, .Fixed(19.0), k.strong) }
+    else if !why.is_empty() { v.text_box("version", "Not ready yet", .Hug, .Fixed(19.0), k.small) }
+    else if s.to_come(it) { v.text_box("version", if on_way is .Some(_) { "Downloading" } else { "Not downloaded" }, .Hug, .Fixed(19.0), k.small) }
+    else if s.update_of(p, it) is .Some(next) { v.text_box("version", "${it.version} to ${next}", .Hug, .Fixed(19.0), k.link) }
+    else { v.text_box("version", if is_built_in(it.id) { "Built in" } else { it.version.clone() }, .Hug, .Fixed(19.0), k.soft) }
+}
+
+priv fn item_of(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, lit: Kit) {
     let it = p.items[i]
-    let dim = v.style(ui.Style { opacity: if it.on { 1.0 } else { 0.4 } })
+    let k = kit_for(lit, !it.on)
     let known = s.catalogue.find(it.id)
     let own = !it.dir.is_empty()
     let packed = is_packed(it.id)
     let face = if own { s.own_art(it.dir) } else { "" }
     let ground = row_st(mut v, "mod", i, k)
     v.row_at("mod", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
-        if own { v.on_click(.OpenItem(i)) } else if known is .Some(at) { v.on_click(.OpenMod(at)) }
-        v.row("what", ui.Box { align: .Center, gap: 16.0, style: dim }) { mut v =>
-            if !face.is_empty() { block(mut v, "block", s, face, ICON) } else if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else if own || packed { letter(mut v, "block", it.name, ICON, k) } else { block(mut v, "block", s, "", ICON) }
+        if own { v.on_click(.OpenItem(i)) } else if known is .Some(at) { v.on_click(.OpenMod(at)) } else { felt(mut v) }
+        v.row("what", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+            faded(mut v, !it.on, k) { mut v =>
+                if !face.is_empty() { block(mut v, "block", s, face, ICON) } else if known is .Some(at) { icon(mut v, "block", s, s.catalogue.entries[at], ICON, k) } else if own || packed { letter(mut v, "block", it.name, ICON, k) } else { block(mut v, "block", s, "", ICON) }
+            }
             v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
                 titled(mut v, s, it.name, if own { "built here" } else { match known { .Some(at) => "${if is_shader(it.id) { "shader by" } else { "by" }} ${s.catalogue.entries[at].author}", .None => "" } }, k)
-                if own { own_line(mut v, s, it.dir, k) } else { v.text_box("about", match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => if packed { FROM_FILES } else { "No longer in the catalogue" } }, .Fill, .Fixed(20.0), k.soft) }
+                if own { own_line(mut v, s, it.dir, k) } else { line_about(mut v, match known { .Some(at) => s.catalogue.entries[at].summary.clone(), .None => if packed { FROM_FILES } else { "No longer in the catalogue" } }, words_w(s.win, ITEM_END), k.soft) }
             }
         }
-        let why = if it.on && !own { s.waits_for(it.id) } else { "" }
-        if s.coming_with(it.id) is .Some(at) && s.coming[at].total > 0 {
-            v.text_box("version", "${(s.coming[at].share() * 100.0).to_u64()}%", .Fixed(120.0), .Fixed(19.0), k.strong)
-        } else if !why.is_empty() { v.text_box("version", "Not ready yet", .Fixed(120.0), .Fixed(19.0), k.small)
-        } else if s.to_come(it) { v.text_box("version", if s.coming_with(it.id) is .Some(_) { "Downloading" } else { "Not downloaded" }, .Fixed(120.0), .Fixed(19.0), k.small)
-        } else if wide(s.win) {
-            match s.update_of(p, it) {
-                .Some(next) => v.text_box("version", "${it.version} to ${next}", .Fixed(120.0), .Fixed(19.0), k.link)
-                .None => v.text_box("version", if is_built_in(it.id) { "Built in" } else { it.version.clone() }, .Fixed(120.0), .Fixed(19.0), k.soft)
-            }
-        }
-        away(mut v, "Remove", OUT_W, k, .Remove(i), !own && known is .None)
+        away(mut v, "Remove", OUT_W, k, .Remove(i)) { mut v => how_it_is(mut v, s, p, it, k) }
         switch(mut v, "on", it.name, it.on, k, .Toggle(i))
     }
     heed(mut v, k.focus, v.id_at("mod", i))
@@ -167,11 +176,10 @@ priv fn pictures(mut v: ui.View<Msg>, key: str, s: State, p: Pack, all: Vec<str>
         for i in 0..all.len() {
             let on = p.art == all[i]
             let st = choice_st(mut v, "world", i, on, 0.5)
-            let lit = v.style(ui.Style { bg: if on { .Some(k.look.marrow) } else { .None } })
             v.col_at("world", i, ui.Box { w: .Fixed(w), gap: 6.0, style: st }) { mut v =>
                 v.on_click(.Picture(all[i].clone()))
-                v.image("card", ui.Size { w, h: std.f32.floor(w * 0.5625) }, s.image(all[i], "@card"))
-                v.rect("lit", ui.Box { w: .Fixed(16.0), h: .Fixed(2.0), style: lit })
+                pictured(mut v, "card", ui.Size { w, h: std.f32.floor(w * 0.5625) }, s.image(all[i], "@card"))
+                chosen_line(mut v, on, .Fixed(w), k)
             }
             heed(mut v, k.focus, v.id_at("world", i))
         }
@@ -215,7 +223,7 @@ priv fn pack_page(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let p = s.packs[ix]
     v.col("head", ui.Box { h: .Fixed(HEAD_H), max_w: PAGE_MAX + 2.0 * EDGE, pad: ui.Insets { left: EDGE, top: TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
         v.row("line", ui.Box { h: .Fixed(PLAY_H), align: .Center, gap: 12.0 }) { mut v =>
-            let name = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(clear()), caret_ink: .Some(k.look.marrow), ..type_st(FACE_STRONG, PT_HEAD, k.look.bone) })
+            let name = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(clear()), caret_ink: .Some(k.look.marrow_mark), ..type_st(FACE_STRONG, PT_HEAD, k.look.bone) })
             v.text_field("name", "Name this pack", s.name, ui.FieldSpec { h: .Fixed(38.0), style: name }) { move c => .Rename(move c) }
             pack_get(mut v, s, ix, if wide(s.win) { 136.0 } else { 52.0 }, PLAY_H, k)
             press(mut v, "share", "Share", .Hug, PLAY_H, k.quiet, .Share)

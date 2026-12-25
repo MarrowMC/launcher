@@ -1,51 +1,51 @@
-/// The frame: rail, one page beside it, and the notice above both.
+/// The frame: rail, one page beside it, and the notices above both.
 namespace launcher
 
-/// Above and below the words, so that several lines never touch the edge.
-priv const NOTICE_PAD: f32 = 8.0
-
-priv fn lines(mut v: ui.View<Msg>, all: Vec<str>, st: ui.StyleId) {
-    v.col("lines", ui.Box { w: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, NOTICE_PAD) }) { mut v =>
-        for i in 0..all.len() { v.row_at("line", i, ui.Box { w: .Hug }) { mut v => v.text("text", all[i], st) } }
-    }
-}
-
-priv fn notice(mut v: ui.View<Msg>, n: Notice, k: Kit) {
-    let through = v.style(ui.Style { overlay: true, blocks_input: false })
+/// What was said last stands above what still stood, so nothing that stood there moves for it.
+priv fn notices(mut v: ui.View<Msg>, all: Vec<Notice>, k: Kit) {
     // Over the page alone: the places at the side can always be pressed.
-    v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: RAIL_W + NOTICE_AIR, top: NOTICE_AIR, right: NOTICE_AIR, bottom: NOTICE_AIR }, style: through }) { mut v =>
-        // Only what is all words and keys may fade out: pictures and marks are gone at once.
-        let float = v.style(ui.Style { fade_exit: true, ..floating(k, 4.0) })
-        // What Undo is about has a line of its own with it, and the rest stands below.
-        if n.undoes() && !n.more.is_empty() {
-            v.col("float", ui.Box { w: .Hug, pad: ui.Insets { left: 16.0, top: 2.0, right: 6.0, bottom: 2.0 }, style: float }) { mut v =>
-                v.row("deed", ui.Box { min_h: NOTICE_H - 4.0, align: .Center, gap: 16.0 }) { mut v =>
-                    v.row("words", ui.Box { pad: ui.Insets.xy(0.0, NOTICE_PAD) }) { mut v => v.text("text", n.text, k.body) }
-                    press(mut v, "undo", "Undo", .Hug, KEY_H, k.quiet, .Undo)
-                }
-                hair_h(mut v, "hair", k)
-                // Without a key at its end, as much air after the words as before them.
-                v.row("rest", ui.Box { min_h: NOTICE_H - 4.0, align: .Center, gap: 16.0, pad: ui.Insets { left: 0.0, top: 0.0, right: if n.leads || n.sticky { 0.0 } else { 10.0 }, bottom: 0.0 } }) { mut v =>
-                    lines(mut v, n.more, k.soft)
-                    if n.leads { press(mut v, "look", "Show", .Hug, KEY_H, k.bone, .Trouble) }
-                    if n.sticky { press(mut v, "dismiss", if n.leads { "Later" } else { "OK" }, .Hug, KEY_H, k.quiet, .Expire(n.serial)) }
-                }
-            }
-            return
-        }
-        v.row("float", ui.Box { w: .Hug, min_h: NOTICE_H, align: .Center, gap: 16.0, pad: ui.Insets { left: 16.0, top: 2.0, right: 6.0, bottom: 2.0 }, style: float }) { mut v =>
-            let all: Vec<str> = [n.text.clone()]
-            for m in n.more { all.push(m.clone()) }
-            lines(mut v, all, k.body)
-            if n.undoes() { press(mut v, "undo", "Undo", .Hug, KEY_H, k.quiet, .Undo) }
-            if !n.around.is_empty() { press(mut v, "around", "Hide all ${n.around_n} in ${last_step(n.around)}", .Hug, KEY_H, k.quiet, .HideIn(n.around.clone())) }
-            if n.news { press(mut v, "news", "Show", .Hug, KEY_H, k.quiet, .ShowNews) }
-            if n.leads { press(mut v, "look", "Show", .Hug, KEY_H, k.bone, .Trouble) }
-            if n.sticky { press(mut v, "dismiss", if n.leads { "Later" } else { "OK" }, .Hug, KEY_H, k.quiet, .Expire(n.serial)) }
-            if !n.undoes() && !n.sticky && !n.news { v.spacer("end", .Fixed(2.0), .Fixed(1.0)) }
-        }
+    v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .End, gap: NOTICE_GAP, pad: ui.Insets { left: RAIL_W + NOTICE_AIR, top: NOTICE_AIR, right: NOTICE_AIR, bottom: NOTICE_AIR }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        for n in all { notice(mut v, n, k) }
     }
 }
+
+/// One of them, with its own keys. What went wrong and what asks for a look are told by their ink.
+priv fn notice(mut v: ui.View<Msg>, n: Notice, k: Kit) {
+    // Only what is all words and keys may fade out: pictures and marks are gone at once.
+    let float = v.style(ui.Style { fade_exit: true, ..floating(k, 4.0) })
+    let ink = if n.leads || n.retry is .Some(_) { k.danger } else if n.sticky { k.warn } else { k.body }
+    let keyed = n.undoes() || n.sticky || n.news || !n.around.is_empty() || n.leads || n.retry is .Some(_)
+    v.row_at("float", n.serial, ui.Box { w: .Hug, max_w: NOTICE_W, min_h: NOTICE_H, align: .Center, gap: 8.0, pad: ui.Insets { left: 16.0, top: 8.0, right: if keyed { 8.0 } else { 16.0 }, bottom: 8.0 }, style: float }) { mut v =>
+        v.row("words", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: if keyed { 8.0 } else { 0.0 }, bottom: 0.0 } }) { mut v => v.text("text", n.text, ink) }
+        if n.undoes() { press(mut v, "undo", "Undo", .Hug, KEY_H, k.quiet, .Answer(n.serial, .Undo)) }
+        if !n.around.is_empty() { press(mut v, "around", "Hide all ${n.around_n} in ${last_step(n.around)}", .Hug, KEY_H, k.quiet, .HideIn(n.around.clone())) }
+        if n.news { press(mut v, "news", "Show", .Hug, KEY_H, k.quiet, .ShowNews) }
+        if n.leads { press(mut v, "look", "Show", .Hug, KEY_H, k.bone, .Trouble) }
+        if n.retry is .Some(_) { press(mut v, "retry", "Retry", .Hug, KEY_H, k.bone, .Answer(n.serial, .Retry)) }
+        if n.sticky { press(mut v, "dismiss", if n.leads || n.retry is .Some(_) { "Later" } else { "OK" }, .Hug, KEY_H, k.quiet, .Answer(n.serial, .Dismiss)) }
+    }
+}
+
+/// The bar at the right edge, there only when a page has more than shows. It says how much more and
+/// where one is, takes no room and no press.
+priv fn roll_bar(mut v: ui.View<Msg>, s: State, k: Kit) {
+    let .Some(r) = s.page_rolled() else { return }
+    let room = r.view - 2.0 * BAR_AIR
+    if room <= 0.0 { return }
+    let long = std.num.min(std.num.max(std.f32.floor(room * r.view / (r.view + r.most)), BAR_LEAST), room)
+    let down = std.f32.floor((room - long) * std.num.clamp(r.at / r.most, 0.0, 1.0))
+    // Every page that rolls does so down to the foot of the window.
+    let top = std.num.max(s.win.h - r.view + BAR_AIR + down, 0.0)
+    v.col("roll", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top, right: BAR_AIR, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.rect("bar", ui.Box { w: .Fixed(BAR_W), h: .Fixed(long), style: v.style(ui.Style { radius: BAR_W / 2.0, bg: .Some(k.look.key_hover) }) })
+        v.decorative()
+    }
+}
+
+priv const BAR_W: f32 = 4.0
+priv const BAR_AIR: f32 = 4.0
+/// Never so short that it is missed.
+priv const BAR_LEAST: f32 = 32.0
 
 pub fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
     let k = Kit.new(mut v, s.look, s.focus)
@@ -88,10 +88,12 @@ pub fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
             }
             if is_list(s) { wheel(mut v) } else { glide(mut v) }
         }
+        roll_bar(mut v, s, k)
         if s.into && s.at is .Some(ix) { choices(mut v, s, ix, k) }
         if s.large && s.pictured() is .Some(entry) { large(mut v, s, entry, k) }
         if s.framed { sill(mut v, s, k) }
-        if s.notice is .Some(n) { notice(mut v, n, k) }
+        let said = s.on_show()
+        if !said.is_empty() { notices(mut v, said, k) }
     }
 }
 

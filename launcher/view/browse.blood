@@ -33,14 +33,28 @@ priv fn summary_w(s: State, e: Entry, alone: bool) -> f32 {
 }
 
 /// How many letters surely fit in `lines` of that width, with what is lost where a line breaks.
-priv fn letters_in(w: f32, lines: u64) -> u64 { (w * lines.to_f32() / 7.2).to_u64() - 8 * (lines - 1) }
+priv fn letters_in(w: f32, lines: u64) -> u64 {
+    if w <= 0.0 || lines == 0 { return 0 }
+    let all = (w * lines.to_f32() / 7.2).to_u64()
+    let lost = 8 * (lines - 1)
+    if all > lost { all - lost } else { 0 }
+}
 
 /// `text`, or its first words and three dots when it has more than `most` letters.
 priv fn shorter(text: str, most: u64) -> str {
     if text.len() <= most { return text.clone() }
+    if most < 3 { return "" }
     let cut = text[0..text.floor_char_boundary(most - 3)].clone()
     let end = cut.rfind(" ") ?? cut.len()
     "${cut[0..if end > 0 && cut.byte(end - 1) == ',' { end - 1 } else { end }]}..."
+}
+
+/// How wide the words of a row may be when `after` of it is for what stands behind them.
+priv fn words_w(win: ui.WindowInfo, after: f32) -> f32 { std.num.max(std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX) - ICON - 16.0 - after, 0.0) }
+
+/// One line about something, `w` wide, which ends at a word.
+priv fn line_about(mut v: ui.View<Msg>, text: str, w: f32, style: ui.StyleId) {
+    v.text_box("about", shorter(text, letters_in(w, 1)), .Fill, .Fixed(20.0), style)
 }
 
 /// The name at the top of a row, and a few small words after it where there is room. Neither ever
@@ -58,21 +72,21 @@ priv fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, a
     let e = s.catalogue.entries[entry]
     let fits = s.fits(entry)
     let ground = focal(mut v, v.scope_id().child("entry"), ui.Style { radius: R_KEY, bg: if on { .Some(k.look.row_on) } else { .None }, hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on), clip_children: true })
-    let dim = v.style(ui.Style { opacity: if fits { 1.0 } else { 0.5 } })
+    let quiet = kit_for(k, !fits)
     v.row("entry", ui.Box { h: .Fixed(ENTRY_H), align: .Center, gap: 24.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
         v.on_click(.OpenMod(entry))
-        v.row("what", ui.Box { align: .Center, gap: 16.0, style: dim }) { mut v =>
-            icon(mut v, "block", s, e, ENTRY_ICON, k)
+        v.row("what", ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+            faded(mut v, !fits, k) { mut v => icon(mut v, "block", s, e, ENTRY_ICON, k) }
             // As tall as the picture, so that names line up with its top on every row. Where lines
             // are short there is one more of them.
             let across = summary_w(s, e, alone)
             let roomy = across >= 340.0
             v.col("words", ui.Box { h: .Fixed(if roomy { ENTRY_ICON } else { ENTRY_ICON + 20.0 }), gap: 4.0, style: k.clip }) { mut v =>
                 v.row("line", ui.Box { h: .Fixed(20.0), gap: 8.0, align: .End }) { mut v =>
-                    v.text("name", e.name, k.strong)
+                    v.text("name", e.name, quiet.strong)
                     v.text_box("kin", if alone || !fits || !roomy { kin(s, e, fits) } else { "by ${e.author}, ${kin(s, e, fits)}" }, .Fill, .Fixed(18.0), k.small)
                 }
-                v.text_box("summary", shorter(e.summary, letters_in(across, if roomy { 2 } else { 3 })), .Fill, .Fixed(if roomy { 40.0 } else { 60.0 }), k.soft)
+                v.text_box("summary", shorter(e.summary, letters_in(across, if roomy { 2 } else { 3 })), .Fill, .Fixed(if roomy { 40.0 } else { 60.0 }), quiet.soft)
             }
         }
         if wide(s.win) && e.pack { brought(mut v, s, [m.id.clone() for m in e.mods], k) }

@@ -33,13 +33,12 @@ priv fn State.text_in(s: State, f: Field) -> str {
 /// Whether Ctrl+Z takes back what the notice speaks of. Once something has been typed after it, the
 /// key belongs to the field, for as long as the keyboard is there.
 pub fn State.takes_back(s: State) -> bool {
-    let .Some(n) = s.notice else { return false }
-    n.undoes() && (s.wrote != n.serial || s.field_at(s.focus) is .None)
+    s.undoable() is .Some(n) && (n > s.wrote || s.field_at(s.focus) is .None)
 }
 
 /// Does what follows from another text in a field, which held `was` before.
 pub fn State.typed(mut s: State, f: Field, was: str) {
-    if s.notice is .Some(n) && s.text_in(f) != was { s.wrote = n.serial }
+    if s.text_in(f) != was { s.wrote = s.serial }
     match f {
         .Search => if s.search.value != was {
             s.settle_news()
