@@ -316,3 +316,35 @@ test "a link that brings another pack does not have it added by a press meant fo
     tell_it(mut s, .TakeCode)
     assert s.packs.len() == 1 && s.packs[0].name == "Summer"
 }
+
+test "a shared pack never moves one of the player's to another Minecraft" {
+    for small in [false, true] {
+        let s = State.open(sample(), [Pack { id: "p1", name: "Winter", game: "26.4.0", items: [item("ember")] }], 1_000_000)
+        if small { small_window(mut s) }
+        let link = "https://marrowmc.com/packs/shared/?name=Winter&mods=ember,vein"
+        s.offer(link)
+        s.enter(.Open)
+        s.offer(link)
+        let keys = offer_keys(s)
+        let w = plain_scene(s)
+        // Nothing offers to change it, and the page says why there will be two.
+        assert w.rect_of(keys.child("renew")) is .None && w.rect_of(keys.child("take")) is .Some(_)
+        assert s.twin_elsewhere(s.offered ?? assert false) == "26.4.0"
+        tell_it(mut s, .RenewCode)
+        assert s.packs.len() == 1 && s.packs[0].game == "26.4.0" && s.packs[0].items.len() == 1
+        s.offer(link)
+        tell_it(mut s, .Steady(s.hurried))
+        tell_it(mut s, .TakeCode)
+        assert s.packs.len() == 2 && s.packs.any({ p => p.name == "Winter" && p.game == "26.4.0" }) && s.packs.any({ p => p.name == "Winter 2" && p.game == GAME_LATEST })
+        // Now there is one on the same Minecraft, though it goes by another name, and the old one stays apart.
+        s.offer(link)
+        assert s.twin(s.offered ?? assert false) is .None
+    }
+    // The same for one from the registry.
+    let s = State.open(sample(), [], 1_000_000)
+    let starter = s.starter() ?? 99
+    let name = s.catalogue.entries[starter].name.clone()
+    let old = State.open(sample(), [Pack { id: "p1", name: name.clone(), game: "26.4.0" }], 1_000_000)
+    add(mut old, starter, mut ui.Cmds.new<Msg>(), true)
+    assert old.packs.len() == 2 && old.packs.any({ p => p.name == name && p.game == "26.4.0" && p.items.is_empty() }) && old.packs.any({ p => p.name == "${name} 2" && p.game == GAME_LATEST })
+}
