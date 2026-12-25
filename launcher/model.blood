@@ -250,12 +250,21 @@ pub fn Notice.undoes(n: Notice) -> bool { n.before is .Some(_) || !n.hid.is_empt
 /// not have it, or whoever looked away would never know.
 priv fn State.stays(s: State, n: Notice) -> bool { n.sticky || (n.news && s.news is .Some(_)) }
 
+/// Whether `new` keeps the same Retry target as `old`, when `old` had one.
+priv fn covers_retry(old: Option<Retry>, new: Option<Retry>) -> bool {
+    let .Some(a) = old else { return true }
+    let .Some(b) = new else { return false }
+    a.pack == b.pack && a.also == b.also && a.mods.len() == b.mods.len() && a.mods.all({ m => b.mods.any({ x => x.id == m.id && x.version == m.version }) })
+}
+
 /// Whether `o` still stands once `n` is said. What can be taken back and what waits for an answer
 /// does, unless the new one speaks of the same thing. A pack's earlier Undo would take back its later
 /// change too, so that one goes.
 priv fn State.outlasts(s: State, o: Notice, n: Notice) -> bool {
-    if (o.leads && n.leads) || (o.news && n.news) || (o.text == n.text && !o.undoes()) { return false }
+    if (o.leads && n.leads) || (o.news && n.news) { return false }
+    if o.text == n.text && !o.undoes() && (!s.stays(o) || s.stays(n)) && (!o.leads || n.leads) && (!o.news || n.news) && covers_retry(o.retry, n.retry) { return false }
     if o.before is .Some(a) && n.before is .Some(b) && a.id == b.id { return false }
+    if (!o.hid.is_empty() && o.hid == n.hid) || (!o.back.is_empty() && o.back == n.back) { return false }
     s.stays(o) || o.undoes()
 }
 
@@ -618,7 +627,7 @@ pub fn State.page_rolled(s: State) -> Option<Rolled> {
         .Pack if s.tab is .Mods => rolled_list(s.mods, s.turn)
         _ => s.rolled ?? return .None
     }
-    if r.turn == s.turn && r.most >= 1.0 { .Some(r) } else { .None }
+    if r.turn == s.turn && r.view > 0.0 && r.most >= 1.0 { .Some(r) } else { .None }
 }
 
 /// The print on the right of the Play page.

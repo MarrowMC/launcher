@@ -33,18 +33,24 @@ priv fn summary_w(s: State, e: Entry, alone: bool) -> f32 {
 }
 
 /// How many letters surely fit in `lines` of that width, with what is lost where a line breaks.
-priv fn letters_in(w: f32, lines: u64) -> u64 { (w * lines.to_f32() / 7.2).to_u64() - 8 * (lines - 1) }
+priv fn letters_in(w: f32, lines: u64) -> u64 {
+    if w <= 0.0 || lines == 0 { return 0 }
+    let all = (w * lines.to_f32() / 7.2).to_u64()
+    let lost = 8 * (lines - 1)
+    if all > lost { all - lost } else { 0 }
+}
 
 /// `text`, or its first words and three dots when it has more than `most` letters.
 priv fn shorter(text: str, most: u64) -> str {
     if text.len() <= most { return text.clone() }
+    if most < 3 { return "" }
     let cut = text[0..text.floor_char_boundary(most - 3)].clone()
     let end = cut.rfind(" ") ?? cut.len()
     "${cut[0..if end > 0 && cut.byte(end - 1) == ',' { end - 1 } else { end }]}..."
 }
 
 /// How wide the words of a row may be when `after` of it is for what stands behind them.
-priv fn words_w(win: ui.WindowInfo, after: f32) -> f32 { std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX) - ICON - 16.0 - after }
+priv fn words_w(win: ui.WindowInfo, after: f32) -> f32 { std.num.max(std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX) - ICON - 16.0 - after, 0.0) }
 
 /// One line about something, `w` wide, which ends at a word.
 priv fn line_about(mut v: ui.View<Msg>, text: str, w: f32, style: ui.StyleId) {

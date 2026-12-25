@@ -119,6 +119,7 @@ pub fn State.newer_here(s: State, id: str) -> Option<str> {
 /// Asks what a published pack holds, to be downloaded as soon as that is known.
 pub fn State.seek(mut s: State, entry: u64) {
     let e = s.catalogue.entries[entry].clone()
+    if e.pack { s.unsay { n => n.retry is .Some(r) && r.mods.is_empty() && r.also == e.id } }
     s.tickets += 1
     s.coming.push(Coming { n: s.tickets, name: e.name.clone(), ids: [id_of(e.id, e.pack)], seeks: true })
     s.errands.push(.Detail { id: e.id.clone(), pack: e.pack })
@@ -132,7 +133,7 @@ pub fn State.fetch(mut s: State, ix: u64, name: str, items: Vec<Item>, also: str
     let ids = [i.id.clone() for i in new]
     if !also.is_empty() { ids.push(also.clone()) }
     // Nothing is left to try again of what is on its way again.
-    s.unsay { n => n.retry is .Some(r) && r.all_of(ids) }
+    s.unsay { n => n.retry is .Some(r) && r.pack == pack && r.all_of(ids) }
     s.tickets += 1
     s.coming.push(Coming { n: s.tickets, name: name.clone(), pack: pack.clone(), game: game.clone(), marrow: marrow.clone(), ids, mods: [store.Wanted { id: i.id.clone(), version: i.version.clone() } for i in new] })
     s.gets.push(Get { n: s.tickets, pack, mods: wants(new), shaders: [i.clone() for i in new if is_shader(i.id)], game, marrow })

@@ -8,6 +8,7 @@ priv const HASTE_MS: i64 = 600
 priv const SETTLE_MS: i64 = 120
 
 priv fn say(mut s: State, mut cmds: ui.Cmds<Msg>, move text: str, move before: Option<Pack> = .None) {
+    if text.is_empty() { return }
     s.post(Notice { text, before })
     cmds.after(std.time.millis(NOTICE_MS), .Expire(s.serial))
 }
@@ -16,6 +17,7 @@ priv const TOO_MANY_HID: str = "You can hide at most ${HIDDEN_KEPT}. Bring some 
 
 /// Says that `hid` is out of the list, and that `around` has more like it.
 priv fn say_hid(mut s: State, mut cmds: ui.Cmds<Msg>, move text: str, hid: str, around: str = "", around_n: u64 = 0) {
+    if text.is_empty() { return }
     s.post(Notice { text, hid: hid.clone(), around: around.clone(), around_n })
     cmds.after(std.time.millis(NOTICE_MS), .Expire(s.serial))
 }
@@ -47,8 +49,7 @@ priv fn pack_id(s: State) -> str {
     let n = s.now
     loop {
         let id = "p${n}"
-        let taken = false
-        for p in s.packs { if p.id == id { taken = true } }
+        let taken = s.deleted.contains(id) || s.buried.any({ p => p.id == id }) || s.packs.any({ p => p.id == id })
         if !taken { return move id }
         n += 1
     }
@@ -310,8 +311,9 @@ priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.deleted.push(gone.id.clone())
     s.buried.retain { p => p.id != gone.id }
     s.buried.push(gone.clone())
-    // There is no page any more that says what was wrong with it.
-    if s.trouble is .Some(t) && t.id == gone.id { s.unseen = false }
+    // There is no page any more that says what was wrong with it, nor a pack to retry for.
+    if s.trouble is .Some(t) && t.id == gone.id { s.unseen = false; s.unsay { n => n.leads } }
+    s.unsay { n => n.retry is .Some(r) && r.pack == gone.id }
     s.trail.clear()
     s.tab = .Mods
     s.at = .None
@@ -417,6 +419,7 @@ priv fn undo(mut s: State, serial: u64) {
 priv fn answer_notice(mut s: State, serial: u64, how: NoticeKey, mut cmds: ui.Cmds<Msg>) {
     if s.answered_now { return }
     let .Some(n) = s.said_as(serial) else { return }
+    if (how is .Undo && !n.undoes()) || (how is .Retry && n.retry is .None) { return }
     s.answered_now = true
     cmds.after(std.time.millis(HASTE_MS), .Steady)
     if how is .Undo { undo(mut s, serial); return }
@@ -424,7 +427,7 @@ priv fn answer_notice(mut s: State, serial: u64, how: NoticeKey, mut cmds: ui.Cm
     if how is .Dismiss { return }
     let .Some(r) = n.retry else { return }
     if !r.mods.is_empty() { s.fetch_again(r) }
-    else if s.catalogue.find(r.also, true) is .Some(entry) { add(mut s, entry, mut cmds) }
+    else if !r.also.is_empty() && s.catalogue.find(r.also, true) is .Some(entry) { add(mut s, entry, mut cmds) }
 }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -519,7 +522,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let (around, n) = s.around(m.dir) ?? ("", 0)
             say_hid(mut s, mut cmds, "${m.name} is hidden.", m.id, around, n)
         }
-        .HideIn(dir) => {
+        .HideIn(dir) => if !s.answered_now {
+            s.answered_now = true
+            cmds.after(std.time.millis(HASTE_MS), .Steady)
             // The one hidden before is in there too, so one Undo brings back all of them.
             let one = ""
             for n in s.on_show() { if !n.hid.is_empty() && s.made.any({ m => m.id == n.hid && lies_in(m.dir, dir) }) { one = n.hid.clone() } }
@@ -691,7 +696,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.just = if s.focus.is_none() { s.packs[ix].id.clone() } else { "" }
             s.fetch_missing(ix)
         }
-        .ShowNews => s.show_news()
+        .ShowNews => if !s.answered_now {
+            s.answered_now = true
+            cmds.after(std.time.millis(HASTE_MS), .Steady)
+            s.show_news()
+        }
         .Sill(what) => s.sills.push(what)
         .Filter(kind) => {
             s.settle_news()
@@ -923,7 +932,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Undo => if s.undoable() is .Some(serial) { undo(mut s, serial) }
         .Answer(serial, how) => answer_notice(mut s, serial, how, mut cmds)
-        .Expire(serial) => s.unsay { n => n.serial == serial }
+        .Expire(serial) => if s.fading().contains(serial) { s.unsay { o => o.serial == serial } }
         .Play => play_seen(mut s, mut cmds)
         .EnterWorld(folder) => if is_save(folder) { play_seen(mut s, mut cmds, .World(folder)) }
         .CopyWorld(i) => s.copy_world(i)
