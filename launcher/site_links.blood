@@ -5,8 +5,8 @@ namespace launcher
 /// Whether this system can be told to open the links here at all.
 pub fn can_open_links() -> bool { std.os.target() is .Windows | .Linux }
 
-/// Where links open, as far as this launcher knows.
-@derive(Copy, Eq, Show) pub enum LinksGo { Here, Elsewhere, Nowhere }
+/// Where links open, as far as this launcher knows. `Untold` changes nothing that was known.
+@derive(Copy, Eq, Show) pub enum LinksGo { Here, Elsewhere, Nowhere, Untold }
 
 /// Who opens them now. `Unsure` is when the system did not say, and then nothing is changed.
 @derive(Copy, Eq, Show) priv enum Holder { Nobody, Me, Other, Unsure }
@@ -18,8 +18,8 @@ priv fn in_usual_home() -> bool needs { std.sys.Env } { (std.sys.Env.var_non_emp
 /// Takes the links on the first start, or again after this launcher has moved. Whoever turned them
 /// off is not asked about them again, and those of another launcher are left alone.
 priv fn meet_links(had: str) -> News needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if !can_open_links() { return .Say("") }
-    let me = std.sys.Process.self_path() ?? return .Say("")
+    if !can_open_links() { return .Linked { to: .Untold, why: "" } }
+    let me = std.sys.Process.self_path() ?? return .Linked { to: .Untold, why: "" }
     match links_holder(me) {
         .Me => .Linked { to: .Here, why: "" }
         .Nobody => .Linked { to: if hold_links(me) { .Here } else { .Nowhere }, why: "" }
@@ -29,7 +29,7 @@ priv fn meet_links(had: str) -> News needs { std.sys.Env, std.sys.Fs, std.sys.Pr
             let moved = !had.is_empty() && had != me && is_safe_file(had) && links_holder(had) is .Me && !(std.sys.Fs.exists(had) ?? true)
             .Linked { to: if !moved { .Elsewhere } else if hold_links(me) { .Here } else { .Nowhere }, why: "" }
         }
-        .Unsure => .Say("")
+        .Unsure => .Linked { to: .Untold, why: "" }
     }
 }
 
@@ -176,7 +176,21 @@ priv fn linux_drop() -> bool needs { std.sys.Env, std.sys.Fs } {
 
 /// As the launcher starts: on the very first start, or when links are to open here.
 pub fn State.meet_links(mut s: State, first: bool) {
-    if first || !s.settings.links.is_empty() { s.errands.push(.MeetLinks { had: s.settings.links.clone() }) }
+    if !first && s.settings.links.is_empty() { return }
+    s.linking = true
+    s.errands.push(.MeetLinks { had: s.settings.links.clone() })
+}
+
+/// Has links open here, or no longer. Errands run beside each other, so the system is told one thing
+/// at a time, and the last press is what holds.
+pub fn State.turn_links(mut s: State, on: bool) {
+    s.settings.links = if on { s.program.clone() } else { "" }
+    s.links_away = false
+    if s.linking { s.link_next = .Some(on) } else {
+        s.linking = true
+        s.errands.push(.Link(on))
+    }
+    s.errands.push(.Settle(s.settings.clone()))
 }
 
 /// Whether links open in this launcher.
@@ -185,6 +199,14 @@ pub fn State.linked(s: State) -> bool { !s.settings.links.is_empty() && s.settin
 /// Takes in what became of the links. Those that another launcher took stay wished for, and are
 /// only no longer said to open here.
 pub fn State.take_links(mut s: State, to: LinksGo, why: str) {
+    s.linking = false
+    if std.mem.take(mut s.link_next) is .Some(on) {
+        // Another press came meanwhile, so this answer is old.
+        s.linking = true
+        s.errands.push(.Link(on))
+        return
+    }
+    if to is .Untold { return }
     s.links_away = to is .Elsewhere
     let links = if to is .Here { s.program.clone() } else { "" }
     // Those that the system did not give as the launcher started stay wished for too.

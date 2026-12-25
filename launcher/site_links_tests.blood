@@ -172,3 +172,25 @@ test "links open here from the first start, and stay off for whoever turned them
         assert !s.linked() && s.settings.links == "/new/marrow"
     }
 }
+
+test "the last press on the switch for links holds, however fast the ones before it were" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.program = "/new/marrow"
+    for on in [true, false, true, false] { tell_it(mut s, .Links(on)) }
+    // Two errands can run at once, so only one of these is under way.
+    let told = [on for e in s.errands if e is .Link(on)]
+    assert told == [true] && !s.linked()
+    s.errands.clear()
+    s.take_links(.Here, "")
+    assert !s.linked() && s.settings.links.is_empty()
+    assert s.errands.len() == 1 && s.errands[0] is .Link(false)
+    s.errands.clear()
+    s.take_links(.Nowhere, "")
+    assert !s.linked() && !s.linking && s.errands.is_empty()
+    // The question at the start counts too, and is over also when the system said nothing.
+    s.meet_links(true)
+    tell_it(mut s, .Links(true))
+    assert ![e is .Link(_) for e in s.errands].contains(true)
+    s.take_links(.Untold, "")
+    assert s.errands.any({ e => e is .Link(true) })
+}
