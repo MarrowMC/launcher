@@ -90,6 +90,18 @@ test "how far a download is, and the line up to the version in use, can be told 
     assert contrast(full, rest) >= MARKS
 }
 
+test "a mod that does not build or crashes while the game runs says so in red, until it is well again" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "own", name: "Own", version: "1", dir: "/me/dev/own" }] }], 1_000_000)
+    s.playing = .Some(Playing { id: "p1", at: .Running })
+    let line = page_id().child("home").child("words").child("top").child("said").child("room").child("latest")
+    let wrong = smith.Mistake { message: "no" }
+    let all: [(smith.Said, bool)] = [(.Building, false), (.Failed(wrong.clone()), true), (.Redrawn { ms: 900 }, true), (.Swapped { ms: 900 }, false), (.Trapped { what: wrong, paused: true }, true), (.NeedsRestart { why: "Blocks changed." }, false)]
+    for (said, bad) in all {
+        s.hear(.Tried { dir: "/me/dev/own", said: said.clone() })
+        assert painted(plain_scene(s), line).color == .Some(if bad { s.look.danger } else { s.look.bone })
+    }
+}
+
 test "every picture and what stands for one has the same corners as a key" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, art: "dusk", items: [Item { id: "ember", name: "Ember", version: "1.0.0" }, Item { id: "own", name: "Own", version: "1", dir: "/me/dev/own" }] }], 1_000_000)
     s.show_pack(0)

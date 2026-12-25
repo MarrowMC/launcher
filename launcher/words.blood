@@ -725,26 +725,30 @@ priv fn State.tried(mut s: State, dir: str, w: smith.Said) {
     let name = dir.clone()
     for p in s.packs { for i in p.items { if i.dir == dir { name = i.name.clone() } } }
     match w {
-        .Watching => s.latest = "Save ${name}, and it changes in the game."
-        .Building => s.latest = "Building ${name}."
+        .Watching => { s.latest_bad = false; s.latest = "Save ${name}, and it changes in the game." }
+        .Building => { s.latest_bad = false; s.latest = "Building ${name}." }
         .Swapped { ms } => {
             let _ = s.broken.remove(dir)
+            s.latest_bad = false
             s.latest = "${name} is up to date, ${ms / 1_000}.${ms % 1_000 / 100} s after you saved."
         }
         // Code that is broken stays so, whatever was drawn since.
-        .Redrawn { ms } => if s.broken.lookup(dir) is .None { s.latest = "${name} is up to date, ${ms / 1_000}.${ms % 1_000 / 100} s after you saved." }
+        .Redrawn { ms } => if s.broken.lookup(dir) is .None { s.latest_bad = false; s.latest = "${name} is up to date, ${ms / 1_000}.${ms % 1_000 / 100} s after you saved." }
         .Failed(m) => {
             let a = (smith.Error.Mistake(m.clone())).advice()
             s.broken.insert(dir.clone(), m.placed())
+            s.latest_bad = true
             s.latest = "${name}: ${a.said} ${a.todo}"
         }
         .Trapped { what, paused } => {
             let at = if what.file.is_empty() { "" } else if what.line == 0 { " in ${what.file}" } else { " in ${what.file}, line ${what.line}" }
             s.broken.insert(dir.clone(), "Crashed in the game${at}: ${what.message}")
+            s.latest_bad = true
             s.latest = if paused { "${name} crashed${at} and is off until you save a fix." } else { "${name} crashed${at}. The game goes on." }
         }
         .NeedsRestart { why } => {
             s.old_code = true
+            s.latest_bad = false
             s.latest = why.clone()
         }
     }
