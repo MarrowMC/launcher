@@ -14,7 +14,7 @@ In development. The first version, `0.0.1`, is being prepared. `CHANGELOG.md` sa
   Not every mod has one yet. The launcher builds only the mods you are making yourself.
 - **Sign-in:** for testing only. `packages/account/stand_in.blood` uses Minecraft's own client ID and has to be
   replaced by one of Marrow's, approved by Microsoft, before anything here is public.
-- **Updating itself:** the launcher's half is written and is off. It has no address to ask and no key to trust yet.
+- **Updating itself:** signed releases check for Ed25519-verified updates when stamped with a build number, origin and public key. Development builds never check, and `MARROW_DISABLE_UPDATES=1` turns checks off.
 
 ## Signing in
 
@@ -107,3 +107,5 @@ file describes. Other live tests say in their comments what they need.
 ## Licence
 
 MIT. Fonts and pictures from others are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
