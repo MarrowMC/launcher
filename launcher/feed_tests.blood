@@ -91,3 +91,46 @@ test "a version that is not built yet does not take the one before it away" {
     if glow_page(true) is .Some(e) { new.tell(e) }
     assert new.entries[0].version() == "0.0.3" && new.entries[0].ready == .Some(false)
 }
+
+priv fn duo_index(v: str, builds: str) -> Vec<Entry> { (read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"packs\":[{\"id\":\"duo\",\"name\":\"Duo\",\"latest\":\"${v}\",\"mod_count\":2,\"builds\":[${builds}]}]}") ?? Feed { schema: 1 }).entries() }
+priv fn duo_version(v: str, glow: str, yanked: bool) -> str { "{\"version\":\"${v}\",\"mc\":\"26.4.1\",\"yanked\":${yanked},\"mods\":[{\"id\":\"glow\",\"version\":\"${glow}\"}]}" }
+priv fn duo_page(yanked: bool) -> Option<Entry> { read_entry("{\"schema\":1,\"id\":\"duo\",\"name\":\"Duo\",\"mc\":\"26.4.1\",\"versions\":[${duo_version("0.0.7", "0.0.4", yanked)},${duo_version("0.0.8", "0.0.5", false)}]}", true) }
+
+test "the list this ships with says what its packs are built for" {
+    provide { std.sys.SystemFs } {
+        let feed = read_feed(std.sys.Fs.read_text("launcher/catalogue.json") ?? "") ?? Feed { schema: 1 }
+        assert !feed.packs.is_empty()
+        for p in feed.packs { assert p.builds is .Some(on) && on.contains("windows-x86_64") && on.contains("linux-x86_64") }
+    }
+}
+
+test "a pack stays at the version anybody can play until the mods of its next one are built" {
+    let on = "\"${store.this_system()}\""
+    let c = Catalogue.from(duo_index("0.0.7", on)).renewed(duo_index("0.0.8", ""))
+    assert c.entries[0].version() == "0.0.7" && c.entries[0].ready == .Some(true)
+    // Its page lists the new one first, and does not say that nobody can play it yet.
+    if duo_page(false) is .Some(e) { c.tell(e) }
+    let now = c.entries[0].clone()
+    assert now.version() == "0.0.7" && now.ready == .Some(true) && now.known() && now.count == 1
+    assert now.mods[0].version == "0.0.4" && now.releases[0].version == "0.0.8"
+    let s = State.open(c.clone(), [], 1_000_000)
+    assert s.standing(0) is .Add && s.published(0).items[0].version == "0.0.4" && s.published(0).from_at == "0.0.7"
+    // Asked again it says the same, and moves on by itself once the builds are there.
+    let still = c.renewed(duo_index("0.0.8", ""))
+    assert still.entries[0].version() == "0.0.7" && still.entries[0].mods[0].version == "0.0.4"
+    let done = still.renewed(duo_index("0.0.8", on))
+    assert done.entries[0].version() == "0.0.8" && done.entries[0].mods[0].version == "0.0.5" && done.entries[0].known()
+    if duo_page(false) is .Some(e) { done.tell(e) }
+    assert done.entries[0].version() == "0.0.8" && done.entries[0].mods[0].version == "0.0.5"
+    // A cached page older than the held version does not forget which newer one is unbuilt.
+    let old_json = "{\"schema\":1,\"id\":\"duo\",\"name\":\"Duo\",\"mc\":\"26.4.1\",\"versions\":[${duo_version("0.0.6", "0.0.3", false)}]}"
+    let .Told { entry: cached, more: true } = told(old_json, "duo", true, true) else { assert false; return }
+    let via_cache = still.clone()
+    via_cache.tell(cached)
+    assert via_cache.entries[0].version() == "0.0.7" && via_cache.entries[0].ready == .Some(true) && !via_cache.entries[0].known()
+    if duo_page(false) is .Some(e) { via_cache.tell(e) }
+    assert via_cache.entries[0].version() == "0.0.7" && via_cache.entries[0].ready == .Some(true) && via_cache.entries[0].mods[0].version == "0.0.4"
+    // One that was taken back is not kept, and the unbuilt version stays marked unready.
+    if duo_page(true) is .Some(e) { still.tell(e) }
+    assert still.entries[0].version() == "0.0.8" && still.entries[0].ready == .Some(false)
+}

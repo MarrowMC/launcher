@@ -10,7 +10,7 @@ priv const MEDIA: str = "https://marrowmc.com/media/"
 @derive(std.Json)
 pub struct Upstream { pub name: str = "", pub repo: str = "", pub url: str = "", pub license: str = "" }
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct PartOf { pub id: str, pub version: str = "" }
 
 @derive(std.Json)
@@ -192,7 +192,7 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
             latest_caps = v.caps.clone() ?? []
             latest_pc = v.needs_pc_access
         }
-        releases.push(Release { version: line(v.version, 32), notes: line(v.notes, PART_MAX), at: line(v.released, 10), game: v.mc.clone(), asks: r_asks, reaches_out: r_out, has_caps })
+        releases.push(Release { version: line(v.version, 32), notes: line(v.notes, PART_MAX), at: line(v.released, 10), game: v.mc.clone(), mods: [m.clone() for m in v.mods if pack && is_id(m.id)], asks: r_asks, reaches_out: r_out, has_caps })
     }
     let shots: Vec<Shot> = []
     for s in l.shots {
@@ -265,13 +265,33 @@ pub fn Feed.entries(f: Feed) -> Vec<Entry> {
 pub fn Entry.over(e: Entry, was: Entry) -> Entry {
     let n = e.clone()
     // The index has a newer version that is not built for this computer yet. The one before it is,
-    // and stays the newest here. The mod's own page, which has its versions, knows better.
-    if !e.pack && e.releases.is_empty() && n.ready == .Some(false) && was.ready == .Some(true) && newer(n.version(), was.version()) {
+    // and stays the newest here. A mod's own page, which has its versions, knows better.
+    if e.releases.is_empty() && n.ready == .Some(false) && was.ready == .Some(true) && newer(n.version(), was.version()) {
+        if e.pack { n.unbuilt = n.version(); n.count = was.count }
         n.latest = was.version()
         n.ready = .Some(true)
         n.schemas = was.schemas.clone()
         if !was.asks.is_empty() { n.asks = was.asks.clone() }
         n.reaches_out = n.reaches_out || was.outside()
+    }
+    // A pack's page does not say what is built. As long as the index has not said otherwise, it stays
+    // at the version before, with the mods of that one.
+    if e.pack && !e.releases.is_empty() && !was.unbuilt.is_empty() {
+        let held = e.held(was.version())
+        if !held.is_empty() {
+            n.unbuilt = was.unbuilt.clone()
+            n.latest = was.version()
+            n.ready = was.ready
+            n.count = held.len()
+            n.mods = move held
+        } else if e.latest.is_empty() {
+            // A cached page older than the index must not forget which newer version is unbuilt.
+            n.unbuilt = was.unbuilt.clone()
+            n.latest = was.version()
+            n.ready = was.ready
+        } else if n.ready is .None && n.version() == was.unbuilt {
+            n.ready = .Some(false)
+        }
     }
     if n.games[0].is_empty() { n.games = was.games.clone() }
     if n.ready is .None && n.version() == was.version() { n.ready = was.ready }
@@ -288,6 +308,7 @@ pub fn Entry.over(e: Entry, was: Entry) -> Entry {
     }
     if !n.reach().is_empty() { n.reaches_out = true }
     if n.releases.is_empty() { n.releases = was.releases.clone() }
+    if n.pack && n.mods.is_empty() { n.mods = n.held(n.version()) }
     if n.mods.is_empty() { n.mods = was.mods.clone(); if n.count == 0 { n.count = was.count } }
     if n.source.is_empty() { n.source = was.source.clone() }
     if n.upstream is .None { n.upstream = was.upstream.clone() }
