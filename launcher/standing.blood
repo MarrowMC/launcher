@@ -56,6 +56,8 @@ pub fn State.here_at(s: State, id: str, version: str) -> bool {
 pub fn State.waits(s: State, entry: u64) -> bool {
     let e = s.catalogue.entries[entry]
     if e.pack { return e.ready == .Some(false) }
+    // What is inside Bloodstream comes with it, and not before it.
+    if is_built_in(e.id) { return !s.waits_for(BLOODSTREAM).is_empty() && !(s.at is .Some(at) && s.packs[at].items.any({ i => i.id == BLOODSTREAM && !i.dir.is_empty() })) }
     !s.waits_for(e.id).is_empty()
 }
 
@@ -100,8 +102,7 @@ pub fn State.standing(s: State, entry: u64) -> Standing {
     }
     if !s.fits(entry) { return .Wrong }
     if s.at is .Some(at) && s.packs[at].index(e.id) is .Some(i) { return if s.packs[at].items[i].on { .Held } else { .Off } }
-    // What is inside Bloodstream comes with it.
-    if !is_built_in(e.id) && s.waits(entry) { .Waits } else { .Add }
+    if s.waits(entry) { .Waits } else { .Add }
 }
 
 /// The version of `id` in the pack that things go to.
