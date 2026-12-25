@@ -1076,9 +1076,12 @@ priv fn State.print_key(s: State) -> Option<str> {
     if !(s.page is .Home) { return .None }
     let .Some(ix) = s.at else { return .None }
     let size = print_size(s.win)
-    let dot = dots(s.scale()).to_f32() / s.scale()
+    let px = dots(s.scale())
+    let dot = px.to_f32() / s.scale()
+    // No print is made past a size. In a window larger than that it has fewer dots, a little larger.
+    let fit = std.num.min((PRINT_MAX / px).to_f32() * dot / std.num.max(size.w, size.h), 1.0)
     let ink = if s.runs(ix) && s.playing is .Some(p) && p.at is .Running { "@live" } else { "@print" }
-    .Some("${s.packs[ix].art}:${(size.w / dot).to_u64()}x${(size.h / dot).to_u64()}${ink}")
+    .Some("${s.packs[ix].art}:${(size.w * fit / dot).to_u64()}x${(size.h * fit / dot).to_u64()}${ink}")
 }
 
 /// Asks for that print, one at a time, so dragging the window's edge never queues a hundred.
