@@ -360,3 +360,22 @@ test "a mod's page says which version the pack has, and updates that one alone" 
     tell_it(mut s, .Undo)
     assert s.packs[0].items[0].version == "0.0.1"
 }
+
+test "a mod nobody can download yet says so once, and why, where the pack stands for others" {
+    let s = page_of("rift")
+    let key = page_id().child("about").child("stays").child("column").child("key")
+    let (into, why) = (key.child("into").child("quiet"), key.child("aside").child("why"))
+    let rift = s.catalogue.find("rift") ?? 99
+    assert why_waits(s, rift).is_empty() && plain_scene(s).rect_of(into) is .Some(_)
+    s.later.insert("rift", "Not ready to play yet")
+    assert s.standing(rift) is .Waits && why_waits(s, rift) == "Nothing to download yet"
+    let w = plain_scene(s)
+    assert w.rect_of(into) is .Some(_) && w.rect_of(why) is .None
+    s.later.insert("rift", "Not released yet")
+    assert why_waits(s, rift) == "Not released yet"
+    // Next to the choice of pack it has a line of its own.
+    tell_it(mut s, .IntoNew)
+    tell_it(mut s, .IntoNew)
+    let two = plain_scene(s)
+    assert s.at_choice() is .Some(_) && two.rect_of(into) is .None && two.rect_of(why) is .Some(_)
+}
