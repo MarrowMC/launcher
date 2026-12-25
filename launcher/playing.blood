@@ -104,11 +104,35 @@ priv fn get_rest(home: str, on: str) needs { net.Net, game.Machine, std.sys.Env,
     steps.release()
 }
 
+/// How often a windowless sound download checks that the game it serves still runs.
+priv const REST_LOOK_NS: u64 = 1_000_000_000
+
+priv fn watch_running(home: str, id: str, done: std.sync.Channel<()>, off: std.tasks.CancelToken, every_ns: u64 = REST_LOOK_NS)
+    needs { std.sys.Fs, game.Machine, std.tasks.Tasks } {
+    loop {
+        match done.recv_timeout(every_ns) {
+            .Err(.Timeout) => if !runs_already(home, id) { off.cancel(); return }
+            _ => return
+        }
+    }
+}
+
 /// The same for the game in pack `id` that was left running when the window closed. Closing breaks off
 /// every request and cancels the scope they were made in, so this is called once that scope is over.
-/// The launcher stays for it without a window, unless the game has ended already.
+/// The launcher stays for it without a window, and stops if the game ends meanwhile.
 pub fn get_rest_after(home: str, id: str, on: str) needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    if runs_already(home, id) { get_rest(home, on) }
+    if !runs_already(home, id) { return }
+    let done = std.sync.Channel.new<()>(1)
+    let stop = done.sink()
+    scope {
+        let off = std.tasks.scope_token()
+        let watcher = fork { watch_running(home, id, done, off) }
+        get_rest(home, on)
+        stop.close()
+        let _ = watcher.join()
+    }
+    stop.release()
+    done.release()
 }
 
 priv fn get_game(home: str, s: Start, p: Pick, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> game.Ready

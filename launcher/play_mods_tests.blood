@@ -628,6 +628,29 @@ test "the game's sounds still come when closing the window broke them off" {
     for (n, why, note, came, asks) in cases {
         provide { FakeSite.Live, Broken(n, why), std.sys.MemFs, Noon, std.sys.Env.Empty, std.sys.Clock.Live, std.tasks.PoolTasks } { assert sounds_after(note)? == (false, came, asks) }
     }
+    // Ending the game mid-download cancels the fresh scope; finishing while it runs does not.
+    provide { std.sys.MemFs, Noon, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/m/instances/p1")?
+        std.sys.write_text("/m/instances/p1/running.txt", "7 noon")?
+        let done = std.sync.Channel.new<()>(1)
+        let stop = done.sink()
+        stop.close()
+        let kept = scope {
+            watch_running("/m", "p1", done, std.tasks.scope_token(), 10_000_000)
+            std.tasks.scope_cancelled()
+        }
+        stop.release()
+        done.release()
+        assert !kept
+        std.sys.write_text("/m/instances/p1/running.txt", "8 noon")?
+        let open = std.sync.Channel.new<()>(1)
+        let halted = scope {
+            watch_running("/m", "p1", open, std.tasks.scope_token(), 10_000_000)
+            std.tasks.scope_cancelled()
+        }
+        open.release()
+        assert halted
+    }
 }
 
 test "a crash over a missing or damaged game file has the next Play replace it" {
