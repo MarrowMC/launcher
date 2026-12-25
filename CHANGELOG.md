@@ -34,6 +34,7 @@ The plain `.zip` files for Linux and macOS are what the launcher updates itself 
 
 - On Linux a world has only been played in a test without a real graphics card or desktop.
 - On a Mac the launcher opens, but playing with it has not been tried yet. Links from marrowmc.com do not open in it there.
+- On a Mac, macOS will ask for your login password when you play for the first time after an update. Press "Always Allow".
 - Updating itself has only been tried with a test service, because this is the first version there is.
 - Not every mod in the registry is ready to play. The launcher says which are not.
 - Building your own mods needs Blood and clang on your computer.
