@@ -234,7 +234,7 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let trouble: Option<Trouble> = match s.trouble { .Some(t) if t.id == p.id => .Some(Trouble { id: t.id.clone(), said: t.said.clone(), todo: t.todo.clone(), log: t.log.clone(), fix: t.fix.clone() }), _ => .None }
     let now: Option<Playing> = match s.playing { .Some(q) if q.id == p.id => .Some(Playing { id: q.id.clone(), at: q.at, got: q.got, since: q.since, stopping: q.stopping }), _ => .None }
     let cure = match trouble { .Some(t) => if wide(s.win) { s.cure(p, t.fix) } else { s.short_cure(p, t.fix) }, .None => "" }
-    let asks = trouble is .Some(t) && t.asks()
+    let asks = now is .None && trouble is .Some(t) && t.asks()
     let again = !cure.is_empty() && !asks && !(trouble is .Some(t) && t.fix is .Back { .. })
     let line = match now { .Some(q) => doing(s, q), .None => match trouble { .Some(t) => t.said.clone(), .None => about(s, p) } }
     let long = is_long(s.win, p.name)
@@ -332,7 +332,7 @@ priv fn first(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
         v.text("title", "Ready to play.", k.title)
         v.col("say", ui.Box { max_w: ASIDE_W }) { mut v => v.text("line", e.summary, k.soft) }
-        if s.catalogue.find(e.suggests) is .Some(at) {
+        if s.catalogue.find(e.suggests) is .Some(at) && s.catalogue.entries[at].runs_on(GAME_LATEST) {
             v.row("look", ui.Box { h: .Fixed(28.0), align: .Center, gap: 12.0 }) { mut v =>
                 switch(mut v, "on", "With the ${s.catalogue.entries[at].name} shader", s.with_look, k, .WithLook(!s.with_look))
                 v.text("words", "With the ${s.catalogue.entries[at].name} shader", k.soft)
@@ -342,7 +342,8 @@ priv fn first(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
         v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
             let label = "Play ${e.name}"
             // As wide while it looks up what is in the pack, so that nothing beside it moves.
-            let w = std.num.max(HERO_W, label.len().to_f32() * HERO_LETTER + HERO_AIR)
+            let max_w = std.num.max(page_w(s.win) - 2.0 * EDGE - 160.0, HERO_W)
+            let w = std.num.min(std.num.max(HERO_W, label.len().to_f32() * HERO_LETTER + HERO_AIR), max_w)
             let name = id_of(e.id, true)
             if s.coming.find_index({ c => c.seeks && c.ids.contains(name) }) is .Some(i) { busy(mut v, s.just == e.id, s.coming[i], w, HERO_H, k) }
             else {

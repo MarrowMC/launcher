@@ -40,11 +40,25 @@ pub fn State.is_still(s: State, on: ui.Id) -> bool {
         let list = page_id().child("body").child("room").child("results").child("list")
         for row in 0..s.own.len() { if on == list.index(row).child("zip").index(s.own[row]) { return true } }
     }
-    if s.page is .Pack && s.tab is .Mods && s.at is .Some(ix) && ix < s.packs.len() {
-        let list = page_id().child("mods").child("list")
-        for row in 0..s.inside.len() {
-            let i = s.inside[row]
-            if i < s.packs[ix].items.len() && on == list.index(row).child("mod").index(i) { return s.packs[ix].items[i].dir.is_empty() && s.catalogue.find(s.packs[ix].items[i].id) is .None }
+    if s.page is .Pack && s.at is .Some(ix) && ix < s.packs.len() {
+        match s.tab {
+            .Mods => {
+                let list = page_id().child("mods").child("list")
+                for row in 0..s.lines.len() {
+                    if s.lines[row] is .Of(i) && i < s.packs[ix].items.len() && on == list.index(row).child("mod").index(i) {
+                        return s.packs[ix].items[i].dir.is_empty() && s.catalogue.find(s.packs[ix].items[i].id) is .None
+                    }
+                }
+            }
+            .Versions => {
+                let all = page_id().child("versions").child("all")
+                for i in 0..s.packs[ix].versions.len() { if on == all.child("version").index(i) { return true } }
+            }
+            .Worlds => {
+                let all = page_id().child(turn_key("saves", s.turn)).child("all")
+                for i in 0..s.others.len() { if on == all.child("other").index(i) { return true } }
+            }
+            .Setup => {}
         }
     }
     false

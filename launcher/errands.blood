@@ -215,32 +215,113 @@ priv fn visit(url: str) needs { std.sys.Env, std.sys.Process } {
     hand_on(cmd)
 }
 
-/// A log as it may be sent to somebody else: without the word that lets a player into the game, and
-/// without the name of their own folder.
-priv fn sendable(text: str, user: str) -> str {
-    let out = text.clone()
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn is_token_sep(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '"' || b == '\'' || b == '\\' || b == ',' || b == '=' || b == ':'
+}
+
+priv fn is_token_end(b: u8) -> bool {
+    b <= ' ' || b == '"' || b == '\'' || b == '\\' || b == ',' || b == ']' || b == '}' || b == ')' || b == '&'
+}
+
+/// Replaces the value after each ASCII case-insensitive `key` at a word boundary with `<token>` in
+/// one pass. When `spaced`, `key` must be followed by a space or tab (for auth schemes).
+priv fn scrub_key(text: str, key: str, spaced: bool) -> str {
+    let low = std.text.ascii_lower_str(text)
+    let out = ""
     let at: u64 = 0
     loop {
-        let from = (out.find_from(PASS_FLAG, at) ?? break) + PASS_FLAG.len()
-        // Between the two is a space, or the quotes and commas of a list.
-        let start = from
-        while start < out.len() && (out.byte(start) == ' ' || out.byte(start) == '"' || out.byte(start) == ',' || out.byte(start) == '=') { start += 1 }
+        let hit = low.find_from(key, at) ?? break
+        let after = hit + key.len()
+        let before_ok = hit == 0 || !is_word_byte(text.byte(hit - 1))
+        let after_ok = if spaced {
+            after < text.len() && (text.byte(after) == ' ' || text.byte(after) == '\t')
+        } else {
+            after == text.len() || !is_word_byte(text.byte(after))
+        }
+        if !before_ok || !after_ok {
+            out.push(text[at..after])
+            at = after
+            continue
+        }
+        let start = after
+        while start < text.len() && (if spaced { text.byte(start) == ' ' || text.byte(start) == '\t' } else { is_token_sep(text.byte(start)) }) { start += 1 }
         let end = start
-        while end < out.len() && out.byte(end) > ' ' && out.byte(end) != '"' && out.byte(end) != ',' { end += 1 }
-        out = "${out[0..start]}<token>${out[end..]}"
-        at = start
+        while end < text.len() && !is_token_end(text.byte(end)) { end += 1 }
+        out.push(text[at..start])
+        out.push("<token>")
+        at = end
     }
-    if user.is_empty() || user == "/" { return move out }
-    let back = user.replace("/", "\\")
-    // As an address of a file, a space and any letter beyond plain ones is a code in it.
-    let coded = ""
-    std.url.encode_component(mut coded, user)
-    coded = coded.replace("%2F", "/").replace("%3A", ":")
-    for dir in [back.replace("\\", "\\\\"), back, user.clone(), coded] { out = out.replace(dir, "~") }
+    if at == 0 { return text.clone() }
+    out.push(text[at..])
     move out
 }
 
-priv const PASS_FLAG: str = "--accessToken"
+/// Replaces every ASCII case-insensitive occurrence of `needle` in `text` with `with` in one pass.
+priv fn replace_ascii_ci(text: str, needle: str, with: str) -> str {
+    if needle.is_empty() { return text.clone() }
+    let low = std.text.ascii_lower_str(text)
+    let want = std.text.ascii_lower_str(needle)
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let hit = low.find_from(want, at) ?? break
+        out.push(text[at..hit])
+        out.push(with)
+        at = hit + want.len()
+    }
+    if at == 0 { return text.clone() }
+    out.push(text[at..])
+    move out
+}
+
+/// A log as it may be sent to somebody else: without sign-in or bearer tokens, and without the name
+/// of the player's own folder.
+priv fn sendable(text: str, user: str) -> str {
+    let out = text.clone()
+    for key in SECRET_KEYS { out = scrub_key(out, key, false) }
+    for scheme in SECRET_SCHEMES { out = scrub_key(out, scheme, true) }
+    let clean = user.replace("\\", "/")
+    while clean.len() > 1 && clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
+    let win = clean.len() >= 2 && clean.byte(1) == ':'
+    if clean.is_empty() || clean == "/" || (win && clean.len() == 2) { return move out }
+    let back = clean.replace("/", "\\")
+    // As an address of a file, a space and any letter beyond plain ones is a code in it.
+    let coded_raw = ""
+    std.url.encode_component(mut coded_raw, clean)
+    let coded_colon = coded_raw.replace("%2F", "/")
+    let coded = coded_colon.replace("%3A", ":")
+    for dir in [back.replace("\\", "\\\\"), back, clean] {
+        out = if win { replace_ascii_ci(out, dir, "~") } else { out.replace(dir, "~") }
+    }
+    for dir in [coded_colon, coded] { out = replace_ascii_ci(out, dir, "~") }
+    move out
+}
+
+/// Reads a regular log file inside `<home>/instances` without following symlinks on the file or any
+/// directory between it and `instances`.
+priv fn read_log(home: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let root = plain_dir("${home}/instances")
+    if !is_safe_file(path) || !lies_in(path, root) || !is_real_dir(root) { return .None }
+    let cur = std.path.parent(plain_dir(path)) ?? return .None
+    let root_key = if std.os.windows() { std.text.ascii_lower_str(root) } else { root.clone() }
+    loop {
+        let cur_key = if std.os.windows() { std.text.ascii_lower_str(cur) } else { cur.clone() }
+        if cur_key == root_key { break }
+        if !lies_in(cur, root) || !is_real_dir(cur) { return .None }
+        let up = std.path.parent(cur) ?? return .None
+        if up == cur { return .None }
+        cur = move up
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, LOG_COPIED_MAX) ?? return .None
+    .Some(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+priv const SECRET_KEYS: [str; 6] = ["accesstoken", "access_token", "refreshtoken", "refresh_token", "id_token", "client_secret"]
+priv const SECRET_SCHEMES: [str; 2] = ["bearer", "xbl3.0"]
 
 /// Draws the card in a second, hidden launcher, so it is the same card at one size on every screen.
 /// The file itself is the proof that it worked, and it must read back.
@@ -432,11 +513,11 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 .Ok(folder) => .CopiedWorld { from: from.clone(), into: into.clone(), folder: folder.clone(), why: "" }
                 .Err(why) => .CopiedWorld { from: from.clone(), into: into.clone(), folder: "", why: why.clone() }
             }
-            .Worn(id) => {
+            .Worn(id) => if is_pack_id(id) && is_real_dir("${home}/instances") && is_real_dir(pack_dir(home, id)) {
                 let of = pack_dir(home, id)
                 let placed = read_placed(of) ?? Placed {}
                 .Wore { id: id.clone(), look: game.chosen_look(read_choice_text(of) ?? ""), among: placed.on ?? [] }
-            }
+            } else { .Wore { id: id.clone(), look: .Other, among: [] } }
             .Shots(id) => .Took { id: id.clone(), shots: find_shots(home, id) }
             .Copy { code, art } => .Say(if copy_card(home, code, art) { "Picture copied. Paste it into a chat." } else { "Could not copy the picture. Save it instead." })
             .Held { asked } => copied(home, asked)
@@ -450,7 +531,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 reveal(path)
                 .Say("")
             }
-            .CopyLog(path) => try { .Log(sendable(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(path, LOG_COPIED_MAX)?.view_of()), user_dir())) } catch { std.sys.IoError { .. } => .Say("Could not read the log. Open it instead.") }
+            .CopyLog(path) => match read_log(home, path) { .Some(text) => .Log(sendable(text, user_dir())), .None => .Say("Could not read the log. Open it instead.") }
             .Settle(s) => .Say(if write_settings(home, s) { "" } else { "Could not save your settings. Check free disk space." })
             .Link(on) => turn_links(on)
             .MeetLinks { had } => meet_links(had)

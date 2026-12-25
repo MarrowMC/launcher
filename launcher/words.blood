@@ -319,11 +319,12 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.know(move book)
             // Whoever signed in on the way to a game is still on the way to it. What has arrived for
             // it is kept, and playing carries on from there.
-            s.stop_ahead(true)
             let to = s.packs.find_index({ p => p.id == s.bound })
+            let plays = came && to is .Some(_) && s.playing is .None
+            s.stop_ahead(plays)
             let into = std.mem.replace(mut s.bound_for, .Menu)
             s.unbind()
-            if came && to is .Some(ix) {
+            if plays && to is .Some(ix) {
                 s.play_pack(ix)
                 s.start(into)
             }
@@ -338,6 +339,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             // Nothing is wrong with the account, so there is nobody to sign in again.
             if s.me() is .Some(_) && s.entering is .None && (e is .Offline | .Busy) && s.playing is .Some(p) {
                 let id = p.id.clone()
+                s.once.clear()
                 s.playing = .None
                 s.fail(Trouble { id, said: account.words(e), todo: "You are still signed in.", log: "", fix: .Elsewhere }, "could not be started.")
                 s.want_print()
@@ -345,6 +347,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             }
             s.entering = .None
             let wanted: Option<u64> = match s.playing { .Some(p) => s.packs.find_index({ q => q.id == p.id }), .None => .None }
+            if s.playing is .Some(_) { s.once.clear() }
             s.playing = .None
             s.turned = if e is .Cancelled { .None } else { .Some(e) }
             // Whoever does not have the game has no use for its files either.
@@ -764,7 +767,7 @@ priv fn State.get_ahead(mut s: State, ix: u64) {
 priv fn State.stop_ahead(mut s: State, plays: bool) {
     let .Some(a) = std.mem.take(mut s.ahead) else { return }
     s.aheads.clear()
-    s.stop_game = true
+    if s.playing is .None { s.stop_game = true }
     if plays || !s.coming.any({ c => c.n == a.gets }) { return }
     s.ungets.push(a.gets)
     s.coming.retain { c => c.n != a.gets }
@@ -805,7 +808,13 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     let id = s.packs[ix].id.clone()
     let approved = s.approved.lookup(id) ?? []
     let trusted = s.packs[ix].trusted.clone()
-    if s.once_for == id { for key in s.once { approved.push(key.clone()); trusted.push(key.clone()) } }
+    if s.once_for == id {
+        for key in s.once {
+            if !key.starts_with(TRUST_DIR) && !key.starts_with(HEARS) && key.contains("@") {
+                if !approved.contains(key) { approved.push(key.clone()) }
+            } else if !trusted.contains(key) { trusted.push(key.clone()) }
+        }
+    } else { s.once.clear() }
     // What it is played with now, the player's own mods too, may be missed again some day.
     let on: Set<str> = Set.new()
     for i in s.packs[ix].items { if i.on { let _ = on.insert(i.id.clone()) } }

@@ -168,6 +168,7 @@ pub fn State.found_out(mut s: State, id: str, pack: bool, more: bool) {
         let gone = ""
         for c in s.coming { if c.seeks && c.ids.contains(name) { gone = c.name.clone() } }
         s.coming.retain { c => !(c.seeks && c.ids.contains(name)) }
+        if pack && s.begins == id { s.begins = "" }
         let label = if gone.is_empty() { id.clone() } else { gone }
         s.note("${label} is no longer in the registry.")
         return
@@ -177,6 +178,7 @@ pub fn State.found_out(mut s: State, id: str, pack: bool, more: bool) {
     s.coming.retain { c => !(c.seeks && c.ids.contains(name)) }
     if known { add(mut s, entry, mut ui.Cmds.new<Msg>(), true) }
     else {
+        if pack && s.begins == id { s.begins = "" }
         let name = s.catalogue.entries[entry].name.clone()
         s.post(Notice { text: "Could not find out what is in ${name}. Check your connection and try again.", sticky: true, retry: .Some(Retry { name, also: id.clone() }) })
     }
@@ -241,9 +243,10 @@ priv fn remove(mut s: State, item: u64, mut cmds: ui.Cmds<Msg>) {
 /// the key they pressed says how far it is.
 priv fn take_published(mut s: State, entry: u64, move p: Pack, mut cmds: ui.Cmds<Msg>) {
     // Whoever has gone elsewhere meanwhile gets the pack, and no game.
-    let begins = s.begins == p.from && s.page is .Home && s.at is .None
-    let dressed = s.begins == p.from && s.with_look
-    s.begins = ""
+    let matched = !p.from.is_empty() && s.begins == p.from
+    let begins = matched && s.page is .Home && s.at is .None && s.playing is .None
+    let dressed = matched && s.with_look
+    if matched { s.begins = "" }
     if dressed { s.dress_pack(mut p, entry) }
     p.id = pack_id(s)
     p.mark_got(s.now, "${p.name} ${p.from_at}")
@@ -268,14 +271,17 @@ pub fn State.starter(s: State) -> Option<u64> {
 priv fn play_ready(mut s: State, entry: u64, mut cmds: ui.Cmds<Msg>) {
     if entry >= s.catalogue.entries.len() || !s.catalogue.entries[entry].pack { return }
     let id = s.catalogue.entries[entry].id.clone()
-    if s.packs.find_index({ p => p.from == id }) is .Some(ix) { s.play_pack(ix); play(mut s, mut cmds); return }
-    s.begins = id
+    if s.packs.find_index({ p => p.from == id }) is .Some(ix) { if s.playing is .None { s.once.clear() }; s.play_pack(ix); play(mut s, mut cmds); return }
+    s.begins = id.clone()
     add(mut s, entry, mut cmds)
+    let name = id_of(id, true)
+    if !s.coming.any({ c => c.seeks && c.ids.contains(name) }) { s.begins = "" }
 }
 
 /// Puts the shader that goes with a published pack into it.
 priv fn State.dress_pack(s: State, mut p: Pack, entry: u64) {
     let .Some(at) = s.catalogue.find(s.catalogue.entries[entry].suggests) else { return }
+    if !s.catalogue.entries[at].runs_on(p.game) { return }
     let _ = p.add(s.catalogue, at)
     if is_built_in(s.catalogue.entries[at].id) { let _ = p.raise_bloodstream(s.catalogue, s.catalogue.entries[at].version()) }
 }
@@ -343,6 +349,8 @@ priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
     // There is no page any more that says what was wrong with it, nor a pack to retry for.
     if s.trouble is .Some(t) && t.id == gone.id { s.unseen = false; s.unsay { n => n.leads } }
     s.unsay { n => n.retry is .Some(r) && r.pack == gone.id }
+    if s.bound == gone.id { s.wander() }
+    if s.once_for == gone.id { s.once.clear() }
     s.trail.clear()
     s.tab = .Mods
     s.at = .None
@@ -496,7 +504,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .StayOut => {
             // Whoever came from a pack goes back to it.
-            if s.bound.is_empty() { s.stay_out() } else { go_back(mut s, mut cmds) }
+            if s.bound.is_empty() || !(s.page is .Account) { s.stay_out() } else { go_back(mut s, mut cmds) }
         }
         .SignOut => if s.me() is .Some(i) { s.knocks.push(.Out(s.book.accounts[i].uuid.clone())) }
         .PickAccount(i) => if i < s.book.accounts.len() { s.knocks.push(.Pick(s.book.accounts[i].uuid.clone())) }
@@ -588,18 +596,23 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             update(mut s, .EditPack, mut cmds)
             update(mut s, .Show(.Worlds), mut cmds)
         }
-        .Grant(i) => if s.at is .Some(ix) && s.granted_for == s.packs[ix].id && i < s.granted.len() {
+        .Grant(i) => if s.page is .Pack && s.tab is .Setup && s.at is .Some(ix) && s.granted_for == s.packs[ix].id && i < s.granted.len() {
             let key = s.granted[i].clone()
             if s.packs[ix].trusted.contains(key) {
                 s.packs[ix].trusted.retain { t => t != key }
+                if s.once_for == s.packs[ix].id { s.once.retain { t => t != key } }
                 // What was allowed for this version goes with it, so the next game asks about all of it.
                 if s.packs[ix].item_of_trust(key) is .Some(at) {
                     let id = s.packs[ix].items[at].id.clone()
                     let left = [t.clone() for t in s.approved.lookup(s.packs[ix].id) ?? [] if trusted_at_id(t) != id]
                     s.approved.insert(s.packs[ix].id.clone(), move left)
+                    if s.once_for == s.packs[ix].id { s.once.retain { t => !(t.contains("@") && trusted_at_id(t) == id) } }
                 }
-            } else { s.packs[ix].trusted.push(key) }
-            s.touch(ix)
+                s.touch(ix)
+            } else if s.packs[ix].item_of_trust(key) is .Some(_) {
+                s.packs[ix].trusted.push(key)
+                s.touch(ix)
+            }
         }
         .PackMemoryUsual => if s.at is .Some(ix) {
             s.packs[ix].memory_mb = 0
@@ -695,6 +708,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayReady(entry) => play_ready(mut s, entry, mut cmds)
         .WithLook(on) => s.with_look = on
         .PlayAt(ix) => if ix < s.packs.len() {
+            if s.playing is .None { s.once.clear() }
             s.trail.clear()
             s.play_pack(ix)
             play(mut s, mut cmds)
@@ -1001,10 +1015,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Undo => if s.undoable() is .Some(serial) { undo(mut s, serial) }
         .Answer(serial, how) => answer_notice(mut s, serial, how, mut cmds)
         .Expire(serial) => if s.fading().contains(serial) { s.unsay { o => o.serial == serial } }
-        .Play => play_seen(mut s, mut cmds)
-        .EnterWorld(folder) => if is_save(folder) { play_seen(mut s, mut cmds, .World(folder)) }
+        .Play => { if s.playing is .None { s.once.clear() }; play_seen(mut s, mut cmds) }
+        .EnterWorld(folder) => if is_save(folder) { if s.playing is .None { s.once.clear() }; play_seen(mut s, mut cmds, .World(folder)) }
         .CopyWorld(i) => s.copy_world(i)
         .UseRelease { entry, i } => s.choose(entry, i)
-        .Enter(i) => if i < s.worlds.len() && s.playing is .None { begin(mut s, s.worlds[i].way(), mut cmds) }
+        .Enter(i) => if i < s.worlds.len() && s.playing is .None { s.once.clear(); begin(mut s, s.worlds[i].way(), mut cmds) }
     }
 }

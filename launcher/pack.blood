@@ -165,7 +165,7 @@ pub fn Pack.wake(mut p: Pack, c: Catalogue, id: str) -> Vec<str> {
 /// goes back only when nothing else changed, because then the words were about that.
 pub fn Pack.undone(p: Pack, before: Pack) -> Pack {
     let trusted = p.trusted.clone()
-    for t in before.trusted { if !p.has(mod_of(t)) && !trusted.contains(t) { trusted.push(t.clone()) } }
+    for t in before.trusted { if p.item_of_trust(t) is .None && !trusted.contains(t) { trusted.push(t.clone()) } }
     let at = p.trusted_at.clone()
     for t in before.trusted_at { if !at.any({ a => trusted_at_id(a) == trusted_at_id(t) }) { at.push(t.clone()) } }
     let lent = p.lent.clone()
@@ -227,12 +227,14 @@ pub fn Pack.put_made(mut p: Pack, m: smith.Made) {
                 let old_key = if old_dir.is_empty() { m.id.clone() } else { local_trust_key(old_dir) }
                 p.trusted.retain { t => { let about = mod_of(t); about != m.id && about != old_key && about != key } }
                 p.trusted_at.retain { t => trusted_at_id(t) != m.id }
+                p.lent.retain { t => lent_id(t) != m.id }
             }
             p.items[i] = move it
         }
         .None => {
             p.trusted.retain { t => { let about = mod_of(t); about != m.id && about != key } }
             p.trusted_at.retain { t => trusted_at_id(t) != m.id }
+            p.lent.retain { t => lent_id(t) != m.id }
             p.items.push(move it)
         }
     }
