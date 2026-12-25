@@ -147,15 +147,20 @@ priv fn native_name(version: str, on: Platform) -> str {
     "marrow-v${version}-${os}-${on.cpu.name()}.${if on.os == .Windows { "zip" } else { "tar.gz" }}"
 }
 
+/// Whether `name` appears in a `sha256sum` list, and its lowercase hex digest when valid.
+priv enum Sum { Missing, Bad, Ok(str) }
+
 /// The digest of `name` in a list as `sha256sum` writes it.
-priv fn find_sum(list: str, name: str) -> Option<str> {
+priv fn find_sum(list: str, name: str) -> Sum {
     for line in list.split("\n") {
         let at = line.find(" ") ?? continue
         let rest = line[at..].trim()
         let bare: str = if rest.starts_with("*") { rest[1..].clone() } else { rest.clone() }
-        if bare == name && is_hex(line[0..at].clone(), 64) { return .Some(line[0..at].clone()) }
+        if bare != name { continue }
+        let hex = line[0..at].clone()
+        return if is_hex(hex, 64) { .Ok(hex) } else { .Bad }
     }
-    .None
+    .Missing
 }
 
 /// Marrow's own files come from elsewhere than Minecraft's, and so does the blame.
@@ -169,9 +174,13 @@ priv fn bring_files(part: str, version: str, names: Vec<str>, tell: std.sync.Sin
     let sums = list.to_str() ?? fail .Bad { what: "Marrow" }
     let files: Vec<net.File> = []
     for name in names {
-        let .Some(sum) = find_sum(sums, name) else {
-            if !native.is_empty() && name == native && find_sum(sums, AGENT) is .Some(_) { fail .NoMarrowHere }
-            fail .Bad { what: "Marrow" }
+        let sum = match find_sum(sums, name) {
+            .Ok(s) => s.clone()
+            .Missing => {
+                if !native.is_empty() && name == native && find_sum(sums, AGENT) is .Ok(_) { fail .NoMarrowHere }
+                fail .Bad { what: "Marrow" }
+            }
+            .Bad => fail .Bad { what: "Marrow" }
         }
         files.push(net.File { url: "${from}/${name}", to: "${part}/${name}", digest: .Some(.Sha256(sum)) })
     }

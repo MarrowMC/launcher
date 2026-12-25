@@ -370,6 +370,15 @@ test "a release without a native archive for this computer fails NoMarrowHere, n
         publish_files("0.3.8", [("marrow-bridge-core.jar", std.bytes.of_str("bridge"))], "")
         assert (try get_marrow("r", "0.3.8", "26.4.1", arm)) is .Err(.Bad { what }) && what == "Marrow"
 
+        // A native archive listed with a malformed or uppercase digest is Bad, not NoMarrowHere.
+        let agent_sum = std.enc.hex_str(std.crypto.sha256("agent"))
+        let bridge_sum = std.enc.hex_str(std.crypto.sha256("bridge"))
+        for bad_sum in [std.text.repeat("A", 64), std.text.repeat("a", 63), "not-a-digest"] {
+            let sums = "${agent_sum}  marrow-agent-core.jar\n${bridge_sum}  marrow-bridge-core.jar\n${bad_sum}  marrow-v0.3.13-linux-arm64.tar.gz\n"
+            Script.put("${RELEASES}/v0.3.13/SHA256SUMS", std.bytes.of_str(sums))
+            assert (try get_marrow("r", "0.3.13", "26.4.1", arm)) is .Err(.Bad { what }) && what == "Marrow"
+        }
+
         // Workshop also reports NoMarrowHere when the release lists the agent but not this platform's archive.
         let steps = std.sync.Channel.new<Progress>(8)
         defer steps.release()
