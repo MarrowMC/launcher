@@ -199,7 +199,8 @@ pub enum Msg {
     UseRelease { entry: u64, i: u64 }
     /// Stops the game, or what is being fetched for it.
     Stop
-    Steady
+    /// The moment with this number, in which a second press is not meant, is over.
+    Steady(u64)
     ReadLog
     /// Copies the log, to send to whoever can help.
     CopyLog
@@ -424,8 +425,14 @@ pub struct State {
     pub faces_at: u64 = 0
     /// Something just left a list, and the row after it slid under the pointer.
     pub slid: bool = false
-    /// What was taken out of a pack a moment ago: an id, or the folder of one's own mod.
-    pub left: str = ""
+    /// Something was added a moment ago. The key that the keyboard was on is gone with that, so a second
+    /// Enter would be heard by the page.
+    pub added_now: bool = false
+    /// What the last press was about, for a moment: ids, or the folder of one's own mod. Its key says
+    /// something else by now, which a double click does not mean.
+    pub spent: Vec<str> = []
+    /// How many such moments there have been. Only the end of the last one counts.
+    pub hurried: u64 = 0
     /// What was put in a pack a moment ago, by a pointer that is still on its key.
     pub just: str = ""
     /// What is on its way, how many times something was sent for, and work for that worker.
@@ -822,6 +829,8 @@ pub fn State.enter(mut s: State, to: Page) {
     if !(to is .Account) { s.wander() }
     s.entered_at = s.now
     s.page = to
+    // The pointer is on nothing of that page yet.
+    s.just = ""
     s.opened += 1
     s.turn = s.opened
     s.roll = 0.0
