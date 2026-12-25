@@ -455,3 +455,49 @@ test "in a pack and among the shaders the way out keeps to its row too, whatever
     settle(s, mut v)
     assert "${lit_of(v, [all.index(row).child("zip").index(s.own[row]) for row in 0..s.own.len()])}" == "[0]"
 }
+
+test "Tab reaches the way to let go of a folder, which shows then" {
+    let s = one_pack()
+    s.user = "/me"
+    s.settings.folders = ["/me/art"]
+    tell(mut s, .BrowseFor(.Local))
+    let rows = pile_rows(s)
+    let away = rows[0].child("room").child("way").child("away")
+    let w = plain_scene(s)
+    for _ in 0..40 {
+        w.input_with(mut s, .Key { key: .Tab }, paint, react)
+        s.focus = w.focused()
+        w.invalidate()
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+        if s.focus == away { break }
+    }
+    assert s.focus == away && lit_of(w, rows) == [0]
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert s.settings.folders.is_empty()
+}
+
+test "Enter in Browse presses what Tab has reached, and opens the row that the arrows are on" {
+    let s = one_pack()
+    let w = plain_scene(s)
+    let ember = place_in(s, "ember")
+    let at = s.found.find_index({ i => i == ember }) ?? 99
+    let add = page_id().child("body").child("room").child("results").child("list").index(at).child("entry").child("way").child("add")
+    tell(mut s, .Step(1))
+    s.focus = add
+    w.input_with(mut s, .Focus { id: add }, paint, react)
+    w.invalidate()
+    settle(s, mut w)
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert s.packs[0].has("ember") && s.page is .Browse
+    // Once the arrows move on, it is about the row they are on.
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Step(1), mut cmds)
+    assert !cmds.is_empty()
+    tell(mut s, .Steady(s.hurried))
+    s.focus = search_id()
+    w.input_with(mut s, .Focus { id: search_id() }, paint, react)
+    w.invalidate()
+    settle(s, mut w)
+    w.input_with(mut s, .Key { key: .Enter }, paint, react)
+    assert s.page is .Mod(_)
+}
