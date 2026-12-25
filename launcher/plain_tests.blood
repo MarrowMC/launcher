@@ -156,7 +156,7 @@ test "a double click on Play does not grant access when a question lands under t
 /// Keys on Play keep to this much of the page, where the print is still dark.
 priv const KEYS_CLEAR: f32 = 480.0
 
-test "after trouble the same can be tried again beside its cure, and no key moves" {
+test "after trouble the same can be tried again beside its cure, with two large keys and no more" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "A mod with a very long name", version: "1" }] }], 1_000_000)
     s.ram_mb = 32_768
     small_window(mut s)
@@ -166,13 +166,21 @@ test "after trouble the same can be tried again beside its cure, and no key move
         let asks = fix is .Allow(_) | .AllowCaps { .. }
         s.trouble = .Some(Trouble { id: "p1", said: "Something long enough went wrong here to need a second line.", todo: "And this is what can be done about it, which is long as well.", log: if asks { "" } else { "x" }, fix: fix.clone() })
         let w = plain_scene(s)
-        // A question has keys of its own in that place.
-        assert if asks { w.rect_of(keys.child("once")) is .Some(o) && o.x == was.x && o.y == was.y } else { w.rect_of(keys.child("edit")) == .Some(was) }
+        // What answers it stands in that place, and the way to edit the pack under it.
+        assert w.rect_of(keys.child(if asks { "once" } else { "retry" })) is .Some(o) && o.x == was.x && o.y == was.y
         assert (w.rect_of(keys.child("retry")) is .Some(_)) == !asks
         let also = page_id().child("home").child("words").child("top").child("also")
+        assert w.rect_of(keys.child("edit")) is .None && w.rect_of(also.child("edit")) is .Some(_)
         assert (w.rect_of(also.child("log")) is .Some(_)) == !asks && (w.rect_of(also.child("copy")) is .Some(_)) == !asks
         if w.rect_of(keys.child(if asks { "without" } else { "retry" })) is .Some(r) { assert r.x + r.w <= RAIL_W + EDGE + KEYS_CLEAR }
     }
+    // Neither has a question about a world a third one.
+    s.trouble = .Some(Trouble { id: "p1", said: "Your world A was last played with Ember.", todo: "", log: "", fix: .Back { mods: [Absent { id: "ember" }], keys: [], into: .Menu } })
+    let w = plain_scene(s)
+    assert w.rect_of(keys.child("mend")) is .Some(_) && w.rect_of(keys.child("anyway")) is .Some(_) && w.rect_of(keys.child("edit")) is .None
+    // Where nothing can be put right there are only two keys anyway.
+    s.trouble = .Some(Trouble { id: "p1", said: "It broke.", todo: "", log: "x" })
+    assert plain_scene(s).rect_of(keys.child("edit")) == .Some(was)
 }
 
 test "a long permission question stays below the top edge and scrolls without moving keys" {
