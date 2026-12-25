@@ -123,7 +123,7 @@ test "Hidden opens by a press and moves nothing, and a folder is let go of besid
     assert [open.rect_of(r) for r in rows] == was
     // The folder's own way out, in the tab that has the way in.
     assert open.rect_of(page_id().child("head").child("tabs").child("beside").child("line").child("key")) is .Some(_)
-    open.input_with(mut s, .Activate { id: list.index(2).child("folder").index(0).child("drop") }, paint, react)
+    open.input_with(mut s, .Activate { id: list.index(2).child("folder").index(0).child("room").child("way").child("away") }, paint, react)
     assert s.settings.folders.is_empty() && shelved_names(s) == ["Lantern", "Hidden", "hid 0"] && s.errands.any({ e => e is .Settle(_) })
 }
 
@@ -340,4 +340,118 @@ test "a double click takes one mod out of a pack, and own mods have their pictur
     assert s.packs[0].items.len() == 2
     tell(mut s, .Undo)
     assert s.packs[0].items.len() == 3
+}
+
+/// Which of these rows show their way out.
+priv fn lit_of(w: ui.Scene<Msg>, rows: Vec<ui.Id>) -> Vec<u64> { [i for i in 0..rows.len() if alpha_of(w, rows[i].child("room").child("way")) > 0.5] }
+
+/// Which of them the pointer is on.
+priv fn under(w: ui.Scene<Msg>, rows: Vec<ui.Id>, x: f32, y: f32) -> Vec<u64> {
+    [i for i in 0..rows.len() if w.rect_of(rows[i]) is .Some(r) && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h]
+}
+
+priv fn pile_rows(s: State) -> Vec<ui.Id> {
+    let list = page_id().child("body").child("room").child("results").child("list")
+    let out: Vec<ui.Id> = []
+    for row in 0..s.pile.len() {
+        match s.pile[row] { .Made(i) => out.push(list.index(row).child("made").index(i)), .Folder(i) => out.push(list.index(row).child("folder").index(i)), _ => {} }
+    }
+    move out
+}
+
+/// Draws until nothing is left to draw: what is under a pointer that rests is found after a frame.
+priv fn settle(s: State, mut w: ui.Scene<Msg>) { for _ in 0..3 { let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint) } }
+
+priv fn hover_at(mut s: State, mut w: ui.Scene<Msg>, x: f32, y: f32) {
+    w.input_with(mut s, .Move { x, y }, paint, react)
+    settle(s, mut w)
+}
+
+test "the way out shows on the one row under the pointer, for every row of one's own mods" {
+    for small in [false, true] {
+        let s = one_pack()
+        if small { small_window(mut s) }
+        s.user = "/me"
+        s.settings.folders = ["/me/art", "/me/art2"]
+        s.take_made([in_making("Echo"), made_in("Echo", "/me/dev/copy/Echo"), in_making("Old", "27.1")])
+        tell(mut s, .BrowseFor(.Local))
+        s.refit()
+        let rows = pile_rows(s)
+        assert rows.len() == 5
+        let w = plain_scene(s)
+        assert lit_of(w, rows).is_empty()
+        for i in 0..rows.len() {
+            let r = w.rect_of(rows[i]) ?? continue
+            if r.y + r.h > s.win.h { continue }
+            // On its words, and on the way out itself.
+            for x in [r.x + 80.0, r.x + r.w - 20.0] {
+                hover_at(mut s, mut w, x, r.y + r.h / 2.0)
+                assert lit_of(w, rows) == [i]
+            }
+        }
+        hover_at(mut s, mut w, 20.0, 20.0)
+        assert lit_of(w, rows).is_empty()
+    }
+}
+
+test "the way out follows the pointer when the list rolls under it, and when a row has left" {
+    let s = one_pack()
+    s.take_made([in_making("Mod${i}") for i in 10..40])
+    tell(mut s, .BrowseFor(.Local))
+    let w = plain_scene(s)
+    let (x, y): (f32, f32) = (600.0, 400.0)
+    hover_at(mut s, mut w, x, y)
+    assert lit_of(w, pile_rows(s)).len() == 1
+    for dy in [40.0f32, 100.0, 333.0, -200.0] {
+        w.input_with(mut s, .Wheel { x, y, dy, precise: true }, paint, react)
+        settle(s, mut w)
+        assert "${dy} ${lit_of(w, pile_rows(s))}" == "${dy} ${under(w, pile_rows(s), x, y)}"
+    }
+    let rows = pile_rows(s)
+    let on = lit_of(w, rows)
+    let key = w.rect_of(rows[on[0]].child("room").child("way").child("away")) ?? assert false
+    let (kx, ky) = (key.x + key.w / 2.0, key.y + key.h / 2.0)
+    for _ in 0..2 {
+        w.input_with(mut s, .Down { x: kx, y: ky }, paint, react)
+        w.input_with(mut s, .Up { x: kx, y: ky }, paint, react)
+        settle(s, mut w)
+    }
+    // Twice pressed is once hidden, and the one that slid there shows its own way out.
+    assert s.settings.hidden.len() == 1 && lit_of(w, pile_rows(s)) == under(w, pile_rows(s), kx, ky)
+}
+
+test "in a pack and among the shaders the way out keeps to its row too, whatever the row is" {
+    let s = one_pack()
+    s.packs[0].items = [item("ember"), item("nobody"), Item { id: "mine", name: "Mine", version: "1", dir: "/me/dev/Mine" }, Item { id: "shader/+A_B", name: "A B", version: "" }, Item { id: "shader/+A B", name: "A B", version: "" }]
+    s.hear(.Stocked([in_stock("shader/+Zed_1"), in_stock("shader/+Zed 1"), in_stock("shader/+Yon")]))
+    s.show_pack(0)
+    let list = page_id().child("mods").child("list")
+    let rows: Vec<ui.Id> = []
+    for row in 0..s.lines.len() { if s.lines[row] is .Of(i) { rows.push(list.index(row).child("mod").index(i)) } }
+    let w = plain_scene(s)
+    for i in 0..rows.len() {
+        let r = w.rect_of(rows[i]) ?? assert false
+        hover_at(mut s, mut w, r.x + 80.0, r.y + 20.0)
+        assert lit_of(w, rows) == [i]
+        // The pointer promises nothing on a row that opens nothing.
+        let it = s.packs[0].items[s.inside[i]]
+        assert s.is_still(w.hovered()) == (is_packed(it.id) || it.id == "nobody")
+    }
+    tell(mut s, .BrowseFor(.Shaders))
+    let all = page_id().child("body").child("room").child("results").child("list")
+    let zips = [all.index(row).child("zip").index(s.own[row]) for row in 0..s.own.len()]
+    let v = plain_scene(s)
+    assert zips.len() == 3
+    for i in 0..3 {
+        let r = v.rect_of(zips[i]) ?? assert false
+        hover_at(mut s, mut v, r.x + 80.0, r.y + 20.0)
+        assert lit_of(v, zips) == [i]
+    }
+    // One goes, and only the row that the pointer is on by then shows its way out.
+    let first = v.rect_of(zips[0]) ?? assert false
+    hover_at(mut s, mut v, first.x + 80.0, first.y + 20.0)
+    s.dropped(s.stock[s.own[0]].id.clone(), [s.stock[i].clone() for i in s.own if i != s.own[0]], "")
+    v.invalidate()
+    settle(s, mut v)
+    assert "${lit_of(v, [all.index(row).child("zip").index(s.own[row]) for row in 0..s.own.len()])}" == "[0]"
 }
