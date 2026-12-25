@@ -344,6 +344,48 @@ test "a mod's key and facts stay in place while its page rolls by, even under th
     assert s.packs[0].has(s.catalogue.entries[at].id)
 }
 
+test "a summary as long as the registry takes can be read to its end on its mod's page, in any window" {
+    let long = "Simple storage networks with terminals, crafting, cables, filters, hoppers, painted mimics, wireless access, and a long list of other parts to use near the end."
+    assert long.len() == 160
+    let all = read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"toms\",\"name\":\"Toms\",\"category\":\"tech\",\"summary\":\"${long}\",\"about\":[\"${long}\"]}]}")?.entries()
+    // It is not said twice, and nothing is lost on the way.
+    assert all[0].summary == long && all[0].about.is_empty()
+    let s = opened([])
+    s.renew(all)
+    s.go(.Mod(0))
+    let below = 0u64
+    for size in [(800.0f32, 540.0f32), (900.0f32, 600.0f32), (980.0f32, 640.0f32), (1060.0f32, 700.0f32), (1160.0f32, 740.0f32), (2000.0f32, 1092.0f32)] {
+        let (width, height) = size
+        s.win = ui.WindowInfo { w: width, h: height, ..s.win }
+        let w = ui.Scene.open<Msg>(1024, width, height)
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+        let page = page_id().child("about")
+        let head = (if wide(s.win) { page.child(turn_key("mod", s.turn)) } else { page_id() }).child("who").child("line").child("words").child("summary")
+        let story = page.child(turn_key("mod", s.turn)).child("body").child("story").child("about").child("summary")
+        // In the head, or else first of all under it, and never twice.
+        assert !says(w, head).is_empty()
+        assert (says(w, head) == long) != (says(w, story) == long)
+        if says(w, story) == long { below += 1 }
+    }
+    assert below > 0
+    // A shader's page does the same, without repeating a summary already in its about text.
+    let shaders = read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"shaders\":[{\"id\":\"glow\",\"name\":\"Glow\",\"kind\":\"look\",\"summary\":\"${long}\"},{\"id\":\"same\",\"name\":\"Same\",\"kind\":\"look\",\"summary\":\"${long}\",\"about\":[\"${long}\"]}]}")?.entries()
+    s.renew(shaders)
+    s.win = ui.WindowInfo { w: 980.0, h: 640.0, ..s.win }
+    let glow = s.catalogue.find("shader/glow") ?? assert false
+    let same = s.catalogue.find("shader/same") ?? assert false
+    s.go(.Mod(glow))
+    let sw = ui.Scene.open<Msg>(1024, 980.0, 640.0)
+    let _ = sw.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    let s_story = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story").child("about").child("summary")
+    assert says(sw, s_story) == long
+    s.go(.Mod(same))
+    let dw = ui.Scene.open<Msg>(1024, 980.0, 640.0)
+    let _ = dw.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    let d_story = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story").child("about").child("summary")
+    assert dw.rect_of(d_story) is .None
+}
+
 test "a picture opens over the whole window, turns with the arrows and goes away without leaving the page" {
     let s = State.open(sample(30), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
     let e = s.catalogue.entries[0].clone()

@@ -272,8 +272,10 @@ priv fn short_list(mut v: ui.View<Msg>, s: State, key: str, label: str, all: Vec
     }
 }
 
-priv fn about_words(mut v: ui.View<Msg>, e: Entry, k: Kit) {
+/// `whole` puts its summary first, for when the head had no room for all of it.
+priv fn about_words(mut v: ui.View<Msg>, e: Entry, k: Kit, whole: bool = false) {
     v.col("about", ui.Box { gap: 14.0, max_w: PROSE_W }) { mut v =>
+        if whole { v.text("summary", e.summary, k.body) }
         for i in 0..e.about.len() {
             v.row_at("part", i, ui.Box {}) { mut v => v.text("words", e.about[i], if i == 0 { k.body } else { k.soft }) }
         }
@@ -286,7 +288,8 @@ priv fn story(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
     v.col("story", ui.Box { gap: 34.0 }) { mut v =>
         if !e.shots.is_empty() { stage(mut v, s, entry, e, k) }
         if e.pack { contents(mut v, s, e, k) }
-        if !e.about.is_empty() { about_words(mut v, e, k) }
+        let rest = cut_short(s, e)
+        if rest || !e.about.is_empty() { about_words(mut v, e, k, rest) }
         if !e.does.is_empty() { does(mut v, e, k) }
         if !e.presses.is_empty() { presses(mut v, e, k) }
         if !e.releases.is_empty() { if e.pack { releases(mut v, e, k) } else { release_keys(mut v, s, entry, e, k) } }
@@ -585,8 +588,9 @@ priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k:
             if !e.shows_once() { icon(mut v, "block", s, e, if keyed { WHO_SMALL } else { WHO_H }, k) }
             v.col("words", ui.Box { gap: 6.0, style: k.clip }) { mut v =>
                 v.text("name", e.name, k.head)
-                // All of it. Beside a column with its own key, never more lines than the picture has.
-                v.text("summary", if keyed { e.summary.clone() } else { shorter(e.summary, letters_in(who_w(s.win), 2)) }, k.soft)
+                // Beside a column with its own key, never more lines than the picture has. What that
+                // leaves out begins the words below.
+                v.text("summary", if keyed { e.summary.clone() } else { shorter(e.summary, letters_in(who_w(s.win, e), 2)) }, k.soft)
                 v.row("facts", ui.Box { gap: 20.0, align: .Center }) { mut v =>
                     link(mut v, k, "maker", "By ${e.author}", k.link_small, .OpenMaker(entry))
                     if !keyed && e.upstream is .Some(_) { v.text("port", "Unofficial port", k.small) }
@@ -615,8 +619,12 @@ priv fn way_beside(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     v.col("beside", ui.Box { w: .Fixed(BESIDE_W), gap: 8.0 }) { mut v => ways(mut v, s, entry, BESIDE_W, k) }
 }
 
-/// How wide the words beside a mod's picture may be, in a wide window.
-priv fn who_w(win: ui.WindowInfo) -> f32 { std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX) - WHO_H - 48.0 - (SIDE_W + COLUMN_GAP - 24.0) }
+/// How wide the words at the head of a mod's page may be, in a wide window: beside its picture, or
+/// in the place of it.
+priv fn who_w(win: ui.WindowInfo, e: Entry) -> f32 { std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX) - (if e.shows_once() { 0.0 } else { WHO_H + 24.0 }) - SIDE_W - COLUMN_GAP }
+
+/// Whether the head says only the first words of its summary.
+priv fn cut_short(s: State, e: Entry) -> bool { wide(s.win) && e.summary.len() > letters_in(who_w(s.win, e), 2) }
 
 /// The name, two lines about it, and who made it.
 priv const WHO_H: f32 = 104.0
