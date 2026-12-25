@@ -8,13 +8,13 @@ The first version of the Marrow Launcher, to try out. It gets Minecraft `26.4.1`
 
 ### What it does
 
-- **Browse** mods, modpacks and shaders, and download them in one press.
+- **Browse** mods, packs and shaders, and download them in one press.
 - **Packs** keep the exact versions they were played with. Every change can be undone, and an older version is one press away.
 - **Permissions** are shown before you download a mod, and you are asked when an update wants more.
 - **Your own mods** are found on your computer, built when you press Play, and swapped into the running game when you save.
 - **Shader packs** of your own work as `.zip` files.
 - **Worlds** of every pack are in one place, and you can copy in worlds from other launchers. Those are never changed.
-- **Sharing** a pack takes a code, a link or a picture.
+- **Sharing** a pack takes a link or a picture.
 
 You need a Microsoft account that owns Minecraft: Java Edition.
 
