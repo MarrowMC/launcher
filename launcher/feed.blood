@@ -198,8 +198,23 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
 /// Only an address the browser may be sent to.
 priv fn secure(url: str) -> str { if url.starts_with("https://") && tidy(url, 300) && !url.contains(" ") { url.clone() } else { "" } }
 
+/// The same list with its entries not looked into yet.
+@derive(std.Json)
+priv struct Loose { priv schema: u64, priv mc: str = "", priv mods: Vec<std.json.Value> = [], priv packs: Vec<std.json.Value> = [], priv shaders: Vec<std.json.Value> = [] }
+
+/// Reads each entry by itself. One that this launcher cannot read is left out, and never hides the
+/// others.
+priv fn read_loose(text: str) -> Option<Feed> {
+    let all = std.json.decode<Loose>(text) ?? return .None
+    let feed = Feed { schema: all.schema, mc: all.mc.clone() }
+    for v in all.mods { if (try std.json.decode<Listed>(v.encode())) is .Ok(l) { feed.mods.push(l.clone()) } }
+    for v in all.packs { if (try std.json.decode<Listed>(v.encode())) is .Ok(l) { feed.packs.push(l.clone()) } }
+    for v in all.shaders { if (try std.json.decode<ListedShader>(v.encode())) is .Ok(l) { feed.shaders.push(l.clone()) } }
+    .Some(move feed)
+}
+
 pub fn read_feed(text: str) -> Feed fails { NotAFeed } {
-    let feed = std.json.decode<Feed>(text) ?? fail NotAFeed {}
+    let feed = std.json.decode<Feed>(text) ?? (read_loose(text) ?? fail NotAFeed {})
     if feed.schema != SCHEMA || feed.mods.len() + feed.packs.len() + feed.shaders.len() > ENTRIES_MAX { fail NotAFeed {} }
     move feed
 }
