@@ -26,7 +26,8 @@ pub enum Errand {
     /// Show a file or a folder where it lies.
     Reveal(str)
     /// Read a log, to copy it.
-    CopyLog(str)
+    /// The log at `path`, without the names and ids of `who` has signed in here.
+    CopyLog { path: str, who: Vec<account.Account> }
     /// Keep the launcher's own settings.
     Settle(Settings)
     /// Have the system open `marrow://` links here, or no longer.
@@ -286,9 +287,53 @@ priv fn replace_ascii_ci(text: str, needle: str, with: str) -> str {
     move out
 }
 
-/// A log as it may be sent to somebody else: without sign-in or bearer tokens, and without the name
-/// of the player's own folder.
-priv fn sendable(text: str, user: str) -> str {
+/// Puts `with` in the place of `word` wherever it stands alone. With `any_case`, capitals are the same.
+priv fn replace_word(text: str, word: str, with: str, any_case: bool = false) -> str {
+    if word.is_empty() { return text.clone() }
+    let low = if any_case { std.text.ascii_lower_str(text) } else { text.clone() }
+    let want = if any_case { std.text.ascii_lower_str(word) } else { word.clone() }
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let hit = low.find_from(want, at) ?? break
+        let end = hit + want.len()
+        let alone = (hit == 0 || !is_word_byte(text.byte(hit - 1))) && (end == text.len() || !is_word_byte(text.byte(end)))
+        out.push(text[at..hit])
+        out.push(if alone { with } else { text[hit..end] })
+        at = end
+    }
+    out.push(text[at..])
+    move out
+}
+
+/// What the game writes before the name it is played under.
+priv const PLAYS_AS: str = "Setting user: "
+
+/// The text without the names and ids of these accounts, or the name that the game itself says it
+/// was played under, which may have signed out since.
+priv fn without_accounts(text: str, who: Vec<account.Account>) -> str {
+    let out = text.clone()
+    let names = [a.name.clone() for a in who]
+    for l in text.split("\n") {
+        let at = l.find(PLAYS_AS) ?? continue
+        let name = l[at + PLAYS_AS.len()..].trim().clone()
+        if !names.contains(name) { names.push(move name) }
+    }
+    for name in names { out = replace_word(out, name, "<name>") }
+    for a in who {
+        let id = a.uuid.clone()
+        out = replace_word(out, id, "<id>", true)
+        if id.len() == 32 { out = replace_word(out, "${id[0..8]}-${id[8..12]}-${id[12..16]}-${id[16..20]}-${id[20..]}", "<id>", true) }
+    }
+    move out
+}
+
+/// A log as it may be sent to somebody else: without sign-in or bearer tokens, without the name of
+/// the player's own folder, and without who `who` are in the game.
+priv fn sendable(text: str, user: str, who: Vec<account.Account> = []) -> str { without_accounts(sendable_from(text, user), who) }
+
+/// The same as far as sign-in, tokens and that folder go.
+priv fn sendable_from(text: str, user: str) -> str {
     let out = text.clone()
     for key in SECRET_KEYS { out = scrub_key(out, key, false) }
     for scheme in SECRET_SCHEMES { out = scrub_key(out, scheme, true) }
@@ -592,7 +637,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 reveal(path)
                 .Say("")
             }
-            .CopyLog(path) => match read_log(home, path) { .Some(text) => .Log(sendable(text, user_dir())), .None => .Say("Could not read the log. Open it instead.") }
+            .CopyLog { path, who } => match read_log(home, path) { .Some(text) => .Log(sendable(text, user_dir(), who)), .None => .Say("Could not read the log. Open it instead.") }
             .Settle(s) => .Say(if write_settings(home, s) { "" } else { "Could not save your settings. Check free disk space." })
             .Link(on) => turn_links(on)
             .MeetLinks { had } => meet_links(had)

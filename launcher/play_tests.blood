@@ -50,7 +50,17 @@ test "a log is copied without the player's own folder and without what lets them
     s.trouble = .Some(Trouble { id: "p1", said: "x", todo: "y", log: "/a/b.log", fix: .Nothing })
     s.errands.clear()
     tell_it(mut s, .CopyLog)
-    assert s.errands.len() == 1 && s.errands[0] is .CopyLog(p) && p == "/a/b.log"
+    assert s.errands.len() == 1 && s.errands[0] is .CopyLog { path, who } && path == "/a/b.log" && [a.uuid.clone() for a in who] == [a.uuid.clone() for a in s.book.accounts]
+}
+
+test "a copied log has neither the name nor the id of any account in it" {
+    let id = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+    let who: Vec<account.Account> = [account.Account { uuid: id.clone(), name: "Ann_7" }, account.Account { uuid: "ffffffffffffffffffffffffffffffff", name: "" }]
+    let text = "[1] [Render thread/INFO]: Setting user: Ann_7\r\nAnn_7[local:E:1] logged in\nAnn_70, xAnn_7 and <Ann_7> hi\n--uuid ${id}\nUUID of player Ann_7 is 0A1B2C3D-4e5f-6071-8293-a4b5c6d7e8f9"
+    assert sendable(text, "", who) == "[1] [Render thread/INFO]: Setting user: <name>\r\n<name>[local:E:1] logged in\nAnn_70, xAnn_7 and <<name>> hi\n--uuid <id>\nUUID of player <name> is <id>"
+    // Whoever signed out since is known from the log itself.
+    assert sendable("[1]: Setting user: Bea\nBea joined the game", "") == "[1]: Setting user: <name>\n<name> joined the game"
+    assert sendable("Setting user: \nSetting user:", "", who) == "Setting user: \nSetting user:"
 }
 
 test "a copied log names the player nowhere, however the system writes their folder" {
