@@ -291,6 +291,16 @@ test "a later notice wipes neither an error nor an Undo, and two at most show" {
     assert s.notice is .None
 }
 
+test "a version saved after a change is not lost to the Undo of that change" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("rift")] }], 1_000_000)
+    s.show_pack(0)
+    tell_it(mut s, .Remove(1))
+    tell_it(mut s, .SaveVersion)
+    assert s.packs[0].versions.len() == 1 && s.undoable() is .None
+    tell_it(mut s, .Undo)
+    assert s.packs[0].versions.len() == 1
+}
+
 test "a notice is no wider than it may be, with its words inside it" {
     let s = failed_ember()
     for small in [false, true] {
