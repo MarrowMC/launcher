@@ -115,8 +115,8 @@ test "what was allowed for one game is new again for the next" {
         let plan = store.Plan { game: GAME_LATEST, mods: [store.Found { mod: store.Mod { id: "vein", version: "2.0.0", layers: [] }, here: [] }], lost: [], left: 0, offline: false }
         let s = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "", memory_mb: 0, trusted: ["vein"], lent: ["vein:Fs", "gone:Fs"] }
         let lock = store.Lock { mods: [plan.mods[0].mod.clone()] }
-        // Nobody can say any more whether it still asks for that, so nothing is made up.
-        assert pack_gains("/m", s, plan, .Some(lock.clone())).is_empty()
+        // Nobody can say any more whether it still asks for that, so the player is asked.
+        assert pack_gains("/m", s, plan, .Some(lock.clone())) == [store.Gain { id: "vein", version: "2.0.0", caps: ["Fs"] }]
         std.sys.Fs.make_dir_all("/m/registry/v1/mods")?
         let sum = std.text.repeat("a", 64)
         std.sys.Fs.write("/m/registry/v1/mods/vein.json", std.bytes.of_str("{\"schema\":1,\"id\":\"vein\",\"versions\":[{\"version\":\"2.0.0\",\"mc\":\"26.4.1\",\"caps\":[\"Fs\"],\"layers\":[{\"kind\":\"code\",\"blake3\":\"${sum}\",\"size\":9,\"urls\":[\"https://github.com/a/b/releases/download/v1/vein.zip\"]}]}]}"))?
