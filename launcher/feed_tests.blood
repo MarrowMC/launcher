@@ -53,3 +53,10 @@ test "a page fetches twelve pictures at most, however many it names" {
     let .Some(e) = l.entry(GAME_LATEST, false) else { assert false; return }
     assert e.shots.len() == 12 && e.shots[11].art == far_art("https://raw.githubusercontent.com/somebody/glow/v1.0.0/11.webp")
 }
+
+test "an entry nobody can read is left out, and the others are still found" {
+    let feed = read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\"},{\"id\":\"odd\",\"name\":7},{\"id\":\"none\"},{\"id\":\"new\",\"name\":\"New\",\"later\":{\"a\":[1]}}],\"packs\":[null,{\"id\":\"fresh\",\"name\":\"Fresh\"}],\"shaders\":[{\"id\":\"dawn\",\"name\":\"Dawn\",\"kind\":\"look\"},{\"id\":\"x\",\"name\":\"X\",\"kind\":[]}]}")?
+    assert [e.id.clone() for e in feed.entries()] == ["glow", "new", "fresh", "${SHADER}dawn"]
+    let bad: Option<Feed> = try read_feed("<html>")
+    assert bad is .None
+}

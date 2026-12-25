@@ -315,7 +315,14 @@ priv fn refresh(home: str, host: u64, done: std.sync.Sink<News>) -> News needs {
     match ask_registry(home, "index.json") {
         .Fresh(text) => {
             let feed: Option<Feed> = try read_feed(text)
-            match feed { .Some(f) => .Fresh(f.entries()), .None => .Quiet { reached: false } }
+            match feed {
+                .Some(f) => .Fresh(f.entries())
+                .None => {
+                    // It is asked for in full the next time, not only if it has changed.
+                    std.sys.Fs.remove("${cached(home, "index.json")}.etag") ?? ()
+                    .Quiet { reached: false }
+                }
+            }
         }
         .Same => .Quiet { reached: true }
         .Silent => .Quiet { reached: false }
