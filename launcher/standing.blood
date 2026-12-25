@@ -454,10 +454,20 @@ pub fn State.idle(s: State) -> Vec<str> {
         && !(s.playing is .Some(_) && s.tried.any({ it => it.id == o.id && it.dir.is_empty() }))]
 }
 
+/// What was to be cleared and has found a use since the press, to be left alone. Each is named once.
+pub fn State.spared(mut s: State) -> Vec<str> {
+    if !s.clearing || s.to_clear.is_empty() { return [] }
+    let idle = s.idle()
+    let out = [id.clone() for id in s.to_clear if !idle.contains(id)]
+    s.to_clear.retain { id => idle.contains(id) }
+    out
+}
+
 /// Takes in how clearing the unused files went. What is left is counted anew when it broke off. A mod
 /// that a pack was given meanwhile may have gone with the rest, and is fetched again.
 pub fn State.tidied(mut s: State, bytes: u64, stock: Vec<store.Stock>, error: str) {
     s.clearing = false
+    s.to_clear.clear()
     let had: Set<str> = Set.new()
     for o in s.stock { let _ = had.insert(o.id.clone()) }
     s.take_stock(stock)
