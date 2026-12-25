@@ -184,6 +184,290 @@ priv fn scrub_reports(dir: str, since_ns: i64, secret: str) needs { std.sys.Fs }
     }
 }
 
+/// Longest key matched by `cross_out_flagged` (`--accessToken` and `authorization`).
+priv const KEY_MAX: u64 = 13
+/// At most this many crash files and bytes scrubbed in one pack per pass.
+priv const CRASH_FILES_MAX: u64 = 64
+priv const CRASH_BYTES_MAX: u64 = 4 * LOG_MAX
+/// At most this many matching entries checked with `lstat` per folder before picking the newest.
+priv const CRASH_LIST_MAX: u64 = 1_024
+/// At most this many reads of one crash file, guarding against short reads and boundary retries.
+priv const SCRUB_READS_MAX: u64 = (2 * LOG_MAX / READ_MAX) * 2 + 4
+
+@derive(Copy, Eq) priv enum HitKind { Flag, Value, BareBearer }
+
+@derive(Copy, Eq) priv enum TokenHit {
+    None
+    More
+    At { start: u64, kind: HitKind }
+}
+
+priv struct CrashFile { priv path: str, priv len: u64, priv modified: i64 }
+
+priv fn lower_ascii(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32u8 } else { b } }
+
+priv fn is_key_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn is_quote(b: u8) -> bool { b == '"' || b == '\'' }
+
+priv fn ends_token(b: u8) -> bool {
+    b <= ' ' || b == ',' || b == '"' || b == '\'' || b == '\\' || b == ']' || b == '}' || b == ')' || b == '&'
+}
+
+priv fn starts_ci(bytes: [u8], at: u64, lit: str) -> bool {
+    if at + lit.len() > bytes.len() { return false }
+    for i in 0..lit.len() {
+        if lower_ascii(bytes[at + i]) != lit.byte(i) { return false }
+    }
+    true
+}
+
+priv fn prefix_ci(bytes: [u8], at: u64, lit: str) -> bool {
+    let n = bytes.len() - at
+    if n == 0 || n >= lit.len() { return false }
+    for i in 0..n {
+        if lower_ascii(bytes[at + i]) != lit.byte(i) { return false }
+    }
+    true
+}
+
+priv fn skip_space(bytes: [u8], from: u64) -> u64 {
+    let p = from
+    while p < bytes.len() && (bytes[p] == ' ' || bytes[p] == '\t') { p += 1 }
+    p
+}
+
+/// Skips one optional quote, or `\` followed by a quote, so an empty `""` is never skipped over.
+priv fn skip_quote(bytes: [u8], p: u64) -> u64 {
+    if p < bytes.len() && is_quote(bytes[p]) { return p + 1 }
+    if p + 1 < bytes.len() && bytes[p] == '\\' && is_quote(bytes[p + 1]) { return p + 2 }
+    p
+}
+
+priv fn cut_quote(bytes: [u8], p: u64, goes_on: bool) -> bool {
+    goes_on && (p == bytes.len() || (p + 1 == bytes.len() && bytes[p] == '\\'))
+}
+
+/// Finds the start of a token value following `--accessToken`, `accessToken=`/`access_token=`,
+/// `Authorization: Bearer`, `Bearer`, or `XBL3.0` at `at`.
+priv fn match_token_key(bytes: [u8], at: u64, before: u8, goes_on: bool) -> TokenHit {
+    let b = lower_ascii(bytes[at])
+    if b == '-' {
+        if !starts_ci(bytes, at, "--accesstoken") { return .None }
+        let after = at + 13
+        let p = after
+        if is_quote(before) {
+            if cut_quote(bytes, p, goes_on) { return .More }
+            p = skip_quote(bytes, p)
+        }
+        p = skip_space(bytes, p)
+        if p < bytes.len() && (bytes[p] == '=' || bytes[p] == ':' || bytes[p] == ',') {
+            p = skip_space(bytes, p + 1)
+        }
+        if cut_quote(bytes, p, goes_on) { return .More }
+        p = skip_quote(bytes, p)
+        if goes_on && p == bytes.len() { return .More }
+        // With nothing between, it is another word that only begins like the flag.
+        if p == after { return .None }
+        return .At { start: p, kind: .Flag }
+    }
+    if is_key_word(before) { return .None }
+    if b == 'a' {
+        if starts_ci(bytes, at, "authorization") {
+            let p = at + 13
+            if is_quote(before) {
+                if cut_quote(bytes, p, goes_on) { return .More }
+                p = skip_quote(bytes, p)
+            }
+            p = skip_space(bytes, p)
+            if goes_on && p == bytes.len() { return .More }
+            if p >= bytes.len() || (bytes[p] != ':' && bytes[p] != '=') { return .None }
+            p = skip_space(bytes, p + 1)
+            if cut_quote(bytes, p, goes_on) { return .More }
+            p = skip_space(bytes, skip_quote(bytes, p))
+            if goes_on && (p == bytes.len() || prefix_ci(bytes, p, "bearer")) { return .More }
+            if !starts_ci(bytes, p, "bearer") { return .None }
+            let q = skip_space(bytes, p + 6)
+            if goes_on && q == bytes.len() { return .More }
+            if q == p + 6 { return .None }
+            return .At { start: q, kind: .Value }
+        }
+        let len: u64 = if starts_ci(bytes, at, "access_token") { 12 } else if starts_ci(bytes, at, "accesstoken") { 11 } else { 0 }
+        if len == 0 { return .None }
+        let p = at + len
+        if is_quote(before) {
+            if cut_quote(bytes, p, goes_on) { return .More }
+            p = skip_quote(bytes, p)
+        }
+        p = skip_space(bytes, p)
+        if goes_on && p == bytes.len() { return .More }
+        if p >= bytes.len() || (bytes[p] != '=' && bytes[p] != ':') { return .None }
+        p = skip_space(bytes, p + 1)
+        if cut_quote(bytes, p, goes_on) { return .More }
+        p = skip_quote(bytes, p)
+        if goes_on && p == bytes.len() { return .More }
+        return .At { start: p, kind: .Value }
+    }
+    if b == 'x' && starts_ci(bytes, at, "xbl3.0") {
+        let p = skip_space(bytes, at + 6)
+        if goes_on && p == bytes.len() { return .More }
+        if p == at + 6 { return .None }
+        return .At { start: p, kind: .Value }
+    }
+    if b == 'b' && starts_ci(bytes, at, "bearer") {
+        let p = skip_space(bytes, at + 6)
+        if goes_on && p == bytes.len() { return .More }
+        if p == at + 6 { return .None }
+        return .At { start: p, kind: .BareBearer }
+    }
+    .None
+}
+
+/// Crosses out sign-in tokens on their line, and says how many of `bytes` are done with.
+/// When the file goes on after them, a token that touches their end is left for the next read.
+priv fn cross_out_flagged(fd: std.os.Fd, from: u64, bytes: [u8], prev: u8, goes_on: bool, mut changed: bool) -> u64 needs { std.sys.Fs } {
+    let at: u64 = 0
+    let done: u64 = 0
+    while at < bytes.len() {
+        let before = if at > 0 { bytes[at - 1] } else { prev }
+        match match_token_key(bytes, at, before, goes_on) {
+            .None => { at += 1 }
+            .More => {
+                if at > 0 { return at }
+                at += 1
+            }
+            .At { start, kind } => {
+                let end = start
+                let bare = false
+                while end < bytes.len() && !ends_token(bytes[end]) {
+                    if bytes[end] != '*' { bare = true }
+                    end += 1
+                }
+                if goes_on && end == bytes.len() && at > 0 { return at }
+                let ok = match kind {
+                    // What begins with two dashes is the next flag, not a token.
+                    .Flag => !(end - start >= 2 && bytes[start] == '-' && bytes[start + 1] == '-')
+                    .Value => true
+                    // Avoid turning plain words after "Bearer" (such as a mod name) into stars.
+                    .BareBearer => end - start >= 20 || (end - start >= 3 && bytes[start] == 'e' && bytes[start + 1] == 'y' && bytes[start + 2] == 'J')
+                }
+                if !ok {
+                    // Resume at `start` so `--accessToken --accessToken <tok>` still scrubs `<tok>`.
+                    at = start
+                    done = start
+                    continue
+                }
+                if bare {
+                    star(fd, from + start, end - start)
+                    changed = true
+                }
+                at = end
+                done = end
+            }
+        }
+    }
+    if goes_on && bytes.len() >= KEY_MAX { std.num.max(done, bytes.len() - (KEY_MAX - 1)) } else { bytes.len() }
+}
+
+priv fn is_plain_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) ?? return false
+    st.kind is .Dir
+}
+
+priv fn is_pid_log(name: str, prefix: str) -> bool {
+    if name.len() <= prefix.len() + 4 || !name.starts_with(prefix) || !name.ends_with(".log") { return false }
+    for i in prefix.len()..name.len() - 4 {
+        let b = name.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn is_crash_txt(name: str) -> bool {
+    name.len() > 4 && name.ends_with(".txt") && !name.contains("/") && !name.contains("\\") && !name.contains(":")
+}
+
+priv fn collect_crashes(folder: str, reports: bool, mut out: Vec<CrashFile>) needs { std.sys.Fs } {
+    if !is_plain_dir(folder) { return }
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(folder) ?? []
+    let seen: u64 = 0
+    for e in all {
+        if std.tasks.scope_cancelled() || seen >= CRASH_LIST_MAX { break }
+        if !(e.kind is .File) { continue }
+        let ok = if reports { is_crash_txt(e.name) } else { is_pid_log(e.name, "hs_err_pid") || is_pid_log(e.name, "replay_pid") }
+        if !ok { continue }
+        seen += 1
+        let path = "${folder}/${e.name}"
+        let st = std.sys.Fs.lstat(path) ?? continue
+        if st.kind is .File && st.len > 0 && st.len <= 2 * LOG_MAX {
+            out.push(CrashFile { path, len: st.len, modified: st.modified.ns })
+        }
+    }
+}
+
+/// Crosses sign-in tokens out of crash files in the pack's folder `dir` (`hs_err_pid<pid>.log`,
+/// `replay_pid<pid>.log`, and `crash-reports/*.txt`), however old they are and whoever's token it
+/// was, bounded per pack and without following links.
+pub fn scrub_crashes(dir: str) needs { std.sys.Fs } {
+    let files = CRASH_FILES_MAX
+    let bytes = CRASH_BYTES_MAX
+    scrub_crashes_within(dir, mut files, mut bytes)
+}
+
+/// The same as `scrub_crashes`, drawing from a caller's shared file and byte budgets and scanning
+/// the newest crash files first.
+pub fn scrub_crashes_within(dir: str, mut files_left: u64, mut bytes_left: u64) needs { std.sys.Fs } {
+    if std.tasks.scope_cancelled() || files_left == 0 || bytes_left == 0 || !is_plain_dir(dir) { return }
+    let found: Vec<CrashFile> = []
+    collect_crashes(dir, false, mut found)
+    collect_crashes("${dir}/crash-reports", true, mut found)
+    found.sort_by { (a: CrashFile, b: CrashFile) -> std.Ordering => b.modified.cmp(a.modified) }
+    let pack_files = std.num.min(files_left, CRASH_FILES_MAX)
+    let pack_bytes = std.num.min(bytes_left, CRASH_BYTES_MAX)
+    let used_files: u64 = 0
+    let used_bytes: u64 = 0
+    for f in found {
+        if std.tasks.scope_cancelled() || used_files >= pack_files || used_bytes >= pack_bytes { break }
+        let room = pack_bytes - used_bytes
+        if f.len > room { continue }
+        used_files += 1
+        used_bytes += scrub_crash(f.path, room)
+    }
+    files_left -= used_files
+    bytes_left -= used_bytes
+}
+
+/// The same for one regular file, in its place and without following a link. It keeps its time, which
+/// says what game it is from, and returns how many bytes of the file were scanned.
+priv fn scrub_crash(path: str, max_bytes: u64) -> u64 needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadWriteNoFollow) ?? return 0
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) ?? return 0
+    if !(st.kind is .File) || st.len == 0 || st.len > 2 * LOG_MAX || st.len > max_bytes { return 0 }
+    let at: u64 = 0
+    let prev: u8 = 0
+    let reads: u64 = 0
+    let changed = false
+    while at < st.len && reads < SCRUB_READS_MAX && !std.tasks.scope_cancelled() {
+        let want = std.num.min(READ_MAX, st.len - at)
+        let read = std.bytes.Bytes.new()
+        let got = std.sys.Fs.read_at(fd, at, want, mut read) ?? break
+        if got == 0 { break }
+        let view = read.view_of()
+        if view.is_empty() { break }
+        reads += 1
+        let step = cross_out_flagged(fd, at, view, prev, at + view.len() < st.len, mut changed)
+        if step == 0 { break }
+        prev = view[step - 1]
+        at += step
+    }
+    let scanned = std.num.min(at, st.len)
+    if changed { std.sys.Fs.set_times_fd(fd, .Omit, .At { value: st.modified }) ?? return scanned }
+    scanned
+}
+
 /// Asks nicely: a window is told to close on Windows, and Java is told to finish elsewhere. Both
 /// let the game save.
 priv fn ask_to_close(pid: u32) needs { std.sys.Env, std.sys.Process } {

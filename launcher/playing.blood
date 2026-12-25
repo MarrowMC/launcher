@@ -377,11 +377,47 @@ priv fn get_ahead(home: str, s: Start, orders: std.sync.Channel<game.Order>, tel
     .AheadOver { n: s.ahead, here }
 }
 
+/// Bounds for one crash-file scrub pass so startup, Play, and shutdown cannot stall.
+priv const SCRUB_PACKS_MAX: u64 = 256
+priv const SCRUB_FILES_MAX: u64 = 256
+priv const SCRUB_BYTES_MAX: u64 = 134_217_728
+
+/// Crosses the token out of what Java left when it crashed, in every pack and in the deleted ones,
+/// since a game can crash long after the launcher that started it was closed.
+priv fn scrub_packs(home: str, first: str = "") needs { std.sys.Fs } {
+    let packs_left = SCRUB_PACKS_MAX
+    let files_left = SCRUB_FILES_MAX
+    let bytes_left = SCRUB_BYTES_MAX
+    let instances = "${home}/instances"
+    if !first.is_empty() && is_pack_id(first) && is_real_dir(instances) {
+        let dir = "${instances}/${first}"
+        if is_real_dir(dir) {
+            game.scrub_crashes_within(dir, mut files_left, mut bytes_left)
+            packs_left -= 1
+        }
+    }
+    for place in [instances.clone(), "${home}/removed"] {
+        if std.tasks.scope_cancelled() || packs_left == 0 || files_left == 0 || bytes_left == 0 { return }
+        if !is_real_dir(place) { continue }
+        let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(place) ?? []
+        for d in all {
+            if std.tasks.scope_cancelled() || packs_left == 0 || files_left == 0 || bytes_left == 0 { return }
+            if !(d.kind is .Dir) || !is_pack_id(d.name) { continue }
+            if place == instances && d.name == first { continue }
+            let dir = "${place}/${d.name}"
+            if !is_real_dir(dir) { continue }
+            game.scrub_crashes_within(dir, mut files_left, mut bytes_left)
+            packs_left -= 1
+        }
+    }
+}
+
 pub fn run_games(home: str, starts: std.sync.Channel<Start>, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>)
     needs { store.Direct, account.Secrets, account.Turns, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
     loop {
         let s = try { starts.recv()? } catch { std.sync.ChannelClosed {} => return }
         while orders.try_recv() is .Ok(_) {}
+        if s.ahead == 0 { scrub_packs(home, s.id) }
         let word: Word = if s.ahead > 0 { get_ahead(home, s, orders, tell) } else { try { play_one(home, s, orders, tell)? } catch {
             game.Error.Stopped => .Closed
             e => {
