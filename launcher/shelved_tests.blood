@@ -224,6 +224,15 @@ test "Clear is one thing at a time, also once it is on its way" {
     assert s.errands.any({ e => e is .Tidy(_) })
 }
 
+test "the line for unused files does not say that a pack has what it only had before" {
+    let s = one_pack()
+    s.hear(.Stocked([in_stock("ember")]))
+    s.packs[0].worked = [Item { id: "ember", name: "Ember", version: "1.0.0" }]
+    assert s.idle_bytes() == 0 && s.unused_words() == "Nothing to clear. Your packs may still need every download."
+    s.unread = 1
+    assert s.unused_words() == "Nothing is cleared while there is a pack that could not be read. It may need any download."
+}
+
 test "clearing deletes nothing at all while the lock of a pack cannot be read" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
         let look = "${kept_dir("h")}/amber.json"
