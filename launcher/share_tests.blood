@@ -151,3 +151,17 @@ test "an empty field is not called wrong after coming back from a pack" {
     assert s.page is .Open && s.offered is .None && s.pasted.value.is_empty()
     assert plain_scene(s).rect_of(open_keys().child("not")) is .None
 }
+
+test "a picture on a share, a device or behind a link is not opened" {
+    let root = if std.os.windows() { "C:" } else { "" }
+    provide { std.sys.MemFs } {
+        let shared = Shared { name: "Winter", game: GAME_LATEST, mods: [SharedMod { i: "ember", v: "" }] }
+        let png = image.png.encode(band(shared.bytes() ?? assert false)) ?? assert false
+        std.sys.Fs.make_dir_all("${root}/pics")?
+        std.sys.Fs.write("${root}/pics/a.png", png)?
+        std.sys.Fs.symlink("${root}/pics/a.png", "${root}/pics/link.png")?
+        assert handed_file("${root}/pics/a.png") is .Handed { pack, chosen: false } && pack == shared
+        assert handed_file("${root}/pics/link.png") is .Say(_)
+        assert handed_file("//host/share/a.png") is .Say(said) && said == NOT_LOCAL
+    }
+}
