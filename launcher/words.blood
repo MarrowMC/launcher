@@ -428,7 +428,7 @@ pub fn State.hear(mut s: State, move w: Word) {
                 s.start(into)
             }
         }
-        .Entering { n, step } => if s.entering is .Some(e) && e.n == n {
+        .Entering { n, step } => if n > 0 && s.entering is .Some(e) && e.n == n {
             if step is .Browser { url } { s.errands.push(.Visit(url.clone())) }
             s.entering = .Some(Entering { n, way: e.way, step: .Some(step) })
         }
@@ -455,7 +455,9 @@ pub fn State.hear(mut s: State, move w: Word) {
             }
             let wanted: Option<u64> = match s.playing { .Some(p) => s.packs.find_index({ q => q.id == p.id }), .None => .None }
             s.playing = .None
-            if e is .Cancelled { s.turned = .None; s.want_print() } else { s.turned_away(e, wanted) }
+            if e is .Cancelled { s.turned = .None; s.want_print() }
+            else if s.entering is .Some(_) { s.note(account.words(e), true) }
+            else { s.turned_away(e, wanted) }
         }
         .Getting(p) => s.advance(.Getting, p)
         .Ahead { n, got } => if s.ahead is .Some(a) && a.n == n { s.ahead = .Some(Ahead { n, got, gets: a.gets }) }
@@ -863,11 +865,11 @@ pub fn State.wander(mut s: State) {
     if s.playing is .None { s.spend_once() }
 }
 
-/// Whether the sign-in under way is the one with number `n`.
-priv fn State.is_entering(s: State, n: u64) -> bool { s.entering is .Some(e) && e.n == n }
+/// Whether the sign-in under way is the one with number `n` (0 is an account change, never a sign-in).
+priv fn State.is_entering(s: State, n: u64) -> bool { n > 0 && s.entering is .Some(e) && e.n == n }
 
 /// Has the sign-in under way stop, if there is one.
-pub fn State.call_off_entering(mut s: State) { if s.entering is .Some(e) { s.stop_entering = e.n } }
+pub fn State.call_off_entering(mut s: State) { if s.entering is .Some(e) { s.stop_entering = std.num.max(s.stop_entering, e.n) } }
 
 /// Calls a sign-in off, and the game it was for.
 pub fn State.stay_out(mut s: State) {

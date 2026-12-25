@@ -61,6 +61,7 @@ priv fn poll(client: Client, t: Ticket) -> Answer needs { net.Net } fails { Erro
 priv fn by_code(client: Client, tell: Step -> (), stopped: () -> bool) -> Grant needs { net.Net, std.sys.Clock } fails { Error } {
     let t = read_ticket(ask(ask_ticket(client))?)?
     defer t.close()
+    if stopped() { fail .Cancelled }
     tell(.Code { code: t.code.clone(), url: t.url.clone() })
     let until = std.sys.Clock.now() + t.lasts * 1_000_000_000
     let every = if client.stands_in() { LIVE_POLL_S } else { t.every }
@@ -101,6 +102,8 @@ pub fn sign_in(client: Client, home: str, way: Way, tell: Step -> (), stopped: (
     let uuid = a.uuid.clone()
     hold(uuid)
     defer Turns.give(uuid)
+    // A cancel during the last request or while waiting for the turn keeps nothing.
+    if stopped() { fail .Cancelled }
     write_record(uuid, r)?
     enlist(home, a, true)?
     move a

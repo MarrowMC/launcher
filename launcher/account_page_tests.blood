@@ -269,6 +269,13 @@ test "every sign-in is stopped by its number, and hears only what is said of its
     assert s.me() is .Some(_) && s.entering is .Some(_)
     s.hear(.Known { n: 3, book: signed_in(["Al", "Alder"]) })
     assert s.entering is .None && s.book.accounts.len() == 2
+    // Number 0 is never a sign-in, and calling off a default-numbered entry never lowers stop_entering.
+    s.entering = .Some(Entering { way: .Browser })
+    s.hear(.Entering { n: 0, step: .Browser { url: "https://x" } })
+    s.hear(.Known { n: 0, book: signed_in(["Al"]) })
+    assert s.entering is .Some(z) && z.step is .None && !s.errands.any({ e => e is .Visit(_) })
+    s.call_off_entering()
+    assert s.stop_entering == 2
 }
 
 test "what becomes of a sign-out or of a game does not end the sign-in that began after it" {
@@ -288,6 +295,9 @@ test "what becomes of a sign-out or of a game does not end the sign-in that bega
         // The game cannot start for an account that is gone.
         s.hear(.NoPass(e))
         assert s.entering is .Some(_) && s.turned is .None && s.playing is .None && s.trouble is .Some(_) && s.page is .Account
+        // A late NoPass after playing already cleared still leaves the active sign-in open.
+        s.hear(.NoPass(e))
+        assert s.entering is .Some(_) && s.turned is .None && s.notice is .Some(m) && m.text == account.words(e)
         s.hear(.Known { n: s.sign_ins, book: signed_in(["Al"]) })
         assert s.entering is .None && s.me() is .Some(_)
         tell_it(mut s, .Steady(s.hurried))
