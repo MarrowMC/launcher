@@ -198,6 +198,28 @@ priv fn put_whole(part: str, whole: str) needs { std.sys.Fs } fails { Error } {
     std.sys.Fs.rename(part, whole) ?? fail .Disk { path: whole.clone() }
 }
 
+/// Keeps `lib/libmarrow_metal.dylib` from an unpacked macOS archive when present. Refuses a
+/// symlink, folder, or empty file at that path.
+priv fn take_metal(part: str) -> bool needs { std.sys.Fs } fails { Error } {
+    let from = "${part}/native/lib/${METAL}"
+    let found: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.lstat(from)
+    match found {
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => false
+        .Ok(s) => {
+            if !(s.kind is .File) || s.len == 0 { fail .Bad { what: "Marrow" } }
+            std.sys.Fs.rename(from, "${part}/${METAL}") ?? fail .Bad { what: "Marrow" }
+            true
+        }
+        .Err(_) => fail .Disk { path: from }
+    }
+}
+
+priv fn remove_if_there(path: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail .Disk { path: path.clone() } }
+    }
+}
+
 priv fn bring_marrow(dir: str, version: str, game: str, on: Platform, schema: Schema) needs { net.Net, std.sys.Fs, std.sys.Clock, Machine, std.tasks.Tasks } fails { Error } {
     let part = "${dir}/${version}.part"
     let whole = "${dir}/${version}"
@@ -213,8 +235,17 @@ priv fn bring_marrow(dir: str, version: str, game: str, on: Platform, schema: Sc
     open_up(part, native, "${part}/native")?
     let library = library_name(on.os)
     std.sys.Fs.rename("${part}/native/lib/${library}", "${part}/${library}") ?? fail .Bad { what: "Marrow" }
+    let metal: Option<bool> = if on.os == .Mac { .Some(take_metal(part)?) } else { .None }
     std.sys.Fs.remove_tree("${part}/native") ?? fail .Disk { path: part.clone() }
-    std.sys.Fs.write("${part}/runtime.json", std.bytes.of_str(std.json.encode(Supports { games: [game.clone()], sdk_schema_hash: schema.hash.clone(), sdk_op_counts: schema.op_counts.clone(), bmod_abi: schema.bmod_abi, compatible_sdk_schema_hashes: schema.compatible_hashes.clone() }))) ?? fail .Disk { path: part.clone() }
+    let supports = Supports {
+        games: [game.clone()]
+        sdk_schema_hash: schema.hash.clone()
+        sdk_op_counts: schema.op_counts.clone()
+        bmod_abi: schema.bmod_abi
+        compatible_sdk_schema_hashes: schema.compatible_hashes.clone()
+        metal
+    }
+    std.sys.Fs.write("${part}/runtime.json", std.bytes.of_str(std.json.encode(supports))) ?? fail .Disk { path: part.clone() }
     let dest: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.lstat(whole)
     match dest {
         .Err(std.sys.IoError { kind: .NotFound, .. }) => {
@@ -227,12 +258,12 @@ priv fn bring_marrow(dir: str, version: str, game: str, on: Platform, schema: Sc
     // The `marrow` command may keep its own files of this release there, so ours go beside them.
     // Remove any old marker first and place the new one last, so a failed rename never leaves a
     // half-replaced runtime marked whole.
-    let marker = "${whole}/runtime.json"
-    std.sys.Fs.remove(marker) catch {
-        std.sys.IoError { kind: .NotFound, .. } => ()
-        std.sys.IoError { .. } => fail .Disk { path: marker }
-    }
-    for name in [AGENT, BRIDGE, library, "runtime.json"] { std.sys.Fs.rename("${part}/${name}", "${whole}/${name}") ?? fail .Disk { path: whole } }
+    remove_if_there("${whole}/runtime.json")?
+    if metal == .Some(false) { remove_if_there("${whole}/${METAL}")? }
+    let files: Vec<str> = [AGENT, BRIDGE, library]
+    if metal == .Some(true) { files.push(METAL.clone()) }
+    files.push("runtime.json")
+    for name in files { std.sys.Fs.rename("${part}/${name}", "${whole}/${name}") ?? fail .Disk { path: whole } }
     std.sys.Fs.remove_tree(part) ?? fail .Disk { path: part.clone() }
 }
 

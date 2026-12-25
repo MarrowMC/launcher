@@ -21,15 +21,25 @@ pub struct Supports {
     pub bmod_abi: u32 = 0
     /// Optional authoritative list of older `sdk_schema_hash` values recorded on install.
     pub compatible_sdk_schema_hashes: Option<Vec<str>> = .None
+    /// On macOS, whether the release archive included `libmarrow_metal.dylib`. `.None` when
+    /// installed before this was recorded, or on other systems.
+    pub metal: Option<bool> = .None
 }
 
 priv const AGENT: str = "marrow-agent-core.jar"
 priv const BRIDGE: str = "marrow-bridge-core.jar"
+priv const METAL: str = "libmarrow_metal.dylib"
 priv const SUPPORTS_MAX: u64 = 65_536
 
 priv fn library_name(os: Os) -> str { match os { .Windows => "marrow.dll", .Mac => "libmarrow.dylib", .Linux => "libmarrow.so" } }
 
-/// The agent finds the bridge beside itself, so the bridge only has to be there.
+priv fn has_metal(dir: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat("${dir}/${METAL}") ?? return false
+    st.kind is .File && st.len > 0
+}
+
+/// The agent finds the bridge and, on macOS, the Metal library beside itself, so they only have to
+/// be there.
 pub fn Runtime.check(r: Runtime, game: str, on: Platform) -> Marrow needs { std.sys.Fs } fails { Error } {
     let library = library_name(on.os)
     for name in [AGENT, BRIDGE, library.clone()] {
@@ -38,5 +48,8 @@ pub fn Runtime.check(r: Runtime, game: str, on: Platform) -> Marrow needs { std.
     let bytes = std.sys.Fs.read_regular_bounded("${r.dir}/runtime.json", SUPPORTS_MAX) ?? fail .MarrowCannot { game: game.clone() }
     let says = std.json.decode_bytes<Supports>(bytes.view_of()) ?? fail .MarrowCannot { game: game.clone() }
     if !says.games.contains(game) { fail .MarrowCannot { game: game.clone() } }
+    // A macOS install from before `metal` was recorded has `.None`, so it counts as incomplete
+    // once and is fetched again unless the file is already in place or recorded absent.
+    if on.os == .Mac && says.metal != .Some(false) && !has_metal(r.dir) { fail .NoMarrow }
     Marrow { agent: "${r.dir}/${AGENT}", library: "${r.dir}/${library}" }
 }

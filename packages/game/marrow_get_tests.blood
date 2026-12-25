@@ -37,19 +37,34 @@ test "the newest release that works is offered" {
     assert is_newer("0.3.10", "0.3.9") && !is_newer("0.3.9", "0.3.9") && is_newer("0.3.9", "") && !is_newer("", "")
 }
 
-/// Serves a release for this Windows, with one file that is not what the list says if `wrong`.
-priv fn publish(version: str, wrong: str) needs { Script } fails { zip.Error } {
-    let a = zip.Archive.new()
-    a.put("bin/marrow.exe", "tool", .Deflated)?
-    a.put("lib/marrow.dll", "library ${version}", .Deflated)?
-    let native = "marrow-v${version}-windows-x86_64.zip"
-    let files: Vec<(str, Vec<u8>)> = [(native, a.to_bytes()), ("marrow-agent-core.jar", std.bytes.of_str("agent")), ("marrow-bridge-core.jar", std.bytes.of_str("bridge"))]
+priv fn publish_files(version: str, files: Vec<(str, Vec<u8>)>, wrong: str) needs { Script } {
     let list = ""
     for (name, bytes) in files {
         list.push("${std.enc.hex_str(std.crypto.sha256(if name == wrong { std.bytes.of_str("other").view_of() } else { bytes.view_of() }))}  ${name}\n")
         Script.put("${RELEASES}/v${version}/${name}", bytes)
     }
     Script.put("${RELEASES}/v${version}/SHA256SUMS", std.bytes.of_str(list))
+}
+
+/// Serves a release for this Windows, with one file that is not what the list says if `wrong`.
+priv fn publish(version: str, wrong: str) needs { Script } fails { zip.Error } {
+    let a = zip.Archive.new()
+    a.put("bin/marrow.exe", "tool", .Deflated)?
+    a.put("lib/marrow.dll", "library ${version}", .Deflated)?
+    let native = "marrow-v${version}-windows-x86_64.zip"
+    publish_files(version, [(native, a.to_bytes()), ("marrow-agent-core.jar", std.bytes.of_str("agent")), ("marrow-bridge-core.jar", std.bytes.of_str("bridge"))], wrong)
+}
+
+/// Serves a macOS arm64 release with `extra` entries beside `bin/marrow` and `lib/libmarrow.dylib`.
+priv fn publish_mac(version: str, extra: Vec<(tar.Header, str)>) needs { Script } fails { tar.Error } {
+    let lib = "library ${version}"
+    let entries: Vec<(tar.Header, str)> = [
+        (tar.Header.file("bin/marrow", 4), "tool")
+        (tar.Header.file("lib/libmarrow.dylib", lib.len()), lib)
+    ]
+    for (h, text) in extra { entries.push((h.clone(), text.clone())) }
+    let native = "marrow-v${version}-macos-arm64.tar.gz"
+    publish_files(version, [(native, tarred(entries)?), ("marrow-agent-core.jar", std.bytes.of_str("agent")), ("marrow-bridge-core.jar", std.bytes.of_str("bridge"))], "")
 }
 
 test "a release is put in place whole, beside the one before it" {
@@ -105,6 +120,141 @@ test "a failed reinstall over an existing folder clears runtime.json and removes
         assert (try get_marrow("r", "0.3.3", "26.4.1", here(), Schema { hash: "0x00000000000000BB" })) is .Err(.Disk { .. })
         assert !(std.sys.Fs.exists("r/0.3.3/runtime.json")?) && !has_marrow("r", "0.3.3", "26.4.1", here())
         assert !(std.sys.Fs.exists("r/0.3.3.part")?)
+    }
+}
+
+test "a macOS release keeps libmarrow_metal.dylib on fresh install and reinstall" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let mac = Platform { os: .Mac, cpu: .Arm64 }
+        publish_mac("0.3.6", [(tar.Header.file("lib/libmarrow_metal.dylib", 8), "metal v1")])?
+        get_marrow("r", "0.3.6", "26.4.1", mac)?
+        assert has_marrow("r", "0.3.6", "26.4.1", mac)
+        assert std.sys.Fs.read_text("r/0.3.6/libmarrow.dylib")? == "library 0.3.6"
+        assert std.sys.Fs.read_text("r/0.3.6/libmarrow_metal.dylib")? == "metal v1"
+        assert std.json.decode<Supports>(std.sys.Fs.read_text("r/0.3.6/runtime.json")?)?.metal == .Some(true)
+        assert !(std.sys.Fs.exists("r/0.3.6/native")?) && !(std.sys.Fs.exists("r/0.3.6.part")?)
+
+        // Reinstalling over an existing folder replaces the Metal library and keeps other files.
+        std.sys.Fs.make_dir_all("r/0.3.6/bin")?
+        std.sys.Fs.write("r/0.3.6/bin/marrow", std.bytes.of_str("theirs"))?
+        publish_mac("0.3.6", [(tar.Header.file("lib/libmarrow_metal.dylib", 8), "metal v2")])?
+        get_marrow("r", "0.3.6", "26.4.1", mac)?
+        assert has_marrow("r", "0.3.6", "26.4.1", mac)
+        assert std.sys.Fs.read_text("r/0.3.6/libmarrow_metal.dylib")? == "metal v2"
+        assert std.sys.Fs.read_text("r/0.3.6/bin/marrow")? == "theirs"
+        assert !(std.sys.Fs.exists("r/0.3.6.part")?)
+
+        // When `metal` is true, a missing, empty, folder, or symlinked Metal library fails check.
+        let r = Runtime { dir: "r/0.3.6" }
+        std.sys.Fs.remove("r/0.3.6/libmarrow_metal.dylib")?
+        assert (try r.check("26.4.1", mac)) is .Err(.NoMarrow) && !has_marrow("r", "0.3.6", "26.4.1", mac)
+        std.sys.Fs.write("r/0.3.6/libmarrow_metal.dylib", [])?
+        assert (try r.check("26.4.1", mac)) is .Err(.NoMarrow)
+        std.sys.Fs.remove("r/0.3.6/libmarrow_metal.dylib")?
+        std.sys.Fs.make_dir_all("r/0.3.6/libmarrow_metal.dylib")?
+        assert (try r.check("26.4.1", mac)) is .Err(.NoMarrow)
+        std.sys.Fs.remove_tree("r/0.3.6/libmarrow_metal.dylib")?
+        std.sys.Fs.symlink("libmarrow.dylib", "r/0.3.6/libmarrow_metal.dylib")?
+        assert (try r.check("26.4.1", mac)) is .Err(.NoMarrow)
+        get_marrow("r", "0.3.6", "26.4.1", mac)?
+        assert has_marrow("r", "0.3.6", "26.4.1", mac)
+        assert std.sys.Fs.lstat("r/0.3.6/libmarrow_metal.dylib")?.kind is .File
+        assert std.sys.Fs.read_text("r/0.3.6/libmarrow_metal.dylib")? == "metal v2"
+
+        // Reinstalling an archive without the Metal library removes a stale copy and marks it absent.
+        publish_mac("0.3.6", [])?
+        get_marrow("r", "0.3.6", "26.4.1", mac)?
+        assert !(std.sys.Fs.exists("r/0.3.6/libmarrow_metal.dylib")?)
+        assert std.sys.Fs.read_text("r/0.3.6/bin/marrow")? == "theirs"
+        assert std.json.decode<Supports>(std.sys.Fs.read_text("r/0.3.6/runtime.json")?)?.metal == .Some(false)
+        assert has_marrow("r", "0.3.6", "26.4.1", mac)
+
+        // An empty, symlinked, or folder entry at lib/libmarrow_metal.dylib is refused whole.
+        publish_mac("0.3.7", [(tar.Header.file("lib/libmarrow_metal.dylib", 0), "")])?
+        assert (try get_marrow("r", "0.3.7", "26.4.1", mac)) is .Err(.Bad { .. })
+        assert !(std.sys.Fs.exists("r/0.3.7")?) && !(std.sys.Fs.exists("r/0.3.7.part")?)
+        publish_mac("0.3.8", [(tar.Header.symlink("lib/libmarrow_metal.dylib", "libmarrow.dylib"), "")])?
+        assert (try get_marrow("r", "0.3.8", "26.4.1", mac)) is .Err(.Bad { .. })
+        assert !(std.sys.Fs.exists("r/0.3.8")?) && !(std.sys.Fs.exists("r/0.3.8.part")?)
+        publish_mac("0.3.9", [(tar.Header.file("lib/libmarrow_metal.dylib/nested", 1), "x")])?
+        assert (try get_marrow("r", "0.3.9", "26.4.1", mac)) is .Err(.Bad { .. })
+        assert !(std.sys.Fs.exists("r/0.3.9")?) && !(std.sys.Fs.exists("r/0.3.9.part")?)
+    }
+}
+
+test "a macOS release without libmarrow_metal.dylib is marked absent and stays whole" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let mac = Platform { os: .Mac, cpu: .Arm64 }
+        publish_mac("0.3.3", [])?
+        get_marrow("r", "0.3.3", "26.4.1", mac)?
+        assert !(std.sys.Fs.exists("r/0.3.3/libmarrow_metal.dylib")?)
+        assert std.json.decode<Supports>(std.sys.Fs.read_text("r/0.3.3/runtime.json")?)?.metal == .Some(false)
+        assert has_marrow("r", "0.3.3", "26.4.1", mac) && marrow_here("r", "26.4.1", mac) == .Some("0.3.3")
+        assert (Runtime { dir: "r/0.3.3" }).check("26.4.1", mac)?.library == "r/0.3.3/libmarrow.dylib"
+    }
+}
+
+test "a macOS runtime without a metal marker is fetched once, while Windows and Linux stay whole" {
+    provide { Site.Live, std.sys.MemFs, Machine.Plain, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let mac = Platform { os: .Mac, cpu: .Arm64 }
+        std.sys.Fs.make_dir_all("r/0.3.6")?
+        for name in ["marrow-agent-core.jar", "marrow-bridge-core.jar", "libmarrow.dylib"] { std.sys.Fs.write("r/0.3.6/${name}", [1u8])? }
+        std.sys.Fs.write("r/0.3.6/runtime.json", std.bytes.of_str("{\"games\":[\"26.4.1\"]}"))?
+        let r6 = Runtime { dir: "r/0.3.6" }
+        assert (try r6.check("26.4.1", mac)) is .Err(.NoMarrow) && !has_marrow("r", "0.3.6", "26.4.1", mac)
+        assert (try r6.check("1.12.2", mac)) is .Err(.MarrowCannot { .. })
+        std.sys.Fs.write("r/0.3.6/runtime.json", std.bytes.of_str("{\"games\":[\"26.4.1\"],\"metal\":null}"))?
+        assert (try r6.check("26.4.1", mac)) is .Err(.NoMarrow)
+        std.sys.Fs.write("r/0.3.6/runtime.json", std.bytes.of_str("{\"games\":[\"26.4.1\"],\"metal\":\"yes\"}"))?
+        assert (try r6.check("26.4.1", mac)) is .Err(.MarrowCannot { .. })
+
+        // A pre-fix runtime with libmarrow_metal.dylib already copied in stays usable.
+        std.sys.Fs.write("r/0.3.6/runtime.json", std.bytes.of_str("{\"games\":[\"26.4.1\"]}"))?
+        std.sys.Fs.write("r/0.3.6/libmarrow_metal.dylib", std.bytes.of_str("by hand"))?
+        assert r6.check("26.4.1", mac)?.library == "r/0.3.6/libmarrow.dylib"
+        std.sys.Fs.remove("r/0.3.6/libmarrow_metal.dylib")?
+        assert !has_marrow("r", "0.3.6", "26.4.1", mac)
+
+        // Re-fetching installs libmarrow_metal.dylib into the existing folder and records metal: true.
+        publish_mac("0.3.6", [(tar.Header.file("lib/libmarrow_metal.dylib", 5), "metal")])?
+        get_marrow("r", "0.3.6", "26.4.1", mac)?
+        assert has_marrow("r", "0.3.6", "26.4.1", mac)
+        assert std.sys.Fs.read_text("r/0.3.6/libmarrow_metal.dylib")? == "metal"
+        assert std.json.decode<Supports>(std.sys.Fs.read_text("r/0.3.6/runtime.json")?)?.metal == .Some(true)
+
+        // Re-fetching an older pre-fix release without the library records metal: false so it stops asking.
+        std.sys.Fs.make_dir_all("r/0.3.3")?
+        for name in ["marrow-agent-core.jar", "marrow-bridge-core.jar", "libmarrow.dylib"] { std.sys.Fs.write("r/0.3.3/${name}", [1u8])? }
+        std.sys.Fs.write("r/0.3.3/runtime.json", std.bytes.of_str("{\"games\":[\"26.4.1\"]}"))?
+        assert !has_marrow("r", "0.3.3", "26.4.1", mac)
+        publish_mac("0.3.3", [])?
+        get_marrow("r", "0.3.3", "26.4.1", mac)?
+        assert has_marrow("r", "0.3.3", "26.4.1", mac)
+        assert std.json.decode<Supports>(std.sys.Fs.read_text("r/0.3.3/runtime.json")?)?.metal == .Some(false)
+
+        // Existing Windows and Linux runtimes without a metal marker stay whole, and installs leave it unset.
+        let others: Vec<(str, str, Platform)> = [
+            ("w", "marrow.dll", Platform { os: .Windows, cpu: .X64 })
+            ("lx", "libmarrow.so", Platform { os: .Linux, cpu: .X64 })
+            ("la", "libmarrow.so", Platform { os: .Linux, cpu: .Arm64 })
+        ]
+        for (root, lib, on) in others {
+            std.sys.Fs.make_dir_all("${root}/0.3.6")?
+            for name in ["marrow-agent-core.jar", "marrow-bridge-core.jar", lib.clone()] { std.sys.Fs.write("${root}/0.3.6/${name}", [1u8])? }
+            for json in ["{\"games\":[\"26.4.1\"]}", "{\"games\":[\"26.4.1\"],\"metal\":null}", "{\"games\":[\"26.4.1\"],\"metal\":true}"] {
+                std.sys.Fs.write("${root}/0.3.6/runtime.json", std.bytes.of_str(json))?
+                assert has_marrow(root, "0.3.6", "26.4.1", on)
+            }
+        }
+        let a = zip.Archive.new()
+        a.put("bin/marrow.exe", "tool", .Deflated)?
+        a.put("lib/marrow.dll", "library 0.3.6", .Deflated)?
+        a.put("lib/libmarrow_metal.dylib", "stray", .Deflated)?
+        publish_files("0.3.6", [("marrow-v0.3.6-windows-x86_64.zip", a.to_bytes()), ("marrow-agent-core.jar", std.bytes.of_str("agent")), ("marrow-bridge-core.jar", std.bytes.of_str("bridge"))], "")
+        get_marrow("wi", "0.3.6", "26.4.1", here())?
+        assert has_marrow("wi", "0.3.6", "26.4.1", here())
+        assert !(std.sys.Fs.exists("wi/0.3.6/libmarrow_metal.dylib")?)
+        assert std.json.decode<Supports>(std.sys.Fs.read_text("wi/0.3.6/runtime.json")?)?.metal is .None
     }
 }
 
