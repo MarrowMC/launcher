@@ -58,3 +58,35 @@ test "everyone who signed in has a name under their face, and all of them have r
     let keys = w.rect_of(account_words().child("keys").child("out")) ?? assert false
     assert keys.y + keys.h < (w.rect_of(line.index(0)) ?? assert false).y
 }
+
+/// Everyone in `names`, the first of whom plays.
+priv fn signed_in(names: Vec<str>) -> account.Book { account.Book { chosen: "u0", accounts: [account.Account { uuid: "u${i}", name: names[i].clone() } for i in 0..names.len()] } }
+
+priv const WINDOWS: [(f32, f32); 12] = [(800.0, 540.0), (800.0, 600.0), (900.0, 560.0), (1000.0, 620.0), (1047.0, 740.0), (1048.0, 540.0), (1048.0, 711.0), (1048.0, 712.0), (1160.0, 540.0), (1160.0, 740.0), (1700.0, 540.0), (1760.0, 1040.0)]
+
+test "the large face lies on no key or other account, in any window" {
+    let page = page_id().child("account")
+    for (width, height) in WINDOWS {
+        for others in 0u64..10 {
+            for name in ["Al", "Echo_Ridge", "Captain_Redstone", "WWWWWWWWWWWWWWWW"] {
+                let s = State.open(sample(), [], 1_000_000)
+                s.win = ui.WindowInfo { w: width, h: height, ..s.win }
+                let all: Vec<str> = [name.clone()]
+                for i in 0..others { all.push("Player_Number_${i}") }
+                s.know(signed_in(all))
+                s.enter(.Account)
+                let w = plain_scene(s)
+                let head = w.rect_of(page.child("body").child("head")) ?? assert false
+                // The face is at the right of its picture, as wide as it is tall.
+                let face = head.x + head.w - head.h
+                assert head.y >= 0.0 && head.y + head.h <= height && head.x + head.w <= width
+                let out = w.rect_of(account_words().child("keys").child("out")) ?? assert false
+                assert out.x + out.w < face
+                if others > 0 {
+                    let row = w.rect_of(page.child("others").child("line")) ?? assert false
+                    assert head.y + head.h < row.y && out.y + out.h < row.y
+                }
+            }
+        }
+    }
+}
