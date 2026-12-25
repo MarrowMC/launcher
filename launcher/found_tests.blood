@@ -10,7 +10,7 @@ test "what is on its way to one pack can be had for another, and goes to both" {
     tell(mut s, .AddEntry(ember))
     assert s.standing(ember) is .Coming(_)
     tell(mut s, .IntoNew)
-    assert !s.packs[1].has("ember") && s.standing(ember) == .Get
+    assert !s.packs[1].has("ember") && s.standing(ember) == .Add
     tell(mut s, .AddEntry(ember))
     // The file is only fetched once.
     assert s.packs[1].has("ember") && s.standing(ember) is .Coming(_) && s.gets.len() == 1
@@ -121,4 +121,18 @@ test "Stop names the pack that is looked at, also when another one sent for the 
     tell(mut s, .AddEntry(ember))
     tell(mut s, .CallOff(s.coming[0].n))
     assert s.notice is .Some(n) && n.text.contains("Stopped. Ember is still in ${name}.")
+}
+
+test "a pack offers to download a version newer than the one that is here" {
+    let s = one_pack()
+    tell(mut s, .AddEntry(place_in(s, "ember")))
+    s.coming.clear()
+    s.packs[0].items[0].version = "1.2.0"
+    s.hear(.Stocked([store.Stock { id: "ember", version: "1.1.0", bytes: 1, schema: "" }]))
+    assert s.missing(0) == 1
+    tell(mut s, .GetPack(0))
+    assert s.gets.any({ g => g.mods.any({ m => m.id == "ember" && m.version == "1.2.0" }) }) && s.missing(0) == 0
+    s.coming.clear()
+    s.hear(.Stocked([store.Stock { id: "ember", version: "1.2.0", bytes: 1, schema: "" }]))
+    assert s.missing(0) == 0
 }

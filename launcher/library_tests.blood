@@ -25,10 +25,10 @@ priv fn tell(mut s: State, move msg: Msg) {
     update(mut s, move msg, mut cmds)
 }
 
-test "pressing Download fetches the mod and what it needs, and the key follows it to the end" {
+test "adding a mod fetches it and what it needs, and the key follows it to the end" {
     let s = one_pack()
     let rift = s.catalogue.find("rift") ?? 99
-    assert s.standing(rift) == .Get
+    assert s.standing(rift) == .Add
     tell(mut s, .AddEntry(rift))
     assert s.packs[0].has("rift") && s.packs[0].has("ember") && s.gets.len() == 1 && s.gets[0].mods.len() == 2 && !s.gets[0].look
     assert s.standing(rift) == .Coming(0) && s.coming[0].pack == "p1"
@@ -57,7 +57,7 @@ test "a mod nobody has built yet says so, stays in the pack, and is no failure" 
     assert about(s, s.packs[0]) == "2 mods, 1 not ready yet."
     // Once somebody has built it, the next look clears that.
     s.hear(.Fetched { n: 99, ids: ["rift"], missed: [], said: "" })
-    assert s.standing(rift) == .Get
+    assert s.standing(rift) == .Held && s.missing(0) == 1
 }
 
 test "a download that breaks says why, keeps Undo, and can be asked for again" {
@@ -66,9 +66,11 @@ test "a download that breaks says why, keeps Undo, and can be asked for again" {
     tell(mut s, .AddEntry(ember))
     s.hear(.Fetched { n: s.coming[0].n, ids: ["ember"], missed: [], said: "The download was cut off. Check your connection and try again." })
     assert s.notice is .Some(n) && n.text.starts_with("Added Ember to ") && n.text.contains(". The download was cut off.") && n.before is .Some(_)
-    assert s.standing(ember) == .Get
-    tell(mut s, .AddEntry(ember))
-    assert s.gets.len() == 2 && s.gets[1].mods.len() == 1 && s.packs[0].items.len() == 1
+    // It is in the pack, whether it is here or not, and the pack's own key asks again.
+    s.stocked = true
+    assert s.standing(ember) == .Held && s.missing(0) == 1
+    tell(mut s, .GetPack(0))
+    assert s.missing(0) == 0 && s.gets.len() == 2 && s.gets[1].mods.len() == 1 && s.packs[0].items.len() == 1
     let n = s.coming[0].n
     tell(mut s, .CallOff(n))
     assert s.coming.is_empty() && s.ungets == [n] && s.packs[0].has("ember")
@@ -146,7 +148,7 @@ test "the list knows which mods are built for this computer" {
     s.play_pack(0)
     let words = [s.waits_for(e.id) for e in s.catalogue.entries]
     assert words == ["", "Not ready to play yet", "", "", "Not ready to play yet"]
-    assert s.standing(0) == .Get && s.standing(1) == .Add
+    assert s.standing(0) == .Add && s.standing(1) == .Add
     // An older version of it that is built was found.
     let _ = s.looked.insert("bb")
     assert s.waits_for("bb").is_empty()
@@ -737,10 +739,14 @@ test "a key is as wide whatever it says, on a row and on a mod's page" {
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
         let was = w.rect_of(at.child("add"))
         assert was is .Some(_)
+        let got = w.rect_of(at.child("aside").child("get"))
+        assert got is .None == row
         tell(mut s, .AddEntry(ember))
         w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
-        assert w.rect_of(at.child("busy")) == was
+        // A row says how far it is in its one key. A page has a second one for that.
+        if row { assert w.rect_of(at.child("busy")) == was }
+        else { assert w.rect_of(at.child("held")) == was && w.rect_of(at.child("aside").child("busy")) == got }
         arrive(mut s)
         w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
