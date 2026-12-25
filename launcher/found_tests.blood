@@ -346,6 +346,34 @@ test "a shader that needs Bloodstream is not ready before Bloodstream is" {
     let starter = place_in(s, "workshop", true)
     s.catalogue.entries[starter].suggests = s.catalogue.entries[all[0]].id.clone()
     assert s.suggested(starter) is .None
+    // A copy of the player's own counts only in the pack that has it, not in one that is still to be made.
+    s.packs[0].items = [Item { id: BLOODSTREAM.clone(), name: "Bloodstream", version: "1", dir: "/me/dev/bloodstream" }]
+    assert s.standing(all[0]) == .Add && s.suggested(starter) is .None
+    s.packs[0].from = "workshop"
+    assert s.made_from(starter) == .Some(0) && s.suggested(starter) == .Some(all[0])
+    s.packs.push(Pack { id: "p9", name: "Other", game: GAME_LATEST })
+    s.at = .Some(1)
+    assert s.standing(all[0]) == .Waits && s.suggested(starter) == .Some(all[0])
+}
+
+test "Duplicate shows only in the version that the pointer is on" {
+    let s = one_pack()
+    s.packs[0].versions = [Version { n, at: 1, note: "", what: "", items: [] } for n in 1..4]
+    s.packs[0].base = 3
+    s.show_pack(0)
+    s.tab = .Versions
+    let all = page_id().child("versions").child("all").child("version")
+    let rows = [all.index(i) for i in 0..3]
+    let w = plain_scene(s)
+    for i in 0..3 {
+        let r = w.rect_of(rows[i]) ?? assert false
+        hover_at(mut s, mut w, r.x + 80.0, r.y + 20.0)
+        assert lit_of(w, rows) == [i]
+    }
+    // Off the rows it goes again.
+    let r = w.rect_of(rows[0]) ?? assert false
+    hover_at(mut s, mut w, r.x + 80.0, 4.0)
+    assert lit_of(w, rows).is_empty()
 }
 
 test "a mod whose every version was taken back is not ready" {
