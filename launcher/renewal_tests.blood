@@ -94,8 +94,14 @@ test "the choice of channel is kept, and an unreadable one is stable" {
 
 test "a copy is found by its program, and in a Mac app two folders up" {
     let p = place_of("C:\\Games\\Marrow\\Marrow.exe")
-    assert p.root == "C:/Games/Marrow" && p.program == "Marrow.exe" && p.needs.contains("catalogue.json") && p.needs.contains("Marrow.exe")
+    assert p.root == "C:/Games/Marrow" && p.program == "Marrow.exe" && p.needs.contains("catalogue.json")
     assert p.needs.contains("lib/libwgpu_native.so") == (std.os.target() is .Linux)
+    // Whatever the player calls it, it has its own name in a release.
+    let shipped = if std.os.windows() { "Marrow.exe" } else { "marrow" }
+    for name in ["Marrow.exe", "marrow", "Marrow Launcher.exe"] {
+        let q = place_of("C:/Games/${name}")
+        assert q.program == name && q.needs.contains(shipped) && q.needs.contains(name) == (name == shipped)
+    }
     let m = place_of("/Applications/Marrow.app/Contents/MacOS/Marrow")
     assert m.root == "/Applications/Marrow.app" && m.program == "Contents/MacOS/Marrow" && m.work() == "/Applications/.Marrow.app.update"
     for want in ["Contents/MacOS/Marrow", "Contents/Info.plist", "Contents/Resources/Marrow.icns", "Contents/Resources/LICENSE", "Contents/Resources/THIRD_PARTY_NOTICES.md", "Contents/Resources/catalogue.json", "Contents/Resources/art/marrow.ico", "Contents/Resources/fonts/Geist-Regular.ttf"] {

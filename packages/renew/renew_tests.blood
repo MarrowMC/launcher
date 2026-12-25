@@ -519,6 +519,83 @@ test "what another version made ready does not go in over one put there by hand"
     }
 }
 
+test "a program the player gave another name keeps it, when the new one goes in and when it is put back" {
+    provide { Bench } {
+        let zip = pack_up([("p", "new"), ("art/b", "new")])
+        for name in ["Marrow Launcher.exe", "P", "Mein Märrow"] {
+            let place = Place { root: room("named"), program: name.clone(), ships_as: "p", needs: ["p", "art/b"] }
+            put(place.root, name, "old")?
+            put(place.root, "art/b", "old")?
+            let came: (Status, bool) = (.Idle, false)
+            let _ = with_desk({ at => release(at, "stable", "0.2.0", 9, zip) }) { origin => came = rest_of(watch_of(origin, place), .None) }?
+            assert came == (.Ready { version: "0.2.0" }, true)
+            assert [e.name.clone() for e in std.sys.Fs.list(place.fresh())? if e.kind is .File] == [name.clone()]
+            if !std.os.windows() { assert (std.sys.Fs.lstat("${place.fresh()}/${name}")?.mode & 0o111u16) != 0u16 }
+            assert move_in(place, OLD, Staged { version: "0.2.0", build: 9 })
+            assert read_note(place.exe()) == "new" && read_note("${place.root}/art/b") == "new"
+            // It is given yet another name before it is found not to work.
+            let other = Place { program: "Other.exe", ..place.clone() }
+            std.sys.Fs.rename(place.exe(), other.exe())?
+            let .Some(w) = read_swap(other) else { fail std.sys.io(.NotFound, name) }
+            assert put_back(other, w, true)
+            assert read_note(other.exe()) == "old" && read_note("${place.root}/art/b") == "old"
+            assert [e.name.clone() for e in std.sys.Fs.list(place.root)? if e.kind is .File] == ["Other.exe"]
+        }
+        // A name that something else in the release has is not taken from it.
+        let place = Place { root: room("taken"), program: "art", ships_as: "p", needs: ["p", "art/b"] }
+        put(place.root, "a.zip", "")?
+        std.sys.Fs.write("${place.root}/a.zip", zip)?
+        let flaw = try { make_ready(place, "${place.root}/a.zip")?; "ok" } catch { f => "$f" }
+        assert flaw == "Flaw.Unsafe"
+    }
+}
+
+test "wrong bytes are not fetched again by themselves, only when asked for" {
+    provide { Bench } {
+        let place = installed("wrong-again")?
+        assert can_write(place)
+        let zip = pack_up([("p", "new"), ("art/b", "y")])
+        let said: Vec<(Status, u64)> = []
+        let asked = with_desk({ at => release(at, "stable", "0.2.0", 9, zip, Wrong { sends: "x".repeat(zip.len()) }) }) { origin =>
+            let orders = std.sync.Channel.new<Order>(1)
+            let cached: Option<Cached> = .None
+            for skip in [0u64, 9u64, 0u64] {
+                let l = look(watch_of(origin, place), .Stable, mut cached, false, false, skip, orders) { _ => () }
+                said.push((l.status.clone(), l.wrong))
+            }
+            let _ = std.sync.Channel.into_vec(move orders)
+        }?
+        assert said == [(.Silent, 9), (.Silent, 0), (.Silent, 9)]
+        assert [a.len() for a in asked if a.contains("/files/")].len() == 2
+        assert refused_by(place, me()).is_empty()
+    }
+}
+
+test "an archive that is not right is fetched once by each launcher, and a lost line is tried again" {
+    provide { Bench } {
+        let place = installed("not-right")?
+        let came: Vec<(Status, bool)> = []
+        // It has no `art/b`.
+        let asked = with_desk({ at => release(at, "stable", "0.2.0", 9, pack_up([("p", "new")])) }) { origin =>
+            let w = watch_of(origin, place)
+            came.push(rest_of(w, .None))
+            came.push(rest_of(w, .None))
+            came.push(rest_of(w, .Some(.Look)))
+            // Another version may know what to do with it.
+            came.push(rest_of(Watch { me: Me { version: "0.1.1", build: 6, files: 1 }, ..w.clone() }, .None))
+        }?
+        assert came == [(.Silent, false), (.Silent, false), (.Silent, false), (.Silent, false)]
+        assert [a.len() for a in asked if a.contains("/files/")].len() == 2
+        // The next build is a new chance, and one whose line drops gets another.
+        let zip = pack_up([("p", "new"), ("art/b", "y")])
+        let more: Vec<(Status, bool)> = []
+        let _ = with_desk({ at => release(at, "stable", "0.2.1", 10, zip, Wrong { cut_at: 40 }) }) { origin =>
+            for _ in 0..2 { more.push(rest_of(watch_of(origin, place), .None)) }
+        }?
+        assert more == [(.Silent, false), (.Ready { version: "0.2.1" }, true)]
+    }
+}
+
 test "two launchers at once: one looks after updates, and the other leaves it alone" {
     provide { Bench } {
         let place = installed("two")?

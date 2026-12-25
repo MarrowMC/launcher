@@ -82,7 +82,13 @@ pub struct Watch {
 }
 
 /// What a look came to, and what the player asked for in the middle of it.
-priv struct Look { priv status: Status, priv failed: bool = false, priv order: Option<Order> = .None }
+priv struct Look {
+    priv status: Status
+    priv failed: bool = false
+    priv order: Option<Order> = .None
+    /// A build of which other bytes came than were promised.
+    priv wrong: u64 = 0
+}
 
 /// The status when there is nothing to say but what lies ready.
 priv fn resting(p: Place) -> Status needs { std.sys.Fs } { match staged(p) { .Some(s) => .Ready { version: s.version.clone() }, .None => .Newest } }
@@ -120,14 +126,19 @@ priv fn bring(p: Place, me: Me, o: Offer, orders: std.sync.Channel<Order>, tell:
     match missed {
         .Some(.Stopped) => return Look { status: .Idle, order: move order }
         .Some(.Disk) => return Look { status: .NoRoom, failed: true }
+        .Some(.Wrong) => return Look { status: .Silent, failed: true, wrong: o.build }
         .Some(_) => return Look { status: .Silent, failed: true }
         .None => {}
     }
     unstage(p)
-    let flaw: Option<Flaw> = try { unpack(zip, p.fresh(), p.needs, p.program)?; .None } catch { e => .Some(e) }
+    let flaw: Option<Flaw> = try { make_ready(p, zip)?; .None } catch { e => .Some(e) }
     if flaw is .Some(.Disk) { return Look { status: .NoRoom, failed: true } }
     sweep(zip)
-    if flaw is .Some(_) { return Look { status: .Silent, failed: true } }
+    if flaw is .Some(_) {
+        unstage(p)
+        refuse(p, me, o.build)
+        return Look { status: .Silent, failed: true }
+    }
     if !write_note(p.staged_note(), std.json.encode(Staged { version: o.version.clone(), build: o.build, by: me.version.clone(), by_build: me.build })) {
         unstage(p)
         return Look { status: .NoRoom, failed: true }
@@ -136,8 +147,8 @@ priv fn bring(p: Place, me: Me, o: Offer, orders: std.sync.Channel<Order>, tell:
 }
 
 /// One look, and whatever follows from it. A `quick` one only makes sure that what lies ready may
-/// still go in.
-priv fn look(w: Watch, c: Channel, mut cached: Option<Cached>, back: bool, quick: bool, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
+/// still go in. The build `skip` is not fetched.
+priv fn look(w: Watch, c: Channel, mut cached: Option<Cached>, back: bool, quick: bool, skip: u64, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
     -> Look needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let p = w.place
     if staged(p) is .None { tell(.Now(.Looking)) }
@@ -155,6 +166,10 @@ priv fn look(w: Watch, c: Channel, mut cached: Option<Cached>, back: bool, quick
         if o.revoked.contains(s.version) { unstage(p) } else if quick || s.build >= o.build { return Look { status: resting(p) } }
     }
     if spoiled(p).contains(o.build) { return Look { status: resting(p) } }
+    if o.build == skip || refused_by(p, w.me).contains(o.build) {
+        let rest = resting(p)
+        return Look { status: if rest is .Newest { .Silent } else { rest } }
+    }
     match choose(w.me, o, c, floor, seen.bucket) {
         .Take => bring(p, w.me, o, orders, tell)
         .Older { can } => {
@@ -258,8 +273,15 @@ priv fn tend(w: Watch, following: Channel, move first: Turn, orders: std.sync.Ch
     let turn = move first
     let cached: Option<Cached> = .None
     let failed: u64 = 0
+    // Wrong bytes may be the line's fault, so there is a second try. After that it takes a player who
+    // asks, or the next start.
+    let (wrong, skip) = (0u64, 0u64)
     loop {
-        let found = look(w, c, mut cached, turn is .Asked(.GoBack), turn is .Asked(.Install), orders, tell)
+        let found = look(w, c, mut cached, turn is .Asked(.GoBack), turn is .Asked(.Install), if turn is .Due { skip } else { 0 }, orders, tell)
+        if found.wrong > 0 {
+            if found.wrong == wrong { skip = wrong }
+            wrong = found.wrong
+        }
         failed = if found.failed { failed + 1 } else { 0 }
         let next = std.sys.Clock.now() + pause_ns(c, failed) + jitter_ns(POLL_JITTER_NS)
         // The last look may have found that what lies ready was taken back.

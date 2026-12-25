@@ -42,6 +42,9 @@ priv fn myself() -> renew.Me { renew.Me { version: VERSION, build: if RELEASE.is
 /// Everything the pack scripts put beside the program (or under `Contents/Resources` on macOS).
 priv const PARTS: [str; 5] = ["art/marrow.ico", "fonts/Geist-Regular.ttf", "fonts/Geist-Medium.ttf", "fonts/GeistMono-Regular.ttf", "catalogue.json"]
 
+/// What the pack scripts call the program, whatever the player calls theirs.
+priv fn shipped_name() -> str { if std.os.windows() { "Marrow.exe" } else { "marrow" } }
+
 /// The copy of the launcher that `exe` is. In a Mac app the program is two folders down.
 priv fn place_of(exe: str) -> renew.Place {
     let path = exe.replace("\\", "/")
@@ -55,8 +58,8 @@ priv fn place_of(exe: str) -> renew.Place {
     }
     let needs = [p.clone() for p in PARTS]
     if std.os.target() is .Linux { needs.push("lib/libwgpu_native.so") }
-    needs.push(name.clone())
-    renew.Place { root: dir, program: name, needs }
+    needs.push(shipped_name())
+    renew.Place { root: dir, program: name, ships_as: shipped_name(), needs }
 }
 
 priv fn is_turned_off(raw: str) -> bool {
