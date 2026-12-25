@@ -140,3 +140,14 @@ test "a double click on Paste adds and plays nothing" {
         assert s.packs.len() == 1
     }
 }
+
+test "an empty field is not called wrong after coming back from a pack" {
+    let s = State.open(sample(), [], 1_000_000)
+    tell_it(mut s, .OpenShared)
+    s.pasted_text("no link", ui.Id.none())
+    assert s.misread
+    s.follow("https://marrowmc.com/packs/shared/?name=Winter&mods=ember")
+    tell_it(mut s, .Back)
+    assert s.page is .Open && s.offered is .None && s.pasted.value.is_empty()
+    assert plain_scene(s).rect_of(open_keys().child("not")) is .None
+}
