@@ -263,6 +263,33 @@ test "a yes that an older launcher saved without its version is asked for once m
     }
 }
 
+test "a mod of which nobody can say what it asks for is asked about" {
+    provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
+        let tame = release_of("2.0.0", "").replace("\"needs_pc_access\":true", "\"needs_pc_access\":false")
+        // Its page is gone from this computer, or does not list that version.
+        for page in ["", tame.clone()] {
+            let s = one_mod("echo", "Echo", page)
+            store.write_lock(pack_dir("/m", "p1"), store.plan_of("/m", store.Lock { mc: GAME_LATEST, mods: [store.Mod { id: "echo", version: "1.0.0", layers: [built_layer()] }] }), store.Core { marrow: "0.3.3" })?
+            assert asked_now(mut s) == "Echo can reach outside Minecraft."
+            tell_it(mut s, .Mend)
+            heard_up(mut s)
+            assert s.trouble is .None
+            // Once it is known again, what it does is held against that.
+            s.hear(.Closed)
+            tell_of("echo", release_of("1.0.0", "\"Mic\""))
+            assert asked_now(mut s).contains("hear your microphone")
+        }
+        // A yes that was taken back is none.
+        let gone = one_mod("voice", "Voice", "")
+        gone.packs[0].trusted_at = ["voice@1.0.0"]
+        store.write_lock(pack_dir("/m", "p1"), store.plan_of("/m", store.Lock { mc: GAME_LATEST, mods: [store.Mod { id: "voice", version: "1.0.0", layers: [built_layer()] }] }), store.Core { marrow: "0.3.3" })?
+        assert asked_now(mut gone) == "Voice can reach outside Minecraft."
+        // One that asks for nothing, and says so, is left alone.
+        let s = one_mod("echo", "Echo", tame.replace("2.0.0", "1.0.0"))
+        assert asked_now(mut s).is_empty()
+    }
+}
+
 test "Play reports outside and unknown capabilities from the exact version being played" {
     provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/m/registry/v1/mods")?

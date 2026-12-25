@@ -68,7 +68,7 @@ priv fn also_gains(mut found: Vec<store.Gain>, id: str, version: str, cap: str) 
 /// trusted mod the baseline is also what the player's yes was for, and the version this pack last
 /// played it at. When nobody knows that version, all it asks for is new: what is in stock may be an
 /// update that was only downloaded, and says nothing about what was allowed. What was allowed for the
-/// last game only is new again.
+/// last game only is new again, also when nobody can say any more whether the mod asks for it.
 priv fn pack_gains(home: str, s: Start, p: store.Plan, last: Option<store.Lock>) -> Vec<store.Gain> needs { std.sys.Fs } {
     let found: Vec<store.Gain> = match last { .Some(lock) => store.gains_since(home, p, lock), .None => [] }
     let before: Vec<store.Mod> = []
@@ -97,7 +97,7 @@ priv fn pack_gains(home: str, s: Start, p: store.Plan, last: Option<store.Lock>)
         let id = lent_id(t)
         let cap = t[std.num.min(id.len() + 1, t.len())..].clone()
         let .Some(at) = p.mods.find_index({ f => f.mod.id == id }) else { continue }
-        if !store.that_ask(home, p, cap).contains(id) { continue }
+        if store.knows(home, id, p.mods[at].mod.version) && !store.that_ask(home, p, cap).contains(id) { continue }
         also_gains(mut found, id, p.mods[at].mod.version, cap)
     }
     unapproved_gains(found, s.approved)
@@ -160,7 +160,10 @@ priv fn look_up_mods(home: str, s: Start, schema: store.Schema, marrow: str, ord
         let caps = store.caps_of(home, f.mod.id, f.mod.version)
         let reach = reach_from(caps)
         let outside = f.mod.needs_pc_access || reach.any({ c => is_reach(c) })
-        if outside && !s.trusted.contains(f.mod.id) && !wary.contains(f.mod.id) {
+        // Asking for nothing and nobody knowing what it asks for are two things. The second needs a yes
+        // to this very version.
+        let unsure = !store.knows(home, f.mod.id, f.mod.version) && !(tracks_trust(s.trusted, f.mod.id) && s.trusted_at.contains("${f.mod.id}@${f.mod.version}"))
+        if (unsure || (outside && !s.trusted.contains(f.mod.id))) && !wary.contains(f.mod.id) {
             wary.push(f.mod.id.clone())
             could.push((f.mod.id.clone(), move reach))
         }
