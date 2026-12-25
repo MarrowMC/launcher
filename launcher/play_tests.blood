@@ -61,6 +61,31 @@ test "a copied log has neither the name nor the id of any account in it" {
     // Whoever signed out since is known from the log itself.
     assert sendable("[1]: Setting user: Bea\nBea joined the game", "") == "[1]: Setting user: <name>\n<name> joined the game"
     assert sendable("Setting user: \nSetting user:", "", who) == "Setting user: \nSetting user:"
+    // Lowercase username, UUID beside underscores, and hyphenated Account.uuid are all scrubbed.
+    let dashed = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
+    let hyp: Vec<account.Account> = [account.Account { uuid: dashed.clone(), name: "Ann_7" }]
+    assert sendable("ann_7 player_${dashed} ${id}_bak", "", hyp) == "<name> player_<id> <id>_bak"
+    // A signed-out player's UUID and launch flags are scrubbed; another player on a server stays.
+    let other = "11111111-2222-3333-4444-555555555555"
+    assert sendable("Setting user: Bea\nUUID of player Bea is ${dashed}\n${id}\nUUID of player Sam is ${other}", "") == "Setting user: <name>\nUUID of player <name> is <id>\n<id>\nUUID of player Sam is ${other}"
+    assert sendable("Main --username Bea --uuid ${id} --accessToken sec", "") == "Main --username <name> --uuid <id> --accessToken <token>"
+    // A name matching a UUID prefix does not leak the rest of the UUID, and "name" does not double-wrap.
+    let edge: Vec<account.Account> = [account.Account { uuid: id.clone(), name: "0a1b2c3d" }, account.Account { uuid: "", name: "name" }, account.Account { uuid: "", name: "Bearer" }]
+    assert sendable("${dashed} 0a1b2c3d Authorization: Bearer tok", "", edge) == "<id> <name> Authorization: <name> <token>"
+    // Non-ASCII 32-byte uuid does not slice mid-codepoint, and an oversized Setting user line is ignored.
+    let utf8_id = "a\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}b"
+    assert utf8_id.len() == 32
+    assert sendable("id=${utf8_id} ok", "", [account.Account { uuid: utf8_id, name: "a a" }]) == "id=<id> ok"
+    assert sendable("xa a a", "", [account.Account { uuid: "", name: "a a" }]) == "xa <name>"
+    let huge = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert sendable("Setting user: ${huge}\n${huge}", "") == "Setting user: ${huge}\n${huge}"
+    // CopyLog forwards signed-in accounts, not just an empty list.
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST })
+    s.know(me_book())
+    s.trouble = .Some(Trouble { id: "p1", said: "x", todo: "y", log: "/a/b.log", fix: .Nothing })
+    s.errands.clear()
+    tell_it(mut s, .CopyLog)
+    assert s.errands.len() == 1 && s.errands[0] is .CopyLog { who: sent, .. } && !sent.is_empty() && sent.len() == s.book.accounts.len()
 }
 
 test "a copied log names the player nowhere, however the system writes their folder" {

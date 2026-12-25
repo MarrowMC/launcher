@@ -287,49 +287,204 @@ priv fn replace_ascii_ci(text: str, needle: str, with: str) -> str {
     move out
 }
 
-/// Puts `with` in the place of `word` wherever it stands alone. With `any_case`, capitals are the same.
-priv fn replace_word(text: str, word: str, with: str, any_case: bool = false) -> str {
+priv fn is_hex_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn is_hex_range(text: str, from: u64, to: u64) -> bool {
+    for i in from..to { if !is_hex_byte(text.byte(i)) { return false } }
+    true
+}
+
+priv fn is_dashed_uuid_at(text: str, at: u64) -> bool {
+    at + 36 <= text.len()
+        && text.byte(at + 8) == '-' && text.byte(at + 13) == '-' && text.byte(at + 18) == '-' && text.byte(at + 23) == '-'
+        && is_hex_range(text, at, at + 8) && is_hex_range(text, at + 9, at + 13)
+        && is_hex_range(text, at + 14, at + 18) && is_hex_range(text, at + 19, at + 23)
+        && is_hex_range(text, at + 24, at + 36)
+}
+
+priv fn is_word_str(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if !is_word_byte(s.byte(i)) { return false } }
+    true
+}
+
+/// Inserts both the undashed and dashed lowercase forms of a 32- or 36-byte ASCII hex UUID.
+priv fn add_uuid(mut ids: Set<str>, raw: str) -> bool {
+    if raw.len() == 32 && is_hex_range(raw, 0, 32) {
+        let low = std.text.ascii_lower_str(raw)
+        let _ = ids.insert("${low[0..8]}-${low[8..12]}-${low[12..16]}-${low[16..20]}-${low[20..]}")
+        let _ = ids.insert(low)
+        return true
+    }
+    if raw.len() == 36 && is_dashed_uuid_at(raw, 0) {
+        let low = std.text.ascii_lower_str(raw)
+        let _ = ids.insert("${low[0..8]}${low[9..13]}${low[14..18]}${low[19..23]}${low[24..]}")
+        let _ = ids.insert(low)
+        return true
+    }
+    false
+}
+
+/// Puts `with` in the place of `word` wherever it stands alone, ignoring ASCII case.
+priv fn replace_word_ci(text: str, word: str, with: str) -> str {
     if word.is_empty() { return text.clone() }
-    let low = if any_case { std.text.ascii_lower_str(text) } else { text.clone() }
-    let want = if any_case { std.text.ascii_lower_str(word) } else { word.clone() }
+    let low = std.text.ascii_lower_str(text)
+    let want = std.text.ascii_lower_str(word)
     let out = ""
+    let done: u64 = 0
     let at: u64 = 0
     loop {
         let hit = low.find_from(want, at) ?? break
         let end = hit + want.len()
         let alone = (hit == 0 || !is_word_byte(text.byte(hit - 1))) && (end == text.len() || !is_word_byte(text.byte(end)))
-        out.push(text[at..hit])
-        out.push(if alone { with } else { text[hit..end] })
+        if !alone {
+            let next = hit + 1
+            while next < text.len() && text.floor_char_boundary(next) != next { next += 1 }
+            at = next
+            continue
+        }
+        out.push(text[done..hit])
+        out.push(with)
+        done = end
         at = end
     }
-    if at == 0 { return text.clone() }
-    out.push(text[at..])
+    if done == 0 { return text.clone() }
+    out.push(text[done..])
     move out
 }
 
-/// What the game writes before the name it is played under.
+/// What the game writes before the name it is played under, and before a player's UUID.
 priv const PLAYS_AS: str = "Setting user: "
+priv const UUID_OF: str = "UUID of player "
+/// Upper bound on a player name read from a log line (Minecraft Java allows up to 16).
+priv const PLAYER_NAME_MAX: u64 = 32
 
-/// The text without the names and ids of these accounts, or the name that the game itself says it
-/// was played under, which may have signed out since.
+/// Short values following a launch `flag` (such as `--username` or `--uuid`) in one linear pass.
+priv fn flag_values(text: str, flag: str, max_len: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let hit = text.find_from(flag, at) ?? break
+        let after = hit + flag.len()
+        at = after
+        if hit > 0 && (is_word_byte(text.byte(hit - 1)) || text.byte(hit - 1) == '-') { continue }
+        if after >= text.len() || !is_token_sep(text.byte(after)) { continue }
+        let start = after
+        while start < text.len() && is_token_sep(text.byte(start)) { start += 1 }
+        at = start
+        let end = start
+        while end < text.len() && end - start <= max_len && !is_token_end(text.byte(end)) { end += 1 }
+        if end > start && end - start <= max_len && (end == text.len() || is_token_end(text.byte(end))) {
+            out.push(text[start..end].clone())
+        }
+    }
+    move out
+}
+
+/// The text without the names and ids of these accounts, or those that the game itself says it was
+/// played under (which may have signed out since), in one linear pass.
 priv fn without_accounts(text: str, who: Vec<account.Account>) -> str {
-    let out = text.clone()
-    let names = [a.name.clone() for a in who]
+    let names: Set<str> = Set.new()
+    let ids: Set<str> = Set.new()
+    let other_names: Vec<str> = []
+    let other_ids: Vec<str> = []
+    let min_name: u64 = std.u64.MAX
+    let max_name: u64 = 0
+    for a in who {
+        if is_word_str(a.name) {
+            min_name = std.num.min(min_name, a.name.len())
+            max_name = std.num.max(max_name, a.name.len())
+            let _ = names.insert(std.text.ascii_lower_str(a.name))
+        } else if !a.name.is_empty() && !other_names.contains(a.name) {
+            other_names.push(a.name.clone())
+        }
+        if !a.uuid.is_empty() && !add_uuid(mut ids, a.uuid) && !other_ids.contains(a.uuid) {
+            other_ids.push(a.uuid.clone())
+        }
+    }
     // The game says so once, as it starts. Whatever says the same later is chat.
     if (try text.find(PLAYS_AS)) is .Ok(at) {
         let from = at + PLAYS_AS.len()
         let end = from
         while end < text.len() && text.byte(end) != '\n' && text.byte(end) != '\r' { end += 1 }
         let name = text[from..end].trim().clone()
-        if !names.contains(name) { names.push(move name) }
+        if name.len() <= PLAYER_NAME_MAX && is_word_str(name) {
+            min_name = std.num.min(min_name, name.len())
+            max_name = std.num.max(max_name, name.len())
+            let _ = names.insert(std.text.ascii_lower_str(name))
+        }
     }
-    for name in names { out = replace_word(out, name, "<name>") }
-    for a in who {
-        let id = a.uuid.clone()
-        out = replace_word(out, id, "<id>", true)
-        if id.len() == 32 { out = replace_word(out, "${id[0..8]}-${id[8..12]}-${id[12..16]}-${id[16..20]}-${id[20..]}", "<id>", true) }
+    // A crash before startup may only name the player in the logged launch arguments.
+    for name in flag_values(text, "--username", PLAYER_NAME_MAX) {
+        if is_word_str(name) {
+            min_name = std.num.min(min_name, name.len())
+            max_name = std.num.max(max_name, name.len())
+            let _ = names.insert(std.text.ascii_lower_str(name))
+            break
+        }
     }
-    move out
+    for raw in flag_values(text, "--uuid", 36) { let _ = add_uuid(mut ids, raw) }
+    // Also catch the UUID logged for a known (possibly signed-out) player, without touching others.
+    if !names.is_empty() {
+        let at: u64 = 0
+        loop {
+            let hit = text.find_from(UUID_OF, at) ?? break
+            let from = hit + UUID_OF.len()
+            at = from
+            let end = from
+            while end < text.len() && end - from <= max_name && is_word_byte(text.byte(end)) { end += 1 }
+            if end == from || end + 4 > text.len() { continue }
+            if text.byte(end) != ' ' || text.byte(end + 1) != 'i' || text.byte(end + 2) != 's' || text.byte(end + 3) != ' ' { continue }
+            if end - from < min_name || !names.contains(std.text.ascii_lower_str(text[from..end].clone())) { continue }
+            let u_from = end + 4
+            let u_end = u_from
+            while u_end < text.len() && u_end - u_from <= 36 && (is_hex_byte(text.byte(u_end)) || text.byte(u_end) == '-') { u_end += 1 }
+            if u_end == text.len() || (!is_hex_byte(text.byte(u_end)) && text.byte(u_end) != '-') {
+                let _ = add_uuid(mut ids, text[u_from..u_end].clone())
+            }
+        }
+    }
+    if names.is_empty() && ids.is_empty() && other_names.is_empty() && other_ids.is_empty() { return text.clone() }
+    let out = ""
+    let done: u64 = 0
+    let i: u64 = 0
+    let len = text.len()
+    while i < len {
+        let b = text.byte(i)
+        // Check UUIDs before names so a name matching a UUID prefix cannot leak the rest of the UUID.
+        if !ids.is_empty() && is_hex_byte(b) && (i == 0 || !is_hex_byte(text.byte(i - 1))) {
+            let hit_len: u64 = if is_dashed_uuid_at(text, i) && (i + 36 == len || !is_hex_byte(text.byte(i + 36))) { 36 }
+                else if i + 32 <= len && (i + 32 == len || !is_hex_byte(text.byte(i + 32))) && is_hex_range(text, i, i + 32) { 32 }
+                else { 0 }
+            if hit_len > 0 && ids.contains(std.text.ascii_lower_str(text[i..i + hit_len].clone())) {
+                out.push(text[done..i])
+                out.push("<id>")
+                i += hit_len
+                done = i
+                continue
+            }
+        }
+        if !names.is_empty() && is_word_byte(b) && (i == 0 || !is_word_byte(text.byte(i - 1))) {
+            let end = i + 1
+            while end < len && is_word_byte(text.byte(end)) { end += 1 }
+            let n = end - i
+            if n >= min_name && n <= max_name && names.contains(std.text.ascii_lower_str(text[i..end].clone())) {
+                out.push(text[done..i])
+                out.push("<name>")
+                i = end
+                done = i
+                continue
+            }
+            if ids.is_empty() { i = end; continue }
+        }
+        i += 1
+    }
+    let res = if done == 0 { text.clone() } else { out.push(text[done..]); move out }
+    for id in other_ids { res = replace_word_ci(res, id, "<id>") }
+    for name in other_names { res = replace_word_ci(res, name, "<name>") }
+    move res
 }
 
 /// A log as it may be sent to somebody else: without sign-in or bearer tokens, without the name of
