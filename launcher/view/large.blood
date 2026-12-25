@@ -30,8 +30,22 @@ pub fn State.show_shot(mut s: State, i: u64) {
     let .Mod(entry) = s.page else { return }
     if entry >= s.catalogue.entries.len() || i >= s.catalogue.entries[entry].shots.len() { return }
     s.shot = i
+    // One that is turned to over the whole window is in the strip under it as well.
+    let count = s.catalogue.entries[entry].shots.len()
+    let (first, fit) = (s.strip_at(count), shot_strip(s.win, count).1)
+    if i < first { s.strip = i } else if i >= first + fit { s.strip = i + 1 - fit }
     let art = s.catalogue.entries[entry].shots[i].art.clone()
     s.want("${art}@stage")
+}
+
+/// Brings the captures before or after those in the strip into it. The one on show stays.
+pub fn State.turn_strip(mut s: State, by: i64) {
+    let .Mod(entry) = s.page else { return }
+    if entry >= s.catalogue.entries.len() { return }
+    let count = s.catalogue.entries[entry].shots.len()
+    if count < 2 { return }
+    let fit = shot_strip(s.win, count).1
+    s.strip = std.num.clamp(s.strip_at(count).to_i64() + by * fit.to_i64(), 0, (count - fit).to_i64()).to_u64()
 }
 
 priv fn large_size(win: ui.WindowInfo) -> ui.Size {

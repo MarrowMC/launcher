@@ -3,6 +3,8 @@
 namespace launcher
 
 priv const SHOT_GAP: f32 = 8.0
+/// A capture under the large one is never smaller than this, however many there are.
+priv const SHOT_MIN_W: f32 = 88.0
 priv const SHOT_MAX_W: f32 = 112.0
 priv const COLUMN_GAP: f32 = 56.0
 
@@ -96,6 +98,53 @@ priv fn shown(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, size: ui.Size
     }
 }
 
+/// How wide each capture under the large one is, and how many stand there at a time. When that is
+/// not all of them, two keys at the end bring the others.
+priv fn shot_strip(win: ui.WindowInfo, count: u64) -> (f32, u64) {
+    let w = story_w(win)
+    let n = count.to_f32()
+    let whole = std.f32.floor((w - SHOT_GAP * (n - 1.0)) / n)
+    if whole >= SHOT_MIN_W { return (std.num.min(whole, SHOT_MAX_W), count) }
+    let room = w - 2.0 * (KEY_H + SHOT_GAP)
+    let fit = std.f32.floor((room + SHOT_GAP) / (SHOT_MIN_W + SHOT_GAP))
+    (std.f32.floor((room - SHOT_GAP * (fit - 1.0)) / fit), fit.to_u64())
+}
+
+/// The first capture in the strip, however wide the window is by now.
+pub fn State.strip_at(s: State, count: u64) -> u64 { std.num.min(s.strip, count - shot_strip(s.win, count).1) }
+
+/// The captures under the large one.
+priv fn shots(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    let count = e.shots.len()
+    let (tw, fit) = shot_strip(s.win, count)
+    let first = s.strip_at(count)
+    v.row("shots", ui.Box { gap: SHOT_GAP }) { mut v =>
+        for i in first..first + fit {
+            let on = i == s.shot
+            let st = choice_st(mut v, "shot", i, on, 0.5)
+            let lit = v.style(ui.Style { bg: if on { .Some(k.look.marrow) } else { .None } })
+            v.col_at("shot", i, ui.Box { w: .Fixed(tw), gap: 6.0, style: st }) { mut v =>
+                v.on_click(.Shot(i))
+                v.image("card", ui.Size { w: tw, h: std.f32.floor(tw * 0.5625) }, s.image(e.shots[i].art, "@card"))
+                v.rect("lit", ui.Box { h: .Fixed(2.0), style: lit })
+            }
+            heed(mut v, k.focus, v.id_at("shot", i))
+        }
+        if fit < count {
+            strip_key(mut v, "before", .Back, first > 0, tw, k, .Strip(-1))
+            strip_key(mut v, "after", .Next, first + fit < count, tw, k, .Strip(1))
+        }
+    }
+}
+
+/// Brings more captures into the strip. When there are no more on its side, it is only a faint mark.
+priv fn strip_key(mut v: ui.View<Msg>, key: str, m: Mark, more: bool, tw: f32, k: Kit, move msg: Msg) {
+    v.col(key, ui.Box { w: .Fixed(KEY_H), h: .Fixed(std.f32.floor(tw * 0.5625)), justify: .Center }) { mut v =>
+        if more { step_key(mut v, "key", m, k, move msg) }
+        else { v.row("none", ui.Box { h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v => mark(mut v, "mark", m, k.look.faint) } }
+    }
+}
+
 /// The capture being looked at, and the others under it.
 priv fn stage(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
     let w = story_w(s.win)
@@ -103,23 +152,7 @@ priv fn stage(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
     let shot = e.shots[s.shot]
     v.col("stage", ui.Box { gap: 10.0 }) { mut v =>
         shown(mut v, s, entry, e, size, true, k)
-        if e.shots.len() > 1 {
-            let n = e.shots.len().to_f32()
-            let tw = std.num.min(std.f32.floor((w - SHOT_GAP * (n - 1.0)) / n), SHOT_MAX_W)
-            v.row("shots", ui.Box { gap: SHOT_GAP }) { mut v =>
-                for i in 0..e.shots.len() {
-                    let on = i == s.shot
-                    let st = choice_st(mut v, "shot", i, on, 0.5)
-                    let lit = v.style(ui.Style { bg: if on { .Some(k.look.marrow) } else { .None } })
-                    v.col_at("shot", i, ui.Box { w: .Fixed(tw), gap: 6.0, style: st }) { mut v =>
-                        v.on_click(.Shot(i))
-                        v.image("card", ui.Size { w: tw, h: std.f32.floor(tw * 0.5625) }, s.image(e.shots[i].art, "@card"))
-                        v.rect("lit", ui.Box { w: .Fixed(16.0), h: .Fixed(2.0), style: lit })
-                    }
-                    heed(mut v, k.focus, v.id_at("shot", i))
-                }
-            }
-        }
+        if e.shots.len() > 1 { shots(mut v, s, e, k) }
         if !shot.title.is_empty() { v.text("title", shot.title, k.small) }
     }
 }
@@ -137,14 +170,22 @@ priv fn does(mut v: ui.View<Msg>, e: Entry, k: Kit) {
     }
 }
 
+/// Room for a key cap with these words, so that what each key does begins in one line.
+priv fn cap_room(all: Vec<Press>) -> f32 {
+    let most: u64 = 0
+    for p in all { most = std.num.max(most, p.key.len()) }
+    std.num.max(44.0, 18.0 + 8.5 * most.to_f32())
+}
+
 priv fn presses(mut v: ui.View<Msg>, e: Entry, k: Kit) {
+    let room = cap_room(e.presses)
     let side = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.key_side) })
     let top = v.style(ui.Style { radius: R_KEY, bg: .Some(k.look.key) })
     v.col("presses", ui.Box { gap: 14.0 }) { mut v =>
         v.text("label", "Keys", k.strong)
         for i in 0..e.presses.len() {
             v.row_at("press", i, ui.Box { align: .Center, gap: 14.0 }) { mut v =>
-                v.row("room", ui.Box { w: .Fixed(44.0) }) { mut v =>
+                v.row("room", ui.Box { w: .Fixed(room) }) { mut v =>
                     v.col("cap", ui.Box { w: .Hug, h: .Fixed(28.0), style: side }) { mut v =>
                         v.row("top", ui.Box { w: .Hug, h: .Fixed(25.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: top }) { mut v => v.text("key", e.presses[i].key, k.link_small) }
                     }
@@ -155,12 +196,24 @@ priv fn presses(mut v: ui.View<Msg>, e: Entry, k: Kit) {
     }
 }
 
+/// Room for a version and the day it came out.
+priv const RELEASE_W: f32 = 88.0
+
+/// A version, and under it the day it came out.
+priv fn release_words(mut v: ui.View<Msg>, r: Release, k: Kit) {
+    v.col("which", ui.Box { w: .Fixed(RELEASE_W), gap: 2.0 }) { mut v =>
+        v.text_box("version", r.version, .Fill, .Fixed(20.0), k.strong)
+        let day = day_words(r.at)
+        if !day.is_empty() { v.text_box("day", day, .Fill, .Fixed(18.0), k.small) }
+    }
+}
+
 priv fn releases(mut v: ui.View<Msg>, e: Entry, k: Kit) {
     v.col("releases", ui.Box { gap: 14.0, max_w: PROSE_W }) { mut v =>
         v.text("label", "Versions", k.strong)
         for i in 0..e.releases.len() {
             v.row_at("release", i, ui.Box { gap: 20.0 }) { mut v =>
-                v.text_box("version", e.releases[i].version, .Fixed(56.0), .Hug, k.strong)
+                release_words(mut v, e.releases[i], k)
                 v.text("notes", e.releases[i].notes, k.soft)
             }
         }
@@ -170,12 +223,14 @@ priv fn releases(mut v: ui.View<Msg>, e: Entry, k: Kit) {
 /// The versions of a mod, with a key to give the pack on hand another one. Its place is kept also
 /// when there is no such pack, so that adding the mod moves nothing.
 priv fn release_keys(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
+    // The words of a version begin level with those on its key.
+    let level = ui.Insets.xy(0.0, (KEY_H - 20.0) / 2.0)
     v.col("releases", ui.Box { gap: 6.0, max_w: PROSE_W + WAY_W }) { mut v =>
         v.text("label", "Versions", k.strong)
         for i in 0..e.releases.len() {
             v.row_at("release", i, ui.Box { gap: 20.0 }) { mut v =>
-                v.row("which", ui.Box { w: .Fixed(56.0), h: .Fixed(KEY_H), align: .Center }) { mut v => v.text_box("version", e.releases[i].version, .Fill, .Fixed(20.0), k.strong) }
-                v.col("words", ui.Box { pad: ui.Insets.xy(0.0, (KEY_H - 20.0) / 2.0) }) { mut v => v.text("notes", e.releases[i].notes, k.soft) }
+                v.col("room", ui.Box { w: .Fixed(RELEASE_W), pad: level }) { mut v => release_words(mut v, e.releases[i], k) }
+                v.col("words", ui.Box { pad: level }) { mut v => v.text("notes", e.releases[i].notes, k.soft) }
                 v.row("way", ui.Box { w: .Fixed(WAY_W), h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v =>
                     match s.release_way(entry, i) {
                         .None => {}
@@ -221,6 +276,7 @@ priv fn about_words(mut v: ui.View<Msg>, e: Entry, k: Kit) {
 
 /// The page's main column: how it looks, what it is, and what goes with it.
 priv fn story(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
+    if is_shader(e.id) { shader_story(mut v, s, entry, e, k); return }
     v.col("story", ui.Box { gap: 34.0 }) { mut v =>
         if !e.shots.is_empty() { stage(mut v, s, entry, e, k) }
         if e.pack { contents(mut v, s, e, k) }
@@ -235,15 +291,36 @@ priv fn story(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
     }
 }
 
-/// What it may do. Whether any of that is outside the game comes first.
-priv fn powers(mut v: ui.View<Msg>, e: Entry, k: Kit) {
-    let out = e.outside()
+/// Lines a player should see before anything else, in the colour that says so.
+priv fn warnings(mut v: ui.View<Msg>, all: Vec<str>, k: Kit) {
+    let ink = v.style(type_st(FACE_STRONG, PT_BODY, k.look.warn))
+    for i in 0..all.len() { v.row_at("warn", i, ui.Box {}) { mut v => v.text("words", all[i], ink) } }
+}
+
+/// Permissions that stay inside the game, as one line that opens. What it opens stands below it, so
+/// nothing above moves.
+priv fn folded(mut v: ui.View<Msg>, s: State, all: Vec<str>, k: Kit) {
+    if all.is_empty() { return }
+    let st = focal(mut v, v.scope_id().child("fold"), ui.Style { radius: R_KEY })
+    v.row("fold", ui.Box { w: .Hug, align: .Center, gap: 8.0, style: st }) { mut v =>
+        v.on_click(.ListPowers)
+        v.text("words", count_of(all.len(), "in-game permission", "in-game permissions"), k.link)
+        mark(mut v, "mark", if s.powers { .Up } else { .Down }, k.look.soft)
+    }
+    heed(mut v, k.focus, v.scope_id().child("fold"))
+    if s.powers { for i in 0..all.len() { v.row_at("ask", i, ui.Box {}) { mut v => v.text("words", all[i], k.soft) } } }
+}
+
+/// What it may do. What matters most comes first and is never folded away.
+priv fn powers(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    let first = e.warns()
+    let unknown = e.unknown()
     v.col("powers", ui.Box { gap: 9.0 }) { mut v =>
         v.text("label", "Permissions", k.small)
-        if out { v.text("where", REACHES_OUT, k.strong) }
-        if e.hears() { v.text("hears", HEARS_YOU, k.strong) }
-        if !out && !e.hears() && e.unknown().is_empty() { v.text("where", "Asks for nothing outside Minecraft", k.strong) }
-        for i in 0..e.asks.len() { if e.asks[i] != ASKS_MIC { v.row_at("ask", i, ui.Box {}) { mut v => v.text("words", e.asks[i], k.soft) } } }
+        warnings(mut v, first, k)
+        if first.is_empty() && unknown.is_empty() { v.text("none", STAYS_INSIDE, k.strong) }
+        for i in 0..unknown.len() { v.row_at("other", i, ui.Box {}) { mut v => v.text("words", unknown[i], k.soft) } }
+        folded(mut v, s, e.inside(), k)
     }
 }
 
@@ -254,6 +331,8 @@ priv struct KnownAsks {
     priv outside: bool = false
     priv exact: bool = false
 }
+
+priv const STAYS_INSIDE: str = "Asks for nothing outside Minecraft"
 
 priv fn asks_at(e: Entry, version: str) -> KnownAsks {
     if is_shader(e.id) || version.is_empty() || version == e.version() {
@@ -274,6 +353,8 @@ priv fn asks_at(e: Entry, version: str) -> KnownAsks {
 priv struct PackAsks {
     priv warns: Vec<str> = []
     priv notes: Vec<str> = []
+    priv inside: Vec<str> = []
+    priv unknown: Vec<str> = []
     priv missing: u64 = 0
     priv known: bool = true
 }
@@ -281,9 +362,9 @@ priv struct PackAsks {
 /// Summarises what a pack's entries can do outside Minecraft or with the microphone, and what
 /// could not be checked (missing entries, unknown permissions, or unchecked pinned versions).
 priv fn pack_asks(s: State, parts: Vec<PartOf>) -> PackAsks {
-    let (out, ears, unk): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
-    let (out_ids, ear_ids, unk_ids): (Set<str>, Set<str>, Set<str>) = (Set.new(), Set.new(), Set.new())
-    let (lost_ids, other_ids): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    let checked: Vec<(str, str, KnownAsks)> = []
+    let (unk, inside, unknown): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    let (unk_ids, lost_ids, other_ids): (Set<str>, Set<str>, Set<str>) = (Set.new(), Set.new(), Set.new())
     for p in parts {
         let .Some(at) = s.catalogue.find(p.id) else {
             let _ = lost_ids.insert(p.id.clone())
@@ -291,24 +372,51 @@ priv fn pack_asks(s: State, parts: Vec<PartOf>) -> PackAsks {
         }
         let e = s.catalogue.entries[at]
         let got = asks_at(e, p.version)
-        if got.outside && out_ids.insert(p.id.clone()) { out.push(e.name.clone()) }
-        if got.asks.contains(ASKS_MIC) && ear_ids.insert(p.id.clone()) { ears.push(e.name.clone()) }
-        if !unknown_asks(got.asks.view_of()).is_empty() && unk_ids.insert(p.id.clone()) { unk.push(e.name.clone()) }
+        for a in inside_asks(got.asks.view_of()) { if !inside.contains(a) { inside.push(a.clone()) } }
+        let u = unknown_asks(got.asks.view_of())
+        for a in u { if !unknown.contains(a) { unknown.push(a.clone()) } }
+        if !u.is_empty() && unk_ids.insert(p.id.clone()) { unk.push(e.name.clone()) }
         if !got.exact { let _ = other_ids.insert(p.id.clone()) }
+        checked.push((p.id.clone(), e.name.clone(), move got))
     }
-    let warns: Vec<str> = []
-    if !out.is_empty() { warns.push("${together(out)} can reach outside Minecraft.") }
-    if !ears.is_empty() { warns.push("${together(ears)} can hear your microphone.") }
+    // Group by the exact mod IDs, not the shortened summary, so distinct sets never merge.
+    let groups: Vec<(Vec<str>, str, Vec<str>)> = []
+    for deed in ["Mic", "Fs", "NetRaw", "Process", ""] {
+        let (who_ids, who): (Vec<str>, Vec<str>) = ([], [])
+        let seen: Set<str> = Set.new()
+        for (id, name, got) in checked {
+            let far = [c.clone() for c in REACHES if got.asks.contains(cap_label(c))]
+            let hits = if deed == "Mic" { got.asks.contains(ASKS_MIC) } else if deed.is_empty() { got.outside && far.is_empty() } else { far.contains(deed) }
+            if hits && seen.insert(id.clone()) { who_ids.push(id.clone()); who.push(name.clone()) }
+        }
+        if who.is_empty() { continue }
+        let words = if deed.is_empty() { "reach outside Minecraft" } else { cap_words(deed) }
+        match groups.find_index({ g => g.0 == who_ids }) {
+            .Some(at) => groups[at].2.push(words)
+            .None => groups.push((who_ids, together(who), [words]))
+        }
+    }
+    let warns = ["${g.1} can ${either(g.2)}." for g in groups]
     let notes: Vec<str> = []
     if !unk.is_empty() { notes.push("${together(unk)} ${if unk.len() == 1 { "asks" } else { "ask" }} for a permission Marrow does not know.") }
     if !other_ids.is_empty() { notes.push("Only the latest permissions are known for ${count_of(other_ids.len(), "pinned mod", "pinned mods")}.") }
     let missing = lost_ids.len()
     let known = missing == 0 && other_ids.is_empty() && unk.is_empty()
-    PackAsks { warns, notes, missing, known }
+    PackAsks { warns, notes, inside, unknown, missing, known }
 }
 
 /// Which of these mods can do what matters most, at their latest version.
 priv fn dangers(s: State, ids: Vec<str>) -> Vec<str> { pack_asks(s, [PartOf { id: id.clone() } for id in ids]).warns }
+
+/// What to know about a published pack before it is downloaded, added up over its mods. A mod
+/// nobody here knows could do anything, so that is said as well.
+priv fn pack_warns(s: State, e: Entry) -> Vec<str> {
+    if !e.known() { return [] }
+    let got = pack_asks(s, e.mods)
+    let lines = got.warns
+    if got.missing > 0 { lines.push("Nobody can say what ${count_of(got.missing, "of its mods does", "of its mods do")}.") }
+    move lines
+}
 
 priv fn danger_from(asks: Vec<str>, outside: bool) -> str {
     let all = [cap_label(c) for c in REACHES if asks.contains(cap_label(c))]
@@ -335,30 +443,40 @@ priv fn noted_of(e: Entry) -> str { noted_at(e, "") }
 
 /// The same for all that a published pack brings.
 priv fn pack_powers(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
-    if !e.known() { return }
-    let got = pack_asks(s, e.mods)
     v.col("powers", ui.Box { gap: 9.0 }) { mut v =>
         v.text("label", "Permissions", k.small)
-        if got.warns.is_empty() && got.known { v.text("none", "Asks for nothing outside Minecraft", k.strong) }
-        for i in 0..got.warns.len() { v.row_at("line", i, ui.Box {}) { mut v => v.text("words", got.warns[i], k.strong) } }
+        if !e.known() { v.text("unknown", "What its newest version may do is not known yet", k.soft); return }
+        let got = pack_asks(s, e.mods)
+        let first = got.warns.clone()
+        if got.missing > 0 { first.push("Nobody can say what ${count_of(got.missing, "of its mods does", "of its mods do")}.") }
+        warnings(mut v, first, k)
+        if first.is_empty() && got.known { v.text("none", STAYS_INSIDE, k.strong) }
         for i in 0..got.notes.len() { v.row_at("note", i, ui.Box {}) { mut v => v.text("words", got.notes[i], k.soft) } }
-        if got.missing > 0 { v.text("missing", "${count_of(got.missing, "mod is", "mods are")} not in the catalogue, so not all permissions are known.", k.soft) }
+        for i in 0..got.unknown.len() { v.row_at("other", i, ui.Box {}) { mut v => v.text("words", got.unknown[i], k.soft) } }
+        folded(mut v, s, got.inside, k)
     }
 }
 
 /// Everything in a published pack.
 priv fn contents(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    let warn = v.style(type_st(FACE_TEXT, PT_SMALL, k.look.warn))
     v.col("contents", ui.Box { gap: 4.0 }) { mut v =>
         v.row("label", ui.Box { h: .Fixed(24.0) }) { mut v => v.text("words", count_of(e.count, "mod", "mods"), k.small) }
         for i in 0..e.mods.len() {
             if s.catalogue.find(e.mods[i].id) is .Some(at) {
                 let ground = row_st(mut v, "mod", i, k)
-                v.row_at("mod", i, ui.Box { h: .Fixed(PLAY_H), align: .Center, gap: 12.0, style: ground }) { mut v =>
+                let m = s.catalogue.entries[at]
+                v.row_at("mod", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, style: ground }) { mut v =>
                     v.on_click(.OpenMod(at))
-                    icon(mut v, "block", s, s.catalogue.entries[at], 32.0, k)
-                    v.text("name", s.catalogue.entries[at].name, k.link)
-                    let danger = noted_at(s.catalogue.entries[at], e.mods[i].version)
-                    if !danger.is_empty() { v.text_box("danger", danger, .Fill, .Fixed(18.0), k.small_lit) }
+                    icon(mut v, "block", s, m, ICON, k)
+                    v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
+                        v.row("line", ui.Box { h: .Fixed(20.0), gap: 10.0, align: .End }) { mut v =>
+                            v.text("name", m.name, k.link)
+                            let danger = noted_at(m, e.mods[i].version)
+                            if !danger.is_empty() { v.text_box("danger", danger, .Fill, .Fixed(18.0), warn) }
+                        }
+                        v.text_box("about", shorter(m.summary, letters_in(story_w(s.win) - ICON - 16.0, 1)), .Fill, .Fixed(20.0), k.soft)
+                    }
                 }
                 heed(mut v, k.focus, v.id_at("mod", i))
             }
@@ -368,8 +486,9 @@ priv fn contents(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
 
 /// The page's narrow column: what it may do, facts, what comes along, and which packs hold it.
 priv fn side(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    if is_shader(e.id) { shader_side(mut v, s, e, k); return }
     v.col("side", ui.Box { w: .Fixed(SIDE_W), gap: 28.0 }) { mut v =>
-        if e.pack { pack_powers(mut v, s, e, k) } else { powers(mut v, e, k) }
+        if e.pack { pack_powers(mut v, s, e, k) } else { powers(mut v, s, e, k) }
         v.col("facts", ui.Box { gap: 11.0 }) { mut v =>
             fact(mut v, "game", "Minecraft", e.games[0], k)
             if !e.pack { fact(mut v, "side", "Needed by", match e.side { .Yours => "Only you", .Server => "The server", .Everyone => "Everyone playing" }, k) }
@@ -377,15 +496,7 @@ priv fn side(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
             if e.upstream is .Some(u) { fact(mut v, "original", "Original", u.name, k) }
         }
         if !e.needs.is_empty() { needs(mut v, s, e, k) }
-        if s.catalogue.find(e.suggests) is .Some(at) {
-            v.col("suggests", ui.Box { gap: 10.0 }) { mut v =>
-                v.text("label", "Suggested shader", k.small)
-                v.row("shader", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-                    icon(mut v, "block", s, s.catalogue.entries[at], 24.0, k)
-                    link(mut v, k, "name", s.catalogue.entries[at].name, k.link, .OpenMod(at))
-                }
-            }
-        }
+        if s.catalogue.find(e.suggests) is .Some(at) { suggests(mut v, s, e, at, k) }
         v.col("links", ui.Box { gap: 10.0 }) { mut v =>
             if !e.source.is_empty() { link(mut v, k, "source", "Read its source", k.link, .Visit(e.source.clone())) }
             if e.upstream is .Some(u) && !u.url.is_empty() { link(mut v, k, "original", "See the original mod", k.link, .Visit(u.url.clone())) }
@@ -394,6 +505,25 @@ priv fn side(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
         if !e.pack { in_your_packs(mut v, s, e, k) }
     }
 }
+
+/// The shader a published pack's maker would play it with, and its own key.
+priv fn suggests(mut v: ui.View<Msg>, s: State, e: Entry, at: u64, k: Kit) {
+    v.col("suggests", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", "Suggested shader", k.small)
+        v.row("shader", ui.Box { h: .Fixed(KEY_H), align: .Center, gap: 10.0 }) { mut v =>
+            icon(mut v, "block", s, s.catalogue.entries[at], 24.0, k)
+            v.row("which", ui.Box { style: k.clip }) { mut v => link(mut v, k, "name", s.catalogue.entries[at].name, k.link, .OpenMod(at)) }
+            let .Some(entry) = s.catalogue.find(e.id, true) else { return }
+            if s.suggested(entry) is .None { return }
+            v.row("way", ui.Box { w: .Fixed(SUGGEST_W) }) { mut v =>
+                if !s.takes_suggested(entry) { press(mut v, "add", "Add", .Fixed(SUGGEST_W), KEY_H, k.quiet, .Suggest(entry), .Some(.Plus)) }
+                else { held_key(mut v, s.just == e.suggests, .Suggest(entry), "Added", true, .Fixed(SUGGEST_W), KEY_H, k) }
+            }
+        }
+    }
+}
+
+priv const SUGGEST_W: f32 = 92.0
 
 priv fn in_your_packs(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
     let holding = [i for i in 0..s.packs.len() if s.packs[i].has(e.id)]
@@ -409,8 +539,10 @@ priv fn in_your_packs(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
     }
 }
 
-/// Which version there is, by the registry or else by what is here.
+/// Which version there is: the one the pack on hand has, or else by the registry or by what is here.
 priv fn version_words(s: State, e: Entry) -> str {
+    if is_built_in(e.id) { return "Built into Bloodstream" }
+    if !e.pack && s.used_here(e.id) is .Some(has) && !has.is_empty() && has != e.version() { return "Version ${has} in use" }
     if !e.version().is_empty() { return "Version ${e.version()}" }
     match s.stock_at.lookup(e.id) { .Some(i) => "Version ${s.stock[i].version}", .None => "Not released yet" }
 }
@@ -419,10 +551,11 @@ priv fn version_words(s: State, e: Entry) -> str {
 priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k: Kit) {
     v.col("who", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: BACK_TOP, right: EDGE, bottom: 32.0 } }) { mut v =>
         back(mut v, k)
-        v.row("line", ui.Box { align: if keyed { .Start } else { .Center }, gap: 24.0 }) { mut v =>
-            icon(mut v, "block", s, e, if keyed { WHO_SMALL } else { WHO_H }, k)
+        // As tall without a picture, so that more of the page can arrive and leave the rest in place.
+        v.row("line", ui.Box { min_h: if keyed { 0.0 } else { WHO_H }, align: if keyed { .Start } else { .Center }, gap: 24.0 }) { mut v =>
+            if !e.shows_once() { icon(mut v, "block", s, e, if keyed { WHO_SMALL } else { WHO_H }, k) }
             v.col("words", ui.Box { gap: 6.0, style: k.clip }) { mut v =>
-                if keyed { v.text_box("name", e.name, .Fill, .Fixed(34.0), k.head) } else { v.text("name", e.name, k.head) }
+                v.text("name", e.name, k.head)
                 // All of it. Beside a column with its own key, never more lines than the picture has.
                 v.text("summary", if keyed { e.summary.clone() } else { shorter(e.summary, letters_in(who_w(s.win), 2)) }, k.soft)
                 v.row("facts", ui.Box { gap: 20.0, align: .Center }) { mut v =>
@@ -431,17 +564,17 @@ priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k:
                     v.text_box("version", version_words(s, e), .Fill, .Fixed(18.0), k.small)
                 }
                 if keyed && e.upstream is .Some(_) { v.text("port", "Unofficial port", k.small) }
-                // The column that says this is far down the page here, and this has to be seen first.
-                if keyed {
-                    let first = if e.pack { pack_asks(s, e.mods).warns } else { e.warns() }
-                    if !first.is_empty() {
-                        v.scroll(turn_key("warns", s.turn), ui.Box { gap: 6.0, max_h: WARN_MAX_H }) { mut v =>
-                            for i in 0..first.len() { v.row_at("warn", i, ui.Box {}) { mut v => v.text("words", first[i], k.strong) } }
-                        }
-                    }
-                }
             }
             if keyed { way_beside(mut v, s, entry, k) } else { v.spacer("room", .Fixed(SIDE_W + COLUMN_GAP - 24.0), .Fixed(1.0)) }
+        }
+        // The column that says this is far down the page here, and this has to be seen first.
+        if keyed {
+            let first = if e.pack { pack_warns(s, e) } else { e.warns() }
+            if !first.is_empty() {
+                v.scroll(turn_key("warns", s.turn), ui.Box { gap: 4.0, max_h: WARN_MAX_H }) { mut v =>
+                    warnings(mut v, if e.pack { first } else { [std.text.join(first, " · ")] }, k)
+                }
+            }
         }
     }
 }
@@ -466,29 +599,15 @@ priv const BESIDE_TOP: f32 = HEAD_TOP
 /// Tallest the warning block in a narrow header may grow before it scrolls, leaving room for the page.
 priv const WARN_MAX_H: f32 = 120.0
 
-/// About how tall the narrow column is, never less than it turns out.
-priv fn side_h(s: State, e: Entry) -> f32 {
-    let holding = [i for i in 0..s.packs.len() if s.packs[i].has(e.id)].len()
-    let pack_lines: u64 = if e.pack && e.known() {
-        let got = pack_asks(s, e.mods)
-        let n: u64 = 2
-        for line in got.warns { n += line.len() / 16 + 2 }
-        for line in got.notes { n += line.len() / 16 + 2 }
-        if got.missing > 0 { n += 3 }
-        n
-    } else { 0u64 }
-    let lines = 8 + pack_lines + e.asks.len() + e.needs.len() + holding + (if e.suggests.is_empty() { 0u64 } else { 2u64 })
-    WAYS_H + 8.0 + ASIDE_H + 6.0 * 28.0 + 34.0 * lines.to_f32()
-}
-
 /// The key and the narrow column. They stay where they are while the rest of the page rolls by, so
 /// the key is always at hand.
 priv fn stays(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
     v.row("stays", ui.Box { h: .Fill, max_w: PAGE_MAX + 2.0 * EDGE, justify: .End, pad: ui.Insets { left: EDGE, top: BESIDE_TOP, right: EDGE, bottom: 0.0 } }) { mut v =>
         v.col("column", ui.Box { w: .Fixed(SIDE_W), h: .Fill, gap: 28.0 }) { mut v =>
             v.col("key", ui.Box { gap: 8.0 }) { mut v => ways(mut v, s, entry, SIDE_W, k) }
-            if side_h(s, e) <= s.win.h - BESIDE_TOP { side(mut v, s, e, k) }
-            else { v.scroll(turn_key("rest", s.turn), ui.Box { h: .Fill }) { mut v => v.col("all", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: EDGE } }) { mut v => side(mut v, s, e, k) } } }
+            // It rolls by itself when it is taller than the window. When it is not, the wheel goes on
+            // to the page under it.
+            v.scroll(turn_key("rest", s.turn), ui.Box { h: .Fill }) { mut v => v.col("all", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: EDGE } }) { mut v => side(mut v, s, e, k) } }
         }
     }
 }
@@ -506,28 +625,65 @@ priv fn mod_page(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
                 }
             }
             stays(mut v, s, entry, e, k)
+            melt(mut v, k)
         }
     } else {
         who(mut v, s, entry, e, true, k)
-        v.scroll(turn_key("mod", s.turn), ui.Box { h: .Fill }) { mut v =>
-            v.col("body", ui.Box { gap: 40.0, pad }) { mut v =>
-                story(mut v, s, entry, e, k)
-                side(mut v, s, e, k)
+        v.stack("about", ui.Box { h: .Fill }) { mut v =>
+            v.scroll(turn_key("mod", s.turn), ui.Box { h: .Fill }) { mut v =>
+                v.col("body", ui.Box { gap: 40.0, pad }) { mut v =>
+                    story(mut v, s, entry, e, k)
+                    side(mut v, s, e, k)
+                }
             }
+            melt(mut v, k)
         }
     }
 }
-/// Everything one person or group has made.
+
+/// What lies at the lower edge goes into the dark, so that no line of words is cut in half there. The
+/// end of the page has as much air below it.
+priv fn melt(mut v: ui.View<Msg>, k: Kit) {
+    let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: clear(), to: k.look.canvas, vertical: true }) })
+    v.col("melt", ui.Box { h: .Fill, justify: .End }) { mut v =>
+        v.rect("fade", ui.Box { h: .Fixed(EDGE), style: fade })
+        v.decorative()
+    }
+}
+/// The label over the choice of pack, and the air around it.
+priv const INTO_LABEL: f32 = 96.0
+
+/// Everything one person or group has made, each sort by itself. The pack that things go to is
+/// chosen here as in Browse, and stays while the rest rolls by.
 priv fn maker_page(mut v: ui.View<Msg>, s: State, one: u64, k: Kit) {
     let name = s.catalogue.entries[one].author
     let all = s.catalogue.by(name)
-    v.scroll(turn_key("maker", s.turn), ui.Box { h: .Fill }) { mut v =>
-        v.col("all", ui.Box { gap: 24.0, pad: ui.Insets { left: EDGE, top: BACK_TOP, right: EDGE, bottom: 16.0 } }) { mut v =>
-            back(mut v, k)
-            v.text("name", name, k.head)
+    // A pack goes to no other pack.
+    let adds = all.any({ i => !s.catalogue.entries[i].pack })
+    v.col("top", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: BACK_TOP, right: EDGE, bottom: 12.0 } }) { mut v =>
+        back(mut v, k)
+        v.row("line", ui.Box { h: .Fixed(KEY_H), align: .Center }) { mut v =>
+            let room = std.num.min(page_w(s.win) - 2.0 * EDGE, PAGE_MAX)
+            v.text_box("name", name, .Fixed(if adds { room - INTO_W - INTO_LABEL } else { room }), .Fixed(34.0), k.head)
+            if adds {
+                v.row("room", ui.Box { w: .Fill }) { mut _v => () }
+                into(mut v, s, k)
+            }
         }
-        v.col("works", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: FOOT } }) { mut v =>
-            for i in 0..all.len() { v.row_at("at", i, ui.Box {}) { mut v => entry_row(mut v, s, all[i], false, k, true) } }
+    }
+    v.scroll(turn_key("maker", s.turn), ui.Box { h: .Fill }) { mut v =>
+        v.col("works", ui.Box { max_w: PAGE_MAX + 2.0 * EDGE, gap: 20.0, pad: ui.Insets { left: EDGE - REACH, top: 0.0, right: EDGE - REACH, bottom: FOOT } }) { mut v =>
+            for (sort, key, words) in [(Sort.Mods, "mods", "Mods"), (Sort.Packs, "packs", "Packs"), (Sort.Shaders, "shaders", "Shaders")] {
+                let some = [i for i in all if s.catalogue.entries[i].sort() == sort]
+                if some.is_empty() { continue }
+                v.col(key, ui.Box {}) { mut v =>
+                    v.row("label", ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+                        v.text("words", words, k.strong)
+                        v.text("n", "${some.len()}", k.small)
+                    }
+                    for at in some { v.row_at("at", at, ui.Box {}) { mut v => entry_row(mut v, s, at, false, k, true) } }
+                }
+            }
         }
     }
 }

@@ -1,0 +1,321 @@
+/// The pages of one thing: a mod, a published pack, a shader and a maker.
+namespace launcher
+
+/// A shop with one pack open, and the page of `id` on show.
+priv fn page_of(id: str, pack: bool = false, small: bool = false) -> State {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    if small { small_window(mut s) }
+    s.go(.Mod(s.catalogue.find(id, pack) ?? 99))
+    move s
+}
+
+/// The narrow column of a page, wherever it is in this window.
+priv fn side_id(s: State) -> ui.Id {
+    let mod = turn_key("mod", s.turn)
+    if wide(s.win) { page_id().child("about").child("stays").child("column").child(turn_key("rest", s.turn)).child("all").child("side") } else { page_id().child("about").child(mod).child("body").child("side") }
+}
+
+priv fn rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect { w.rect_of(id) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+test "what a mod can do to the player or their computer is never folded away, and the rest is" {
+    let e = sample().entries[3].clone()
+    e.asks = [cap_label("Fs"), cap_label("NetRaw"), ASKS_MIC.clone(), cap_label("Hud"), cap_label("WorldWrite"), "Something new"]
+    e.reaches_out = true
+    assert e.warns() == [HEARS_YOU, cap_label("Fs"), cap_label("NetRaw")]
+    assert e.inside() == [cap_label("Hud"), cap_label("WorldWrite")] && e.unknown() == ["Something new"]
+    // The registry can say that it reaches out and not how.
+    e.asks = [cap_label("Hud")]
+    assert e.warns() == [REACHES_OUT] && e.inside().len() == 1
+    e.reaches_out = false
+    assert e.warns().is_empty()
+}
+
+test "the ordinary permissions open below their line, and nothing above it moves" {
+    for small in [false, true] {
+        let s = page_of("ember", false, small)
+        let at = s.catalogue.find("ember") ?? 99
+        s.catalogue.entries[at].asks = [ASKS_MIC.clone(), cap_label("Hud"), cap_label("Render"), cap_label("Net")]
+        let powers = side_id(s).child("powers")
+        let closed = plain_scene(s)
+        let (label, warn, fold) = (rect(closed, powers.child("label")), rect(closed, powers.child("warn").index(0)), rect(closed, powers.child("fold")))
+        assert label.h > 0.0 && warn.y > label.y && fold.y > warn.y && closed.rect_of(powers.child("ask").index(0)) is .None
+        // In a small window it lies below the edge until the page is rolled there.
+        if small { tell_it(mut s, .ListPowers) } else { closed.input_with(mut s, .Activate { id: powers.child("fold") }, paint, react) }
+        assert s.powers
+        let open = plain_scene(s)
+        assert rect(open, powers.child("label")) == label && rect(open, powers.child("warn").index(0)) == warn && rect(open, powers.child("fold")) == fold
+        assert rect(open, powers.child("ask").index(0)).y > fold.y && open.rect_of(powers.child("ask").index(2)) is .Some(_) && open.rect_of(powers.child("ask").index(3)) is .None
+        // Another page begins folded.
+        s.go(.Mod(0))
+        assert !s.powers
+    }
+}
+
+test "a published pack says before it is downloaded what its mods can do, in a small window too" {
+    for small in [false, true] {
+        let s = page_of("starter", true, small)
+        let (a, b) = (s.catalogue.find("rift") ?? 99, s.catalogue.find("jei") ?? 99)
+        s.catalogue.entries[a].asks = [ASKS_MIC.clone(), cap_label("Hud"), cap_label("Net")]
+        s.catalogue.entries[b].asks = [cap_label("Process"), cap_label("Hud")]
+        s.catalogue.entries[b].reaches_out = true
+        let pack = s.catalogue.find("starter", true) ?? 99
+        assert pack_warns(s, s.catalogue.entries[pack]) == ["Rift can hear your microphone.", "JEI can start other programs."]
+        let w = plain_scene(s)
+        let first = if small { page_id().child("who").child(turn_key("warns", s.turn)) } else { side_id(s).child("powers") }
+        let last = rect(w, first.child("warn").index(1))
+        assert last.h > 0.0 && last.y + last.h < s.win.h
+        // One that nobody knows is not passed over.
+        s.catalogue.entries[pack].mods.push(PartOf { id: "nobody", version: "1.0.0" })
+        assert pack_warns(s, s.catalogue.entries[pack]).len() == 3
+    }
+}
+
+test "a published pack with a mod nobody here knows is never called harmless" {
+    let s = page_of("starter", true)
+    let at = s.catalogue.find("rift") ?? 99
+    s.catalogue.entries[at].reaches_out = false
+    s.catalogue.entries[at].asks = [cap_label("Hud")]
+    let pack = s.catalogue.find("starter", true) ?? 99
+    let none = side_id(s).child("powers").child("none")
+    let cur = s.catalogue.entries[at].version()
+    s.catalogue.entries[pack].mods = [PartOf { id: "rift", version: "1.0.0" }]
+    assert plain_scene(s).rect_of(none) is .None
+    s.catalogue.entries[pack].mods = [PartOf { id: "rift", version: cur }]
+    assert plain_scene(s).rect_of(none) is .Some(_)
+    s.catalogue.entries[pack].mods.push(PartOf { id: "nobody", version: "1.0.0" })
+    assert plain_scene(s).rect_of(none) is .None
+}
+test "many captures keep a size to see them at, and the keys beside them bring the rest" {
+    for small in [false, true] {
+        let s = page_of("ember", false, small)
+        let at = s.catalogue.find("ember") ?? 99
+        s.catalogue.entries[at].shots = [Shot { art: "shot-${i}" } for i in 0..10]
+        let (tw, fit) = shot_strip(s.win, 10)
+        assert tw >= SHOT_MIN_W && fit < 10
+        assert 2.0 * (KEY_H + SHOT_GAP) + tw * fit.to_f32() + SHOT_GAP * (fit.to_f32() - 1.0) <= story_w(s.win)
+        // The line under the large picture, and what is said of it, stay where they are.
+        let stage = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story").child("stage")
+        let line = rect(plain_scene(s), stage.child("shots"))
+        assert line.h > 0.0
+        for _ in 0..4 { tell_it(mut s, .Strip(1)); assert rect(plain_scene(s), stage.child("shots")) == line }
+        assert s.strip == 10 - fit && s.shot == 0
+        assert plain_scene(s).rect_of(stage.child("shots").child("after").child("key")) is .None
+        for _ in 0..4 { tell_it(mut s, .Strip(-1)) }
+        assert s.strip == 0
+        // A press on one that is there moves none of them. Turning past the last one does.
+        tell_it(mut s, .Shot(fit - 1))
+        assert s.strip == 0
+        tell_it(mut s, .TurnShot(1))
+        assert s.shot == fit && s.strip == 1
+        s.go(.Mod(0))
+        assert s.strip == 0
+    }
+    // As many as fit stand there as before, with no keys.
+    let win = ui.WindowInfo { w: WINDOW_W, h: WINDOW_H }
+    assert shot_strip(win, 3) == (SHOT_MAX_W, 3)
+}
+
+test "a key of several parts is written whole, on a cap that holds it" {
+    let whole = std.json.decode<Listed>("{\"id\":\"flags\",\"name\":\"Flags\",\"presses\":[{\"key\":\"Ctrl+Shift+B\",\"does\":\"Puts a flag down.\"},{\"key\":\"M\",\"does\":\"Opens the map.\"}]}")?.entry(GAME_LATEST, false) ?? assert false
+    assert whole.presses[0].key == "Ctrl+Shift+B"
+    let s = page_of("ember")
+    let at = s.catalogue.find("ember") ?? 99
+    let lone = cap_room([Press { key: "B", does: "" }])
+    s.catalogue.entries[at].presses = [Press { key: "Shift+B", does: "One." }, Press { key: "M", does: "Two." }]
+    let w = plain_scene(s)
+    let all = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story").child("presses")
+    let (cap, one, two) = (rect(w, all.child("press").index(0).child("room").child("cap")), rect(w, all.child("press").index(0).child("does")), rect(w, all.child("press").index(1).child("does")))
+    assert cap.w > lone && cap.x + cap.w <= one.x && one.x == two.x
+}
+
+test "the day a version came out is said as a day, and what is no day is left out" {
+    assert day_words("2026-12-04") == "4 Dec 2026" && day_words("2027-01-31T10:00:00Z") == "31 Jan 2027"
+    for bad in ["", "2026", "2026-13-01", "2026-00-10", "2026-01-32", "2026-1-010", "yesterday!", "2026/12/24", "é026-12-24"] { assert day_words(bad).is_empty() }
+    let s = page_of("ember")
+    let at = s.catalogue.find("ember") ?? 99
+    s.catalogue.entries[at].releases = [Release { version: "0.2.0", notes: "Faster.", at: "2026-12-24" }, Release { version: "0.1.0", notes: "First." }]
+    let w = plain_scene(s)
+    let all = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story").child("releases")
+    assert w.rect_of(all.child("release").index(0).child("room").child("which").child("day")) is .Some(_)
+    assert w.rect_of(all.child("release").index(1).child("room").child("which").child("day")) is .None
+}
+
+test "a published pack says in a line what each mod in it is for" {
+    for small in [false, true] {
+        let s = page_of("starter", true, small)
+        let at = s.catalogue.find("rift") ?? 99
+        s.catalogue.entries[at].summary = "A violet dimension on the far side of a broken gate, with much more to say about it than fits."
+        let body = page_id().child("about").child(turn_key("mod", s.turn)).child("body")
+        let row = body.child("story").child("contents").child("mod").index(0)
+        let w = plain_scene(s)
+        let (whole, about) = (rect(w, row), rect(w, row.child("words").child("about")))
+        assert about.h == 20.0 && about.x + about.w <= whole.x + whole.w && about.y + about.h <= whole.y + whole.h
+    }
+}
+
+test "Added has an edge that shows it can be pressed" {
+    let look = look()
+    for just in [false, true] {
+        let st = held_st(look, just)
+        assert st.border_w == 1.0 && st.border == .Some(look.raised_edge) && st.hover_bg.is_none() == just
+    }
+}
+
+test "the same picture is not on a page twice" {
+    for small in [false, true] {
+        let s = page_of("ember", false, small)
+        let at = s.catalogue.find("ember") ?? 99
+        let line = (if small { page_id() } else { page_id().child("about").child(turn_key("mod", s.turn)) }).child("who").child("line")
+        assert s.catalogue.entries[at].shows_once()
+        let alone = plain_scene(s)
+        assert alone.rect_of(line.child("block")) is .None
+        // With another to show, or none at all, the small one says what it is.
+        s.catalogue.entries[at].shots.push(Shot { art: "amber" })
+        let two = plain_scene(s)
+        assert two.rect_of(line.child("block")) is .Some(_) && rect(two, line).h == rect(alone, line).h
+        s.catalogue.entries[at].shots = []
+        assert plain_scene(s).rect_of(line.child("block")) is .Some(_)
+    }
+}
+
+test "a suggested shader is added to the pack it is suggested for, before and after that is made" {
+    let s = shop(one())
+    let entry = s.catalogue.find("workshop", true) ?? 99
+    s.catalogue.entries[entry].mods = [PartOf { id: "jei", version: "1.0.0" }]
+    let (at, glow) = (s.suggested(entry) ?? 99, s.catalogue.entries[entry].suggests.clone())
+    assert s.catalogue.entries[at].id == glow
+    s.go(.Mod(entry))
+    // Nothing is made yet, and the pack on hand has nothing to do with it.
+    tell_it(mut s, .Suggest(entry))
+    assert s.takes_suggested(entry) && s.packs.len() == 1 && s.packs[0].items.is_empty() && s.gets.is_empty()
+    tell_it(mut s, .Suggest(entry))
+    assert !s.takes_suggested(entry)
+    // The second half of a double click does not put it back.
+    tell_it(mut s, .Suggest(entry))
+    assert !s.takes_suggested(entry)
+    tell_it(mut s, .Steady)
+    tell_it(mut s, .Suggest(entry))
+    tell_it(mut s, .AddEntry(entry))
+    s.found_out("workshop", true, false)
+    assert s.packs.len() == 2 && s.packs[1].has(glow) && s.packs[1].has(BLOODSTREAM) && s.packs[0].items.is_empty()
+    // It is the player's own choice, so a newer version of the pack does not take it away.
+    assert !s.packs[1].given.contains(glow) && s.along.is_empty() && s.takes_suggested(entry)
+    // From here on the key is about the pack that was made, also while another one is on hand.
+    tell_it(mut s, .AddTo(0))
+    assert s.page == .Mod(entry) && s.at == .Some(0)
+    tell_it(mut s, .Suggest(entry))
+    assert !s.packs[1].has(glow) && s.page == .Mod(entry)
+    tell_it(mut s, .Undo)
+    assert s.packs[1].has(glow)
+    tell_it(mut s, .Steady)
+    tell_it(mut s, .Suggest(entry))
+    tell_it(mut s, .Steady)
+    tell_it(mut s, .Suggest(entry))
+    assert s.packs[1].has(glow) && s.packs[0].items.is_empty()
+}
+
+test "the key of a suggested shader is there for one the pack can play, and moves nothing" {
+    let s = shop(one())
+    let entry = s.catalogue.find("workshop", true) ?? 99
+    s.go(.Mod(entry))
+    let key = side_id(s).child("suggests").child("shader")
+    let was = rect(plain_scene(s), key)
+    let w = plain_scene(s)
+    assert w.rect_of(key.child("way").child("add")) is .Some(_)
+    w.input_with(mut s, .Activate { id: key.child("way").child("add") }, paint, react)
+    let after = plain_scene(s)
+    assert after.rect_of(key.child("way").child("held")) is .Some(_) && rect(after, key) == was
+    s.catalogue.entries[s.catalogue.find(AMBER) ?? 99].games = ["27.1"]
+    assert s.suggested(entry) is .None && plain_scene(s).rect_of(key.child("way")) is .None
+}
+
+test "a maker's page has each sort by itself, and the choice of pack where Browse has it" {
+    for small in [false, true] {
+        let c = Catalogue.from(looks())
+        for i in 0..c.entries.len() { c.entries[i].author = "Somebody With A Name That Goes On" }
+        let s = State.open(c, [Pack { id: "p${1_000 + i}", name: "Pack ${i}", game: GAME_LATEST } for i in 0..4], 1_000_000)
+        if small { small_window(mut s) }
+        s.at = .Some(0)
+        s.go(.Maker(0))
+        let turn = s.turn
+        let w = plain_scene(s)
+        let works = page_id().child(turn_key("maker", turn)).child("works")
+        let tops = [rect(w, works.child(key)).y for key in ["mods", "packs", "shaders"]]
+        assert tops[0] > 0.0 && tops[0] < tops[1] && tops[1] < tops[2]
+        assert w.rect_of(works.child("packs").child("at").index(s.catalogue.find("workshop", true) ?? 99)) is .Some(_)
+        assert w.rect_of(works.child("shaders").child("at").index(s.catalogue.find(AMBER) ?? 99)) is .Some(_)
+        let line = page_id().child("top").child("line")
+        let key = line.child("into").child("line").child("in").child("open")
+        let (name, at) = (rect(w, line.child("name")), rect(w, key))
+        assert name.x + name.w <= at.x && at.x + at.w == RAIL_W + page_w(s.win) - EDGE
+        w.input_with(mut s, .Activate { id: key }, paint, react)
+        let open = plain_scene(s)
+        let panel = rect(open, ui.key("root").child("choices").child("place").child("panel"))
+        assert panel.x == at.x && panel.w == at.w && panel.y == at.y + at.h + 4.0 && panel.y + panel.h <= s.win.h
+        tell_it(mut s, .AddTo(2))
+        assert s.at == .Some(2) && s.page == .Maker(0) && s.turn == turn && !s.into
+        assert rect(plain_scene(s), key) == at
+        // The first pack is made by the first Add, and what is there stays where it was.
+        s.at = .None
+        assert rect(plain_scene(s), works) == rect(w, works)
+    }
+}
+
+test "a shader's page is laid out like a mod's, and says beside the picture what it comes with" {
+    provide { std.sys.SystemFs } {
+        for small in [false, true] {
+            let s = sig_shop()
+            if small { small_window(mut s) }
+            s.go(.Mod(at_of(s, SOLSTICE)))
+            let w = plain_scene(s)
+            let story = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story")
+            let look = rect(w, story.child("stage").child("compare"))
+            let with = rect(w, (if small { story.child("stage").child("with") } else { side_id(s) }).child("needs").child("need").index(0).child("name"))
+            assert look.h > 0.0 && with.x > look.x + look.w && with.y + with.h < look.y + look.h
+            // Nothing is left empty at the right, and the line can be dragged.
+            let edge = RAIL_W + page_w(s.win) - EDGE
+            assert rect(w, side_id(s)).x + rect(w, side_id(s)).w == edge || small
+            assert with.x + with.w <= edge && edge - with.x <= SIDE_W
+            assert pointer_for(story.child("stage").child("compare"), s.turn) is .ResizeEW
+        }
+    }
+}
+
+test "a long name is read whole in a small window, and its keys stay where they are" {
+    let s = page_of("ember", false, true)
+    let at = s.catalogue.find("ember") ?? 99
+    let line = page_id().child("who").child("line")
+    let short = plain_scene(s)
+    s.catalogue.entries[at].name = "Longreach Survey and Mapping Tools for Everybody"
+    let long = plain_scene(s)
+    let (name, was) = (rect(long, line.child("words").child("name")), rect(short, line.child("words").child("name")))
+    assert name.h >= 2.0 * was.h - 1.0 && name.x + name.w <= rect(long, line.child("beside")).x
+    assert rect(long, line.child("beside")) == rect(short, line.child("beside"))
+}
+
+test "a mod's page says which version the pack has, and updates that one alone" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.0.1" }, Item { id: "rift", name: "Rift", version: "0.0.1" }] }], 1_000_000)
+    s.at = .Some(0)
+    let (one, two) = (s.catalogue.find("ember") ?? 99, s.catalogue.find("rift") ?? 99)
+    for at in [one, two] { s.catalogue.entries[at].releases = []; s.catalogue.entries[at].latest = "0.0.3" }
+    s.gets = []
+    s.go(.Mod(one))
+    // Opening the page asks what this pack could have, once, and offers nothing before it is known.
+    s.go(.Mod(one))
+    let asks = [g.clone() for g in s.gets if !g.older.is_empty()]
+    assert asks.len() == 1 && asks[0].older.any({ o => o.id == "ember" })
+    assert version_words(s, s.catalogue.entries[one]) == "Version 0.0.1 in use" && s.newer_here("ember") is .None
+    let key = page_id().child("about").child("stays").child("column").child("key").child("aside").child("newer")
+    let before = plain_scene(s)
+    assert before.rect_of(key) is .None
+    s.hear(.Newer([(o.key.clone(), "0.0.3") for o in asks[0].older]))
+    assert s.newer_here("ember") == .Some("0.0.3")
+    let w = plain_scene(s)
+    assert w.rect_of(key) is .Some(_)
+    w.input_with(mut s, .Activate { id: key }, paint, react)
+    // The other mod keeps its version, and Undo brings this one back.
+    assert s.packs[0].items[0].version == "0.0.3" && s.packs[0].items[1].version == "0.0.1"
+    assert version_words(s, s.catalogue.entries[one]) == "Version 0.0.3" && s.newer_here("ember") is .None
+    tell_it(mut s, .Undo)
+    assert s.packs[0].items[0].version == "0.0.1"
+}

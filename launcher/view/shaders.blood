@@ -77,20 +77,7 @@ priv fn shader_cards(mut v: ui.View<Msg>, s: State, k: Kit) {
     }
 }
 
-// A shader's own page.
-
-/// What stands above the picture, and how much of what follows it shows below.
-priv const SHADER_HEAD: f32 = 196.0
-priv const SHADER_PEEK: f32 = 96.0
-priv const SHADER_LEAST: f32 = 520.0
-
-/// As large as fits the window whole, so the line can be moved without scrolling.
-priv fn shader_size(win: ui.WindowInfo) -> ui.Size {
-    let room = std.num.min(page_w(win) - 2.0 * EDGE, PAGE_MAX)
-    let tall = std.num.max((win.h - SHADER_HEAD - SHADER_PEEK) / 0.5625, SHADER_LEAST)
-    let w = std.f32.floor(std.num.min(room, tall))
-    ui.Size { w, h: std.f32.floor(w * 0.5625) }
-}
+// A shader's own page is a mod's page, with the picture to try in place of the captures.
 
 /// The mods it needs that nobody can have yet.
 priv fn unreleased(s: State, e: Entry) -> Option<str> {
@@ -98,20 +85,24 @@ priv fn unreleased(s: State, e: Entry) -> Option<str> {
     .None
 }
 
-priv fn shader_facts(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
-    v.col("side", ui.Box { w: .Fixed(SIDE_W), gap: 28.0 }) { mut v =>
-        v.col("facts", ui.Box { gap: 11.0 }) { mut v =>
-            fact(mut v, "game", "Minecraft", e.games[0], k)
-            fact(mut v, "side", "Needed by", "Only you", k)
-            if !e.license.is_empty() { fact(mut v, "license", "License", e.license, k) }
-        }
-        if !e.needs.is_empty() { needs(mut v, s, e, k) }
-        in_your_packs(mut v, s, e, k)
+/// Beside the picture in a small window: enough for the name of what it comes with.
+priv const BESIDE_LOOK: f32 = 140.0
+
+/// The picture to try. Where there is no narrow column, what the shader comes with stands beside it
+/// all the same, and the picture is small enough to see most of it at once.
+priv fn shader_stage(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
+    let beside = !wide(s.win) && !e.needs.is_empty()
+    let w = story_w(s.win) - (if beside { BESIDE_LOOK + 24.0 } else { 0.0 })
+    v.row("stage", ui.Box { gap: 24.0 }) { mut v =>
+        look_at(mut v, s, entry, ui.Size { w, h: std.f32.floor(w * 0.5625) }, true, k)
+        if beside { v.col("with", ui.Box { w: .Fixed(BESIDE_LOOK), style: k.clip }) { mut v => needs(mut v, s, e, k) } }
     }
 }
 
-priv fn shader_story(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+/// The page's main column.
+priv fn shader_story(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
     v.col("story", ui.Box { gap: 34.0 }) { mut v =>
+        shader_stage(mut v, s, entry, e, k)
         if unreleased(s, e) is .Some(name) { v.text("waits", "${name} is not released yet. This shader works once it is.", k.soft) }
         if !e.about.is_empty() { about_words(mut v, e, k) }
         if !e.releases.is_empty() { releases(mut v, e, k) }
@@ -120,39 +111,15 @@ priv fn shader_story(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
     }
 }
 
-priv fn shader_page(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
-    let e = s.catalogue.entries[entry]
-    let size = shader_size(s.win)
-    // Its name and its key stay while the rest rolls by.
-    v.col("top", ui.Box { max_w: size.w + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: BACK_TOP, right: EDGE, bottom: 24.0 } }) { mut v =>
-            back(mut v, k)
-            v.row("who", ui.Box { gap: 24.0 }) { mut v =>
-                v.col("words", ui.Box { gap: 6.0, style: k.clip }) { mut v =>
-                    v.text("name", e.name, k.head)
-                    v.text("summary", e.summary, k.soft)
-                    v.row("facts", ui.Box { gap: 20.0, align: .Center }) { mut v =>
-                        link(mut v, k, "maker", "By ${e.author}", k.link_small, .OpenMaker(entry))
-                        v.text("version", if is_built_in(e.id) { "Built into Bloodstream" } else if e.version().is_empty() { "Not released yet" } else { "Version ${e.version()}" }, k.small)
-                    }
-                }
-                way_beside(mut v, s, entry, k)
-            }
-    }
-    v.scroll(turn_key("mod", s.turn), ui.Box { h: .Fill }) { mut v =>
-        v.col("all", ui.Box { max_w: size.w + 2.0 * EDGE, gap: 24.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: EDGE } }) { mut v =>
-            look_at(mut v, s, entry, size, true, k)
-            v.spacer("air", .Fixed(1.0), .Fixed(4.0))
-            if wide(s.win) {
-                v.row("body", ui.Box { gap: COLUMN_GAP }) { mut v =>
-                    shader_story(mut v, s, e, k)
-                    shader_facts(mut v, s, e, k)
-                }
-            } else {
-                v.col("body", ui.Box { gap: 40.0 }) { mut v =>
-                    shader_story(mut v, s, e, k)
-                    shader_facts(mut v, s, e, k)
-                }
-            }
+/// The page's narrow column. What it comes with is first, beside the picture.
+priv fn shader_side(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    v.col("side", ui.Box { w: .Fixed(SIDE_W), gap: 28.0 }) { mut v =>
+        if wide(s.win) && !e.needs.is_empty() { needs(mut v, s, e, k) }
+        v.col("facts", ui.Box { gap: 11.0 }) { mut v =>
+            fact(mut v, "game", "Minecraft", e.games[0], k)
+            fact(mut v, "side", "Needed by", "Only you", k)
+            if !e.license.is_empty() { fact(mut v, "license", "License", e.license, k) }
         }
+        in_your_packs(mut v, s, e, k)
     }
 }
