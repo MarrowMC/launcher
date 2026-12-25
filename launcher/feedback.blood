@@ -26,7 +26,15 @@ priv const MODS_LIST_MAX: u64 = 12
 priv const MODS_TEXT_MAX: u64 = 180
 priv const MIN_LOG_ENC: u64 = 80
 priv const LINE_SNAP_MAX: u64 = 120
-priv const CHAT_MARK: str = "[CHAT]"
+/// How the game marks chat: as a player sees it, and as the world they are in writes it.
+priv const CHAT_MARKS: [str; 3] = ["[CHAT]", "[Not Secure] ", "System chat: "]
+/// What comes right before a message in `latest.log` and in `launcher.log`.
+priv const MESSAGE_AFTER: [str; 2] = ["[Server thread/INFO]: ", "<![CDATA["]
+/// Upper bound on the `<name> ` in front of chat, which a team can make longer.
+priv const SPEAKER_MAX: u64 = 64
+priv const PLAYER_IN: str = "Player['"
+priv const WORLD_IN: str = "ServerLevel["
+priv const WORLD_FLAG: str = "--quickPlaySingleplayer"
 priv const CONNECTING_TO: str = "Connecting to "
 priv const LOGGED_IN_AT: str = "] logged in with entity id "
 priv const TRIMMED_NOTE: str = "Last lines (full redacted log copied to clipboard):\n"
@@ -66,6 +74,8 @@ pub struct Report {
     pub log: str = ""
     /// Signed-in accounts whose names and ids must be scrubbed from `said` and the log.
     pub who: Vec<account.Account> = []
+    /// The player's own mods and shaders, whose names and folders must be scrubbed from the log.
+    pub own: Vec<Item> = []
 }
 
 /// A built issue URL, and the full redacted log when it had to be trimmed to fit.
@@ -136,21 +146,16 @@ priv fn push_local_term(mut terms: Vec<(str, str)>, needle: str, with: str) {
 }
 
 /// Replaces local mod folders, names and ids (and a player's own shader `.zip` names and ids) in a
-/// failure message with generic placeholders, in one longest-first pass so placeholders are never
-/// rewritten again.
-priv fn without_local_items(said: str, items: Vec<Item>, made: Vec<smith.Made>, user: str) -> str {
+/// failure message or a log with generic placeholders, in one longest-first pass so placeholders are
+/// never rewritten again.
+priv fn without_local_items(said: str, items: Vec<Item>, user: str) -> str {
     if said.is_empty() || items.is_empty() { return said.clone() }
     let dirs: Vec<str> = []
     let terms: Vec<(str, str)> = []
     for it in items {
         if !it.dir.is_empty() {
             if !dirs.contains(it.dir) { dirs.push(it.dir.clone()) }
-            let labels: Vec<str> = [it.name.clone(), it.id.clone()]
-            let dir_key = smith.folder_key(it.dir)
-            for m in made {
-                if smith.folder_key(m.dir) == dir_key && m.id == it.id { labels.push(m.name.clone()) }
-            }
-            for label in labels {
+            for label in [it.name.clone(), it.id.clone()] {
                 let clean = label.trim()
                 if clean.is_empty() { continue }
                 push_local_term(mut terms, "The mod ${clean}", "A local mod")
@@ -216,8 +221,18 @@ pub fn State.report(s: State, kind: ReportKind, with_trouble: bool) -> Report {
             for it in s.tried {
                 if !it.dir.is_empty() || is_packed(it.id) { local_items.push(it.clone()) }
             }
+            // A mod may have another name by now than the one the pack knows it by.
+            for i in 0..local_items.len() {
+                let it = local_items[i].clone()
+                if it.dir.is_empty() { continue }
+                let dir_key = smith.folder_key(it.dir)
+                for m in s.made {
+                    if m.id == it.id && smith.folder_key(m.dir) == dir_key { local_items.push(Item { name: m.name.clone(), ..it.clone() }) }
+                }
+            }
             r.mods = public_mods(p)
-            r.said = without_local_items(t.said, local_items, s.made, s.user)
+            r.said = without_local_items(t.said, local_items, s.user)
+            r.own = move local_items
             r.log = t.log.clone()
             r.who = s.book.accounts.clone()
         }
@@ -673,12 +688,23 @@ priv fn scrub_login_addr(line: str) -> str {
     move out
 }
 
-/// Drops `[CHAT]` lines and replaces server addresses in one linear pass, keeping line endings on
-/// every line that stays.
-priv fn without_chat_and_servers(text: str) -> str {
-    if !text.contains(CHAT_MARK) && !text.contains(CONNECTING_TO) && !text.contains(LOGGED_IN_AT) {
-        return text.clone()
+/// Whether somebody says something in this line of a log.
+priv fn is_chat(line: str) -> bool {
+    for mark in CHAT_MARKS { if line.contains(mark) { return true } }
+    // A world writes signed chat without any mark: `<name> words`.
+    for before in MESSAGE_AFTER {
+        let from = (line.find(before) ?? continue) + before.len()
+        if from >= line.len() || line.byte(from) != '<' { continue }
+        let end = from + 1
+        while end < line.len() && end - from <= SPEAKER_MAX && line.byte(end) != '>' && line.byte(end) != '<' { end += 1 }
+        if end > from + 1 && end + 1 < line.len() && line.byte(end) == '>' && line.byte(end + 1) == ' ' { return true }
     }
+    false
+}
+
+/// Drops chat and replaces server addresses in one linear pass, keeping line endings on every line
+/// that stays.
+priv fn without_chat_and_servers(text: str) -> str {
     let n = text.len()
     let out = ""
     let done: u64 = 0
@@ -689,7 +715,7 @@ priv fn without_chat_and_servers(text: str) -> str {
         let line_end = if nl > start && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
         let next = if nl < n { nl + 1 } else { n }
         let line = text[start..line_end]
-        if line.contains(CHAT_MARK) {
+        if is_chat(line.clone()) {
             out.push(text[done..start])
             done = next
             changed = true
@@ -717,14 +743,80 @@ priv fn without_chat_and_servers(text: str) -> str {
     move out
 }
 
-/// Redacts text for a public bug report: drops `[CHAT]` lines and server addresses, applies
+/// Everybody the game itself names in `text`: who joined the world, and who a crash report found in
+/// it. Chat has to be gone from it already, so that nobody can put a word in here by saying it.
+priv fn players_in(text: str) -> Vec<account.Account> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<account.Account> = []
+    for (mark, after) in [(UUID_OF, " is "), (PLAYER_IN, "'/")] {
+        let at: u64 = 0
+        loop {
+            let from = (text.find_from(mark, at) ?? break) + mark.len()
+            let end = from
+            while end < text.len() && end - from <= PLAYER_NAME_MAX && is_word_byte(text.byte(end)) { end += 1 }
+            at = from
+            if end == from || end - from > PLAYER_NAME_MAX || !text[end..].starts_with(after) { continue }
+            let name = text[from..end].clone()
+            if seen.insert(name.clone()) { out.push(account.Account { uuid: "", name }) }
+        }
+    }
+    let at: u64 = 0
+    loop {
+        let hit = text.find_from(LOGGED_IN_AT, at) ?? break
+        at = hit + LOGGED_IN_AT.len()
+        let end = hit
+        while end > 0 && text.byte(end) > ' ' && text.byte(end) != '[' { end -= 1 }
+        if text.byte(end) != '[' { continue }
+        let from = end
+        while from > 0 && end - from <= PLAYER_NAME_MAX && is_word_byte(text.byte(from - 1)) { from -= 1 }
+        if from == end || end - from > PLAYER_NAME_MAX { continue }
+        let name = text[from..end].clone()
+        if seen.insert(name.clone()) { out.push(account.Account { uuid: "", name }) }
+    }
+    move out
+}
+
+/// The text without the names that worlds have: in `ServerLevel[name]`, and where the game was told
+/// which world to open.
+priv fn without_worlds(text: str) -> str {
+    let out = text.clone()
+    for (mark, stops) in [(WORLD_IN, ["]'", "]"]), (WORLD_FLAG, [" --", "\r"])] {
+        let kept = ""
+        let done: u64 = 0
+        let at: u64 = 0
+        loop {
+            let from = (out.find_from(mark, at) ?? break) + mark.len()
+            at = from
+            let line_end = out.find_from("\n", from) ?? out.len()
+            let end = line_end
+            for stop in stops {
+                if (try out[from..line_end].find(stop)) is .Ok(i) { end = from + i; break }
+            }
+            if end == from { continue }
+            kept.push(out[done..from])
+            kept.push(if mark == WORLD_FLAG { " <world>" } else { "<world>" })
+            done = end
+            at = end
+        }
+        if done > 0 {
+            kept.push(out[done..])
+            out = move kept
+        }
+    }
+    move out
+}
+
+/// Redacts text for a public bug report: drops chat and server addresses, takes out the names of
+/// worlds and of everybody the game says was in them, applies
 /// `sendable_from` (tokens, auth schemes, home folder, and `username=` lines), scrubs a custom
 /// `home` folder, server flags, and inline `username=`/`user.name=`/`-Duser.name=`, removes account
 /// names and ids via `without_accounts` in one linear pass, then scrubs any remaining
 /// `--username`/`--uuid` flag values and standalone hyphenated UUIDs.
 pub fn redact_report(text: str, user: str, home: str, who: Vec<account.Account> = []) -> str {
     // Drop chat before scanning for `Setting user:` so chat cannot spoof the active player name.
-    let out = without_chat_and_servers(text)
+    let out = without_worlds(without_chat_and_servers(text))
+    let all: Vec<account.Account> = who.clone()
+    for a in players_in(out) { all.push(a.clone()) }
     // Scrub tokens and folders before account names so a custom `home` containing a player name is
     // still replaced as a whole path.
     out = sendable_from(out, user)
@@ -737,7 +829,7 @@ pub fn redact_report(text: str, user: str, home: str, who: Vec<account.Account> 
     // Run `without_accounts` before scrubbing `--username`/`--uuid` so it can learn a signed-out
     // player's identity from launch flags and remove it everywhere; the flag scrubs after it still
     // catch quoted, oversized, non-word, or repeated values.
-    out = without_accounts(out, who)
+    out = without_accounts(out, all)
     out = scrub_report_flag(out, "--username", "<name>")
     out = scrub_report_flag(out, "--uuid", "<id>")
     without_uuids(out)
@@ -751,7 +843,7 @@ pub fn prepare_report(home: str, user: str, r: Report, limit: u64 = issue_url_li
     let unread_log = false
     if r.kind is .Bug && !r.log.is_empty() {
         match read_log(home, r.log) {
-            .Some(raw) => clean_log = redact_report(raw, user, home, r.who)
+            .Some(raw) => clean_log = redact_report(without_local_items(raw, r.own, user), user, home, r.who)
             .None => unread_log = true
         }
     }
