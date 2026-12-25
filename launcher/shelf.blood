@@ -305,10 +305,12 @@ pub fn write_pack(root: str, p: Pack) needs { std.sys.Fs } fails { std.sys.IoErr
 
 /// Before the id of a pack that could not be deleted.
 pub const LOST: str = "\u{1}"
+/// The same for one whose game still runs.
+pub const BUSY: str = "\u{2}"
 
 /// Writes packs as they arrive. A burst of edits to one pack, such as typing its name, is one
 /// write of the last. Ends once the channel is closed and empty, so nothing queued is lost.
-pub fn keep_packs(root: str, jobs: std.sync.Channel<Keep>, failed: std.sync.Sink<str>) needs { std.sys.Fs, std.tasks.Tasks, Bell } {
+pub fn keep_packs(root: str, jobs: std.sync.Channel<Keep>, failed: std.sync.Sink<str>) needs { std.sys.Fs, game.Machine, std.tasks.Tasks, Bell } {
     loop {
         let first = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => return }
         let latest: Vec<Keep> = [move first]
@@ -331,9 +333,11 @@ pub fn keep_packs(root: str, jobs: std.sync.Channel<Keep>, failed: std.sync.Sink
                     }
                 }
                 .None => {
-                    let gone = try { put_away(root, k.id)?; true } catch { std.sys.IoError { .. } => false }
+                    // Only Windows would keep the folder of a running game from being moved.
+                    let runs = game.still_runs("${root}/instances/${k.id}")
+                    let gone = !runs && try { put_away(root, k.id)?; true } catch { std.sys.IoError { .. } => false }
                     if !gone {
-                        let _ = failed.try_send("${LOST}${k.id}")
+                        let _ = failed.try_send("${if runs { BUSY } else { LOST }}${k.id}")
                         ring(k.host)
                     }
                 }

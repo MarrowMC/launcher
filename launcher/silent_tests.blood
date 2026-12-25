@@ -36,6 +36,79 @@ test "the pack whose folder would not go is the one that comes back" {
     assert s.packs.len() == 2
 }
 
+/// A computer on which the process 7 began at noon, and no other runs.
+priv layer Noon: game.Machine {
+    fn memory() -> u64 { 0 }
+    fn files(_dir: str) -> Vec<game.Seen> { [] }
+    fn is_away(_path: str) -> bool { false }
+    fn allow_run(_path: str) {}
+    fn born(pid: u32) -> str { if pid == 7u32 { "noon" } else { "" } }
+}
+
+/// Deletes `p1` as the window has it done, and gives what is said about it.
+priv fn bury(home: str) -> str needs { std.sys.Fs, game.Machine, std.tasks.Tasks, Bell } {
+    let jobs = std.sync.Channel.new<Keep>(1)
+    let failed = std.sync.Channel.new<str>(1)
+    let (job, fail_to) = (jobs.sink(), failed.sink())
+    let _ = job.try_send(Keep { id: "p1", pack: .None, host: 0 })
+    job.close()
+    keep_packs(home, jobs, fail_to)
+    let said = match failed.try_recv() { .Ok(t) => t.clone(), .Err(_) => "" }
+    job.release()
+    fail_to.release()
+    jobs.release()
+    failed.release()
+    said
+}
+
+test "a pack whose game still runs from before is not deleted, and one with an old note is" {
+    provide { std.sys.MemFs, Noon, std.tasks.PoolTasks, Bell } {
+        std.sys.Fs.make_dir_all("h/instances/p1")?
+        std.sys.write_text("h/instances/p1/running.txt", "7 noon")?
+        assert bury("h") == "${BUSY}p1" && std.sys.Fs.exists("h/instances/p1")?
+        for old in ["7 morning", "8 noon", "7"] {
+            std.sys.Fs.make_dir_all("h/instances/p1")?
+            std.sys.write_text("h/instances/p1/running.txt", old)?
+            assert bury("h").is_empty() && !std.sys.Fs.exists("h/instances/p1")? && std.sys.Fs.exists("h/removed/p1")?
+            std.sys.Fs.remove_tree("h/removed")?
+        }
+    }
+    let s = State.open(sample(), [Pack { id: "p1", name: "Long winter", game: GAME_LATEST }], 1_000_000)
+    s.show_pack(0)
+    tell(mut s, .DeletePack)
+    assert s.packs.is_empty()
+    s.undelete("p1", true)
+    assert s.packs.len() == 1 && s.packs[0].id == "p1" && s.notice is .Some(n) && n.text == "Long winter is running. Close the game first." && n.before is .None
+}
+
+test "Play on a pack whose game still runs from before says so and starts nothing" {
+    provide { std.sys.MemFs, Noon } {
+        std.sys.Fs.make_dir_all("h/instances/p1")?
+        let start = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "u", memory_mb: 0 }
+        assert already_runs("h", start) is .None
+        std.sys.write_text("h/instances/p1/running.txt", "7 noon")?
+        assert already_runs("h", start) is .Some(.Runs)
+        std.sys.write_text("h/instances/p1/running.txt", "7 morning")?
+        assert already_runs("h", start) is .None
+    }
+    let s = State.open(sample(), [Pack { id: "p1", name: "Long winter", game: GAME_LATEST }], 1_000_000)
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Runs)
+    assert s.playing is .None && s.trouble is .None && s.notice is .Some(n) && n.text == "Long winter is running. Close the game first."
+}
+
+test "a shader pack that a game from before was given stays until that has ended" {
+    provide { std.sys.MemFs, Noon } {
+        std.sys.Fs.make_dir_all("h/instances/p1/bloodstream")?
+        std.sys.write_text("h/instances/p1/running.txt", "7 noon")?
+        std.sys.write_text(placed_path("h/instances/p1"), std.json.encode(Placed { on: .Some(["shader/+One"]) }))?
+        assert in_running("h", "shader/+One") && !in_running("h", "shader/+Two")
+        assert in_running("h", "shader/+ONE") == (std.os.windows() || std.os.macos())
+        std.sys.write_text("h/instances/p1/running.txt", "8 noon")?
+        assert !in_running("h", "shader/+One")
+    }
+}
+
 test "trouble is brought to the player wherever they are, and is gone once seen" {
     let s = two_packs()
     s.play_pack(0)

@@ -10,7 +10,7 @@ priv fn shell(name: str, line: str) -> Command needs { std.sys.Env, std.sys.Fs }
 }
 
 /// Plays with `first` already ordered, and gives how it ended, every line and its number.
-priv fn watch(c: Command, move first: Option<Order>) -> (End, Vec<str>, u32) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+priv fn watch(c: Command, move first: Option<Order>) -> (End, Vec<str>, u32) needs { Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let orders = std.sync.Channel.new<Order>(1)
     defer std.sync.Channel.release(move orders)
     let news = std.sync.Channel.new<News>(256)
@@ -30,7 +30,7 @@ priv fn watch(c: Command, move first: Option<Order>) -> (End, Vec<str>, u32) nee
 }
 
 test "a game that ends well was closed, and its lines never show the token" {
-    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, Machine.Live, Kernel } {
         let c = shell("well", "echo token hush")?
         defer std.sys.Fs.remove_tree(c.dir)?
         let (end, lines, _) = watch(c, .None)?
@@ -92,7 +92,7 @@ test "a log that shrinks outside the launcher is read again from the start, and 
 }
 
 test "a game that ends badly crashed, with its code" {
-    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, Machine.Live, Kernel } {
         let c = shell("badly", "exit 3")?
         defer std.sys.Fs.remove_tree(c.dir)?
         assert watch(c, .None)?.0 == .Crashed { code: 3 }
@@ -115,14 +115,62 @@ priv fn end_it(pid: u32) -> bool needs { std.sys.Process } {
 }
 
 test "leaving lets the game run on" {
-    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, Machine.Live, Kernel } {
         let (end, _, pid) = watch(patient("leave")?, .Some(.Leave))?
         assert end == .Left && end_it(pid)
     }
 }
 
+/// Waits until the game in `dir` no longer runs, for two seconds at most.
+priv fn soon_over(dir: str) -> bool needs { Machine, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..100 {
+        if !still_runs(dir) { return true }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}
+
+test "a game that was left is known to run until it ends, and never after" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, Machine.Live, Kernel } {
+        let c = patient("still")?
+        assert !still_runs(c.dir)
+        let (end, _, pid) = watch(c, .Some(.Leave))?
+        let runs = still_runs(c.dir)
+        let note = std.sys.Fs.read_text(note_path(c.dir)) ?? ""
+        // The same number began at another time, so it is another process.
+        std.sys.write_text(note_path(c.dir), "${note}1")?
+        let other = still_runs(c.dir)
+        std.sys.write_text(note_path(c.dir), note)?
+        let ended = end_it(pid)
+        assert end == .Left && runs && !other && ended && soon_over(c.dir)
+        // One that ends while the launcher is there leaves no note.
+        assert watch(shell("still", "echo hi")?, .None)?.0 == .Closed && !std.sys.Fs.exists(note_path(c.dir))?
+        std.sys.Fs.remove_tree(c.dir)?
+    }
+}
+
+test "a note that says nothing certain keeps nobody out" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, Machine.Live, Kernel } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-note")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let me = std.sys.Process.pid()
+        for text in ["", " ", "${me}", "${me} ", "0 0", "x y", "-1 1", "99999999999999999999 1", std.text.repeat("7", 5_000)] {
+            std.sys.write_text(note_path(dir.path()), text)?
+            assert !still_runs(dir.path())
+        }
+        leave_note(dir.path(), me)
+        assert still_runs(dir.path())
+    }
+}
+
+test "when a process on Linux began is read past whatever its name is" {
+    let rest = "S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 4711 20 21"
+    assert read_stat("7 (java) ${rest}") == "4711" && read_stat("7 (a) b) (c) ${rest}\n") == "4711"
+    assert read_stat("7 (java) Z${rest[1..]}").is_empty() && read_stat("").is_empty() && read_stat("7 (java) S 1").is_empty()
+}
+
 test "a game that will not close is made to, and counts as closed" {
-    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, Machine.Live, Kernel } {
         let c = patient("stop")?
         let (end, _, pid) = watch(c, .Some(.Stop))?
         assert end == .Closed && !end_it(pid)
@@ -145,7 +193,7 @@ test "Windows' own programs are started by their full path" {
 }
 
 test "Java that is not there is said to be" {
-    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, Machine.Live, Kernel } {
         let c = shell("none", "")?
         defer std.sys.Fs.remove_tree(c.dir)?
         c.program = "${c.dir}/no-java"

@@ -199,6 +199,7 @@ priv fn needs_wanted(has_mods: bool, want: str, have_schema: store.Schema, want_
 priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Word
     needs { store.Direct, account.Secrets, account.Turns, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell }
     fails { game.Error } {
+    if already_runs(home, whole) is .Some(w) { return w.clone() }
     // Cheapest first, so nobody waits for a download that could never have been played.
     let (looked, could) = look_up_own_with(whole)
     let own = match looked {
@@ -227,6 +228,12 @@ priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, 
     if put_packed(home, s, target) is .Some(w) { return w.clone() }
     let pass = try { let_in(home, s.uuid)? } catch { e => return .NoPass(e) }
     play_as(home, whole, own, pick, mods, move pass, orders, tell)?
+}
+
+/// The game that a launcher before this one started in this pack, when it is still going. A second one
+/// would write into the same worlds.
+priv fn already_runs(home: str, s: Start) -> Option<Word> needs { std.sys.Fs, game.Machine } {
+    if game.still_runs(pack_dir(home, s.id)) { .Some(.Runs) } else { .None }
 }
 
 /// A question about the worlds this game may open and what they would lose, when there is one.

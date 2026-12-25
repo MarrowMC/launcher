@@ -51,6 +51,8 @@ pub enum Word {
     /// The game has begun to load.
     Speaking
     Closed
+    /// The pack's game still runs from before the launcher was closed.
+    Runs
     /// The game ran without this shader pack, which this Marrow cannot run.
     Dark(str)
     /// It could not start, or it broke. `log` is a file to read, or nothing.
@@ -392,6 +394,8 @@ priv fn State.gains_words(s: State, more: Vec<store.Gain>) -> str {
     std.text.join(["${s.name_of(g.id)} can now also ${either([cap_words(c) for c in g.caps])}." for g in more], " ")
 }
 
+priv fn running_words(name: str) -> str { "${name} is running. Close the game first." }
+
 /// Whether this pack is the one being played.
 pub fn State.runs(s: State, ix: u64) -> bool { match s.playing { .Some(p) => p.id == s.packs[ix].id, .None => false } }
 
@@ -582,6 +586,13 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Called(link) => {
             s.forward = true
             s.follow(link)
+        }
+        .Runs => {
+            s.spend_once()
+            s.again = ""
+            if s.playing is .Some(p) && s.packs.find_index({ q => q.id == p.id }) is .Some(ix) { s.note(running_words(s.packs[ix].name)) }
+            s.playing = .None
+            s.want_print()
         }
         .Dark(name) => s.note("${name} isn't supported yet and was skipped.", true)
         .Closed => {

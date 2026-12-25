@@ -16,6 +16,9 @@ pub shareable service Machine default Machine.Live {
     fn is_away(path: str) -> bool
     /// Lets a file be run as a program. Windows needs nothing.
     fn allow_run(path: str)
+    /// When the process `pid` began, in the system's own words, or nothing when no such process runs
+    /// or the system will not say. No other process has the same number and the same answer.
+    fn born(_pid: u32) -> str { "" }
 }
 
 /// The system's own functions behind `Machine.Live`. Whoever provides that provides this too.
@@ -27,6 +30,11 @@ pub shareable extern service Kernel {
     priv fn memory_status(@ptr mut status: [u8]) -> i32 = "GlobalMemoryStatusEx"
     priv fn sysctl(name: std.ffi.CStr, @ptr mut out: [u8], @ptr mut len: [u64], new: Option<std.ffi.Ptr<u8>>, new_len: std.ffi.CSize) -> i32 = "sysctlbyname"
     priv fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod"
+    priv fn open_process(rights: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    priv fn process_times(process: u64, @ptr mut began: [u8], @ptr mut ended: [u8], @ptr mut kernel: [u8], @ptr mut user: [u8]) -> i32 = "GetProcessTimes"
+    priv fn exit_code(process: u64, @ptr mut code: [u32]) -> i32 = "GetExitCodeProcess"
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    priv fn pid_info(pid: i32, kind: i32, arg: u64, @ptr mut out: [u8], len: i32) -> i32 = "proc_pidinfo"
 }
 
 // WIN32_FIND_DATAW.
@@ -103,6 +111,58 @@ priv fn memory_linux() -> u64 needs { std.sys.Fs } {
     0
 }
 
+// PROCESS_QUERY_LIMITED_INFORMATION and STILL_ACTIVE.
+priv const MAY_ASK: u32 = 0x1000u32
+priv const STILL_ACTIVE: u32 = 259u32
+
+priv fn born_windows(pid: u32) -> str needs { Kernel } {
+    let process = Kernel.open_process(MAY_ASK, 0, pid)
+    if process == 0 { return "" }
+    defer { let _ = Kernel.close_handle(process) }
+    // Windows still knows a process that has ended for as long as anybody holds it.
+    let code = [0u32]
+    if Kernel.exit_code(process, mut code) == 0 || code[0] != STILL_ACTIVE { return "" }
+    let began = [0u8 for _ in 0..8]
+    let ended = [0u8 for _ in 0..8]
+    let kernel = [0u8 for _ in 0..8]
+    let user = [0u8 for _ in 0..8]
+    if Kernel.process_times(process, mut began, mut ended, mut kernel, mut user) == 0 { return "" }
+    "${std.bytes.load_u64_le(began.view_of(), 0)}"
+}
+
+// PROC_PIDTBSDINFO and its struct proc_bsdinfo.
+priv const BSD_INFO: i32 = 3
+priv const BSD_BYTES: u64 = 136
+priv const BSD_STATUS: u64 = 4
+priv const BSD_BEGAN_S: u64 = 120
+priv const BSD_BEGAN_US: u64 = 128
+priv const BSD_ZOMBIE: u32 = 5u32
+
+priv fn born_mac(pid: u32) -> str needs { Kernel } {
+    let info = [0u8 for _ in 0..BSD_BYTES]
+    if Kernel.pid_info(pid.to_i32(), BSD_INFO, 0, mut info, BSD_BYTES.to_i32()) != BSD_BYTES.to_i32() { return "" }
+    if std.bytes.load_u32_le(info.view_of(), BSD_STATUS) == BSD_ZOMBIE { return "" }
+    "${std.bytes.load_u64_le(info.view_of(), BSD_BEGAN_S)}.${std.bytes.load_u64_le(info.view_of(), BSD_BEGAN_US)}"
+}
+
+/// The time in a process's `/proc/<pid>/stat`, in ticks since the computer started, or nothing when
+/// it has ended and only waits to be collected.
+priv fn read_stat(text: str) -> str {
+    // The program's name stands in brackets, and can have brackets and spaces itself.
+    let at: u64 = 0
+    loop { at = (text.find_from(")", at) ?? break) + 1 }
+    let words = text[at..].trim().split(" ")
+    if at == 0 || words.len() < 20 || words[0] == "Z" || words[0] == "X" { return "" }
+    words[19].clone()
+}
+
+priv fn born_linux(pid: u32) -> str needs { std.sys.Fs } {
+    let ticks = read_stat(std.sys.Fs.read_text("/proc/${pid}/stat") ?? return "")
+    // Ticks begin again with every start of the computer.
+    let start = std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? return ""
+    if ticks.is_empty() || start.trim().is_empty() { "" } else { "${start.trim()}.${ticks}" }
+}
+
 pub layer Machine.Live: Machine needs { std.sys.Fs, Kernel } {
     fn memory() -> u64 {
         if std.os.target() is .Windows {
@@ -134,6 +194,11 @@ pub layer Machine.Live: Machine needs { std.sys.Fs, Kernel } {
             let name = std.ffi.CStr.from_str(path) ?? return
             let _ = Kernel.chmod(name, 0x1edu32)
         }
+    }
+    fn born(pid: u32) -> str {
+        if std.os.target() is .Windows { return born_windows(pid) }
+        if std.os.target() is .MacOs { return born_mac(pid) }
+        born_linux(pid)
     }
 }
 
