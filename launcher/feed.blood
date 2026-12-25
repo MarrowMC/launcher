@@ -56,9 +56,23 @@ pub struct ListedLayer { pub kind: str = "", pub sdk_schema_hash: str = "" }
 @derive(std.Json)
 pub struct ListedVersion { pub version: str, pub mc: str = "", pub released: str = "", pub notes: str = "", pub yanked: bool = false, pub caps: Vec<str> = [], pub sdk_schema_hash: str = "", pub mods: Vec<PartOf> = [], pub layers: Vec<ListedLayer> = [] }
 
-/// Whether the latest version of a mod or pack is built for this computer, as far as the answer says.
+/// The newest version of a mod that is built for this computer. A version is published some minutes
+/// before its builds are, and until then the one before it is the newest anybody can play.
+priv fn Listed.built(l: Listed) -> Option<u64> {
+    let kind = "clot-${store.this_system()}"
+    let i = l.versions.len()
+    while i > 0 {
+        i -= 1
+        if !l.versions[i].yanked && l.versions[i].layers.any({ y => y.kind == kind }) { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether a mod or pack can be had for this computer, as far as the answer says. The index speaks
+/// of the latest version only.
 priv fn Listed.ready(l: Listed) -> Option<bool> {
     if l.builds is .Some(all) { return .Some(all.contains(store.this_system())) }
+    if l.built() is .Some(_) { return .Some(true) }
     let i = l.versions.len()
     while i > 0 {
         i -= 1
@@ -69,7 +83,7 @@ priv fn Listed.ready(l: Listed) -> Option<bool> {
     .None
 }
 
-/// Unique SDK schema hashes advertised for the latest version's built layers.
+/// Unique SDK schema hashes advertised for the layers of the newest version that is built.
 priv fn Listed.schemas(l: Listed) -> Vec<str> {
     let out: Vec<str> = []
     for h in l.sdk_schema_hashes { if !h.is_empty() && !out.contains(h) { out.push(line(h, 64)) } }
@@ -80,7 +94,7 @@ priv fn Listed.schemas(l: Listed) -> Vec<str> {
     while i > 0 {
         i -= 1
         let v = l.versions[i]
-        if v.yanked { continue }
+        if v.yanked || (l.built() is .Some(b) && b != i) { continue }
         for y in v.layers {
             if y.kind != kind { continue }
             let h = if y.sdk_schema_hash.is_empty() { v.sdk_schema_hash.clone() } else { y.sdk_schema_hash.clone() }
@@ -173,7 +187,7 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
     if shots.is_empty() && !art.is_empty() { shots.push(Shot { art: art.clone(), title: "" }) }
     // An entry's own page names no latest one. It is the newest that was not taken back.
     let named = l.latest ?? ""
-    let latest = if !named.is_empty() && !l.versions.any({ r => r.version == named && r.yanked }) {
+    let latest = if !pack && l.builds is .None && l.built() is .Some(b) { line(l.versions[b].version, 32) } else if !named.is_empty() && !l.versions.any({ r => r.version == named && r.yanked }) {
         line(named, 32)
     } else if releases.is_empty() { "" } else { releases[0].version.clone() }
     let count = if mods.is_empty() { l.mod_count } else { mods.len() }
@@ -231,6 +245,13 @@ pub fn Feed.entries(f: Feed) -> Vec<Entry> {
 /// own page, so nothing known is dropped because a shorter answer left it out.
 pub fn Entry.over(e: Entry, was: Entry) -> Entry {
     let n = e.clone()
+    // The index has a newer version that is not built for this computer yet. The one before it is,
+    // and stays the newest here. The mod's own page, which has its versions, knows better.
+    if !e.pack && e.releases.is_empty() && n.ready == .Some(false) && was.ready == .Some(true) && newer(n.version(), was.version()) {
+        n.latest = was.version()
+        n.ready = .Some(true)
+        n.schemas = was.schemas.clone()
+    }
     if n.games[0].is_empty() { n.games = was.games.clone() }
     if n.ready is .None && n.version() == was.version() { n.ready = was.ready }
     if n.schemas.is_empty() && n.version() == was.version() { n.schemas = was.schemas.clone() }
