@@ -387,6 +387,48 @@ test "the first pack comes without a shader that nobody can play here" {
     assert plain_scene(t).rect_of(look) is .Some(_)
 }
 
+test "a first Play that failed or was called off leaves nothing behind for a later download" {
+    let c = sample()
+    let at = c.find("starter", true) ?? 99
+    c.entries[at].suggests = "chandelier"
+    let mods = c.entries[at].mods.clone()
+    for failed in [false, true] {
+        let s = State.open(c.clone(), [], 1_000_000)
+        s.know(me_book())
+        tell_it(mut s, .PlayReady(at))
+        if failed {
+            s.catalogue.entries[at].mods = []
+            s.found_out("starter", true, false)
+            s.catalogue.entries[at].mods = mods.clone()
+        } else { tell_it(mut s, .CallOff(s.coming[0].n)) }
+        assert s.packs.is_empty() && s.coming.is_empty()
+        // Downloaded from its own page, which the player leaves before the answer is there.
+        tell_it(mut s, .OpenMod(at))
+        tell_it(mut s, .AddEntry(at))
+        tell_it(mut s, .Home)
+        s.found_out("starter", true, false)
+        assert s.packs.len() == 1 && !s.packs[0].has("chandelier") && s.starts.is_empty()
+    }
+}
+
+test "the first pack that could not be looked up is played by Try again, with its shader" {
+    let c = sample()
+    let at = c.find("starter", true) ?? 99
+    c.entries[at].suggests = "chandelier"
+    let mods = c.entries[at].mods.clone()
+    c.entries[at].mods = []
+    let s = State.open(move c, [], 1_000_000)
+    s.know(me_book())
+    tell_it(mut s, .PlayReady(at))
+    s.found_out("starter", true, false)
+    assert s.packs.is_empty() && s.coming.is_empty() && s.notice is .Some(n) && n.retry is .Some(_)
+    let serial = s.serial
+    s.catalogue.entries[at].mods = move mods
+    tell_it(mut s, .Answer(serial, .Retry))
+    s.found_out("starter", true, false)
+    assert s.packs.len() == 1 && s.packs[0].has("chandelier") && s.starts.len() == 1
+}
+
 test "a press on a pack's row opens that pack, and what is newer in it can be pressed" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "0.0.1" }] }, Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
     s.newer.insert(newer_key(s.packs[0], s.packs[0].items[0], s.catalogue.entries[s.catalogue.find("ember") ?? 0].version()), s.catalogue.entries[s.catalogue.find("ember") ?? 0].version())
