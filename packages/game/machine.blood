@@ -127,13 +127,15 @@ priv fn born_windows(pid: u32) -> str needs { Kernel } {
     let kernel = [0u8 for _ in 0..8]
     let user = [0u8 for _ in 0..8]
     if Kernel.process_times(process, mut began, mut ended, mut kernel, mut user) == 0 { return "" }
-    "${std.bytes.load_u64_le(began.view_of(), 0)}"
+    let at = std.bytes.load_u64_le(began.view_of(), 0)
+    if at == 0 { "" } else { "${at}" }
 }
 
 // PROC_PIDTBSDINFO and its struct proc_bsdinfo.
 priv const BSD_INFO: i32 = 3
 priv const BSD_BYTES: u64 = 136
 priv const BSD_STATUS: u64 = 4
+priv const BSD_PID: u64 = 12
 priv const BSD_BEGAN_S: u64 = 120
 priv const BSD_BEGAN_US: u64 = 128
 priv const BSD_ZOMBIE: u32 = 5u32
@@ -141,8 +143,12 @@ priv const BSD_ZOMBIE: u32 = 5u32
 priv fn born_mac(pid: u32) -> str needs { Kernel } {
     let info = [0u8 for _ in 0..BSD_BYTES]
     if Kernel.pid_info(pid.to_i32(), BSD_INFO, 0, mut info, BSD_BYTES.to_i32()) != BSD_BYTES.to_i32() { return "" }
-    if std.bytes.load_u32_le(info.view_of(), BSD_STATUS) == BSD_ZOMBIE { return "" }
-    "${std.bytes.load_u64_le(info.view_of(), BSD_BEGAN_S)}.${std.bytes.load_u64_le(info.view_of(), BSD_BEGAN_US)}"
+    let status = std.bytes.load_u32_le(info.view_of(), BSD_STATUS)
+    if status == 0u32 || status == BSD_ZOMBIE || std.bytes.load_u32_le(info.view_of(), BSD_PID) != pid { return "" }
+    let sec = std.bytes.load_u64_le(info.view_of(), BSD_BEGAN_S)
+    let usec = std.bytes.load_u64_le(info.view_of(), BSD_BEGAN_US)
+    if sec == 0 && usec == 0 { return "" }
+    "${sec}.${usec}"
 }
 
 /// The time in a process's `/proc/<pid>/stat`, in ticks since the computer started, or nothing when
@@ -152,15 +158,23 @@ priv fn read_stat(text: str) -> str {
     let at: u64 = 0
     loop { at = (text.find_from(")", at) ?? break) + 1 }
     let words = text[at..].trim().split(" ")
-    if at == 0 || words.len() < 20 || words[0] == "Z" || words[0] == "X" { return "" }
-    words[19].clone()
+    if at == 0 || words.len() < 20 || words[0] == "Z" || words[0] == "X" || words[0] == "x" { return "" }
+    let ticks = words[19].clone()
+    if ticks.is_empty() || ticks == "0" { return "" }
+    for i in 0..ticks.len() {
+        let b = ticks.byte(i)
+        if b < '0' || b > '9' { return "" }
+    }
+    move ticks
 }
 
 priv fn born_linux(pid: u32) -> str needs { std.sys.Fs } {
     let ticks = read_stat(std.sys.Fs.read_text("/proc/${pid}/stat") ?? return "")
+    if ticks.is_empty() { return "" }
     // Ticks begin again with every start of the computer.
     let start = std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? return ""
-    if ticks.is_empty() || start.trim().is_empty() { "" } else { "${start.trim()}.${ticks}" }
+    let boot = start.trim()
+    if boot.is_empty() { "" } else { "${boot}.${ticks}" }
 }
 
 pub layer Machine.Live: Machine needs { std.sys.Fs, Kernel } {
@@ -196,6 +210,7 @@ pub layer Machine.Live: Machine needs { std.sys.Fs, Kernel } {
         }
     }
     fn born(pid: u32) -> str {
+        if pid == 0u32 || pid > 0x7fff_ffffu32 { return "" }
         if std.os.target() is .Windows { return born_windows(pid) }
         if std.os.target() is .MacOs { return born_mac(pid) }
         born_linux(pid)

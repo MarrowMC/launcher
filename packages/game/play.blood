@@ -473,21 +473,40 @@ priv fn scrub_crash(path: str, max_bytes: u64) -> u64 needs { std.sys.Fs } {
 priv fn note_path(dir: str) -> str { "${dir}/running.txt" }
 priv const NOTE_MAX: u64 = 256
 
-/// A game is not kept from starting because this could not be written.
+/// A game is not kept from starting because this could not be written. Never follows or replaces a
+/// link or non-regular entry at `dir` or `running.txt`.
 priv fn leave_note(dir: str, pid: u32) needs { std.sys.Fs, Machine } {
+    if !is_plain_dir(dir) { return }
+    let path = note_path(dir)
+    match try std.sys.Fs.lstat(path) {
+        .Ok(old) => if !(old.kind is .File) { return }
+        .Err(e) => if !(e.kind is .NotFound) { return }
+    }
     let born = Machine.born(pid)
-    if !born.is_empty() { std.sys.Fs.write_atomic(note_path(dir), std.bytes.of_str("${pid} ${born}")) ?? return }
+    if !born.is_empty() { std.sys.Fs.write_atomic(path, std.bytes.of_str("${pid} ${born}")) ?? return }
+    else { std.sys.Fs.remove(path) ?? return }
+}
+
+/// Removes `running.txt` only when `dir` is a real directory and the note is a regular file.
+priv fn clear_note(dir: str) needs { std.sys.Fs } {
+    if !is_plain_dir(dir) { return }
+    let path = note_path(dir)
+    let st = std.sys.Fs.lstat(path) ?? return
+    if st.kind is .File { std.sys.Fs.remove(path) ?? return }
 }
 
 /// Whether the game that was started last in the pack's folder `dir` still runs, whoever started it.
 /// Whenever that is not certain it does not, so that nobody is kept out of their pack.
 pub fn still_runs(dir: str) -> bool needs { std.sys.Fs, Machine } {
+    if !is_plain_dir(dir) { return false }
     let note = (std.sys.Fs.read_regular_bounded_nofollow(note_path(dir), NOTE_MAX) ?? return false).to_str() ?? return false
     let cut = note.find(" ") ?? return false
     let pid = std.num.parse_u64(note[0..cut]) ?? return false
     if pid == 0 || pid > 0x7fff_ffff { return false }
+    let want = note[cut + 1..]
+    if want.is_empty() { return false }
     let born = Machine.born(pid.to_u32())
-    !born.is_empty() && note[cut + 1..] == born
+    !born.is_empty() && want == born
 }
 
 /// Asks nicely: a window is told to close on Windows, and Java is told to finish elsewhere. Both
@@ -533,6 +552,7 @@ pub fn play(c: Command, orders: std.sync.Channel<Order>, tell: std.sync.Sink<New
                 .Err(e) => {
                     let std.sys.IoDetachError { child: kept, .. } = move e
                     kept.abort()
+                    clear_note(c.dir)
                 }
             }
             drain_log(log, c.secret, mut at, false)
@@ -545,7 +565,7 @@ pub fn play(c: Command, orders: std.sync.Channel<Order>, tell: std.sync.Sink<New
     }
     played.end(c.dir, wall_seconds())
     child.abort()
-    std.sys.Fs.remove(note_path(c.dir)) ?? ()
+    clear_note(c.dir)
     // Whatever it still printed after the last look.
     drain_log(log, c.secret, mut at, true)
     scrub_reports(c.dir, started.to_i64() * 1_000_000_000, c.secret)

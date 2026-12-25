@@ -95,6 +95,10 @@ test "Play on a pack whose game still runs from before says so and starts nothin
     s.playing = .Some(Playing { id: "p1" })
     s.hear(.Runs)
     assert s.playing is .None && s.trouble is .None && s.notice is .Some(n) && n.text == "Long winter is running. Close the game first."
+    s.notice = .None
+    s.playing = .Some(Playing { id: "p1", stopping: true })
+    s.hear(.Runs)
+    assert s.playing is .None && s.notice is .None
 }
 
 test "a shader pack that a game from before was given stays until that has ended" {
@@ -104,6 +108,12 @@ test "a shader pack that a game from before was given stays until that has ended
         std.sys.write_text(placed_path("h/instances/p1"), std.json.encode(Placed { on: .Some(["shader/+One"]) }))?
         assert in_running("h", "shader/+One") && !in_running("h", "shader/+Two")
         assert in_running("h", "shader/+ONE") == (std.os.windows() || std.os.macos())
+        // Linked pack and instances folders are never followed.
+        std.sys.Fs.make_dir_all("h2/instances")?
+        std.sys.Fs.symlink("h/instances/p1", "h2/instances/p1")?
+        std.sys.Fs.make_dir_all("h3")?
+        std.sys.Fs.symlink("h/instances", "h3/instances")?
+        assert !in_running("h2", "shader/+One") && !in_running("h3", "shader/+One")
         std.sys.write_text("h/instances/p1/running.txt", "8 noon")?
         assert !in_running("h", "shader/+One")
     }

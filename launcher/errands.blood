@@ -800,11 +800,15 @@ priv fn is_same_file(a: str, b: str) -> bool {
 
 /// Whether a game that an earlier launcher started was given this shader pack and still runs.
 priv fn in_running(home: str, id: str) -> bool needs { std.sys.Fs, game.Machine } {
-    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list("${home}/instances") ?? []
+    let instances = "${home}/instances"
+    if !is_real_dir(instances) { return false }
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(instances) ?? []
     for d in all {
         if !(d.kind is .Dir) || !is_pack_id(d.name) { continue }
-        let placed = read_placed(pack_dir(home, d.name)) ?? continue
-        if (placed.on ?? []).any({ on => is_same_file(on, id) }) && game.still_runs(pack_dir(home, d.name)) { return true }
+        let dir = pack_dir(home, d.name)
+        if !is_real_dir(dir) { continue }
+        let placed = read_placed(dir) ?? continue
+        if (placed.on ?? []).any({ on => is_same_file(on, id) }) && game.still_runs(dir) { return true }
     }
     false
 }

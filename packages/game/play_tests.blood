@@ -158,15 +158,48 @@ test "a note that says nothing certain keeps nobody out" {
             std.sys.write_text(note_path(dir.path()), text)?
             assert !still_runs(dir.path())
         }
+        assert Machine.born(0u32).is_empty() && Machine.born(0x8000_0000u32).is_empty()
         leave_note(dir.path(), me)
         assert still_runs(dir.path())
+    }
+}
+
+priv layer FixedBorn: Machine {
+    fn memory() -> u64 { 0 }
+    fn files(_dir: str) -> Vec<Seen> { [] }
+    fn is_away(_path: str) -> bool { false }
+    fn allow_run(_path: str) {}
+    fn born(pid: u32) -> str { if pid == 7u32 { "noon" } else { "" } }
+}
+
+test "running notes never follow or replace links" {
+    provide { std.sys.MemFs, FixedBorn } {
+        std.sys.Fs.make_dir_all("real")?
+        std.sys.Fs.make_dir_all("pack")?
+        std.sys.write_text("outside.txt", "7 noon")?
+        std.sys.Fs.symlink("outside.txt", "pack/running.txt")?
+        assert !still_runs("pack")
+        leave_note("pack", 7u32)
+        clear_note("pack")
+        assert std.sys.Fs.lstat("pack/running.txt")?.kind is .Symlink
+        assert std.sys.Fs.read_text("outside.txt")? == "7 noon"
+        std.sys.write_text("real/running.txt", "7 noon")?
+        std.sys.Fs.symlink("real", "linked")?
+        assert !still_runs("linked")
+        clear_note("linked")
+        assert still_runs("real")
+        // A launch whose start time cannot be read clears an older regular note.
+        leave_note("real", 9u32)
+        assert !std.sys.Fs.exists("real/running.txt")?
     }
 }
 
 test "when a process on Linux began is read past whatever its name is" {
     let rest = "S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 4711 20 21"
     assert read_stat("7 (java) ${rest}") == "4711" && read_stat("7 (a) b) (c) ${rest}\n") == "4711"
-    assert read_stat("7 (java) Z${rest[1..]}").is_empty() && read_stat("").is_empty() && read_stat("7 (java) S 1").is_empty()
+    assert read_stat("7 (java) Z${rest[1..]}").is_empty() && read_stat("7 (java) X${rest[1..]}").is_empty() && read_stat("7 (java) x${rest[1..]}").is_empty()
+    assert read_stat("7 (java) ${rest.replace("4711", "0")}").is_empty() && read_stat("7 (java) ${rest.replace("4711", "abc")}").is_empty()
+    assert read_stat("").is_empty() && read_stat("7 (java) S 1").is_empty()
 }
 
 test "a game that will not close is made to, and counts as closed" {
