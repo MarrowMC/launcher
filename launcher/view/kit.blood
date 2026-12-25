@@ -394,7 +394,12 @@ priv fn ways(mut v: ui.View<Msg>, s: State, entry: u64, w: f32, k: Kit) {
     if !s.catalogue.entries[entry].pack {
         v.row("into", ui.Box { h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v =>
             if s.at_choice() is .Some(ix) { into_key(mut v, s, ix, k) } else {
-                let has = if s.at is .Some(at) && s.standing(entry) is .Held | .Off { "In ${s.packs[at].name}" } else if s.standing(entry) is .Waits { why_waits(s, entry) } else { adding_words(s) }
+                let has = match s.standing(entry) {
+                    .Held | .Off => match s.at { .Some(at) => "In ${s.packs[at].name}", .None => adding_words(s) }
+                    .Waits => why_waits(s, entry)
+                    .Wrong => match s.at { .Some(at) => "${s.packs[at].name} is on ${s.packs[at].game}", .None => "New packs are on ${GAME_LATEST}" }
+                    _ => adding_words(s)
+                }
                 v.text_box("quiet", has, .Hug, .Fixed(18.0), k.small)
             }
         }

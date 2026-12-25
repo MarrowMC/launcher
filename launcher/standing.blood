@@ -84,6 +84,20 @@ priv fn State.comes(s: State, id: str, version: str, game: str, marrow: str) -> 
     s.coming.any({ c => c.ids.contains(id) && !c.mods.any({ w => w.id == id && (w.version != version || (version.is_empty() && (c.game != game || c.marrow != marrow))) }) })
 }
 
+/// The download that brings `it` to `p`, if there is one. What is off or here already waits for
+/// none, and another version that is on its way to another pack is another file.
+pub fn State.coming_for(s: State, p: Pack, it: Item) -> Option<u64> {
+    if !it.on || !it.dir.is_empty() || s.here_at(it.id, it.version) { return .None }
+    s.coming.find_index({ c => c.ids.contains(it.id) && c.mods.all({ w => w.id != it.id || c.brings(w.version, p, it) }) })
+}
+
+/// Whether version `sent` of this download is the one that `p` has of `it`. One sent for as the newest
+/// may have got its number since.
+priv fn Coming.brings(c: Coming, sent: str, p: Pack, it: Item) -> bool {
+    if !sent.is_empty() { return sent == it.version }
+    c.pack == p.id || (it.version.is_empty() && c.game == p.game && c.marrow == p.marrow)
+}
+
 /// What is on its way to a pack.
 pub fn State.coming_to(s: State, pack: str) -> Option<u64> {
     for i in 0..s.coming.len() { if s.coming[i].pack == pack { return .Some(i) } }
@@ -93,15 +107,21 @@ pub fn State.coming_to(s: State, pack: str) -> Option<u64> {
 /// How `entry` stands with the pack that mods go to.
 pub fn State.standing(s: State, entry: u64) -> Standing {
     let e = s.catalogue.entries[entry]
-    // On its way to another pack is not on its way to this one.
-    if s.coming_with(id_of(e.id, e.pack)) is .Some(i) && (e.pack || s.at is .None || s.holds(e.id)) { return .Coming(i) }
     if e.pack {
-        for i in 0..s.packs.len() { if s.packs[i].from == e.id { return .Made(i) } }
+        let made = s.made_from(entry)
+        let name = id_of(e.id, true)
+        // What still comes for one that was deleted meanwhile is for nobody.
+        if s.coming.find_index({ c => c.ids.contains(name) && (c.seeks || made is .Some(_)) }) is .Some(i) { return .Coming(i) }
+        if made is .Some(i) { return .Made(i) }
         if !e.runs_on(GAME_LATEST) { return .Wrong }
         return if s.waits(entry) { .Waits } else { .Add }
     }
+    // Whatever the pack has can be taken out of it, also what does not run on its Minecraft.
+    if s.at is .Some(at) && s.packs[at].index(e.id) is .Some(i) {
+        if !s.packs[at].items[i].on { return .Off }
+        return match s.coming_for(s.packs[at], s.packs[at].items[i]) { .Some(c) => .Coming(c), .None => .Held }
+    }
     if !s.fits(entry) { return .Wrong }
-    if s.at is .Some(at) && s.packs[at].index(e.id) is .Some(i) { return if s.packs[at].items[i].on { .Held } else { .Off } }
     if s.waits(entry) { .Waits } else { .Add }
 }
 
@@ -143,7 +163,7 @@ pub fn State.fetch(mut s: State, ix: u64, name: str, items: Vec<Item>, also: str
 /// What a pack has on that is not here, could be, and is not on its way.
 pub fn State.missing(s: State, ix: u64) -> u64 {
     let p = s.packs[ix]
-    [i.id.clone() for i in p.items if (s.to_come(i) || s.old_for_presets(p, i)) && !s.comes(i.id, i.version, p.game, p.marrow)].len()
+    [i.id.clone() for i in p.items if (s.to_come(i) || s.old_for_presets(p, i)) && s.coming_for(p, i) is .None].len()
 }
 
 /// Sends for whatever a pack has on whose version is not here yet and could be.

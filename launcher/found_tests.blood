@@ -136,3 +136,75 @@ test "a pack offers to download a version newer than the one that is here" {
     s.hear(.Stocked([store.Stock { id: "ember", version: "1.2.0", bytes: 1, schema: "" }]))
     assert s.missing(0) == 0
 }
+
+/// Which key an entry has where `way` is.
+priv fn key_at(w: ui.Scene<Msg>, way: ui.Id) -> str {
+    for key in ["wrong", "busy", "waits", "held", "open", "add"] { if w.rect_of(way.child(key)) is .Some(_) { return key.clone() } }
+    ""
+}
+
+/// The key of an entry in its row, on its own page and on its maker's page.
+priv fn keys_of(from: State, entry: u64) -> Vec<str> {
+    let s = from.clone()
+    let out: Vec<str> = []
+    s.show_browse()
+    s.show_sort(s.catalogue.entries[entry].sort())
+    let at = s.found.find_index({ i => i == entry }) ?? 99
+    let list = page_id().child("body").child("room").child("results").child("list")
+    let sort = match s.catalogue.entries[entry].sort() { .Packs => "packs", .Shaders => "shaders", _ => "mods" }
+    out.push(key_at(plain_scene(s), if sort == "shaders" { list.index(at / s.across()).child("at").index(at).child("card").child("foot").child("way") } else { list.index(at).child("entry").child("way") }))
+    s.go(.Mod(entry))
+    out.push(key_at(plain_scene(s), if wide(s.win) { page_id().child("about").child("stays").child("column").child("key") } else { page_id().child("who").child("line").child("beside") }))
+    s.go(.Maker(entry))
+    out.push(key_at(plain_scene(s), page_id().child(turn_key("maker", s.turn)).child("works").child(sort).child("at").index(entry).child("entry").child("way")))
+    move out
+}
+
+test "every place that shows a mod has the same key for it, however it stands with the pack" {
+    let bad = ""
+    for small in [false, true] {
+        for (how, key) in [("none", "add"), ("two", "add"), ("on", "held"), ("off", "held"), ("missing", "held"), ("own", "held"), ("coming", "busy"), ("coming off", "held"), ("coming elsewhere", "add"), ("unbuilt", "waits"), ("unbuilt in it", "held"), ("wrong", "wrong"), ("wrong in it", "held")] {
+            let s = one_pack()
+            if small { small_window(mut s) }
+            let ember = place_in(s, "ember")
+            s.hear(.Stocked(if how == "on" { [in_stock("ember", "0.2.0")] } else { [] }))
+            if how == "none" { s.packs = []; s.at = .None }
+            if how == "two" || how == "coming elsewhere" { s.packs.push(Pack { id: "p2", name: "B", game: GAME_LATEST }) }
+            if ["on", "off", "missing", "own", "coming", "coming off", "unbuilt in it", "wrong in it"].any({ h => h == how }) {
+                s.packs[0].items = [Item { id: "ember", name: "Ember", version: "0.2.0", on: !how.contains("off"), dir: if how == "own" { "/me/dev/Ember" } else { "" } }]
+            }
+            if how.starts_with("coming") { s.coming = [Coming { n: 7, name: "Ember", pack: if how == "coming" { "p1" } else { "p2" }, ids: ["ember"], mods: [store.Wanted { id: "ember", version: "0.2.0" }] }] }
+            if how.starts_with("unbuilt") { s.later.insert("ember", "Not ready to play yet") }
+            if how.starts_with("wrong") { s.catalogue.entries[ember].games = ["26.1.2"] }
+            // A list says beside the name which Minecraft it is for, so a row for another has no key.
+            for got in keys_of(s, ember) { if got != key && !(how.starts_with("wrong") && got.is_empty()) { bad = "${bad}${how} ${if small { "small" } else { "large" }}: '${got}', " } }
+        }
+    }
+    assert bad == ""
+}
+
+test "a mod is on its way to a pack only when that pack waits for this very file" {
+    let s = one_pack()
+    let ember = place_in(s, "ember")
+    s.packs.push(Pack { id: "p2", name: "B", game: GAME_LATEST })
+    s.coming = [Coming { n: 7, name: "Ember", pack: "p2", ids: ["ember"], mods: [store.Wanted { id: "ember", version: "0.2.0" }] }]
+    s.packs[0].items = [item("ember", "0.2.0")]
+    assert s.standing(ember) == .Coming(0)
+    // It is off, it has another version, it is here already, or it is the player's own.
+    s.packs[0].items[0].on = false
+    assert s.standing(ember) == .Off
+    s.packs[0].items = [item("ember", "0.1.0")]
+    assert s.standing(ember) == .Held
+    s.packs[0].items = [item("ember", "0.2.0")]
+    s.hear(.Stocked([in_stock("ember", "0.2.0")]))
+    assert s.standing(ember) == .Held
+    s.hear(.Stocked([]))
+    s.packs[0].items[0].dir = "/me/dev/Ember"
+    assert s.standing(ember) == .Held
+    // One that was sent for as the newest is still on its way once its number is known.
+    let t = one_pack()
+    tell(mut t, .AddEntry(ember))
+    t.packs[0].items[0].version = "0.2.0"
+    t.stocked = true
+    assert t.standing(ember) == .Coming(0) && t.missing(0) == 0
+}
