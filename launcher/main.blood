@@ -45,6 +45,8 @@ priv const ROLL_MOST_NS: u64 = 17_000_000
 priv const RUSHED: u64 = 24
 priv const NOTICE_NS: u64 = 8_000_000_000
 priv const NOTICE_LOOK_MS: u64 = 1_000
+/// How often to look whether a question has stood long enough to be answered.
+priv const LANDS_LOOK_MS: u64 = 100
 /// How often it is seen whether a silent registry is to be asked again.
 priv const SILENT_LOOK_MS: u64 = 2_000
 priv const RUSHED_NS: u64 = 2_500_000
@@ -427,6 +429,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         for wish in std.mem.take(mut s.renewal.wishes) { let _ = long.wishes.send(wish.clone()) }
         if s.renewal.left { return 0 }
         while words.try_recv() is .Ok(w) { s.hear(w); r.invalidate(.Main) }
+        let lands = s.lands(std.sys.Clock.now())
         if std.mem.take(mut s.to_copy) is .Some(text) { let _ = r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
         if s.to_paste {
             s.to_paste = false
@@ -448,7 +451,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         }
         if a.shot.is_empty() {
             s.ask_again(s.now, front, returned)
-            r.set_idle_wait_ms(if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+            r.set_idle_wait_ms(if lands { LANDS_LOOK_MS } else if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }
         if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 && s.out_getting == 0 { still += 1 }
         if still == SETTLED / 2 && a.over is .Some((x, y)) { let _ = r.with_window(.Main) { w => let _ = w.post_event(ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } }

@@ -97,6 +97,27 @@ pub fn Trouble.asks(t: Trouble) -> bool { t.fix is .Allow(_) | .AllowCaps { .. }
 /// A mod a world was made with. One the player builds has its folder and its name with it.
 @derive(Eq, Show) pub struct Absent { pub id: str, pub name: str = "", pub dir: str = "" }
 
+/// Whether it waits for an answer, about mods or about worlds. Nothing has gone wrong then.
+pub fn Trouble.waits(t: Trouble) -> bool { t.asks() || t.fix is .Back { .. } }
+
+/// How long a press on a question that just came up may still be for what stood there, as `HASTE_MS`.
+priv const LANDED_NS: u64 = 600_000_000
+
+/// Notes when a question comes up. It stands where Play and Stop do, so for a moment a press there was
+/// meant for those. Returns whether that moment is still going on at `ns`.
+pub fn State.lands(mut s: State, ns: u64) -> bool {
+    if s.landed_turn != s.trouble_turn {
+        s.landed_turn = s.trouble_turn
+        s.landed = s.trouble is .Some(t) && t.waits()
+        s.landed_ns = ns
+    }
+    if s.landed && ns - s.landed_ns >= LANDED_NS { s.landed = false }
+    s.landed
+}
+
+/// Whether a press on the keys of a question may still have been meant for what stood there before.
+pub fn State.too_soon(s: State) -> bool { s.hasty || s.landed }
+
 /// What would let the pack be played, when one press can do it. The lists of words are ids of mods.
 pub enum Fix {
     Nothing

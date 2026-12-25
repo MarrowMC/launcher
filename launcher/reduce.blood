@@ -673,7 +673,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(t) = s.trouble else { return }
             if s.packs[ix].id != t.id { return }
             // Keys stay put when a question appears, so the second half of a double click on Play must not grant access.
-            if s.hasty && t.fix is .Allow(_) | .AllowCaps { .. } { return }
+            if s.too_soon() && t.waits() { return }
             let fix = t.fix.clone()
             let before = s.packs[ix].clone()
             let said = s.mend(ix, fix)
@@ -683,7 +683,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AllowOnce => {
             let .Some(ix) = s.at else { return }
             let .Some(t) = s.trouble else { return }
-            if s.packs[ix].id != t.id || !t.asks() || s.hasty || s.playing is .Some(_) { return }
+            if s.packs[ix].id != t.id || !t.asks() || s.too_soon() || s.playing is .Some(_) { return }
             let fix = t.fix.clone()
             s.allow_once(ix, fix)
             begin(mut s, s.aim.clone(), mut cmds)
@@ -691,7 +691,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayWithout => {
             let .Some(ix) = s.at else { return }
             let .Some(t) = s.trouble else { return }
-            if s.packs[ix].id != t.id || !t.asks() || s.hasty || s.playing is .Some(_) { return }
+            if s.packs[ix].id != t.id || !t.asks() || s.too_soon() || s.playing is .Some(_) { return }
             let before = s.packs[ix].clone()
             let said = s.mend(ix, .Without(s.asked_of(before, t.fix)))
             begin(mut s, s.aim.clone(), mut cmds)
@@ -700,7 +700,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayAnyway => {
             let .Some(ix) = s.at else { return }
             let .Some(t) = s.trouble else { return }
-            if s.packs[ix].id != t.id || s.playing is .Some(_) { return }
+            if s.packs[ix].id != t.id || s.too_soon() || s.playing is .Some(_) { return }
             if !(t.fix is .Back { .. }) { return }
             let fix = t.fix.clone()
             if fix is .Back { keys, into, .. } {
