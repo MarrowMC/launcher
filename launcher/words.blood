@@ -306,18 +306,31 @@ pub fn State.spend_once(mut s: State) {
     s.once_asked.clear()
 }
 
-/// The mods of the pack that a question is about, and those that do nothing without them.
-pub fn State.asked_of(s: State, p: Pack, f: Fix) -> Vec<str> {
-    let keys: Vec<str> = match f {
+/// What a question about mods names: ids, and what a yes to one of the player's own is kept under.
+priv fn asked_keys(f: Fix) -> Vec<str> {
+    match f {
         .Allow(ids) => [mod_of(t) for t in ids]
         .AllowCaps { trust, caps } => {
             let all = [mod_of(t) for t in trust]
             for key in caps { all.push(trusted_at_id(key)) }
             all
         }
-        _ => return []
+        _ => []
     }
-    let out = [i.id.clone() for i in p.items if i.on && (keys.contains(i.id) || keys.any({ k => p.item_of_trust(k) is .Some(at) && p.items[at].id == i.id }))]
+}
+
+/// Whether `key` in a question means this item of the pack.
+priv fn Pack.is_asked(p: Pack, i: Item, key: str) -> bool { i.id == key || (p.item_of_trust(key) is .Some(at) && p.items[at].id == i.id) }
+
+/// The mods of the pack that ask themselves.
+pub fn askers(p: Pack, f: Fix) -> Vec<str> {
+    let keys = asked_keys(f)
+    [i.id.clone() for i in p.items if i.on && keys.any({ k => p.is_asked(i, k) })]
+}
+
+/// The mods of the pack that a question is about, and those that do nothing without them.
+pub fn State.asked_of(s: State, p: Pack, f: Fix) -> Vec<str> {
+    let out = askers(p, f)
     let at: u64 = 0
     while at < out.len() {
         let id = out[at].clone()
