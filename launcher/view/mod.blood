@@ -246,6 +246,9 @@ priv fn release_keys(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit
     }
 }
 
+/// Room for `12 mods` at the end of a row, and the air before it.
+priv const COUNT_W: f32 = 72.0
+
 /// Some entries as short rows, each opening its page.
 priv fn short_list(mut v: ui.View<Msg>, s: State, key: str, label: str, all: Vec<u64>, k: Kit) {
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
@@ -258,7 +261,7 @@ priv fn short_list(mut v: ui.View<Msg>, s: State, key: str, label: str, all: Vec
                 icon(mut v, "block", s, e, ICON, k)
                 v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
                     v.text("name", e.name, k.strong)
-                    v.text_box("about", e.summary, .Fill, .Fixed(20.0), k.soft)
+                    line_about(mut v, e.summary, story_w(s.win) - ICON - 16.0 - (if e.pack { COUNT_W } else { 0.0 }), k.soft)
                 }
                 if e.pack { v.text("count", count_of(e.count, "mod", "mods"), k.small) }
             }
@@ -489,7 +492,7 @@ priv fn contents(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
                         v.row("line", ui.Box { h: .Fixed(20.0), gap: 10.0, align: .End }) { mut v =>
                             v.text("name", m.name, k.link)
                             let danger = noted_at(m, e.mods[i].version)
-                            if !danger.is_empty() { v.text_box("danger", danger, .Fill, .Fixed(18.0), warn) }
+                            if !danger.is_empty() { v.text_box("danger", shorter(danger, std.num.max((story_w(s.win) - ICON - 26.0 - name_w(m.name)) / 6.4, 24.0).to_u64()), .Fill, .Fixed(18.0), warn) }
                         }
                         v.text_box("about", shorter(m.summary, letters_in(story_w(s.win) - ICON - 16.0, 1)), .Fill, .Fixed(20.0), k.soft)
                     }

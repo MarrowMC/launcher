@@ -40,13 +40,29 @@ priv fn letters_in(w: f32, lines: u64) -> u64 {
     if all > lost { all - lost } else { 0 }
 }
 
-/// `text`, or its first words and three dots when it has more than `most` letters.
-priv fn shorter(text: str, most: u64) -> str {
+/// `text`, or its first words and three dots when it has more than `most` letters. The code face draws
+/// three dots over the letters before them, so there they are one letter.
+priv fn shorter(text: str, most: u64, code: bool = false) -> str {
     if text.len() <= most { return text.clone() }
     if most < 3 { return "" }
-    let cut = text[0..text.floor_char_boundary(most - 3)].clone()
+    let cut = text[0..text.floor_char_boundary(most - (if code { 1 } else { 3 }))].clone()
     let end = cut.rfind(" ") ?? cut.len()
-    "${cut[0..if end > 0 && cut.byte(end - 1) == ',' { end - 1 } else { end }]}..."
+    "${cut[0..if end > 0 && cut.byte(end - 1) == ',' { end - 1 } else { end }]}${if code { "…" } else { "..." }}"
+}
+
+/// About how wide a name is in a row, with the air after it, and a little more to be sure.
+priv fn name_w(name: str) -> f32 { 8.3 * name.len().to_f32() + 8.0 }
+
+/// As many of the small words after a name as fit in `w`, a whole part at a time. The first is always
+/// among them.
+priv fn parts_in(words: str, w: f32) -> str {
+    let out = ""
+    for part in words.split(", ") {
+        let more = if out.is_empty() { part.clone() } else { "${out}, ${part}" }
+        if !out.is_empty() && more.len().to_f32() * 6.4 > w { break }
+        out = more
+    }
+    move out
 }
 
 /// How wide the words of a row may be when `after` of it is for what stands behind them.
@@ -57,10 +73,14 @@ priv fn line_about(mut v: ui.View<Msg>, text: str, w: f32, style: ui.StyleId) {
     v.text_box("about", shorter(text, letters_in(w, 1)), .Fill, .Fixed(20.0), style)
 }
 
+/// Less room than this says nothing after a name.
+priv const AFTER_LEAST: f32 = 90.0
+
 /// The name at the top of a row, and a few small words after it where there is room. Neither ever
-/// takes a second line. `fits` when there is room for both in a small window too.
-priv fn titled(mut v: ui.View<Msg>, s: State, name: str, after: str, k: Kit, fits: bool = false) {
-    if after.is_empty() || (!wide(s.win) && !fits) { v.text_box("name", name, .Fill, .Fixed(20.0), k.strong); return }
+/// takes a second line. In a small window there is room for both when it `fits` in any case, or when
+/// enough of `room` is left behind the name.
+priv fn titled(mut v: ui.View<Msg>, s: State, name: str, after: str, k: Kit, fits: bool = false, room: f32 = 0.0) {
+    if after.is_empty() || !(wide(s.win) || fits || room - name_w(name) >= AFTER_LEAST) { v.text_box("name", name, .Fill, .Fixed(20.0), k.strong); return }
     v.row("line", ui.Box { h: .Fixed(20.0), gap: 8.0, align: .End }) { mut v =>
         v.text("name", name, k.strong)
         v.text_box("after", after, .Fill, .Fixed(18.0), k.small)
@@ -84,7 +104,7 @@ priv fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, a
             v.col("words", ui.Box { h: .Fixed(if roomy { ENTRY_ICON } else { ENTRY_ICON + 20.0 }), gap: 4.0, style: k.clip }) { mut v =>
                 v.row("line", ui.Box { h: .Fixed(20.0), gap: 8.0, align: .End }) { mut v =>
                     v.text("name", e.name, quiet.strong)
-                    v.text_box("kin", if alone || !fits || !roomy { kin(s, e, fits) } else { "by ${e.author}, ${kin(s, e, fits)}" }, .Fill, .Fixed(18.0), k.small)
+                    v.text_box("kin", parts_in(if alone || !fits || !roomy { kin(s, e, fits) } else { "by ${e.author}, ${kin(s, e, fits)}" }, across - name_w(e.name)), .Fill, .Fixed(18.0), k.small)
                 }
                 v.text_box("summary", shorter(e.summary, letters_in(across, if roomy { 2 } else { 3 })), .Fill, .Fixed(if roomy { 40.0 } else { 60.0 }), quiet.soft)
             }
@@ -94,6 +114,13 @@ priv fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, a
         row_key(mut v, s, entry, k)
     }
     heed(mut v, k.focus, v.scope_id().child("entry"))
+}
+
+/// The ways to the other tabs that have what is looked for, and whether there are any.
+priv fn elsewhere(mut v: ui.View<Msg>, s: State, k: Kit) -> bool {
+    let others = [o for o in SORTS if o != s.sort && s.fits_in(o) > 0]
+    for o in others { link(mut v, k, o.name(), "Show ${s.fits_in(o)} in ${o.name()}", k.link, .List(o)) }
+    !others.is_empty()
 }
 
 priv fn results(mut v: ui.View<Msg>, s: State, k: Kit) {
@@ -106,6 +133,8 @@ priv fn results(mut v: ui.View<Msg>, s: State, k: Kit) {
                 let more = s.fitting[s.sort.place()]
                 if s.only_here && !(s.sort is .Local) && more == 0 {
                     v.text("head", if s.search.value.trim().is_empty() { "Nothing downloaded yet" } else { "Nothing by that name is downloaded" }, k.strong)
+                    // What they look for can be here all the same, only of another sort.
+                    if !s.search.value.trim().is_empty() { let _ = elsewhere(mut v, s, k) }
                     link(mut v, k, "every", "Show everything", k.link, .OnlyHere)
                 } else if s.search.value.trim().is_empty() {
                     v.text("head", if s.kind is .Some(kind) { "Nothing in ${kind.name()} yet" } else { match s.sort { .Mods => "No mods yet", .Packs => "No packs yet", .Shaders => "No shaders yet", .Local => "No mods of yours yet" } }, k.strong)
@@ -117,9 +146,7 @@ priv fn results(mut v: ui.View<Msg>, s: State, k: Kit) {
                 } else {
                     v.text("head", match s.sort { .Mods => "No mods by that name", .Packs => "No packs by that name", .Shaders => "No shaders by that name", .Local => "No mods of yours by that name" }, k.strong)
                     // What they look for can be of another sort.
-                    let others = [o for o in SORTS if o != s.sort && s.fits_in(o) > 0]
-                    for o in others { link(mut v, k, o.name(), "Show ${s.fits_in(o)} in ${o.name()}", k.link, .List(o)) }
-                    if others.is_empty() { v.text("body", "Try fewer or shorter words.", k.soft) }
+                    if !elsewhere(mut v, s, k) { v.text("body", "Try fewer or shorter words.", k.soft) }
                 }
             }
         } else if s.sort is .Shaders { shader_cards(mut v, s, k)
@@ -134,7 +161,7 @@ priv fn results(mut v: ui.View<Msg>, s: State, k: Kit) {
 }
 
 /// One of a column of choices, and how much is behind it.
-priv fn pick(mut v: ui.View<Msg>, key: str, words: str, n: Option<u64>, on: bool, slim: bool, k: Kit, move msg: Msg) {
+priv fn pick(mut v: ui.View<Msg>, key: str, words: str, n: Option<u64>, on: bool, k: Kit, move msg: Msg) {
     let ground = focal(mut v, v.scope_id().child(key), ui.Style { radius: R_KEY, bg: if on { .Some(k.look.row_on) } else { .None }, hover_bg: .Some(if on { k.look.row_on } else { k.look.row_hover }) })
     let none = n == .Some(0) && !on
     let ink = v.style(ui.Style { hover_color: .Some(k.look.bone_hover), inherit_hover: true, ..type_st(FACE_STRONG, PT_BODY, if on { k.look.bone } else if none { k.look.faint } else { k.look.soft }) })
@@ -142,7 +169,7 @@ priv fn pick(mut v: ui.View<Msg>, key: str, words: str, n: Option<u64>, on: bool
         v.on_click(move msg)
         v.text("words", words, ink)
         v.space()
-        if n is .Some(count) && !none && !slim { v.text("n", "${count}", k.small) }
+        if n is .Some(count) && !none { v.text("n", "${count}", k.small) }
     }
     heed(mut v, k.focus, v.scope_id().child(key))
 }
@@ -193,21 +220,20 @@ priv fn into_key(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     }
 }
 
-/// In a small window the choices keep to their words, and the rows get the rest.
+/// In a small window the choices are as wide as the longest one and its number, and the rows get the rest.
 priv fn picks_w(win: ui.WindowInfo) -> f32 { if wide(win) { PICKS_W } else { 124.0 } }
 
 /// What to look for.
 priv fn picks(mut v: ui.View<Msg>, s: State, k: Kit) {
-    let slim = !wide(s.win)
     v.scroll("picks", ui.Box { w: .Fixed(picks_w(s.win)), h: .Fill }) { mut v =>
         v.col("all", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FOOT } }) { mut v =>
             section(mut v, "kinds", "Kind", k) { mut v =>
                 let all: u64 = 0
                 for n in s.counts { all += n }
-                pick(mut v, "all", "Everything", .Some(all), s.kind is .None, slim, k, .Filter(.None))
+                pick(mut v, "all", "Everything", .Some(all), s.kind is .None, k, .Filter(.None))
                 // One that nobody has made anything of is not there. While searching the others stay, so
                 // that nothing jumps about under the words.
-                for kind in KINDS { if s.kinds[kind.place()] > 0 || s.kind == .Some(kind) { pick(mut v, kind.name(), kind.name(), .Some(s.counts[kind.place()]), s.kind == .Some(kind), slim, k, .Filter(.Some(kind))) } }
+                for kind in KINDS { if s.kinds[kind.place()] > 0 || s.kind == .Some(kind) { pick(mut v, kind.name(), kind.name(), .Some(s.counts[kind.place()]), s.kind == .Some(kind), k, .Filter(.Some(kind))) } }
             }
         }
     }
