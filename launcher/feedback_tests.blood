@@ -1,0 +1,372 @@
+namespace launcher
+
+priv fn sample_report(kind: ReportKind) -> Report {
+    Report {
+        kind
+        launcher: launcher_label("0.0.1", 42, "nightly")
+        target: "Windows x86_64"
+        game: "26.4.1"
+        marrow: "0.3.3"
+        ram_mb: 32_768
+        xmx_mb: 6_144
+    }
+}
+
+priv fn raw_param(url: str, key: str) -> Option<str> {
+    let q_at = url.find("?") ?? return .None
+    let query = url[q_at + 1..].clone()
+    let want = "${key}="
+    for pair in query.split("&") {
+        if pair.starts_with(want) { return .Some(pair[want.len()..].clone()) }
+    }
+    .None
+}
+
+priv fn param_keys(url: str) -> Vec<str> {
+    let q_at = url.find("?") ?? return []
+    let out: Vec<str> = []
+    let query = url[q_at + 1..].clone()
+    for pair in query.split("&") {
+        let eq = pair.find("=") ?? pair.len()
+        out.push(pair[0..eq].clone())
+    }
+    move out
+}
+
+test "issue URLs strictly RFC 3986 encode reserved characters and UTF-8" {
+    let r = sample_report(.Bug)
+    let raw = "a b&c=d#e%f+g\nh!i'j(k)l*m-._~ \u{e9}\u{20ac}\u{1f525}"
+    let (url, trimmed) = build_issue_url(r, raw, "", ISSUE_URL_MAX)
+    assert !trimmed && is_issue_url(url, ISSUE_URL_MAX)
+    let summary = raw_param(url, "summary") ?? assert false
+    assert summary == "a%20b%26c%3Dd%23e%25f%2Bg%0Ah%21i%27j%28k%29l%2Am-._~%20%C3%A9%E2%82%AC%F0%9F%94%A5"
+    let title = raw_param(url, "title") ?? assert false
+    assert title == "%5Bbug%5D%20a%20b%26c%3Dd%23e%25f%2Bg"
+    let q_at = url.find("?") ?? assert false
+    assert std.url.query_param(url[q_at + 1..].clone(), "summary")? == raw
+}
+
+test "issue URLs match the exact MarrowMC/.github templates and field ids" {
+    assert launcher_label("0.0.1", 0, "") == "Marrow Launcher 0.0.1 (dev build)"
+    assert launcher_label("0.0.1", 7, "") == "Marrow Launcher 0.0.1 (dev build)"
+    assert launcher_label("0.0.1", 0, "stable") == "Marrow Launcher 0.0.1 (dev build)"
+    assert launcher_label("0.0.1", 42, "nightly") == "Marrow Launcher 0.0.1 (build 42, nightly)"
+
+    // Bug report from Settings: no title, summary, logs, verification, or checks.
+    let (bug, bug_trim) = build_issue_url(sample_report(.Bug), "", "", ISSUE_URL_MAX)
+    assert !bug_trim && bug.starts_with("${ISSUE_NEW}template=01-bug-report.yml&")
+    assert param_keys(bug) == ["template", "versions", "hardware"]
+    let bq = bug[ISSUE_NEW.len()..].clone()
+    let versions = std.url.query_param(bq, "versions")?
+    assert versions.contains("- This repo / mod version or commit SHA: Marrow Launcher 0.0.1 (build 42, nightly)")
+    assert versions.contains("0.3.3") && versions.contains("- Minecraft version: 26.4.1")
+    let hardware = std.url.query_param(bq, "hardware")?
+    assert hardware.contains("- OS, version, and arch: Windows x86_64")
+    assert hardware.contains("- RAM (total / JVM `-Xmx`): 32 GB / 6 GB")
+
+    // Bug report from a crash: adds title, summary, and logs.
+    let (crash, crash_trim) = build_issue_url(sample_report(.Bug), "Minecraft stopped.", "line 1\r\nline 2\r\n", ISSUE_URL_MAX)
+    assert !crash_trim && is_issue_url(crash, ISSUE_URL_MAX)
+    assert param_keys(crash) == ["template", "title", "summary", "versions", "hardware", "logs"]
+    let cq = crash[ISSUE_NEW.len()..].clone()
+    assert std.url.query_param(cq, "title")? == "[bug] Minecraft stopped"
+    assert std.url.query_param(cq, "summary")? == "Minecraft stopped."
+    assert std.url.query_param(cq, "logs")? == "```\nline 1\nline 2\n```"
+
+    // Backticks inside a log switch the fence to tildes so the block stays intact.
+    let (fenced, _) = build_issue_url(sample_report(.Bug), "Boom.", "has ``` inside", ISSUE_URL_MAX)
+    assert std.url.query_param(fenced[ISSUE_NEW.len()..].clone(), "logs")? == "~~~~\nhas ``` inside\n~~~~"
+
+    // Feature request: only template and version.
+    let (feat, feat_trim) = build_issue_url(sample_report(.Feature), "ignored", "ignored", ISSUE_URL_MAX)
+    assert !feat_trim && feat.starts_with("${ISSUE_NEW}template=02-feature-request.yml&")
+    assert param_keys(feat) == ["template", "version"]
+    assert std.url.query_param(feat[ISSUE_NEW.len()..].clone(), "version")? == "Marrow Launcher 0.0.1 (build 42, nightly), Windows x86_64, Marrow 0.3.3, MC 26.4.1"
+    assert is_issue_url(feat, ISSUE_URL_MAX)
+}
+
+test "issue URLs stay within the byte cap and keep a valid UTF-8 log tail" {
+    let r = sample_report(.Bug)
+    let long_log = "${std.text.repeat("early line 0123456789\r\n", 400)}FINAL_MARKER_OK"
+    for (ask, want) in [(20_000u64, ISSUE_URL_MAX), (ISSUE_URL_MAX, ISSUE_URL_MAX), (ISSUE_URL_MAX_WIN, ISSUE_URL_MAX_WIN)] {
+        let (url, trimmed) = build_issue_url(r, "The game crashed.", long_log, ask)
+        assert trimmed && url.len() <= want && url.len() <= ISSUE_URL_MAX
+        assert is_issue_url(url, want)
+        let logs = std.url.query_param(url[ISSUE_NEW.len()..].clone(), "logs")?
+        assert logs.contains("FINAL_MARKER_OK") && logs.contains("copied to clipboard")
+    }
+
+    // Multi-byte UTF-8 and worst-case 3x percent-encoded bytes never split a scalar or exceed cap.
+    for chunk in ["\u{1f525}\u{20ac}\u{e9}", "%&=#+\n"] {
+        let heavy = std.text.repeat(chunk, 1_500)
+        for cap in [ISSUE_URL_MAX_WIN, ISSUE_URL_MAX] {
+            let (url, trimmed) = build_issue_url(r, heavy, heavy, cap)
+            assert trimmed && url.len() <= cap && is_issue_url(url, cap)
+            let q = url[ISSUE_NEW.len()..].clone()
+            assert !std.url.query_param(q, "versions")?.is_empty()
+            assert !std.url.query_param(q, "hardware")?.is_empty()
+            // Decoding summary and logs succeeds, proving no UTF-8 scalar was split.
+            assert !std.url.query_param(q, "summary")?.is_empty()
+            assert !std.url.query_param(q, "logs")?.is_empty()
+        }
+    }
+
+    // Oversized report metadata still respects the cap.
+    let huge = Report {
+        kind: .Bug
+        launcher: std.text.repeat("L", 5_000)
+        target: std.text.repeat("T", 5_000)
+        game: std.text.repeat("G", 5_000)
+        marrow: std.text.repeat("M", 5_000)
+        mods: std.text.repeat("mod-x 1.0.0, ", 500)
+    }
+    let (url, trimmed) = build_issue_url(huge, std.text.repeat("S", 5_000), std.text.repeat("X", 5_000), ISSUE_URL_MAX_WIN)
+    assert trimmed && url.len() <= ISSUE_URL_MAX_WIN && is_issue_url(url, ISSUE_URL_MAX_WIN)
+}
+
+test "report redaction removes tokens, paths, usernames, and UUIDs" {
+    let who: Vec<account.Account> = [
+        account.Account { uuid: "0123456789abcdef0123456789abcdef", name: "Echo_Ridge" }
+        account.Account { uuid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", name: "Alder" }
+    ]
+    let raw_lines: Vec<str> = [
+        "cmd: --accessToken tok_secret_1 --username PlayerOne --uuid fedcba9876543210fedcba9876543210"
+        "args: [\"--username\", \"Ann Marie\", \"--uuid\"]"
+        "auth: Authorization: Bearer eyJ.secret.sig and XBL3.0 x=99;secret"
+        "json: {\"refresh_token\":\"rt_1\",\"client_secret\":\"cs_1\"}"
+        "paths: C:\\Play\\Ann\\marrow\\a.log and C:/Play/Ann/b and D:\\Private\\Vault\\marrow\\c.log"
+        "USERNAME=Ann Marie"
+        "inline: foo username=bob&x=1 -Duser.name=\"Ann Marie\" MY_USERNAME=keep"
+        "[Render thread/INFO]: Setting user: SignedOutHero"
+        "joined: Echo_Ridge (01234567-89AB-CDEF-0123-456789ABCDEF) and Alder (AAAAAAAABBBBCCCCDDDDEEEEEEEEeeee)"
+        "other: SignedOutHero and 11111111-2222-3333-4444-555555555555 and Echo_Ridge2"
+    ]
+    let raw = std.text.join(raw_lines, "\n")
+    let out = redact_report(raw, "C:/Play/Ann", "D:/Private/Vault/marrow", who)
+    for leaked in [
+        "tok_secret_1", "eyJ.secret.sig", "x=99;secret", "rt_1", "cs_1",
+        "C:\\Play\\Ann", "C:/Play/Ann", "D:\\Private\\Vault\\marrow",
+        "Ann Marie", "PlayerOne", "bob", "Echo_Ridge ", "Alder", "SignedOutHero",
+        "fedcba9876543210fedcba9876543210", "01234567-89AB-CDEF-0123-456789ABCDEF",
+        "0123456789abcdef0123456789abcdef", "AAAAAAAABBBBCCCCDDDDEEEEEEEEeeee",
+        "11111111-2222-3333-4444-555555555555",
+    ] {
+        assert !out.contains(leaked)
+    }
+    assert out.contains("--accessToken <token>")
+    assert out.contains("Bearer <token>")
+    assert out.contains("XBL3.0 <token>")
+    assert out.contains("~\\marrow\\a.log") && out.contains("<marrow>\\c.log")
+    assert out.contains("USERNAME=<name>") && out.contains("username=<name>&x=1")
+    assert out.contains("-Duser.name=\"<name>\"") && out.contains("MY_USERNAME=keep")
+    assert out.contains("[\"--username\", \"<name>\", \"--uuid\"]")
+    assert out.contains("Setting user: <name>") && out.contains("Echo_Ridge2")
+}
+
+test "prepare_report reads only logs inside instances and copies redacted log when trimmed" {
+    provide { std.sys.MemFs } {
+        let root = if std.os.windows() { "C:" } else { "" }
+        let user = "${root}/play/ann"
+        let home = "${user}/marrow"
+        let log_dir = "${home}/instances/p1/logs"
+        let log_path = "${log_dir}/latest.log"
+        let outside = "${home}/secret.log"
+        let link_log = "${log_dir}/link.log"
+        std.sys.Fs.make_dir_all(log_dir)?
+        std.sys.write_text(log_path, "start --accessToken s3cr3t at ${user}/x\n${std.text.repeat("tick error\n", 400)}END_OK\n")?
+        std.sys.write_text(outside, "DO_NOT_READ_OUTSIDE")?
+        std.sys.write_text("${log_dir}/empty.log", "   \n")?
+        std.sys.Fs.symlink(outside, link_log)?
+
+        let r = sample_report(.Bug)
+        r.said = "Failed at ${user}/x with Bearer topsecret."
+        r.log = log_path
+        let built = prepare_report(home, user, r, ISSUE_URL_MAX_WIN)
+        assert built.has_log && built.trimmed && !built.unread_log
+        assert built.url.len() <= ISSUE_URL_MAX_WIN && is_issue_url(built.url, ISSUE_URL_MAX_WIN)
+        assert !built.url.contains("s3cr3t") && !built.url.contains("topsecret") && !built.url.contains("play%2Fann")
+        assert !built.copy_log.is_empty() && !built.copy_log.contains("s3cr3t") && !built.copy_log.contains(user)
+        assert built.copy_log.contains("--accessToken <token>") && built.copy_log.contains("END_OK")
+
+        // Files outside `<home>/instances`, traversals, and symlinks are refused by `read_log`.
+        for bad_path in [outside, "${log_dir}/../../../secret.log", link_log] {
+            let bad = sample_report(.Bug)
+            bad.log = bad_path.clone()
+            let refused = prepare_report(home, user, bad, ISSUE_URL_MAX)
+            assert refused.unread_log && !refused.has_log && !refused.trimmed && refused.copy_log.is_empty()
+            assert !refused.url.contains("DO_NOT_READ_OUTSIDE") && !refused.url.contains("&logs=")
+        }
+
+        // An empty log does not add `logs=` or claim a log was attached.
+        let blank = sample_report(.Bug)
+        blank.log = "${log_dir}/empty.log"
+        let empty_built = prepare_report(home, user, blank, ISSUE_URL_MAX)
+        assert !empty_built.unread_log && !empty_built.has_log && !empty_built.trimmed && !empty_built.url.contains("&logs=")
+    }
+}
+
+test "issue_browser_for accepts only the exact MarrowMC/launcher new-issue prefix" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("SystemRoot", "D:\\Win")])?) } {
+        let good = "${ISSUE_NEW}template=01-bug-report.yml&title=%5Bbug%5D%20Crash"
+        assert is_issue_url(good, ISSUE_URL_MAX)
+        let .Some(cmd) = issue_browser_for(good) else { assert false; return }
+        assert cmd.args[cmd.args.len() - 1] == good
+        if std.os.windows() {
+            assert cmd.program == "D:\\Win\\System32\\rundll32.exe"
+            assert cmd.args[0] == "D:\\Win\\System32\\url.dll,FileProtocolHandler"
+        }
+
+        let bad_urls = [
+            ""
+            "https://github.com/MarrowMC/launcher/issues/new"
+            "https://github.com/MarrowMC/launcher/issues/new?"
+            "https://github.com/MarrowMC/launcher/issues/new/choose"
+            "https://github.com/MarrowMC/launcher/issues/new/../1?a=1"
+            "https://github.com/MarrowMC/marrow/issues/new?template=01-bug-report.yml"
+            "http://github.com/MarrowMC/launcher/issues/new?template=01-bug-report.yml"
+            "https://github.com:443/MarrowMC/launcher/issues/new?template=01-bug-report.yml"
+            "https://github.com:8443/MarrowMC/launcher/issues/new?template=01-bug-report.yml"
+            "https://github.com.evil.example/MarrowMC/launcher/issues/new?template=01-bug-report.yml"
+            "https://github.com@evil.example/MarrowMC/launcher/issues/new?template=01-bug-report.yml"
+            "https://u@github.com/MarrowMC/launcher/issues/new?template=01-bug-report.yml"
+            "https://marrowmc.com/issues/new?a=1"
+            "file:///c:/windows/system32/calc.exe"
+            "javascript:alert(1)"
+            "${ISSUE_NEW}template=01-bug-report.yml#frag"
+            "${ISSUE_NEW}title=a b"
+            "${ISSUE_NEW}title=a\"b"
+            "${ISSUE_NEW}title=a;calc"
+            "${ISSUE_NEW}title=a|calc"
+            "${ISSUE_NEW}title=a`id`"
+            "${ISSUE_NEW}title=a\nb"
+            "${ISSUE_NEW}title=100%ZZ"
+            "${ISSUE_NEW}title=100%"
+            "${ISSUE_NEW}title=${std.text.repeat("a", ISSUE_URL_MAX)}"
+        ]
+        for url in bad_urls {
+            assert !is_issue_url(url, ISSUE_URL_MAX)
+            assert issue_browser_for(url) is .None
+        }
+        let over_win = "${ISSUE_NEW}title=${std.text.repeat("a", ISSUE_URL_MAX_WIN)}"
+        assert is_issue_url(over_win, ISSUE_URL_MAX) && !is_issue_url(over_win, ISSUE_URL_MAX_WIN)
+        if std.os.windows() { assert issue_browser_for(over_win) is .None }
+    }
+}
+
+test "Settings and trouble actions queue the right Report errand and hide local item names" {
+    let p1 = Pack {
+        id: "p1"
+        name: "My Private Pack"
+        game: "26.4.1"
+        marrow: "0.3.3"
+        items: [
+            Item { id: "mekanism", name: "Mekanism", version: "0.0.1", on: true }
+            Item { id: "jei", name: "JEI", version: "0.0.2", on: false }
+            Item { id: "secret-mod", name: "Secret Mod", version: "0.1.0", on: true, dir: "/home/user/dev/secret-mod" }
+            Item { id: "${PACKED}private-shader", name: "Private Shader", version: "", on: true }
+        ]
+    }
+    let p2 = Pack { id: "p2", name: "Other", game: "26.4.1" }
+    let s = State.open(sample(), [p1, p2], 1_000_000)
+    s.at = .Some(0)
+    s.ram_mb = 16_384
+    s.know(account.Book { chosen: "0123456789abcdef0123456789abcdef", accounts: [account.Account { uuid: "0123456789abcdef0123456789abcdef", name: "Echo_Ridge" }] })
+    s.trouble = .Some(Trouble { id: "p1", said: "The game crashed.", todo: "Try again.", log: "/m/instances/p1/logs/latest.log", fix: .Nothing })
+
+    // Settings buttons never attach the error, log, mod list, or accounts.
+    s.errands.clear()
+    tell_it(mut s, .Feedback(.Bug))
+    tell_it(mut s, .Feedback(.Feature))
+    assert s.errands.len() == 2
+    match s.errands[0] {
+        .Report(r) => {
+            assert r.kind is .Bug && r.game == "26.4.1" && r.marrow == "0.3.3"
+            assert r.said.is_empty() && r.log.is_empty() && r.mods.is_empty() && r.who.is_empty()
+            assert !r.target.is_empty() && r.launcher.contains(VERSION)
+        }
+        _ => assert false
+    }
+    match s.errands[1] {
+        .Report(r) => assert r.kind is .Feature && r.log.is_empty() && r.said.is_empty()
+        _ => assert false
+    }
+
+    // Trouble link attaches the error, log path, accounts to scrub, and public registry mods only.
+    s.errands.clear()
+    tell_it(mut s, .ReportTrouble)
+    assert s.errands.len() == 1
+    match s.errands[0] {
+        .Report(r) => {
+            assert r.kind is .Bug && r.said == "The game crashed." && r.log == "/m/instances/p1/logs/latest.log"
+            assert r.who.len() == 1
+            assert r.mods == "mekanism 0.0.1, 2 local items"
+            assert !r.mods.contains("secret-mod") && !r.mods.contains("private-shader") && !r.mods.contains("jei")
+            let (url, _) = build_issue_url(r, r.said, "", ISSUE_URL_MAX)
+            assert !url.contains("Private")
+        }
+        _ => assert false
+    }
+
+    // Ignored for another pack's trouble, and for permission or missing-mod questions.
+    s.errands.clear()
+    s.at = .Some(1)
+    tell_it(mut s, .ReportTrouble)
+    assert s.errands.is_empty()
+    s.at = .Some(0)
+    for fix in [Fix.Allow(["mekanism"]), Fix.AllowCaps { trust: [], caps: ["mekanism@1:Fs"] }, Fix.Back { mods: [], keys: [], into: .Menu }] {
+        s.trouble = .Some(Trouble { id: "p1", said: "Ask.", todo: "Choose.", log: "", fix: fix.clone() })
+        tell_it(mut s, .ReportTrouble)
+        assert s.errands.is_empty()
+    }
+}
+
+test "Feedback row in Settings and Report link on Play fit cleanly at 800x540" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, marrow: "0.3.3" }], 1_000_000)
+    s.ram_mb = 32_768
+    s.user = "/home/user"
+    s.folder = "/home/user/.local/share/marrow"
+    for can in [Can.HomeMade, Can.Yes] {
+        for small in [true, false] {
+            s.renewal.can = can
+            s.win = ui.WindowInfo { w: if small { WINDOW_MIN_W } else { WINDOW_W }, h: if small { WINDOW_MIN_H } else { WINDOW_H }, ..s.win }
+            s.enter(.Settings)
+            let w = plain_scene(s)
+            let all = settings_rows()
+            let row = w.rect_of(all.child("feedback")) ?? assert false
+            let words = w.rect_of(all.child("feedback").child("words")) ?? assert false
+            let how = w.rect_of(all.child("feedback").child("words").child("how")) ?? assert false
+            let bug = w.rect_of(all.child("feedback").child("keys").child("bug")) ?? assert false
+            let feat = w.rect_of(all.child("feedback").child("keys").child("feature")) ?? assert false
+            let above = w.rect_of(all.child(if can is .Yes { "channel" } else { "self" })) ?? assert false
+            assert row.x >= RAIL_W + EDGE && row.x + row.w <= s.win.w - EDGE
+            assert row.y >= above.y + above.h
+            assert words.x >= row.x && words.x + words.w <= bug.x
+            assert bug.x + bug.w <= feat.x && feat.x + feat.w <= row.x + row.w
+            assert bug.h == KEY_H && feat.h == KEY_H
+            assert how.y >= row.y && how.y + how.h <= row.y + row.h
+        }
+    }
+
+    // Play trouble state at 800x540: with a log, without a log, and hidden on questions.
+    small_window(mut s)
+    s.enter(.Home)
+    let also = page_id().child("home").child("words").child("top").child("also")
+    s.trouble = .Some(Trouble { id: "p1", said: "Minecraft crashed.", todo: "Try again.", log: "/a/b.log", fix: .Nothing })
+    let w = plain_scene(s)
+    let log = w.rect_of(also.child("log")) ?? assert false
+    let copy = w.rect_of(also.child("copy")) ?? assert false
+    let rep = w.rect_of(also.child("report")) ?? assert false
+    assert log.x >= RAIL_W + EDGE && log.x + log.w <= copy.x && copy.x + copy.w <= rep.x
+    assert rep.x + rep.w <= RAIL_W + EDGE + KEYS_CLEAR && rep.y + rep.h <= WINDOW_MIN_H
+
+    s.trouble = .Some(Trouble { id: "p1", said: "Could not start.", todo: "Try again.", log: "", fix: .Nothing })
+    let no_log = plain_scene(s)
+    assert no_log.rect_of(also.child("log")) is .None && no_log.rect_of(also.child("copy")) is .None
+    let rep_only = no_log.rect_of(also.child("report")) ?? assert false
+    assert rep_only.x >= RAIL_W + EDGE && rep_only.x + rep_only.w <= WINDOW_MIN_W - EDGE
+
+    for fix in [Fix.Allow(["ember"]), Fix.Back { mods: [], keys: [], into: .Menu }] {
+        s.trouble = .Some(Trouble { id: "p1", said: "Ask.", todo: "Choose.", log: "", fix: fix.clone() })
+        assert plain_scene(s).rect_of(also.child("report")) is .None
+    }
+}

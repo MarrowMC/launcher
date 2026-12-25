@@ -753,6 +753,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .OpenFiles => if s.at is .Some(ix) { s.errands.push(.Reveal("${s.folder}/instances/${s.packs[ix].id}")) }
         .OpenFolder => s.errands.push(.Reveal(s.folder.clone()))
+        .Feedback(kind) => s.errands.push(.Report(s.report(kind, false)))
         .Steady(n) => s.steady(n)
         // The second half of a double click on Play lands here.
         .PlayAgain => if s.playing is .Some(p) && s.at is .Some(ix) && s.runs(ix) {
@@ -767,6 +768,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ReadLog => if s.trouble is .Some(t) && !t.log.is_empty() { s.errands.push(.Reveal(t.log.clone())) }
         .CopyLog => if s.trouble is .Some(t) && !t.log.is_empty() { s.errands.push(.CopyLog { path: t.log.clone(), who: s.book.accounts.clone() }) }
+        .ReportTrouble => if s.at is .Some(ix) && s.trouble is .Some(t) && t.id == s.packs[ix].id && !t.waits() { s.errands.push(.Report(s.report(.Bug, true))) }
         .Mend => {
             let .Some(ix) = s.at else { return }
             let .Some(t) = s.trouble.clone() else { return }
