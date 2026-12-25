@@ -264,8 +264,18 @@ priv fn save_card(dir: str, code: str, name: str, art: str) -> str needs { std.s
 }
 
 priv fn read_file(path: str) -> Option<Shared> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded(path, CARD_MAX) ?? return .None
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, CARD_MAX) ?? return .None
     read_picture(bytes.view_of())
+}
+
+/// Validates a picture chosen in the system dialog as a local, non-symlink regular file before reading.
+priv fn read_chosen_picture(path: str) -> News needs { std.sys.Fs } {
+    let (clean, st) = match check_chosen_file(path, "Choose a .png picture file.") {
+        .Ok(ok) => ok
+        .Err(why) => return .ChoseNone(why)
+    }
+    if st.len > CARD_MAX { return .ChoseNone("That picture is too large to be a Marrow pack.") }
+    handed(read_file(clean), true)
 }
 
 priv fn read_picture(bytes: [u8]) -> Option<Shared> {
@@ -416,7 +426,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, done: std.
                 .NoWindow => .ChoseNone(no_window())
             }
             .ChoosePicture => match choose(.Picture) {
-                .Dir(path) => handed(read_file(path), true)
+                .Dir(path) => read_chosen_picture(path)
                 .Nothing => .ChoseNone("")
                 .NoWindow => .ChoseNone(no_window())
             }

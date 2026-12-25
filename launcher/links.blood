@@ -19,7 +19,8 @@ pub fn read_link(text: str) -> Option<Link> {
         end += 1
     }
     let url = text[start..end]
-    let path = url[(if url.starts_with(HANDLED) { HANDLED.len() } else { SITE.len() })..].clone()
+    let raw_path = url[(if url.starts_with(HANDLED) { HANDLED.len() } else { SITE.len() })..].clone()
+    let path = raw_path[0..raw_path.find("#") ?? raw_path.len()].clone()
     let ask = path.find("?") ?? path.len()
     let query = if ask < path.len() { path[ask + 1..].clone() } else { "" }
     let head = path[0..ask].clone()
@@ -55,7 +56,11 @@ priv fn shared_link(query: str) -> Option<Link> {
     let name = (std.url.query_param(query, "name") ?? "").trim().clone()
     let mods = named_in(std.url.query_param(query, "mods") ?? "", MODS_MAX)
     if mods.is_empty() { return .None }
-    let shaders = named_in(std.url.query_param(query, "shaders") ?? std.url.query_param(query, "shader") ?? "", MODS_MAX - mods.len())
+    // Keep the ordered `shaders` list first, then a valid single `shader` (deduplicated).
+    let room = MODS_MAX - mods.len()
+    let shaders = named_in(std.url.query_param(query, "shaders") ?? "", room)
+    let one = std.url.query_param(query, "shader") ?? ""
+    if shaders.len() < room && is_id(one) && !shaders.any({ m => m.i == one }) { shaders.push(SharedMod { i: "${one}", v: "" }) }
     .Some(Link.Shared(Shared { name: if tidy(name, NAME_MAX) { name } else { "Shared pack" }, game: GAME_LATEST.clone(), mods, shaders }))
 }
 

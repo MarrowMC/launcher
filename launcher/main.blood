@@ -62,9 +62,10 @@ priv fn scale_for(w: f32, h: f32) -> u64 {
     (std.num.clamp(fits, 1.0, SCALE_MAX) * 1_000.0).to_u64()
 }
 
-priv fn read_args() -> Args needs { std.sys.Env } {
+priv fn read_args() -> Args needs { std.sys.Env } { parse_args(std.os.args()) }
+
+priv fn parse_args(args: Vec<str>) -> Args {
     let a = Args {}
-    let args = std.os.args()
     let i: u64 = 0
     while i < args.len() {
         let value = args.get_cloned(i + 1) ?? ""
@@ -88,11 +89,16 @@ priv fn read_args() -> Args needs { std.sys.Env } {
             "--get" => { a.get = move value; 2 }
             "--time" => { a.time = true; 1 }
             "--proof" => { a.proof = true; 1 }
+            // URL-scheme handlers pass `--` before the URI so an unencoded quote cannot inject flags.
+            "--" => {
+                if args.len() == i + 2 && (value.starts_with(HANDLED) || value.starts_with(SITE)) { a.link = move value }
+                break
+            }
             other => {
                 if other.starts_with(HANDLED) || other.starts_with(SITE) { a.link = other.clone() }
                 // A picture dropped on the launcher's icon, or opened with it. The system gives
                 // the whole path, which the window that is open already can read too.
-                if other.ends_with(".png") && (other.starts_with("/") || other[1..].starts_with(":")) { a.link = other.clone() }
+                if other.ends_with(".png") && (other.starts_with("/") || other.byte(1) == ':') { a.link = other.clone() }
                 1
             }
         }

@@ -78,12 +78,27 @@ test "a shared pack is added and played in one press, by way of the account" {
     t.follow("https://marrowmc.com/packs/shared/?name=Winter&mods=ember")
     tell_it(mut t, .TakeAndPlay)
     assert t.starts.len() == 1 && t.playing is .Some(p) && p.id == t.packs[0].id
-    // One with a mod nobody knows cannot be played yet.
-    // Nor one with such a shader.
+    // Add and play never pre-trusts mods or bypasses the capability prompt or hasty guard.
+    assert t.starts[0].trusted.is_empty() && t.starts[0].approved.is_empty() && t.hasty
+    t.hear(.Wary(["ember", hears("ember")]))
+    tell_it(mut t, .Mend)
+    assert t.packs[0].trusted.is_empty() && t.trouble is .Some(_)
+    tell_it(mut t, .Steady)
+    tell_it(mut t, .Mend)
+    assert t.packs[0].trusted == ["ember", hears("ember")] && t.trouble is .None
+    // One with a mod nobody knows cannot be played yet, nor one with such a shader.
     for lacks in ["mods=ember,nobody-has-it", "mods=ember&shader=nobody-has-it"] {
         t.follow("https://marrowmc.com/packs/shared/?name=Other&${lacks}")
         let w = plain_scene(t)
         assert w.rect_of(offer_keys(t).child("play")) is .None && w.rect_of(offer_keys(t).child("take")) is .Some(_)
+        let before = t.packs.len()
+        tell_it(mut t, .TakeAndPlay)
+        assert t.packs.len() == before && t.offered is .Some(_)
+    }
+    // Non-local picture paths are rejected before reading.
+    provide { std.sys.MemFs } {
+        assert read_chosen_picture("\\\\server\\share\\card.png") is .ChoseNone(why) && why == NOT_LOCAL
+        assert read_chosen_picture("relative.png") is .ChoseNone(_)
     }
 }
 

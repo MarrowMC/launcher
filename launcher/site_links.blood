@@ -3,7 +3,7 @@
 namespace launcher
 
 /// Whether this system can be told to open the links here at all.
-pub fn can_open_links() -> bool { !std.os.macos() }
+pub fn can_open_links() -> bool { std.os.target() is .Windows | .Linux }
 
 /// Where links open, as far as this launcher knows.
 @derive(Copy, Eq, Show) pub enum LinksGo { Here, Elsewhere, Nowhere }
@@ -20,8 +20,9 @@ priv fn meet_links(had: str) -> News needs { std.sys.Env, std.sys.Fs, std.sys.Pr
         .Me => .Linked { to: .Here, why: "" }
         .Nobody => .Linked { to: if hold_links(me) { .Here } else { .Nowhere }, why: "" }
         .Other => {
-            // When the launcher that had them for this player is gone from where it was, this is it.
-            let moved = !had.is_empty() && had != me && !(std.sys.Fs.exists(had) ?? true)
+            // Reclaim only when the system still points at the previous copy and that file is gone,
+            // so an unrelated launcher that took the scheme stays in place.
+            let moved = !had.is_empty() && had != me && is_safe_file(had) && links_holder(had) is .Me && !(std.sys.Fs.exists(had) ?? true)
             .Linked { to: if !moved { .Elsewhere } else if hold_links(me) { .Here } else { .Nowhere }, why: "" }
         }
         .Unsure => .Say("")
@@ -37,17 +38,17 @@ priv fn turn_links(on: bool) -> News needs { std.sys.Env, std.sys.Fs, std.sys.Pr
 }
 
 priv fn links_holder(me: str) -> Holder needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if std.os.windows() { windows_holder(me) } else { linux_holder(me) }
+    if std.os.target() is .Windows { windows_holder(me) } else { linux_holder(me) }
 }
 
 priv fn hold_links(me: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if std.os.windows() { windows_hold(me) } else { linux_hold(me) }
+    if std.os.target() is .Windows { windows_hold(me) } else { linux_hold(me) }
 }
 
 /// Lets go of the links, unless another launcher has them by now.
 priv fn drop_links(me: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     match links_holder(me) {
-        .Me => if std.os.windows() { registry(["delete", LINKS_KEY, "/f"]) is .Some(true) } else { linux_drop() }
+        .Me => if std.os.target() is .Windows { registry(["delete", LINKS_KEY, "/f"]) is .Some(true) } else { linux_drop() }
         .Nobody | .Other => true
         .Unsure => false
     }
@@ -57,7 +58,13 @@ priv const LINKS_KEY: str = "HKCU\\Software\\Classes\\marrow"
 /// The same for everybody on the computer and this player together, as Windows reads it.
 priv const LINKS_READ: str = "HKCR\\marrow\\shell\\open\\command"
 
-priv fn windows_command(me: str) -> str { "\"${me.replace("/", "\\")}\" \"%1\"" }
+/// The `shell\open\command` value for a local Windows executable, or nothing when the path is not
+/// a safe local file or holds `%` (which ShellExecute expands as a placeholder). `--` stops flag
+/// parsing before `%1` even if a caller passes an unencoded quote.
+priv fn windows_command(me: str) -> Option<str> {
+    if !is_safe_file_on(me, true) || me.contains("%") { return .None }
+    .Some("\"${me.replace("/", "\\")}\" -- \"%1\"")
+}
 
 /// Windows is asked whether it is this very launcher, instead of for the path, which it would write
 /// in letters that depend on the computer.
@@ -65,17 +72,21 @@ priv fn windows_holder(me: str) -> Holder needs { std.sys.Env, std.sys.Process }
     match registry(["query", LINKS_READ, "/ve"]) {
         .None => .Unsure
         .Some(false) => .Nobody
-        .Some(true) => match registry(["query", LINKS_READ, "/f", windows_command(me), "/d", "/e"]) {
-            .None => .Unsure
-            .Some(mine) => if mine { .Me } else { .Other }
+        .Some(true) => {
+            let .Some(cmd) = windows_command(me) else { return .Other }
+            match registry(["query", LINKS_READ, "/f", cmd, "/d", "/e"]) {
+                .None => .Unsure
+                .Some(mine) => if mine { .Me } else { .Other }
+            }
         }
     }
 }
 
 priv fn windows_hold(me: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let .Some(cmd) = windows_command(me) else { return false }
     registry(["add", LINKS_KEY, "/ve", "/d", "URL:Marrow", "/f"]) is .Some(true)
         && registry(["add", LINKS_KEY, "/v", "URL Protocol", "/d", "", "/f"]) is .Some(true)
-        && registry(["add", "${LINKS_KEY}\\shell\\open\\command", "/ve", "/d", windows_command(me), "/f"]) is .Some(true)
+        && registry(["add", "${LINKS_KEY}\\shell\\open\\command", "/ve", "/d", cmd, "/f"]) is .Some(true)
 }
 
 /// Whether the registry did or has what was asked, or nothing when it could not be asked.
@@ -108,9 +119,12 @@ priv fn exec_word(path: str) -> Option<str> {
     .Some("\"${word.replace("%", "%%")}\"")
 }
 
+priv const DESKTOP_MAX: u64 = 65_536
+
 /// Where a program of this player's says what it opens.
 priv fn linux_file() -> Option<str> needs { std.sys.Env } {
     let user = std.sys.Env.var_non_empty("HOME") ?? return .None
+    if !user.starts_with("/") { return .None }
     .Some("${xdg_dir("XDG_DATA_HOME", "${user}/.local/share")}/applications/${LINKS_FILE}")
 }
 
@@ -124,24 +138,36 @@ priv fn linux_holder(me: str) -> Holder needs { std.sys.Env, std.sys.Fs, std.sys
     let name = out.stdout.trim()
     if name.is_empty() { return .Nobody }
     if name != LINKS_FILE { return .Other }
-    let text = std.sys.Fs.read_text(linux_file() ?? return .Unsure) ?? return .Nobody
+    let file = linux_file() ?? return .Unsure
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(file, DESKTOP_MAX)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Nobody
+        std.sys.IoError { .. } => return .Unsure
+    }
+    let text = bytes.to_str() ?? return .Unsure
     let .Some(exec) = exec_word(me) else { return .Other }
-    if text.lines().contains("Exec=${exec} %u") { .Me } else { .Other }
+    if text.lines().contains("Exec=${exec} -- %u") { .Me } else { .Other }
 }
 
 priv fn linux_hold(me: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !is_safe_file_on(me, false) { return false }
     let file = linux_file() ?? return false
+    let dir = std.path.parent(file) ?? return false
     let .Some(exec) = exec_word(me) else { return false }
     try {
-        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
-        std.sys.Fs.write_atomic(file, "[Desktop Entry]\nType=Application\nName=Marrow\nExec=${exec} %u\nNoDisplay=true\nMimeType=${LINKS_KIND};\n")?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(file, "[Desktop Entry]\nType=Application\nName=Marrow\nExec=${exec} -- %u\nNoDisplay=true\nMimeType=${LINKS_KIND};\n")?
         std.sys.Process.run_status(std.sys.argv_command(["xdg-mime", "default", LINKS_FILE, LINKS_KIND]))?.status is .Code { code: 0 }
     } catch { std.sys.IoError { .. } => false }
 }
 
 priv fn linux_drop() -> bool needs { std.sys.Env, std.sys.Fs } {
     let file = linux_file() ?? return false
-    try { if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }; true } catch { std.sys.IoError { .. } => false }
+    try {
+        match entry_stat(file)? {
+            .None => true
+            .Some(st) => if st.kind is .File { std.sys.Fs.remove(file)?; true } else { false }
+        }
+    } catch { std.sys.IoError { .. } => false }
 }
 
 /// As the launcher starts: on the very first start, or when links are to open here.

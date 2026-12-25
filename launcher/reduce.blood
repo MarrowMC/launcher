@@ -535,7 +535,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.settings.memory_mb = 0
             s.errands.push(.Settle(s.settings.clone()))
         }
-        .Links(on) => {
+        .Links(on) => if can_open_links() {
             s.settings.links = if on { s.program.clone() } else { "" }
             s.links_away = false
             s.errands.push(.Link(on))
@@ -805,6 +805,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             take(mut s, shared, mut cmds)
         }
         .TakeAndPlay => {
+            let .Some(peek) = s.offered else { return }
+            if s.twin(peek) is .Some(_) || peek.items(s.catalogue).any({ i => s.catalogue.find(i.id) is .None }) { return }
             let .Some(shared) = std.mem.take(mut s.offered) else { return }
             take(mut s, shared, mut cmds)
             play_seen(mut s, mut cmds)
