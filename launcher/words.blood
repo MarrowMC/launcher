@@ -6,8 +6,10 @@ pub enum Word {
     /// Everyone who has signed in, as it is now.
     Known(account.Book)
     Entering(account.Step)
-    /// Nobody was let in, or an account may no longer play.
+    /// Signing in came to nothing, or an account could not be changed. Says nothing about a game.
     Turned(account.Error)
+    /// Nobody was let in to the game that was about to start.
+    NoPass(account.Error)
     Getting(game.Progress)
     /// The same while the player still signs in, for the ask with number `n`, and its end.
     Ahead { n: u64, got: game.Progress }
@@ -103,19 +105,22 @@ pub fn Trouble.waits(t: Trouble) -> bool { t.asks() || t.fix is .Back { .. } }
 /// How long a press on a question that just came up may still be for what stood there, as `HASTE_MS`.
 priv const LANDED_NS: u64 = 600_000_000
 
-/// Notes when a question comes up. It stands where Play and Stop do, so for a moment a press there was
-/// meant for those. Returns whether that moment is still going on at `ns`.
+/// What the page in the window asks, as a number of its own, or 0: whether to add a pack that a link
+/// brought, or a question about the open pack.
+priv fn State.question_here(s: State) -> u64 {
+    if s.page is .Open { return if s.offered is .Some(_) { s.offer_turn * 2 + 1 } else { 0 } }
+    if s.page is .Home && s.at is .Some(ix) && ix < s.packs.len() && s.trouble is .Some(t) && t.waits() && s.packs[ix].id == t.id { s.trouble_turn * 2 + 2 } else { 0 }
+}
+
+/// Notes when a question comes into view, be it new or on a page that was just opened. It stands where
+/// something else did, so for a moment a press there was meant for that. Returns whether that moment
+/// is still going on at `ns`.
 pub fn State.lands(mut s: State, ns: u64) -> bool {
-    // A link can bring another pack under the pointer that was about to add the one before.
-    let offer = s.landed_offer != s.offer_turn && s.offered is .Some(_)
-    s.landed_offer = s.offer_turn
-    let trouble = s.landed_turn != s.trouble_turn
-    s.landed_turn = s.trouble_turn
-    if offer || (trouble && s.trouble is .Some(t) && t.waits()) {
-        s.landed = true
+    let here = s.question_here()
+    if here != s.landed_on {
+        s.landed_on = here
+        s.landed = here != 0
         s.landed_ns = ns
-    } else if trouble && s.offered is .None {
-        s.landed = false
     }
     if s.landed && ns >= s.landed_ns && ns - s.landed_ns >= LANDED_NS { s.landed = false }
     s.landed
@@ -281,6 +286,20 @@ pub fn State.allow_once(mut s: State, ix: u64, f: Fix) {
     for a in s.asks_for { if tracks_trust(keys, a.id) { s.once_asked.push(a.clone()) } }
 }
 
+/// Shows why nobody was let in. Whoever pressed Play for the pack `wanted` is still on the way to it.
+priv fn State.turned_away(mut s: State, e: account.Error, wanted: Option<u64>) {
+    s.entering = .None
+    s.turned = .Some(e)
+    // Whoever does not have the game has no use for its files either.
+    if e is .NotOwned { s.stop_ahead(false) }
+    s.want_print()
+    if !(s.page is .Account) { s.go(.Account) }
+    if wanted is .Some(ix) {
+        s.bound = s.packs[ix].id.clone()
+        if !(e is .NotOwned) { s.get_ahead(ix) }
+    }
+}
+
 /// What was allowed for one game is over.
 pub fn State.spend_once(mut s: State) {
     s.once.clear()
@@ -382,8 +401,14 @@ pub fn State.hear(mut s: State, move w: Word) {
             if s.entering is .Some(e) { s.entering = .Some(Entering { way: e.way, step: .Some(step) }) }
         }
         .Turned(e) => {
-            // The page already moved on when the player called it off, perhaps to the next try.
-            if e is .Cancelled && s.playing is .None { return }
+            // The page already moved on when the player called it off, perhaps to the next try. A game
+            // that runs meanwhile goes on in any case.
+            if !(e is .Cancelled) {
+                if s.playing is .None { s.spend_once() }
+                s.turned_away(e, .None)
+            }
+        }
+        .NoPass(e) => {
             s.spend_once()
             // Nothing is wrong with the account, so there is nobody to sign in again.
             if s.me() is .Some(_) && s.entering is .None && (e is .Offline | .Busy) && s.playing is .Some(p) {
@@ -393,20 +418,9 @@ pub fn State.hear(mut s: State, move w: Word) {
                 s.want_print()
                 return
             }
-            s.entering = .None
             let wanted: Option<u64> = match s.playing { .Some(p) => s.packs.find_index({ q => q.id == p.id }), .None => .None }
             s.playing = .None
-            s.turned = if e is .Cancelled { .None } else { .Some(e) }
-            // Whoever does not have the game has no use for its files either.
-            if e is .NotOwned { s.stop_ahead(false) }
-            s.want_print()
-            if s.turned is .None { return }
-            if !(s.page is .Account) { s.go(.Account) }
-            // Whoever pressed Play and has to sign in again is still on the way to that pack.
-            if wanted is .Some(ix) {
-                s.bound = s.packs[ix].id.clone()
-                if !(e is .NotOwned) { s.get_ahead(ix) }
-            }
+            if e is .Cancelled { s.entering = .None; s.turned = .None; s.want_print() } else { s.turned_away(e, wanted) }
         }
         .Getting(p) => s.advance(.Getting, p)
         .Ahead { n, got } => if s.ahead is .Some(a) && a.n == n { s.ahead = .Some(Ahead { n, got, gets: a.gets }) }
@@ -584,6 +598,9 @@ priv fn reach_from(caps: Vec<str>) -> Vec<str> {
     for name in bare { if cap_label(name).is_empty() { out.push(name.clone()) } }
     move out
 }
+
+/// Stands for whatever a mod of the player's own asks for in a `marrow.blood` that cannot be read.
+priv const UNCLEAR: str = "Unclear"
 
 /// What the exact version about to be played could do outside Minecraft, as Play reported it.
 /// Never falls back to the catalogue's latest version, so a missing report fails closed.
@@ -872,7 +889,8 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     let agreed = s.packs[ix].agreed.clone()
     if s.once_for == id {
         for key in s.once {
-            if !key.starts_with(TRUST_DIR) && !key.starts_with(HEARS) && key.contains("@") {
+            // A folder can have that sign in its name too.
+            if key.contains("@") && !key.starts_with(TRUST_DIR) && !key.starts_with(HEARS) && !key.starts_with(MAY) {
                 if !approved.contains(key) { approved.push(key.clone()) }
             } else if !trusted.contains(key) { trusted.push(key.clone()) }
         }

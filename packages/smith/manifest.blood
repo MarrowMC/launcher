@@ -30,6 +30,8 @@ priv struct Manifest {
     priv caps: Vec<str> = []
     /// Said inside a `Mod`, where older manifests have it.
     priv kind: str = ""
+    /// Some of it could not be read, so it may ask for more than `caps`.
+    priv unclear: bool = false
 }
 
 priv fn is_any(text: str, all: [str]) -> bool {
@@ -106,6 +108,9 @@ priv fn Reader.pass(mut r: Reader) -> bool {
         r.skip()
         let b = r.peek()
         if r.at >= r.text.len() { return false }
+        // Raw and triple-quoted strings have different escape rules, so do not guess where they end.
+        if b == 'r' && r.at + 1 < r.text.len() && r.text.byte(r.at + 1) == '"' { return false }
+        if b == '"' && r.at + 2 < r.text.len() && r.text.byte(r.at + 1) == '"' && r.text.byte(r.at + 2) == '"' { return false }
         if b == '"' { if r.quoted() is .None { return false } } else if b == '[' || b == '{' || b == '(' {
             deep += 1
             r.at += 1
@@ -151,7 +156,13 @@ priv fn read_field(mut r: Reader, mut m: Manifest, key: str) -> bool {
         return true
     }
     if key == "mc" || key == "caps" {
-        let .Some(all) = r.list() else { return false }
+        let at = r.at
+        let .Some(all) = r.list() else {
+            // `marrow` may well understand what is written there. What comes after it still counts.
+            if key == "caps" { m.unclear = true }
+            r.at = at
+            return r.pass()
+        }
         if key == "mc" { m.games = [tidy(g) for g in all] } else {
             for c in all {
                 let name = if c.starts_with(".") { c[1..].clone() } else { c.clone() }
@@ -177,7 +188,7 @@ priv fn read_manifest(text: str) -> Option<Manifest> {
     loop {
         if r.take('}') { break }
         let key = r.word()
-        if key.is_empty() || !r.take(':') || !read_field(mut r, mut m, key) { break }
+        if key.is_empty() || !r.take(':') || !read_field(mut r, mut m, key) { m.unclear = true; break }
     }
     if is_id(m.id) { .Some(m) } else { .None }
 }

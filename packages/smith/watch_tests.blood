@@ -227,3 +227,12 @@ test "a game that was killed is not up" {
     }
     provide { std.sys.SystemProcess } { assert is_alive(std.os.current_pid()) && !is_alive(0) && !is_alive(0x8000_0000u32) }
 }
+
+priv fn wanting(caps: Vec<str>, unclear: bool = false) -> Made { Made { dir: "/a", id: "a", name: "A", version: "1", games: [], kind: .Mod, caps: caps.clone(), unclear } }
+
+test "only a mod that wants something new has to be asked about again" {
+    let was = wanting(["Hud", "Fs"])
+    assert !wants_more(wanting(["Fs"]), was) && !wants_more(wanting(["Fs", "Hud"]), was)
+    assert wants_more(wanting(["Hud", "Fs", "Mic"]), was) && wants_more(wanting(["Hud"], true), was)
+    assert !wants_more(wanting(["Hud"], true), wanting(["Hud"], true))
+}

@@ -165,10 +165,10 @@ test "microphone trust stays separate from host access and tracks last-played ve
         let vk = local_trust_key("/dev/voice")
         let own_item = Item { id: "voice", name: "Voice", version: "0.1.0", dir: "/dev/voice" }
         let start_none = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "u", memory_mb: 2_048, mods: [own_item.clone()] }
-        assert look_up_own(start_none) is .Not(.Wary(ids)) && ids == [vk.clone(), hears(vk)]
+        assert look_up_own(start_none) is .Not(.Wary(ids)) && ids == [vk.clone(), may(vk, "Fs"), hears(vk)]
         let start_mic = Start { trusted: [hears(vk)], ..start_none.clone() }
-        assert look_up_own(start_mic) is .Not(.Wary(ids)) && ids == [vk.clone()]
-        let start_both = Start { trusted: [vk.clone(), hears(vk)], ..start_none }
+        assert look_up_own(start_mic) is .Not(.Wary(ids)) && ids == [vk.clone(), may(vk, "Fs")]
+        let start_both = Start { trusted: [vk.clone(), may(vk, "Fs"), hears(vk)], ..start_none }
         assert look_up_own(start_both) is .All(_)
     }
 }
@@ -219,7 +219,7 @@ test "a yes is for the version it was asked about, also when an update comes bef
             heard_up(mut s)
             assert s.trouble is .None && s.playing is .Some(_)
             // It never gets as far as a game, and then there is an update.
-            if once { s.hear(.Missed { worlds: ["Home"], mods: [Absent { id: "rift" }], keys: ["rift@Home"], into: .Menu }) } else { s.hear(.Turned(.Offline)) }
+            if once { s.hear(.Missed { worlds: ["Home"], mods: [Absent { id: "rift" }], keys: ["rift@Home"], into: .Menu }) } else { s.hear(.NoPass(.Offline)) }
             s.packs[0].items[0].version = "2.0.0"
             assert asked_now(mut s) == "Ember can now also start other programs."
             tell_it(mut s, if once { Msg.AllowOnce } else { Msg.Mend })
@@ -293,6 +293,123 @@ test "a mod of which nobody can say what it asks for is asked about" {
     }
 }
 
+test "a version that is listed without what it asks for is asked about, and one that says nothing is not" {
+    provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
+        let tame = release_of("1.0.0", "").replace("\"needs_pc_access\":true", "\"needs_pc_access\":false")
+        for (page, asks) in [(tame.replace("\"caps\":[],", ""), true), (tame.replace("\"caps\":[]", "\"caps\":null"), true), (tame.clone(), false)] {
+            let s = one_mod("ember", "Ember", page)
+            assert asked_now(mut s) == (if asks { "Ember can reach outside Minecraft." } else { "" })
+            if !asks { continue }
+            tell_it(mut s, .Mend)
+            heard_up(mut s)
+            assert s.trouble is .None
+            // An update that says it is held against that, and one that does not is asked about again.
+            s.hear(.Closed)
+            tell_of("ember", "${page},${page.replace("1.0.0", "2.0.0")}")
+            s.packs[0].items[0].version = "2.0.0"
+            assert asked_now(mut s) == "Ember can reach outside Minecraft."
+        }
+        // Duplicate entries for one version do not hide one that omits `caps`.
+        let bare = tame.replace("\"caps\":[],", "")
+        let dup = one_mod("ember", "Ember", "${bare},${tame}")
+        assert !store.knows("/m", "ember", "1.0.0") && asked_now(mut dup) == "Ember can reach outside Minecraft."
+    }
+}
+
+test "a yes for one game goes with the next press on Play, whatever became of that game" {
+    provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
+        for how in 0..3 {
+            let s = one_mod("ember", "Ember", release_of("1.0.0", "\"Fs\""))
+            s.worlds = [World { folder: "a", name: "A" }]
+            let _ = asked_now(mut s)
+            tell_it(mut s, .AllowOnce)
+            heard_up(mut s)
+            assert s.trouble is .None
+            s.hear(.Missed { worlds: ["Home"], mods: [Absent { id: "rift" }], keys: ["rift@Home"], into: .Menu })
+            s.hasty = false
+            // Answering that question is still about the same game.
+            if how == 2 {
+                tell_it(mut s, .PlayAnyway)
+                heard_up(mut s)
+                assert s.trouble is .None
+                continue
+            }
+            s.packs[0].remove("ember")
+            s.packs[0].items.push(Item { id: "ember", name: "Ember", version: "1.0.0" })
+            tell_it(mut s, match how { 0 => Msg.PlayAt(0), _ => Msg.Enter(0) })
+            heard_up(mut s)
+            assert s.trouble is .Some(t) && t.said == "Ember can read and write your files."
+        }
+    }
+}
+
+priv fn put_own(caps: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("/dev/tool") ?? assert false
+    std.sys.Fs.write("/dev/tool/marrow.blood", std.bytes.of_str("Mod { id: \"tool\" name: \"Tool\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: ${caps} }")) ?? assert false
+}
+
+/// What the player reads about their own mods when they press Play, or nothing when the game goes on.
+priv fn own_asked(mut s: State) -> str needs { std.sys.Fs } {
+    s.starts.clear()
+    s.playing = .None
+    s.start()
+    let (own, could) = look_up_own_with(s.starts[0])
+    s.hear(.Could(could))
+    if own is .Not(w) { s.hear(w) }
+    s.hasty = false
+    match s.trouble { .Some(t) => t.said.clone(), .None => "" }
+}
+
+test "a yes to a mod of the player's own is for what its folder asked for, and no more" {
+    provide { std.sys.MemFs, Bell } {
+        let tool = Item { id: "tool", name: "Tool", version: "0.1.0", dir: "/dev/tool" }
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [tool] })
+        put_own("[.Fs]")
+        assert own_asked(mut s) == "Tool can read and write your files."
+        // It grows while the question stands.
+        put_own("[.Fs, .Process]")
+        tell_it(mut s, .Mend)
+        assert own_asked(mut s) == "Tool can start other programs."
+        tell_it(mut s, .AllowOnce)
+        assert look_up_own(s.starts[s.starts.len() - 1]) is .All(_)
+        s.spend_once()
+        assert own_asked(mut s) == "Tool can start other programs."
+        tell_it(mut s, .Mend)
+        assert own_asked(mut s).is_empty()
+        // Neither the microphone nor something nobody knows comes in with that.
+        put_own("[.Fs, .Process, .FutureCap, .Mic]")
+        let more = own_asked(mut s)
+        assert more.contains("use FutureCap") && more.contains("hear your microphone") && !more.contains("files")
+        put_own("[.Fs, .Hud]")
+        assert own_asked(mut s).is_empty()
+        // What cannot be read may be anything.
+        for text in ["ALL", "[.Fs] + MORE", "[.Fs"] {
+            put_own(text)
+            assert own_asked(mut s).contains("does not say clearly")
+        }
+        // It can also grow after the question, while everything else is downloaded.
+        put_own("[.Fs]")
+        assert own_asked(mut s).is_empty()
+        let made = smith.look("/dev/tool")[0].clone()
+        let words = std.sync.Channel.new<Word>(4)
+        let tell = words.sink()
+        assert (try still_allowed(made, s.starts[0], tell)) is .Ok(_)
+        put_own("[.Fs, .NetRaw]")
+        assert (try still_allowed(made, s.starts[0], tell)) is .Err(u) && u.asks == [local_trust_key("/dev/tool"), may(local_trust_key("/dev/tool"), "NetRaw")]
+        tell.release()
+        words.release()
+    }
+}
+
+test "a mod in a folder with an at sign in its name keeps what it was allowed once" {
+    let key = local_trust_key("/dev/a@b")
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "tool", name: "Tool", version: "0.1.0", dir: "/dev/a@b" }] })
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary([key.clone(), may(key, "Fs")]))
+    tell_it(mut s, .AllowOnce)
+    assert s.starts[0].trusted == [key.clone(), may(key, "Fs")] && s.starts[0].approved.is_empty()
+}
+
 test "a mod that asks only for something nobody here knows is asked about, and one that stays inside is not" {
     provide { std.sys.MemFs, Unplugged, Bell, std.tasks.PoolTasks } {
         let tame = release_of("1.0.0", "\"Hud\",\"FutureCap\"").replace("\"needs_pc_access\":true", "\"needs_pc_access\":false")
@@ -359,10 +476,19 @@ test "a yes to a mod of the player's own holds when it has moved further into it
         // A more specific local mod inside the same parent folder owns its own trust entry.
         let sub_key = local_trust_key("/dev/all/mods/sub")
         again.packs[0].items.push(Item { id: "sub", name: "Sub", version: "1", dir: "/dev/all/mods/sub" })
+        let before = again.packs[0].trusted.clone()
         again.packs[0].trusted.push(sub_key.clone())
         assert again.packs[0].item_of_trust(sub_key) == .Some(1)
         again.packs[0].remove("sub")
-        assert !again.packs[0].trusted.contains(sub_key) && again.packs[0].trusted.len() == 2
+        assert again.packs[0].trusted == before
+        // What was allowed for one game holds in a folder with an `@` in its name too.
+        let at_home = local_trust_key("/dev/me@home")
+        let once: Vec<str> = [at_home.clone(), hears(at_home), may(at_home, "Fs")]
+        again.packs[0].items[0].dir = "/dev/me@home"
+        again.once_for = "p1"
+        again.once = once.clone()
+        again.touch(0)
+        assert again.once == once
         again.packs[0].items[0].dir = "/dev/al"
         again.touch(0)
         assert again.packs[0].trusted.is_empty()
@@ -401,7 +527,7 @@ test "Play reports outside and unknown capabilities from the exact version being
         let tk = local_trust_key("/dev/tool")
         let st = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "u", memory_mb: 2_048, mods: [Item { id: "tool", name: "Tool", version: "0.1.0", dir: "/dev/tool" }] }
         let (own, could) = look_up_own_with(st)
-        assert own is .Not(.Wary(ids)) && ids == [tk.clone()]
+        assert own is .Not(.Wary(ids)) && ids == [tk.clone(), may(tk, "Fs"), may(tk, "NetRaw"), may(tk, "FutureCap")]
         assert could == [(tk, ["Fs", "NetRaw", "FutureCap"])]
     }
 }

@@ -22,6 +22,8 @@ priv const OUTSIDE: [str; 3] = ["Fs", "NetRaw", "Process"]
     pub kind: Kind
     /// Everything it asks the game for, without the dots: `Render`, `WorldWrite`, `Fs`.
     pub caps: Vec<str> = []
+    /// Its `marrow.blood` could not be read to the end, so it may ask for more than that.
+    pub unclear: bool = false
     /// When a source of it was last saved, in nanoseconds since 1970. 0 when nobody can tell.
     pub edited: i64 = 0
     /// The first words of its README, when it has one.
@@ -108,17 +110,27 @@ priv fn read_made(dir: str, all: Vec<std.sys.DirEntry>, m: Manifest) -> Made nee
     let left = EDITED_MAX
     let edited = last_edit(dir, all, true, mut left)
     let caps = m.caps.clone()
+    let unclear = m.unclear
     if kind == .Several {
         let inside = list("${dir}/mods")
         edited = std.num.max(edited, last_edit("${dir}/mods", inside, true, mut left))
         // What one of them may do, the file they are built into may do.
         for e in inside {
             if !(e.kind is .Dir) { continue }
-            let one = read_manifest(read_small("${dir}/mods/${e.name}/${MANIFEST}", MANIFEST_MAX)) ?? Manifest { head: "" }
+            let path = "${dir}/mods/${e.name}/${MANIFEST}"
+            let raw = read_small(path, MANIFEST_MAX)
+            let one = match read_manifest(raw) {
+                .Some(m) => m
+                .None => {
+                    let present = !raw.is_empty() || match try std.sys.Fs.lstat(path) { .Ok(st) => !(st.kind is .Dir), .Err(_) => false }
+                    Manifest { head: "", unclear: present }
+                }
+            }
+            unclear = unclear || one.unclear
             for c in one.caps { if !caps.contains(c) { caps.push(c.clone()) } }
         }
     }
-    Made { dir: dir.clone(), id: m.id.clone(), name: if m.name.is_empty() { m.id.clone() } else { m.name.clone() }, version: m.version.clone(), games: m.games.clone(), kind, caps, edited }
+    Made { dir: dir.clone(), id: m.id.clone(), name: if m.name.is_empty() { m.id.clone() } else { m.name.clone() }, version: m.version.clone(), games: m.games.clone(), kind, caps, unclear, edited }
 }
 
 /// The manifest of the folder `dir`, which holds `all`.

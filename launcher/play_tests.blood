@@ -134,7 +134,7 @@ test "what was allowed for one game is over when nobody was let in to play it" {
         s.hear(.Wary(["ember"]))
         tell_it(mut s, .AllowOnce)
         assert s.starts[1].trusted == ["ember"]
-        s.hear(.Turned(e))
+        s.hear(.NoPass(e))
         s.start()
         assert s.starts.len() == 3 && s.starts[2].trusted.is_empty()
     }
@@ -155,6 +155,64 @@ test "whoever answers a question goes on to the world they pressed" {
         tell_it(mut s, .Play)
         assert s.starts[2].into == .Menu
     }
+}
+
+test "a question gets its moment whenever it comes into view, not only when it comes up" {
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+    s.playing = .Some(Playing { id: "p1" })
+    s.go(.Browse)
+    s.hear(.Wary(["ember"]))
+    assert !s.lands(1_000_000_000) && !s.lands(9_000_000_000)
+    // The second half of the press that opened the pack.
+    tell_it(mut s, .OpenPack(0))
+    assert s.page is .Home && s.lands(9_100_000_000)
+    s.hasty = false
+    tell_it(mut s, .Mend)
+    assert s.starts.is_empty() && s.packs[0].trusted.is_empty()
+    assert !s.lands(9_800_000_000)
+    tell_it(mut s, .Mend)
+    assert s.starts.len() == 1 && s.packs[0].trusted == ["ember"]
+}
+
+test "what becomes of a sign-in says nothing about the game that runs" {
+    for e in [account.Error.Cancelled, .Offline, .SignInAgain] {
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST })
+        s.start()
+        s.hear(.Speaking)
+        s.go(.Account)
+        tell_it(mut s, .SignIn(.Browser))
+        if e is .Cancelled { tell_it(mut s, .StayOut) }
+        s.hear(.Turned(e))
+        assert s.playing is .Some(p) && p.at is .Running && !s.stop_game && s.bound.is_empty() && s.trouble is .None
+        assert s.turned is .None == (e is .Cancelled)
+        // The same from the game itself ends it.
+        s.hear(.NoPass(e))
+        assert s.playing is .None
+    }
+    // A failed sign-in while idle still clears any waiting one-game approval.
+    let idle = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] })
+    idle.once_for = "p1"
+    idle.once = ["ember"]
+    idle.once_asked = [Asked { id: "ember", version: "1.0.0", caps: ["Fs"] }]
+    idle.hear(.Turned(.NotOwned))
+    assert idle.once.is_empty() && idle.once_asked.is_empty()
+}
+
+test "a mod switched off and on again in a pack's settings may do what it did before" {
+    let key = local_trust_key("/dev/own")
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "own", name: "Own", version: "1", dir: "/dev/own" }], trusted: [key.clone(), may(key, "Fs"), hears(key)] }], 1_000_000)
+    s.show_pack(0)
+    tell_it(mut s, .Show(.Setup))
+    let may_at = s.granted.find_index({ g => g == may(key, "Fs") }) ?? 99
+    tell_it(mut s, .Grant(may_at))
+    assert s.packs[0].trusted.len() == 3
+    let at = s.granted.find_index({ g => g == key }) ?? 99
+    tell_it(mut s, .Grant(at))
+    assert s.packs[0].trusted == [hears(key)]
+    tell_it(mut s, .Grant(at))
+    assert s.packs[0].trusted.len() == 3 && s.packs[0].trusted.contains(may(key, "Fs"))
+    s.packs[0].remove("own")
+    assert s.packs[0].trusted.is_empty()
 }
 
 test "Undo does not bring back what a mod of the player's own was no longer allowed" {
@@ -392,7 +450,7 @@ test "whoever has to sign in again to play is told for which pack, and plays it 
     tell_it(mut s, .Play)
     assert s.starts.len() == 1
     s.starts.clear()
-    s.hear(.Turned(.SignInAgain))
+    s.hear(.NoPass(.SignInAgain))
     assert s.page is .Account && s.playing is .None && sign_words(s) == "Sign in to play Long winter" && s.aheads.len() == 1
     let w = plain_scene(s)
     assert w.rect_of(title) is .Some(_) && w.rect_of(page_id().child("account").child("out").child("back")) is .Some(_)
@@ -894,7 +952,7 @@ test "revoked local trust stays revoked across Undo, once grants stay separate a
     o.hear(.Wary(["ember"]))
     o.hasty = false
     tell_it(mut o, .AllowOnce)
-    o.hear(.Turned(.SignInAgain))
+    o.hear(.NoPass(.SignInAgain))
     assert o.once.is_empty()
     // Calling off or failing PlayReady clears begins, and incompatible suggested shaders are skipped.
     let b = State.open(sample(), [], 1_000_000)

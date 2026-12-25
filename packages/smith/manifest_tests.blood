@@ -29,6 +29,16 @@ test "what was read before a mistake counts" {
     assert made_of("Mod { id: \"a\" name: \"b\\").name == ""
 }
 
+test "a manifest that could not be read to its end may ask for more than was found" {
+    for text in ["Mod { id: \"a\" caps: [.Fs] }", "Mod { id: \"a\" mc: GAMES caps: [.Fs] }", "Mod { id: \"a\" mc: [NOW, .Last { of: 1 }], caps: [.Fs] }"] {
+        assert !made_of(text).unclear && made_of(text).caps == ["Fs"]
+    }
+    assert !made_of("Mod { id: \"a\" }").unclear
+    for text in ["Mod { id: \"a\" caps: [.Fs]", "Mod { id: \"a\" caps: ALL }", "Mod { id: \"a\" caps: [.Fs] + MORE }", "Mod { id: \"a\" caps: [Cap.Fs] mc: [\"1\"] }", "Mod { id: \"a\" name: NAME caps: [.Fs] }", "Mod { id: \"a\" extra: [r\"\\\"] caps: [.Fs] // \"\n y: [] }", "Mod { id: \"a\" extra: [\"\"\"x\"\"\"] caps: [.Fs] }"] {
+        assert made_of(text).unclear
+    }
+}
+
 test "a manifest that never ends is given up on" {
     let deep = ""
     let long = ""
