@@ -111,7 +111,16 @@ priv fn State.attend(mut s: State, mut cmds: ui.Cmds<Msg>, f: Field) {
 
 /// Ends the renaming of the open pack. A field that was left empty shows the name the pack still has.
 priv fn State.leave_name(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    if s.at is .Some(ix) { s.name.set(s.packs[ix].name) }
+    if s.at is .Some(ix) {
+        if ix < s.packs.len() && s.name.value != s.packs[ix].name {
+            s.name.set(s.packs[ix].name)
+        } else {
+            let end = s.name.value.len()
+            s.name.select(end, end)
+            s.name.blur()
+        }
+    }
+    if s.focus == name_id() { s.focus = ui.Id.none() }
     cmds.focus(ui.Id.none())
 }
 
@@ -1108,8 +1117,6 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Escape => {
             if s.large && s.pictured() is .Some(_) {
                 s.large = false
-            } else if s.field_at(s.focus) is .Some(.Name) {
-                s.leave_name(mut cmds)
             } else if s.page is .Browse && !s.search.value.is_empty() {
                 s.search.set("")
                 s.research()
