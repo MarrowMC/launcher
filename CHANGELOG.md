@@ -22,6 +22,8 @@ The first version of the Marrow Launcher, to try out. It gets Minecraft `26.4.1`
 
 You need a Microsoft account that owns Minecraft: Java Edition.
 
+On Windows and Linux your processor needs AVX2. Intel has it since 2013 and AMD since 2015, but some later Pentium and Celeron models do not. Without it the launcher does not open.
+
 ### Install
 
 - **Windows:** unpack the `.zip` and open `Marrow.exe`. Windows warns about it, because this version is not signed. Choose "More info", then "Run anyway".
