@@ -695,6 +695,23 @@ test "the first pack installed on the page of packs is there at once" {
     assert w.rect_of(list.child("none")) is .None && w.rect_of(list.child("list")) is .Some(_)
 }
 
+test "Undo brings a deleted pack back and leaves the player on their page" {
+    for (left, page) in [(1u64, Page.Packs), (1, Page.Browse), (1, Page.Home), (0, Page.Home), (0, Page.Packs), (0, Page.Browse)] {
+        let both = [Pack { id: "p1", name: "A", game: GAME_LATEST }, Pack { id: "p2", name: "B", game: GAME_LATEST }]
+        let s = State.open(sample(), [p.clone() for p in both if left == 1 || p.id == "p1"], 1_000_000)
+        s.show_pack(0)
+        tell_it(mut s, .DeletePack)
+        assert s.packs.len() == left
+        if page is .Packs { tell_it(mut s, .Packs) } else if page is .Browse { s.show_browse() } else { tell_it(mut s, .Home) }
+        assert s.page == page
+        let was = s.at
+        tell_it(mut s, .Undo)
+        assert s.packs.len() == left + 1 && s.packs[left].name == "A" && s.page == page && s.deleted.is_empty()
+        if page is .Home || left == 0 { assert s.at == .Some(left) } else { assert s.at == was }
+        if page is .Packs { assert s.shelf.contains(left) }
+    }
+}
+
 test "a first Play whose lookup finishes clears its double-click guard without a Cmds timer" {
     let c = lit_shop()
     let at = c.find("starter", true) ?? 99
