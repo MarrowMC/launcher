@@ -650,6 +650,34 @@ test "Ctrl+Z in a field takes back what was typed there, and the notice's deed w
     assert s.packs.len() == 2
 }
 
+test "Enter and Escape end the renaming of a pack, and stay on its page" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    s.show_pack(0)
+    for (key, typed, name) in [(ui.KeyIn.Enter, "Mill", "Mill"), (ui.KeyIn.Enter, "  Kiln  ", "Kiln"), (ui.KeyIn.Escape, "Forge", "Forge"), (ui.KeyIn.Enter, "", "Forge"), (ui.KeyIn.Escape, "  ", "Forge")] {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        w.input_with(mut s, .Focus { id: name_id() }, paint, react)
+        // Leave `s.focus` unsynced on Escape to match clicking and pressing Escape in one turn.
+        s.focus = if key is .Escape { ui.Id.none() } else { w.focused() }
+        assert w.focused() == name_id()
+        s.name.select_all()
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        w.input_with(mut s, if typed.is_empty() { .Key { key: .Backspace } } else { .Commit { text: typed.clone() } }, paint, react)
+        assert s.name.value == typed
+        s.unsaved.clear()
+        w.input_with(mut s, .Key { key }, paint, react)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+        assert s.page is .Pack && s.packs[0].name == name && s.name.value == name
+        assert s.unsaved.is_empty() && w.focused().is_none() && s.focus.is_none()
+    }
+    // A stale `s.focus` after blurring in the same turn does not swallow Escape, which leaves the page.
+    s.focus = name_id()
+    w.input_with(mut s, .Key { key: .Escape }, paint, react)
+    assert !(s.page is .Pack)
+}
+
 test "the keys of the window are there only without the system's title, and work on every page" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
     let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
