@@ -119,6 +119,14 @@ test "a mod that does not build or crashes while the game runs says so in red, u
         let head = plain_scene(s).rect_of(page_id().child("home").child("words").child("top").child("said").child("title"))
         assert head is .Some(_) && head == was
     }
+    // Ending the game clears the compiler line so the next run does not show it in place of play time.
+    for end in [Word.Closed, .Stuck { said: "Stopped.", todo: "", log: "", fix: .Nothing }] {
+        s.playing = .Some(Playing { id: "p1", at: .Running })
+        s.hear(.Tried { dir: "/me/dev/own", said: .Failed(smith.Mistake { message: "no", file: "lib.blood", line: 2 }) })
+        assert s.latest_code && !s.latest_at.is_empty()
+        s.hear(end.clone())
+        assert !s.latest_code && s.latest_at.is_empty() && s.latest.is_empty()
+    }
 }
 
 test "every picture and what stands for one has the same corners as a key" {
