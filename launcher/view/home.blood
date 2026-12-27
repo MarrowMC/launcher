@@ -243,13 +243,40 @@ priv const NAME_SMALL_H: f32 = 36.0
 priv const SAID_LETTERS: u64 = 40
 priv const SAID_LINE: f32 = 21.0
 
+/// Letters that surely fit beside a switch.
+priv const PART_LETTERS: u64 = 33
+priv const PART_GAP: f32 = 10.0
+
+/// Lines that `words` can take at most.
+priv fn lines_in(words: str, letters: u64) -> f32 { ((words.len() + letters - 1) / letters).to_f32() }
+
 /// The most that what went wrong, and what to do about it, can take.
-priv fn went_h(t: Trouble) -> f32 { ((t.said.len() + SAID_LETTERS - 1) / SAID_LETTERS + (t.todo.len() + SAID_LETTERS - 1) / SAID_LETTERS).to_f32() * SAID_LINE + 8.0 }
+priv fn went_h(t: Trouble) -> f32 {
+    let said = if t.parts.is_empty() { lines_in(t.said, SAID_LETTERS) * SAID_LINE } else {
+        let all: f32 = -PART_GAP
+        for part in t.parts { all += std.num.max(lines_in(part.said, PART_LETTERS) * SAID_LINE, 22.0) + PART_GAP }
+        all
+    }
+    said + lines_in(t.todo, SAID_LETTERS) * SAID_LINE + 8.0
+}
+
+/// Each mod of a question about several, with a switch to say yes or no to it alone.
+priv fn asking(mut v: ui.View<Msg>, s: State, t: Trouble, k: Kit) {
+    v.col("asking", ui.Box { gap: PART_GAP }) { mut v =>
+        for i in 0..t.parts.len() {
+            let on = !s.refused.contains(t.parts[i].id)
+            v.row_at("mod", i, ui.Box { gap: 12.0 }) { mut v =>
+                switch(mut v, "on", t.parts[i].said, on, k, .LetMod(i))
+                v.text("said", t.parts[i].said, if on { k.warn } else { k.soft })
+            }
+        }
+    }
+}
 
 /// The open pack's name and its one large key, which plays it, stops it, or says why it did not play.
 priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let p = s.packs[ix]
-    let trouble: Option<Trouble> = match s.trouble { .Some(t) if t.id == p.id => .Some(Trouble { id: t.id.clone(), said: t.said.clone(), todo: t.todo.clone(), log: t.log.clone(), fix: t.fix.clone() }), _ => .None }
+    let trouble: Option<Trouble> = match s.trouble { .Some(t) if t.id == p.id => .Some(Trouble { id: t.id.clone(), said: t.said.clone(), todo: t.todo.clone(), log: t.log.clone(), fix: t.fix.clone(), parts: t.parts.clone() }), _ => .None }
     let now: Option<Playing> = match s.playing { .Some(q) if q.id == p.id => .Some(Playing { id: q.id.clone(), at: q.at, got: q.got, since: q.since, stopping: q.stopping }), _ => .None }
     let cure = match trouble { .Some(t) => if wide(s.win) { s.cure(p, t.fix) } else { s.short_cure(p, t.fix) }, .None => "" }
     let asks = now is .None && trouble is .Some(t) && t.asks()
@@ -276,7 +303,7 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 // Only trouble may take more than the one line.
                 if now is .None && trouble is .Some(t) {
                     v.scroll(turn_key("say", s.trouble_turn), ui.Box { gap: 8.0, max_w: ASIDE_W, max_h: say_max }) { mut v =>
-                        v.text("line", line, if t.asks() || t.fix is .Back { .. } { k.warn } else { k.danger })
+                        if t.parts.is_empty() { v.text("line", line, if t.asks() || t.fix is .Back { .. } { k.warn } else { k.danger }) } else { asking(mut v, s, t, k) }
                         v.text("todo", t.todo, k.soft)
                     }
                 } else {
@@ -295,14 +322,18 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                     else { made_with(mut v, s, ix, now is .None && trouble is .None, k) }
                 }
             }
+            // With a no to every mod there is nothing left to allow.
+            let none = asks && trouble is .Some(t) && s.refuses_all(p, t.fix)
+            let off = v.style(type_st(FACE_STRONG, PT_BODY, k.look.faint))
+            let faint = Face { ink: k.look.faint, words: off, ..k.quiet }
             v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
                 if now is .Some(q) {
                     hero(mut v, "stop", if q.at is .Running { "Close game" } else { "Stop" }, true, k.quiet, .Stop)
-                } else if !cure.is_empty() { hero(mut v, "mend", cure, true, if asks { Face { ink: k.look.warn, ..k.quiet } } else { k.play }, .Mend)
+                } else if !cure.is_empty() { hero(mut v, "mend", cure, true, if none { faint } else if asks { Face { ink: k.look.warn, ..k.quiet } } else { k.play }, .Mend)
                 } else { hero(mut v, "play", if trouble is .Some(_) { "Try again" } else { "Play" }, true, k.play, .Play, .Some(.Play)) }
                 if now is .None && trouble is .Some(t) && t.fix is .Back { .. } { hero(mut v, "anyway", "Play anyway", false, k.quiet, .PlayAnyway) }
                 if asks && trouble is .Some(t) {
-                    hero(mut v, "once", "Allow once", false, k.quiet, .AllowOnce)
+                    hero(mut v, "once", "Allow once", false, if none { faint } else { k.quiet }, .AllowOnce)
                     let n = s.asked_of(p, t.fix).len()
                     if n > 0 { hero(mut v, "without", if n == 1 { "Play without it" } else { "Play without them" }, false, k.quiet, .PlayWithout) }
                 } else if !answers { hero(mut v, "edit", "Edit pack", false, k.quiet, .EditPack) }
