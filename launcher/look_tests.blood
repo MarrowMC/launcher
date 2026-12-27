@@ -283,6 +283,18 @@ test "the line under what is chosen is as wide as that, and is not crimson" {
     assert w.slab.shown.style[n.to_u64()].bg == .Some(s.look.bone)
 }
 
+test "the names of the other accounts are as easy to read as other words, and only their faces stand back" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.know(account.Book { chosen: "u0", accounts: [account.Account { uuid: "u${i}", name: "Player_${i}" } for i in 0..3] })
+    s.enter(.Account)
+    let w = plain_scene(s)
+    let who = page_id().child("account").child("others").child("line").child("who")
+    for i in 0u64..3 {
+        assert alpha_of(w, who.index(i)) == 1.0 && painted(w, who.index(i).child("name")).color == .Some(if i == 0 { s.look.bone } else { s.look.soft })
+        assert (alpha_of(w, who.index(i).child("back")) == 1.0) == (i == 0)
+    }
+}
+
 test "a switch and what slides in it turn their corners around one point" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0", on: true }, Item { id: "rift", name: "Rift", version: "1.0.0", on: false }] }], 1_000_000)
     s.show_pack(0)

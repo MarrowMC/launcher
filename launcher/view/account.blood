@@ -83,10 +83,12 @@ priv fn others_in(mut v: ui.View<Msg>, s: State, me: u64, k: Kit) {
         let w = signed_w(s.win, std.num.min(all, OTHERS_MAX))
         v.row("line", ui.Box { gap: SIGNED_GAP }) { mut v =>
             for i in from..std.num.min(all, from + (if more { GROUP } else { OTHERS_MAX })) {
-                let st = choice_st(mut v, "who", i, i == me, 0.45)
+                // The face stands back, and the name beneath it stays as easy to read as any other.
+                let st = choice_st(mut v, "who", i, true, 1.0)
+                let back = v.style(ui.Style { opacity: if i == me { 1.0 } else { 0.45 }, hover_opacity: .Some(1.0), inherit_hover: true })
                 v.col_at("who", i, ui.Box { w: .Fixed(w), gap: 8.0, style: st }) { mut v =>
                     v.on_click(.PickAccount(i))
-                    player(mut v, "face", s, s.book.accounts[i].uuid, ICON, k.look.faint)
+                    v.row("back", ui.Box { w: .Fixed(ICON), h: .Fixed(ICON), style: back }) { mut v => player(mut v, "face", s, s.book.accounts[i].uuid, ICON, k.look.faint) }
                     chosen_line(mut v, i == me, .Fixed(ICON), k)
                     v.text_box("name", s.book.accounts[i].name, .Fill, .Fixed(18.0), if i == me { k.small_lit } else { k.link_small })
                 }
