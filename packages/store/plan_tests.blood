@@ -229,7 +229,7 @@ test "an ABI 4 Marrow takes an exact build first, then the newest compatible bui
         // Runtime missing bmod_abi or having empty/invalid op_counts refuses prefix matches, and an
         // unknown runtime bmod_abi refuses a layer that declares a non-zero bmod_abi.
         assert whys(plan("m", wanted(["newest"]), GAME, Schema { op_counts: [], ..rt187.clone() })?) == [("newest", .OtherMarrow)]
-        assert whys(plan("m", wanted(["newest"]), GAME, Schema { op_counts: [256], ..rt187.clone() })?) == [("newest", .OtherMarrow)]
+        assert whys(plan("m", wanted(["newest"]), GAME, Schema { op_counts: [65_536], ..rt187.clone() })?) == [("newest", .OtherMarrow)]
         assert whys(plan("m", wanted(["newest"]), GAME, Schema { op_counts: [1u32 for _ in 0..65], ..rt187.clone() })?) == [("newest", .OtherMarrow)]
         assert whys(plan("m", wanted(["only187"]), GAME, Schema { bmod_abi: 0, ..rt187.clone() })?) == [("only187", .OtherMarrow)]
 
@@ -361,6 +361,30 @@ test "without a connection the last answer stands, and one wait is enough for ev
     }
 }
 
+test "a mod built when Marrow has more than 255 functions in one service can be had" {
+    provide { Stage, std.sys.MemFs } {
+        let few: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 228, 255, 5, 5, 3, 4]
+        let many: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 228, 256, 5, 5, 3, 4]
+        let most: Vec<u32> = [17, 12, 3, 4, 4, 43, 24, 228, 65_535, 5, 5, 3, 4]
+        let old = Layer { sdk_schema_hash: "0x0000000000000255", sdk_op_counts: few.clone(), bmod_abi: 4, ..offer("old", code("old", 1)) }
+        let new = Layer { sdk_schema_hash: "0x0000000000000256", sdk_op_counts: many.clone(), bmod_abi: 4, ..offer("new", code("new", 1)) }
+        list("wide", [release("0.0.1", [old.clone()]), release("0.0.2", [new.clone()])])
+
+        // The Marrow it was built with, and a later one that has still more.
+        let same = Schema { hash: "0x0000000000000256", op_counts: many, bmod_abi: 4 }
+        let later = Schema { hash: "0x000000000000ffff", op_counts: most, bmod_abi: 4 }
+        for on in [same, later] {
+            let p = plan("m", wanted(["wide"]), GAME, on)?
+            assert p.lost.is_empty() && p.mods[0].mod.layers == [new.clone()]
+            write_lock("lk", p, Core { marrow: "0.3.20" })?
+            assert (read_lock("lk")? ?? Lock { mods: [] }).mods[0].loads(on)
+        }
+        // An older Marrow still gets the version that fits it.
+        let before = plan("m", wanted(["wide"]), GAME, Schema { hash: "0x0000000000000255", op_counts: few, bmod_abi: 4 })?
+        assert before.lost.is_empty() && before.mods[0].mod.layers == [old.clone()]
+    }
+}
+
 test "an answer that makes no sense is not kept, and does not replace one that did" {
     provide { Stage, std.sys.MemFs } {
         let l = offer("l", code("l", 1))
@@ -370,7 +394,7 @@ test "an answer that makes no sense is not kept, and does not replace one that d
             release("0.0.1", [Layer { blake3: "../../../x", ..l.clone() }]), release("0.0.1", [Layer { urls: [], ..l.clone() }]), release("0.0.1", [Layer { urls: ["https://github.com/author/a.clot"], ..l.clone() }]), release("0.0.1", [l.clone() for _ in 0..64])
             release("0.0.1", [Layer { sdk_schema_hash: "0xAA", ..l.clone() }]), release("0.0.1", [Layer { sdk_schema_hash: "0X00000000000000CC", ..l.clone() }])
             release("0.0.1", [Layer { sdk_schema_hash: "0x00000000000000ZZ", ..l.clone() }]), Release { sdk_schema_hash: "0xAA", ..release("0.0.1", [l.clone()]) }
-            release("0.0.1", [Layer { sdk_op_counts: [1u32 for _ in 0..65], ..l.clone() }]), release("0.0.1", [Layer { sdk_op_counts: [256], ..l.clone() }])
+            release("0.0.1", [Layer { sdk_op_counts: [1u32 for _ in 0..65], ..l.clone() }]), release("0.0.1", [Layer { sdk_op_counts: [65_536], ..l.clone() }])
             release("0.0.1", [Layer { bmod_abi: 1_025, ..l.clone() }])
         ]
         for i in 0..bad.len() {
