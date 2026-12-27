@@ -202,7 +202,12 @@ test "the history of a pack counts what is on, and ends its lines at a word" {
     small_window(mut s)
     let all = page_id().child("versions").child("all")
     let w = plain_scene(s)
-    assert words_of(w, all.child("version").index(0).child("words").child("at")).starts_with("1 mod, ")
+    // A small window says when that was where `Duplicate` comes, and a large one beside the count.
+    let row = all.child("version").index(0)
+    assert words_of(w, row.child("words").child("at")) == "1 mod" && words_of(w, row.child("room").child("rest").child("when")) == "Just now"
+    s.win.w = WINDOW_W
+    assert words_of(plain_scene(s), row.child("words").child("at")) == "1 mod, just now"
+    small_window(mut s)
     // What a line is cut to is what there is room for.
     let (now, then) = (w.rect_of(all.child("draft").child("words").child("what")) ?? assert false, w.rect_of(all.child("version").index(0).child("words").child("what")) ?? assert false)
     assert std.f32.abs(now.w - draft_w(s.win)) <= 6.0 && std.f32.abs(then.w - version_w(s.win)) <= 1.0

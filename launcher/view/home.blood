@@ -424,9 +424,6 @@ priv fn first(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     }
 }
 
-/// Room for the word that says what a press on the row does, where no pictures stand in its place.
-priv const EDIT_W: f32 = 52.0
-
 /// What is on in a pack. Which Minecraft it is on says something only when another pack is on another one.
 pub fn State.pack_words(s: State, i: u64) -> str {
     let p = s.packs[i]
@@ -455,11 +452,12 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             }
         }
         // Under the pointer the word takes the place of the pictures. A small window has no room to
-        // keep free for it, and a press anywhere on the row does the same.
+        // keep free for it, nor has a row with a download to offer, and a press anywhere on the row
+        // does the same.
         let short = s.is_short(i)
-        if wide(s.win) {
-            away(mut v, "Edit", if short { EDIT_W } else { BROUGHT_W }, k, .EditAt(i)) { mut v => if !short { brought(mut v, s, [m.clone() for m in p.items if m.on], k) } }
-            if !short { v.spacer("air", .Fixed(4.0), .Fixed(1.0)) }
+        if wide(s.win) && !short {
+            away(mut v, "Edit", BROUGHT_W, k, .EditAt(i)) { mut v => brought(mut v, s, [m.clone() for m in p.items if m.on], k) }
+            v.spacer("air", .Fixed(4.0), .Fixed(1.0))
         }
         if short { pack_get(mut v, s, i, 120.0, KEY_H, k) }
         if s.runs(i) { press(mut v, "show", "Open", .Fixed(96.0), KEY_H, k.quiet, .OpenPack(i)) }
