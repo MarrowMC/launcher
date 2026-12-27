@@ -13,8 +13,9 @@ priv fn card_h(len: u64) -> f32 { CARD_WORLD + CARD_STRIP + band_h(len) }
 /// A cell is one printed dot wide, so the band and the bone are made of the same thing.
 priv fn band_h(len: u64) -> f32 { band_rows(len).to_f32() * CARD_W / CELLS.to_f32() }
 
-priv fn card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
-    let ground = v.style(ui.Style { bg: .Some(k.look.rail), clip_children: true })
+/// `corner` rounds it, for a card that lies on a page.
+priv fn card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit, corner: f32 = 0.0) {
+    let ground = v.style(ui.Style { bg: .Some(k.look.rail), radius: corner, clip_children: true })
     v.col("card", ui.Box { w: .Fixed(CARD_W), h: .Fixed(card_h(s.code_len)), style: ground }) { mut v =>
         v.stack("top", ui.Box { h: .Fixed(CARD_WORLD), style: k.clip }) { mut v =>
             v.image("world", cover(STAGE, CARD_W, CARD_WORLD), s.image(if s.own_art.is_empty() { p.art } else { s.own_art }, "@stage"))
@@ -42,13 +43,13 @@ priv fn card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
     }
 }
 
-/// The card on a page, with a fine edge on it, since its foot is almost as dark as the page. The saved
-/// picture has none. The edge lies on the card and not around it, so both are as wide as the page has
-/// room for in the smallest window.
+/// The card on a page, with the corners everything has and a fine edge on it, since its foot is almost
+/// as dark as the page. The saved picture has neither. The edge lies on the card and not around it, so
+/// both are as wide as the page has room for in the smallest window.
 priv fn framed_card(mut v: ui.View<Msg>, s: State, p: Shared, k: Kit) {
     v.stack("framed", ui.Box { w: .Fixed(CARD_W), h: .Fixed(card_h(s.code_len)) }) { mut v =>
-        card(mut v, s, p, k)
-        v.rect("edge", ui.Box { h: .Fill, style: v.style(ui.Style { border_w: 1.0, border: .Some(k.look.raised_edge) }) })
+        card(mut v, s, p, k, R_KEY)
+        v.rect("edge", ui.Box { h: .Fill, style: v.style(ui.Style { radius: R_KEY, border_w: 1.0, border: .Some(k.look.raised_edge) }) })
         v.decorative()
     }
 }
