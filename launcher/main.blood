@@ -332,7 +332,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         for id in s.deleted { let _ = jobs.send(Keep { id: id.clone(), pack: .None, host }) }
         s.deleted.clear()
         if failed.try_recv() is .Ok(text) {
-            if text.starts_with(LOST) { s.undelete(text[LOST.len()..].clone()) } else if text.starts_with(BUSY) { s.undelete(text[BUSY.len()..].clone(), true) } else { s.note(text) }
+            if text.starts_with(LOST) { s.undelete(text[LOST.len()..].clone()) } else if text.starts_with(BUSY) { s.undelete(text[BUSY.len()..].clone(), true) } else { s.wrong(text) }
             r.invalidate(.Main)
         }
         for id in s.spared() { let _ = long.spares.send((s.clears, id.clone())) }
@@ -369,6 +369,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             if !(n is .Marrows(_)) && !(n is .Told { more, .. } && more) { s.away = if s.away > 0 { s.away - 1 } else { 0 } }
             match n {
                 .Say(text) => s.note(text.clone())
+                .Wrong(text) => s.wrong(text.clone())
                 .Log(text) => { s.to_copy = .Some(text.clone()); s.note("Log copied, without your sign-in. Paste it where you ask for help.") }
                 .Reported { copy, say } => { if !copy.is_empty() { s.to_copy = .Some(copy.clone()) }; s.note(say.clone()) }
                 .Fresh(all) => {
@@ -411,7 +412,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 .Linked { to, why } => s.take_links(to, why)
                 .Chose { dir, names, ids } => s.chose(dir, names, ids)
                 .Brought { id, stock, chosen } => s.brought(id, stock, mut ui.Cmds.new<Msg>(), chosen)
-                .ChoseNone(text) => { s.choosing = false; s.note(text.clone()) }
+                .ChoseNone(text) => { s.choosing = false; s.wrong(text.clone()) }
                 .Made(found) => {
                     s.seeking = false
                     if std.mem.replace(mut s.reseek, false) { s.seek_made() }
@@ -574,7 +575,7 @@ pub fn main() -> u8 {
         }
         s.follow(a.link)
         if !a.find.is_empty() { s.search.set(a.find); s.research() }
-        if bad > 0 { s.note("${count_of(bad, "pack", "packs")} could not be read. Nothing was changed.") }
+        if bad > 0 { s.wrong("${count_of(bad, "pack", "packs")} could not be read. Nothing was changed.") }
         let jobs = std.sync.Channel.new<Keep>(0)
         let chores = std.sync.Channel.new<Sent>(0)
         let news = std.sync.Channel.new<News>(0)

@@ -90,6 +90,16 @@ test "how far a download is, and the line up to the version in use, can be told 
     assert contrast(full, rest) >= MARKS
 }
 
+test "a notice about something that did not work is red, and any other is not" {
+    let s = State.open(sample(), [], 1_000_000)
+    for bad in [false, true] {
+        s.notice = .None
+        if bad { s.wrong("Could not save the picture.") } else { s.note("Picture saved.") }
+        let ink = painted(plain_scene(s), ui.key("root").child("notice").child("float").index(s.serial).child("words").child("text")).color
+        assert (ink == .Some(s.look.danger)) == bad
+    }
+}
+
 test "a mod that does not build or crashes while the game runs says so in red, until it is well again" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "own", name: "Own", version: "1", dir: "/me/dev/own" }] }], 1_000_000)
     s.playing = .Some(Playing { id: "p1", at: .Running })
@@ -99,6 +109,9 @@ test "a mod that does not build or crashes while the game runs says so in red, u
     for (said, bad) in all {
         s.hear(.Tried { dir: "/me/dev/own", said: said.clone() })
         assert painted(plain_scene(s), line).color == .Some(if bad { s.look.danger } else { s.look.bone })
+        // What the compiler says is in its own face, and stays so until a save is taken in.
+        assert face_of(plain_scene(s), line) == (if s.latest_code { FACE_CODE } else { FACE_TEXT })
+        assert s.latest_code == (said is .Failed(_) || said is .Redrawn { .. })
     }
 }
 

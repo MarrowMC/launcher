@@ -415,7 +415,7 @@ pub fn State.fetched(mut s: State, n: u64, ids: Vec<str>, missed: Vec<Missed>, s
         let a = m.why.advice(name)
         bad = "${a.said} ${a.todo}"
     }
-    if again && retry is .Some(_) { s.post(Notice { text: bad, sticky: true, retry }) } else { s.note(bad) }
+    if again && retry is .Some(_) { s.post(Notice { text: bad, sticky: true, retry }) } else { s.wrong(bad) }
 }
 
 /// Sends once more for what did not arrive, as the pack it was for has it now.
@@ -447,7 +447,7 @@ pub fn State.take_stock(mut s: State, all: Vec<store.Stock>) {
 pub fn State.dropped(mut s: State, id: str, stock: Vec<store.Stock>, error: str) {
     let said = "Removed ${s.name_of(id)}.${s.saved_with(id)}"
     s.take_stock(stock)
-    if !error.is_empty() { s.note(error.clone()); return }
+    if !error.is_empty() { s.wrong(error.clone()); return }
     s.post(Notice { text: said, back: id.clone() })
 }
 
@@ -498,7 +498,7 @@ pub fn State.tidied(mut s: State, bytes: u64, stock: Vec<store.Stock>, error: st
         let name = if gone.len() == 1 { gone[0].name.clone() } else { s.packs[ix].name.clone() }
         s.fetch(ix, name, gone)
     }
-    if !error.is_empty() { s.errands.push(.Weigh); s.note(error.clone()); return }
+    if !error.is_empty() { s.errands.push(.Weigh); s.wrong(error.clone()); return }
     s.spare = store.Spare { files: 0, bytes: 0 }
     s.note("Cleared ${size_small(bytes)}.")
 }
@@ -559,13 +559,13 @@ pub fn State.take_made(mut s: State, all: Vec<smith.Made>) {
 /// lie in one that is.
 pub fn State.chose(mut s: State, raw: str, names: Vec<str>, ids: Vec<str> = []) {
     s.choosing = false
-    if !is_safe_folder(raw) { s.note("Choose a folder on this computer, not a network share or link."); return }
+    if !is_safe_folder(raw) { s.wrong("Choose a folder on this computer, not a network share or link."); return }
     let dir = plain_dir(raw)
-    if is_too_wide(dir, s.user) { s.note("That is too much to look through each time. Choose the folder your mod is in."); return }
-    if names.is_empty() { s.note("There is no Marrow mod in that folder. A mod's own folder has a marrow.blood in it."); return }
+    if is_too_wide(dir, s.user) { s.wrong("That is too much to look through each time. Choose the folder your mod is in."); return }
+    if names.is_empty() { s.wrong("There is no Marrow mod in that folder. A mod's own folder has a marrow.blood in it."); return }
     if !s.settings.folders.any({ f => lies_in(dir, f) }) {
         let kept = [f.clone() for f in s.settings.folders if !lies_in(f, dir)]
-        if kept.len() >= FOLDERS_KEPT { s.note("You can keep at most ${FOLDERS_KEPT} folders. Remove one under Local in Browse first."); return }
+        if kept.len() >= FOLDERS_KEPT { s.wrong("You can keep at most ${FOLDERS_KEPT} folders. Remove one under Local in Browse first."); return }
         kept.push(dir.clone())
         s.settings.folders = move kept
         s.errands.push(.Settle(s.settings.clone()))
