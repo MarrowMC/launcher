@@ -57,7 +57,7 @@ priv fn how_it_is(mut v: ui.View<Msg>, s: State, p: Pack, it: Item, k: Kit) {
     let why = if it.on && it.dir.is_empty() { s.waits_for(it.id) } else { "" }
     let on_way = s.coming_for(p, it)
     if on_way is .Some(at) && s.coming[at].total > 0 { v.text_box("version", "${(s.coming[at].share() * 100.0).to_u64()}%", .Hug, .Fixed(19.0), k.strong) }
-    else if !why.is_empty() { v.text_box("version", if s.needs_marrow(it.id).is_empty() { "Not ready yet" } else { why }, .Hug, .Fixed(19.0), k.small) }
+    else if !why.is_empty() { v.text_box("version", if s.needs_marrow(it.id).is_empty() { "Not ready" } else { why }, .Hug, .Fixed(19.0), k.small) }
     // Nobody can send for a file of the player's own.
     else if is_packed(it.id) && s.stocked && !s.here(it.id) { v.text_box("version", "File is missing", .Hug, .Fixed(19.0), k.small) }
     else if s.to_come(it) { v.text_box("version", if on_way is .Some(_) { "Downloading" } else { "Not downloaded" }, .Hug, .Fixed(19.0), k.small) }
@@ -106,7 +106,7 @@ priv const CHANNEL: f32 = 24.0
 /// Pictures of what a version brought, and room for them with one more or with how many more.
 priv const BROUGHT: u64 = 5
 priv const BROUGHT_W: f32 = 200.0
-/// Room for `Duplicate` where there are no pictures.
+/// Room for `Duplicate` where there are no pictures. When the version was made stands there.
 priv const COPY_W: f32 = 88.0
 priv const RESTORE_W: f32 = 88.0
 
@@ -165,10 +165,12 @@ priv fn version_row(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
                 if !e.note.is_empty() { v.text("note", e.note, k.body) }
             }
             v.text_box("what", shorter(e.what, letters_in(version_w(s.win), 1)), .Fill, .Fixed(20.0), k.soft)
-            v.text("at", "${count_on(e.items)}, ${ago(s.now, e.at)}", k.small)
+            v.text("at", if wide(s.win) { "${count_on(e.items)}, ${ago(s.now, e.at)}" } else { count_on(e.items) }, k.small)
         }
         let roomy = wide(s.win)
-        away(mut v, "Duplicate", if roomy { BROUGHT_W } else { COPY_W }, k, .CopyVersion(e.n)) { mut v => if roomy { brought(mut v, s, [it.clone() for it in e.items if ids.contains(it.id)], k) } }
+        away(mut v, "Duplicate", if roomy { BROUGHT_W } else { COPY_W }, k, .CopyVersion(e.n)) { mut v =>
+            if roomy { brought(mut v, s, [it.clone() for it in e.items if ids.contains(it.id)], k) } else { v.text("when", ago_alone(s.now, e.at), k.small) }
+        }
         if using && s.draft.is_empty() {
             v.row("now", ui.Box { w: .Fixed(RESTORE_W), h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v => v.text("words", "In use", k.soft) }
         } else { press(mut v, "back", "Restore", .Fixed(RESTORE_W), KEY_H, k.quiet, .GoBack(e.n)) }

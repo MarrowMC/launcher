@@ -178,13 +178,14 @@ priv fn hidden_line(mut v: ui.View<Msg>, s: State, k: Kit) {
     }
 }
 
-/// A folder the player added, and the way to have it no longer looked in.
+/// A folder the player added, how many mods were found there, and the way to have it no longer looked in.
 priv fn folder_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
     let ground = row_st(mut v, "folder", i, k)
     v.row_at("folder", i, ui.Box { h: .Fill, align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
         felt(mut v)
         v.text_box("name", folder_in(s.settings.folders[i], s.user, code_in(words_w(s.win, ROOM_W))), .Fill, .Fixed(20.0), k.code)
-        away(mut v, "Remove", ROOM_W, k, .DropFolder(i)) { mut _v => () }
+        let n = s.made.fold(0u64, { sum, m => if lies_in(m.dir, s.settings.folders[i]) { sum + 1 } else { sum } })
+        away(mut v, "Remove", ROOM_W, k, .DropFolder(i)) { mut v => v.text("found", if n == 0 { "No mods" } else { count_of(n, "mod", "mods") }, k.small) }
     }
 }
 
