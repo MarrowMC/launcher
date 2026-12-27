@@ -105,6 +105,7 @@ test "a mod that does not build or crashes while the game runs says so in red, u
     s.playing = .Some(Playing { id: "p1", at: .Running })
     let line = page_id().child("home").child("words").child("top").child("said").child("room").child("latest")
     let wrong = smith.Mistake { message: "no" }
+    let was = plain_scene(s).rect_of(page_id().child("home").child("words").child("top").child("said").child("title"))
     let all: [(smith.Said, bool)] = [(.Building, false), (.Failed(wrong.clone()), true), (.Redrawn { ms: 900 }, true), (.Swapped { ms: 900 }, false), (.Trapped { what: wrong, paused: true }, true), (.NeedsRestart { why: "Blocks changed." }, false)]
     for (said, bad) in all {
         s.hear(.Tried { dir: "/me/dev/own", said: said.clone() })
@@ -112,6 +113,11 @@ test "a mod that does not build or crashes while the game runs says so in red, u
         // What the compiler says is in its own face, and stays so until a save is taken in.
         assert face_of(plain_scene(s), line) == (if s.latest_code { FACE_CODE } else { FACE_TEXT })
         assert s.latest_code == (said is .Failed(_) || said is .Redrawn { .. })
+        // Where it is takes the place of how long the game has run, and nothing moves for it.
+        let above = page_id().child("home").child("words").child("top").child("said").child("say").child("line")
+        assert (words_of(plain_scene(s), above) == s.latest_at) == s.latest_code
+        let head = plain_scene(s).rect_of(page_id().child("home").child("words").child("top").child("said").child("title"))
+        assert head is .Some(_) && head == was
     }
 }
 
