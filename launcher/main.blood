@@ -152,7 +152,7 @@ priv fn fit(mut r: ui.app.Runner<Win, Msg>, mut s: State) needs { ui.WindowHost,
     let stood = frame_keep()
     let _ = r.with_window(.Main) { mut w =>
         took = w.set_ui_scale((fits * 1_000.0).to_u64())
-        if took && s.framed {
+        if took && s.framed && std.os.target() is .Windows {
             let (w_now, h_now) = frame_put(stood, fits)
             if w_now > 0.0 && h_now > 0.0 {
                 let _ = w.post_event(ui.engine.EV_RESIZE, 0, ((w_now + 0.5).to_i32()) * 16, ((h_now + 0.5).to_i32()) * 16)
@@ -301,11 +301,18 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             r.invalidate(.Main)
             let _ = long.hosts.try_send(host)
             let _ = long.drawn.try_send(host)
-            if a.shot.is_empty() { dress("${art_dir()}/marrow.ico"); s.framed = frame_done() }
+            if a.shot.is_empty() { dress("${art_dir()}/marrow.ico") }
         }
-        if s.framed && a.shot.is_empty() {
-            let full = frame_full()
-            if full != s.full { s.full = full; r.invalidate(.Main) }
+        if a.shot.is_empty() {
+            let framed = frame_done()
+            let (full, free) = frame_state()
+            if framed != s.framed || full != s.full || (framed && free) != s.free {
+                s.framed = framed
+                s.full = full
+                s.free = framed && free
+                r.invalidate(.Main)
+            }
+            frame_page(s.win, s.zoom)
             for what in std.mem.take(mut s.sills) { frame_act(what) }
         }
         if std.mem.replace(mut s.forward, false) { come_forward() }
@@ -519,7 +526,9 @@ pub fn main() -> u8 {
         s.win.h = a.size.h
         s.refind()
         // The first frame has the keys already, and a picture of the window shows them too.
-        s.framed = std.os.windows() && a.card.is_empty()
+        s.framed = a.card.is_empty()
+        s.lights = std.os.target() is .MacOs
+        s.free = s.framed && std.os.target() is .Linux
         match a.page {
             "browse" => s.show_browse()
             "modpacks" => { s.sort = .Packs; s.refind(); s.show_browse() }

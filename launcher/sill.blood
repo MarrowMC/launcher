@@ -1,6 +1,7 @@
-/// The window without the system's own title, on Windows. The page draws the keys, and
-/// `native/frame_win.c` has Windows treat the strip they stand in as a title. Elsewhere the system
-/// keeps its own.
+/// The window without a title of the system's over the page. On Windows and Linux the page draws the
+/// keys, and `native/frame_win.c` and `native/frame_linux.c` have the desktop treat the strip they
+/// stand in as a title. On macOS Blood's window has the page up to its top already, under the
+/// system's own three buttons.
 namespace launcher
 
 /// What a key at the top of the window does to it.
@@ -8,11 +9,12 @@ namespace launcher
 
 priv fn Sill.code(what: Sill) -> u32 { match what { .Away => 0u32, .Full => 1u32, .Shut => 2u32 } }
 
-/// Windows' side of it, in `native/frame_win.c`.
+/// The desktop's side of it. `zoom`, `keep` and `put` are only for Windows, `page` only for Linux.
 pub shareable extern service Frame {
     priv fn begin(strip: f32, key: f32) = "marrow_frame_begin"
     priv fn done() -> u32 = "marrow_frame_done"
     priv fn zoom(by: f32) = "marrow_frame_zoom"
+    priv fn page(w: f32, h: f32, by: f32, per: f32) = "marrow_frame_page"
     priv fn is_full() -> u32 = "marrow_frame_is_full"
     priv fn act(what: u32) = "marrow_frame_do"
     priv fn keep(@ptr mut at: [i32]) = "marrow_frame_keep"
@@ -20,22 +22,30 @@ pub shareable extern service Frame {
 }
 
 /// Before the window opens.
-pub fn frame_begin() needs { Frame } { if std.os.target() is .Windows { Frame.begin(SILL_H, SILL_KEY_W) } }
+pub fn frame_begin() needs { Frame } { if std.os.target() is .Windows | .Linux { Frame.begin(SILL_H, SILL_KEY_W) } }
 
-/// Once it is open: whether the page has to draw the keys.
+/// Once it is open: whether the page reaches to the top of the window. A Linux desktop that keeps to
+/// its own title does not let it.
 pub fn frame_done() -> bool needs { Frame } {
-    if !(std.os.target() is .Windows) { return false }
-    Frame.done() != 0
+    match std.os.target() { .Windows | .Linux => Frame.done() != 0, .MacOs => true, _ => false }
 }
 
-/// Whether the window is as large as the screen.
-pub fn frame_full() -> bool needs { Frame } {
-    if !(std.os.target() is .Windows) { return false }
-    Frame.is_full() != 0
+/// Whether the window is as large as the screen, and whether it stands free with an edge of its own to
+/// draw. Only on Linux does that edge go with the title.
+pub fn frame_state() -> (bool, bool) needs { Frame } {
+    if !(std.os.target() is .Windows | .Linux) { return (false, false) }
+    let is = Frame.is_full()
+    (is & 1 != 0, std.os.target() is .Linux && is & 2 == 0)
 }
 
-/// Asks Windows to do what a key at the top of the window stands for.
-pub fn frame_act(what: Sill) needs { Frame } { if std.os.target() is .Windows { Frame.act(what.code()) } }
+/// Asks the desktop to do what a key at the top of the window stands for.
+pub fn frame_act(what: Sill) needs { Frame } { if std.os.target() is .Windows | .Linux { Frame.act(what.code()) } }
+
+/// Tells the desktop's side where the strip, the keys and the edges are: how large the page is in
+/// points, how much larger than usual it is drawn, and how many dots make a point.
+pub fn frame_page(win: ui.WindowInfo, zoom: f32) needs { Frame } {
+    if std.os.target() is .Linux { Frame.page(win.w, win.h, zoom, win.scale * zoom) }
+}
 
 /// Where the window stands, for `frame_put`.
 pub fn frame_keep() -> [i32; 4] needs { Frame } {

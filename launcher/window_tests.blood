@@ -700,4 +700,27 @@ test "the keys of the window are there only without the system's title, and work
         let play = w.rect_of(ui.key("root").child("body").child("rail").child("play")) ?? assert false
         assert play.y >= SILL_H
     }
+    // macOS has its own three over the rail. The strip then reaches to the right edge.
+    s.lights = true
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert w.rect_of(sill_id("shut")) is .None && w.rect_of(edge_id()) is .None
+    let strip = w.rect_of(ui.key("root").child("sill").child("keys").child("strip")) ?? assert false
+    assert strip.x == RAIL_W && strip.x + strip.w == WINDOW_W && strip.y == 0.0 && strip.h == SILL_H
 }
+
+test "a window that stands free on Linux has an edge, and a press goes through it" {
+    let s = State.open(sample(), [], 1_000_000)
+    s.framed = true
+    s.free = true
+    let w = plain_scene(s)
+    let edge = w.rect_of(edge_id()) ?? assert false
+    assert edge.x == 0.0 && edge.y == 0.0 && edge.w == WINDOW_W && edge.h == WINDOW_H
+    let key = w.rect_of(ui.key("root").child("body").child("rail").child("browse")) ?? assert false
+    let (x, y) = (key.x + key.w / 2.0, key.y + key.h / 2.0)
+    w.input_with(mut s, .Down { x, y }, paint, react)
+    w.input_with(mut s, .Up { x, y }, paint, react)
+    assert s.page is .Browse
+}
+
+priv fn edge_id() -> ui.Id { ui.key("root").child("edge") }
