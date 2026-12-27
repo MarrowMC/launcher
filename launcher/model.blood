@@ -1319,7 +1319,7 @@ pub fn State.remod(mut s: State, keep: bool) {
 }
 
 /// Runs the search again and returns to its first result. Mods that do not run on the pack's
-/// Minecraft go last.
+/// Minecraft go last, and without a search so does what nobody can have yet.
 pub fn State.refind(mut s: State) {
     s.laid += 1
     s.catalogue.search(s.search.value, mut s.found)
@@ -1345,20 +1345,32 @@ pub fn State.refind(mut s: State) {
     }
     s.found.truncate(picked)
     s.found_for = s.game()
+    // A search has the best answer first, whatever it is.
+    let looks = s.search.value.trim().is_empty()
+    if looks && s.sort is .Mods { s.found = s.by_name() }
+    if looks && s.kind is .None { s.found = s.parts_last() }
     let late: Vec<u64> = []
     let kept: u64 = 0
     for i in 0..s.found.len() {
         let entry = s.found[i]
-        if s.fits(entry) { s.found[kept] = entry; kept += 1 } else { late.push(entry) }
+        let waits = looks && !(s.sort is .Shaders) && s.standing(entry) is .Waits
+        if s.fits(entry) && !waits { s.found[kept] = entry; kept += 1 } else { late.push(entry) }
     }
     for i in 0..late.len() { s.found[kept + i] = late[i] }
-    if s.search.value.is_empty() && s.kind is .None { s.found = s.parts_last() }
     // A shader is chosen by how it looks, so those that cannot be seen come after the others.
     if s.sort is .Shaders { s.found = s.unseen_last() }
     s.list = s.result_rows()
     s.cursor = 0
     s.moved = !s.search.value.is_empty()
     s.show_found()
+}
+
+/// What was found, in the order of the names people read. The registry goes by ids, which can start
+/// with another letter.
+priv fn State.by_name(s: State) -> Vec<u64> {
+    let out = s.found.clone()
+    out.sort_by { (a: u64, b: u64) -> std.Ordering => s.catalogue.lines[a].cmp(s.catalogue.lines[b]) }
+    move out
 }
 
 /// What was found, with libraries after everything else. A mod brings the ones it needs, so nobody
