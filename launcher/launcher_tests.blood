@@ -104,13 +104,43 @@ test "a mod under two categories is found under both, and is still one mod" {
     assert s.found.len() == 3 && s.fitting[Sort.Mods.place()] == 3
     assert s.counts[Kind.Tech.place()] == 2 && s.counts[Kind.Decoration.place()] == 2 && s.kinds[Kind.Decoration.place()] == 2
     send(mut s, .Filter(.Some(.Decoration)))
-    assert [s.catalogue.entries[i].id.clone() for i in s.found] == ["pipes", "lamp"]
+    assert [s.catalogue.entries[i].id.clone() for i in s.found] == ["lamp", "pipes"]
     // There it says why it is in this list, and elsewhere what it is mostly for.
-    assert kin(s, s.catalogue.entries[s.found[0]], true) == "Decoration"
+    assert kin(s, s.catalogue.entries[s.found[1]], true) == "Decoration"
     send(mut s, .Filter(.Some(.Tech)))
-    assert s.found.len() == 2 && kin(s, s.catalogue.entries[s.found[0]], true) == "Tech"
+    assert s.found.len() == 2 && kin(s, s.catalogue.entries[s.found[1]], true) == "Tech"
     send(mut s, .Filter(.None))
-    assert s.found.len() == 3 && kin(s, s.catalogue.entries[s.found[0]], true) == "Tech"
+    assert s.found.len() == 3 && kin(s, s.catalogue.entries[s.found[2]], true) == "Tech"
+}
+
+test "the list goes by the names people read, and what nobody can have yet comes last" {
+    let s = opened([])
+    for id in ["chandelier", "vault"] { s.catalogue.entries[s.catalogue.find(id) ?? 99].ready = .Some(false) }
+    s.catalogue.entries[s.catalogue.find("ember") ?? 99].kind = .Library
+    send(mut s, .Browse)
+    send(mut s, .List(.Mods))
+    // `portal` is called Gatekeeper. Bloodstream is for another Minecraft here.
+    let names = [s.catalogue.entries[i].name.clone() for i in s.found]
+    assert names == ["Brazier", "Gatekeeper", "JEI", "Refined Storage 2", "Rift", "Shrine", "Vein", "Ember", "Bloodstream", "Chandelier", "Vault"]
+    // Of one kind, the same.
+    send(mut s, .Filter(.Some(.Visuals)))
+    assert [s.catalogue.entries[i].name.clone() for i in s.found] == ["Brazier", "Bloodstream", "Chandelier"]
+    // Whoever asks for one by name gets that first, and reads there that it is not ready.
+    send(mut s, .Filter(.None))
+    s.search.set("ch")
+    s.research()
+    assert s.found.len() > 1 && s.catalogue.entries[s.found[0]].id == "chandelier" && s.standing(s.found[0]) is .Waits
+    // Nothing moves under the pointer when one is added, nor when it turns out to have no build.
+    s.search.set("")
+    s.research()
+    let rows = s.found.clone()
+    send(mut s, .AddEntry(rows[0]))
+    s.later.insert("brazier", "Not ready")
+    send(mut s, .Browse)
+    assert s.found == rows
+    // One that the pack has keeps its place, whatever is built.
+    s.research()
+    assert s.found == rows
 }
 
 test "extra categories stop at four in all, and stay when an answer leaves them out" {
