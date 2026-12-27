@@ -96,7 +96,12 @@ pub fn State.pose(mut s: State, how: str) {
                 "asked" => { s.playing = .Some(Playing { id }); s.hear(.Locked(true)) }
                 "denied" => { s.playing = .Some(Playing { id }); s.hear(.NoPass(.Keychain)) }
                 "bringing" => s.playing = .Some(Playing { id, at: .Bringing, got: game.Progress { step: .Downloading, done: 18_000_000, total: 41_000_000 } })
-                "wary" => { s.playing = .Some(Playing { id }); s.hear(.Could([("mekanism", ["Fs", "NetRaw"]), ("jei", ["Process"])])); s.hear(.Wary(["mekanism", "jei"])) }
+                "wary" | "wary-one" | "wary-none" => {
+                    s.playing = .Some(Playing { id })
+                    s.hear(.Could([("mekanism", ["Fs", "NetRaw"]), ("jei", ["Process"])]))
+                    s.hear(.Wary(["mekanism", "jei"]))
+                    if how != "wary" { s.refused = if how == "wary-one" { ["jei"] } else { ["mekanism", "jei"] } }
+                }
                 "missed" => { s.playing = .Some(Playing { id }); s.hear(.Missed { worlds: ["Home"], mods: [Absent { id: "mekanism" }], keys: ["mekanism@Home"], into: .Menu }) }
                 "elsewhere" => { s.page = .Browse; s.fail(Trouble { id, said: "Minecraft ran out of memory.", todo: "Give this pack more memory.", log: "x", fix: .MoreMemory }, "crashed.") }
                 "arrived" => { s.page = .Browse; s.notice = .Some(Notice { serial: 1, text: "Earshot is new.", news: true }) }

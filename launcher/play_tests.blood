@@ -131,6 +131,56 @@ test "what mods ask for can be allowed for one game, and is asked about before t
     assert s.packs[0].lent == ["ember:Net"]
 }
 
+test "of several mods that ask, each gets an answer of its own" {
+    for once in [false, true] {
+        let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein"), item("rift")] })
+        s.playing = .Some(Playing { id: "p1" })
+        s.hear(.Could([("ember", ["Fs"]), ("rift", ["Net"])]))
+        s.hear(.AskCaps { gains: [store.Gain { id: "vein", version: "2.0.0", caps: ["Fs"] }], wary: ["ember", hears("ember"), "rift"] })
+        s.hasty = false
+        let t = s.trouble ?? assert false
+        assert [p.id.clone() for p in t.parts] == ["vein", "ember", "rift"]
+        for p in t.parts { assert p.said.len() > 10 && t.parts.count({ o => o.said.contains(p.said) }) == 1 }
+        // A second press takes a no back.
+        tell_it(mut s, .LetMod(0))
+        tell_it(mut s, .LetMod(2))
+        tell_it(mut s, .LetMod(0))
+        tell_it(mut s, .LetMod(9))
+        assert s.refused == ["rift"] && s.starts.is_empty()
+        tell_it(mut s, if once { Msg.AllowOnce } else { Msg.Mend })
+        assert s.starts.len() == 1 && s.starts[0].trusted == ["ember", "mic:ember"] && s.starts[0].approved == ["vein@2.0.0:Fs"]
+        assert [i.id.clone() for i in s.packs[0].items if i.on] == ["ember", "vein"]
+        assert s.packs[0].trusted.is_empty() == once && s.packs[0].lent == (if once { ["vein:Fs"] } else { [] })
+        // One Undo brings back the mod that was left out.
+        tell_it(mut s, .Undo)
+        assert s.packs[0].items.all({ i => i.on })
+        // The next question starts with a yes for each.
+        s.playing = .Some(Playing { id: "p1" })
+        s.hear(.Wary(["ember", "rift"]))
+        assert s.refused.is_empty()
+    }
+}
+
+test "with a no to every mod there is nothing to allow, and a question about one mod has no switch" {
+    let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember"), item("vein")] })
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary(["ember", "vein"]))
+    s.hasty = false
+    let w = plain_scene(s)
+    tell_it(mut s, .LetMod(0))
+    tell_it(mut s, .LetMod(1))
+    for m in [Msg.Mend, Msg.AllowOnce] { tell_it(mut s, m.clone()) }
+    assert s.starts.is_empty() && s.trouble is .Some(_) && s.packs[0].trusted.is_empty()
+    w.invalidate()
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, paint)
+    tell_it(mut s, .PlayWithout)
+    assert s.starts.len() == 1 && s.packs[0].items.all({ i => !i.on })
+    s.packs[0].items[0].on = true
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Wary(["ember"]))
+    assert s.trouble is .Some(t) && t.parts.is_empty()
+}
+
 test "Stop is said again to a game that goes on all the same" {
     let s = at_play(Pack { id: "p1", name: "A", game: GAME_LATEST })
     tell_it(mut s, .Play)

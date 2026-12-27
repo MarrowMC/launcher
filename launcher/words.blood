@@ -96,8 +96,15 @@ pub struct Ahead { pub n: u64, pub got: game.Progress = game.Progress { step: .L
 /// What follows a pack's name when it cannot be played before the player has said something.
 priv const ASKS: str = "needs your approval to play."
 
-/// Why the last try to play a pack came to nothing.
-pub struct Trouble { pub id: str, pub said: str, pub todo: str, pub log: str, pub fix: Fix = .Nothing }
+/// Why the last try to play a pack came to nothing. A question about several mods has each of them
+/// in `parts`, to be answered one by one.
+pub struct Trouble { pub id: str, pub said: str, pub todo: str, pub log: str, pub fix: Fix = .Nothing, pub parts: Vec<Part> = [] }
+
+/// One mod of a question about several, and what it asks for.
+@derive(Eq, Show) pub struct Part { pub id: str, pub said: str }
+
+/// What to do about a question with an answer for each mod.
+priv const ONE_BY_ONE: str = "Switch off any you do not trust. The game then starts without them."
 
 /// Whether it is a question about what mods may do.
 pub fn Trouble.asks(t: Trouble) -> bool { t.fix is .Allow(_) | .AllowCaps { .. } }
@@ -349,8 +356,32 @@ pub fn State.unask(mut s: State, ix: u64) {
 }
 
 /// The mods of the pack that a question is about, and those that do nothing without them.
-pub fn State.asked_of(s: State, p: Pack, f: Fix) -> Vec<str> {
-    let out = askers(p, f)
+pub fn State.asked_of(s: State, p: Pack, f: Fix) -> Vec<str> { s.with_leaning(p, askers(p, f)) }
+
+/// What is left of a question once the mods the player says no to are out of it, and those mods with
+/// all that does nothing without them.
+pub fn State.answers(s: State, p: Pack, f: Fix) -> (Fix, Vec<str>) {
+    let no = [id.clone() for id in askers(p, f) if s.refused.contains(id)]
+    if no.is_empty() { return (f.clone(), no) }
+    let yes: Fix = match f {
+        .Allow(ids) => .Allow([t.clone() for t in ids if !p.is_about(no, mod_of(t))])
+        .AllowCaps { trust, caps } => .AllowCaps { trust: [t.clone() for t in trust if !p.is_about(no, mod_of(t))], caps: [c.clone() for c in caps if !p.is_about(no, trusted_at_id(c))] }
+        _ => f.clone()
+    }
+    (yes, s.with_leaning(p, no))
+}
+
+/// Whether `key` in a question means one of the mods in `ids`.
+priv fn Pack.is_about(p: Pack, ids: Vec<str>, key: str) -> bool { p.item_of_trust(key) is .Some(at) && ids.contains(p.items[at].id) }
+
+/// Whether the player says no to every mod that asks, so that there is nothing to allow.
+pub fn State.refuses_all(s: State, p: Pack, f: Fix) -> bool {
+    let all = askers(p, f)
+    !all.is_empty() && all.all({ id => s.refused.contains(id) })
+}
+
+priv fn State.with_leaning(s: State, p: Pack, move ids: Vec<str>) -> Vec<str> {
+    let out = move ids
     let at: u64 = 0
     while at < out.len() {
         let id = out[at].clone()
@@ -545,7 +576,8 @@ pub fn State.hear(mut s: State, move w: Word) {
         .About(all) => s.asks_for = all.clone()
         .Wary(ids) => {
             if s.playing is .Some(p) {
-                s.fail(Trouble { id: p.id.clone(), said: s.wary_words(p.id, ids), todo: "Allow that only for mods you trust. Marrow asks once for each.", log: "", fix: .Allow(ids.clone()) }, ASKS)
+                let parts = s.parts_of(p.id, ids)
+                s.fail(Trouble { id: p.id.clone(), said: s.wary_words(p.id, ids), todo: if parts.is_empty() { "Allow that only for mods you trust. Marrow asks once for each." } else { ONE_BY_ONE }, log: "", fix: .Allow(ids.clone()), parts }, ASKS)
             }
             s.playing = .None
             s.want_print()
@@ -569,7 +601,8 @@ pub fn State.hear(mut s: State, move w: Word) {
                 if !rest.is_empty() { said.push(" ${rest}") }
                 let caps: Vec<str> = []
                 for g in gains { for c in g.caps { caps.push(gain_key(g.id, g.version, c)) } }
-                s.fail(Trouble { id: p.id.clone(), said, todo: "Allow this only if you trust the new permissions.", log: "", fix: .AllowCaps { trust: wary.clone(), caps } }, ASKS)
+                let parts = s.parts_of(p.id, wary, gains)
+                s.fail(Trouble { id: p.id.clone(), said, todo: if parts.is_empty() { "Allow this only if you trust the new permissions." } else { ONE_BY_ONE }, log: "", fix: .AllowCaps { trust: wary.clone(), caps }, parts }, ASKS)
             }
             s.playing = .None
             s.want_print()
@@ -715,6 +748,22 @@ pub fn State.wary_words(s: State, pack: str, ids: Vec<str>, known: Vec<store.Gai
         }
     }
     std.text.join(["${either(g.1)} can ${g.0}." for g in groups], " ")
+}
+
+/// What each mod of the pack `id` asks for, when a question is about more than one.
+priv fn State.parts_of(s: State, id: str, wary: Vec<str>, gains: Vec<store.Gain> = []) -> Vec<Part> {
+    let .Some(p) = s.packs.find({ p => p.id == id }) else { return [] }
+    let keys: Vec<str> = []
+    for g in gains { if !keys.contains(g.id) { keys.push(g.id.clone()) } }
+    for w in wary { if !keys.contains(mod_of(w)) { keys.push(mod_of(w)) } }
+    let out: Vec<Part> = []
+    for key in keys {
+        // One that is not in the pack any more cannot be left out of it either.
+        let .Some(at) = p.item_of_trust(key) else { return [] }
+        let said = [w.clone() for w in [s.gains_words([g.clone() for g in gains if g.id == key]), s.wary_words(id, [w.clone() for w in wary if mod_of(w) == key], gains)] if !w.is_empty()]
+        out.push(Part { id: p.items[at].id.clone(), said: std.text.join(said, " ") })
+    }
+    if out.len() > 1 { out } else { [] }
 }
 
 /// Shortest pause between registry refreshes asked for by unknown links, in seconds.

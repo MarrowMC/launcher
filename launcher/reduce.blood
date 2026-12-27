@@ -802,9 +802,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.packs[ix].id != t.id { return }
             // Keys stay put when a question appears, so the second half of a double click on Play must not grant access.
             if s.too_soon() && t.waits() { return }
-            let fix = t.fix.clone()
+            if s.refuses_all(s.packs[ix], t.fix) { return }
             let before = s.packs[ix].clone()
+            let (fix, no) = s.answers(before, t.fix)
             let said = s.mend(ix, fix)
+            if !no.is_empty() { said = s.mend(ix, .Without(no)) }
             let into: Into = match fix { .Back { into, .. } => into.clone(), _ => if t.asks() { s.aim.clone() } else { .Menu } }
             if s.playing is .None { begin(mut s, move into, mut cmds) } else { play(mut s, mut cmds, move into) }
             if !said.is_empty() { say(mut s, mut cmds, said, .Some(move before)) }
@@ -813,9 +815,19 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(ix) = s.at else { return }
             let .Some(t) = s.trouble.clone() else { return }
             if s.packs[ix].id != t.id || !t.asks() || s.too_soon() || s.playing is .Some(_) { return }
-            let fix = t.fix.clone()
+            if s.refuses_all(s.packs[ix], t.fix) { return }
+            let before = s.packs[ix].clone()
+            let (fix, no) = s.answers(before, t.fix)
             s.allow_once(ix, fix)
+            let said = if no.is_empty() { "" } else { s.mend(ix, .Without(no)) }
             begin(mut s, s.aim.clone(), mut cmds)
+            if !said.is_empty() { say(mut s, mut cmds, said, .Some(move before)) }
+        }
+        .LetMod(i) => {
+            let .Some(t) = s.trouble else { return }
+            if i >= t.parts.len() { return }
+            let id = t.parts[i].id.clone()
+            if s.refused.contains(id) { s.refused.retain { r => r != id } } else { s.refused.push(move id) }
         }
         .PlayWithout => {
             let .Some(ix) = s.at else { return }
