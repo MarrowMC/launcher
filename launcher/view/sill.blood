@@ -1,5 +1,5 @@
-/// The top of the window where the system draws no title: a strip to move it by, and the three keys
-/// every window has.
+/// The top of the window, where the system draws no title: a strip to move it by, and the three keys
+/// every window has. macOS puts its own three buttons over the rail.
 namespace launcher
 
 pub const SILL_H: f32 = 36.0
@@ -43,15 +43,20 @@ priv fn sill(mut v: ui.View<Msg>, s: State, k: Kit) {
     let bare = s.page is .Home || s.large
     // Over a picture the keys stand on a ground of their own.
     let ground = v.style(ui.Style { bg: if bare { .Some(ui.Color.from_rgb(CANVAS, 0.92)) } else { .Some(k.look.canvas) } })
+    // A press here moves the window. On macOS the page hears of it too, so it ends here.
+    let strip = v.style(ui.Style { overlay: true, blocks_input: true, bg: if bare { .None } else { .Some(k.look.canvas) } })
     v.col("sill", ui.Box { h: .Fill, style: over }) { mut v =>
         v.row("keys", ui.Box { h: .Fixed(SILL_H) }) { mut v =>
             v.spacer("rail", .Fixed(RAIL_W), .Fixed(1.0))
-            v.rect("strip", ui.Box { h: .Fill, style: v.style(ui.Style { bg: if bare { .None } else { .Some(k.look.canvas) } }) })
-            v.row("three", ui.Box { w: .Hug, h: .Fill, style: ground }) { mut v =>
-                sill_key(mut v, "away", .Away, false, k)
-                sill_key(mut v, "full", .Full, s.full, k)
-                sill_key(mut v, "shut", .Shut, false, k)
+            v.row("strip", ui.Box { h: .Fill, style: strip }) { mut v => v.space() }
+            if !s.lights {
+                v.row("three", ui.Box { w: .Hug, h: .Fill, style: ground }) { mut v =>
+                    sill_key(mut v, "away", .Away, false, k)
+                    sill_key(mut v, "full", .Full, s.full, k)
+                    sill_key(mut v, "shut", .Shut, false, k)
+                }
             }
         }
     }
+    if s.free { v.rect("edge", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, border_w: 1.0, border: .Some(k.look.raised_edge) }) }) }
 }

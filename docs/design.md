@@ -28,7 +28,8 @@ drawn in the game. Colours and measures are in `launcher/tokens.blood`, and wher
 - Big plain words in the dark on the left, one printed picture on the right, one main key, one quiet key.
 - Geist for everything the launcher says. Geist Mono is for what is typed, copied or looked up letter by letter: a
   sign-in code, a folder, what the compiler says. It is never decoration, and there is no pixel face.
-- On Windows the launcher draws its own title bar. On Linux the desktop does.
+- The page reaches to the top of the window. On Windows and Linux the launcher draws the three keys there. On macOS the
+  system's own three buttons stay, over the page. A Linux desktop that insists on its own title keeps it.
 - The ground is a warm black, `#0e0d0e`, and the main key is bone, `#ece2cd`. Every colour has a name in
   `launcher/tokens.blood`, and a view paints no other.
 - There is one crimson, `#b81d34`, and `#cf253e` under the pointer. It is for Play and for what is live. What is chosen
