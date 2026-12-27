@@ -356,6 +356,44 @@ test "a shader that needs Bloodstream is not ready before Bloodstream is" {
     assert s.standing(all[0]) == .Waits && s.suggested(starter) == .Some(all[0])
 }
 
+test "a pack from a list offers the shader its maker suggests, and one press adds it on any page" {
+    for page in [Page.Browse, .Packs, .Home] {
+        let s = shop(one())
+        let all = [i for i in 0..s.catalogue.entries.len() if is_shader(s.catalogue.entries[i].id) && !is_built_in(s.catalogue.entries[i].id)]
+        let (starter, look) = (place_in(s, "workshop", true), all[0])
+        let id = s.catalogue.entries[look].id.clone()
+        s.catalogue.entries[starter].suggests = id.clone()
+        s.catalogue.entries[starter].latest = "1.0.0"
+        s.catalogue.entries[starter].mods = [PartOf { id: "jei", version: "1.0.0" }]
+        s.catalogue.entries[starter].releases = [Release { version: "1.0.0", notes: "", at: "", game: GAME_LATEST }]
+        tell(mut s, .AddEntry(starter))
+        s.found_out("workshop", true, false)
+        let made = s.made_from(starter) ?? assert false
+        assert s.notice is .Some(n) && n.suits is .Some(l) && l.id == id && n.text.contains(s.catalogue.entries[look].name) && !s.packs[made].has(id)
+        let said = s.serial
+        // Another pack may be open by the time the key is pressed.
+        s.at = .Some(0)
+        s.enter(page)
+        tell(mut s, .Steady(s.hurried))
+        tell(mut s, .Answer(said, .Suit))
+        assert s.packs[made].has(id) && !s.packs[0].has(id) && s.page == page && s.at == .Some(0)
+        assert s.said_as(said) is .None && s.undoable() is .Some(_)
+        tell(mut s, .Steady(s.hurried))
+        tell(mut s, .Undo)
+        assert !s.packs[made].has(id) && s.packs.len() == 2
+    }
+    // Nothing is offered that cannot be had.
+    let s = shop(one())
+    let starter = place_in(s, "workshop", true)
+    s.catalogue.entries[starter].suggests = "shader/nobody-has-it"
+    s.catalogue.entries[starter].latest = "1.0.0"
+    s.catalogue.entries[starter].mods = [PartOf { id: "jei", version: "1.0.0" }]
+    s.catalogue.entries[starter].releases = [Release { version: "1.0.0", notes: "", at: "", game: GAME_LATEST }]
+    tell(mut s, .AddEntry(starter))
+    s.found_out("workshop", true, false)
+    assert s.notice is .Some(n) && n.suits is .None && n.text.ends_with("It is in your packs.")
+}
+
 test "Duplicate shows only in the version that the pointer is on" {
     let s = one_pack()
     s.packs[0].versions = [Version { n, at: 1, note: "", what: "", items: [] } for n in 1..4]

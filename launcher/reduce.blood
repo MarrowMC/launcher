@@ -344,7 +344,11 @@ priv fn take_published(mut s: State, entry: u64, move p: Pack, mut cmds: ui.Cmds
     let items = [i.clone() for i in s.packs[ix].items]
     s.fetch(ix, s.packs[ix].name.clone(), items, id_of(s.packs[ix].from, true))
     if begins { s.play_pack(ix); begin(mut s, .Menu, mut cmds); return }
-    say(mut s, mut cmds, "Made ${s.packs[ix].name}. It is in your packs.")
+    let (name, id) = (s.packs[ix].name.clone(), s.packs[ix].id.clone())
+    let suits: Option<Suit> = match s.suggested(entry) { .Some(at) if !s.packs[ix].has(s.catalogue.entries[at].id) => .Some(Suit { pack: id, id: s.catalogue.entries[at].id.clone(), name: s.catalogue.entries[at].name.clone() }), _ => .None }
+    let more = match suits { .Some(l) => " Its maker suggests the ${l.name} shader.", .None => "" }
+    s.post(Notice { text: "Made ${name}. It is in your packs.${more}", suits })
+    cmds.after(std.time.millis(NOTICE_MS), .Expire(s.serial))
 }
 
 /// The published pack to begin with: one of Marrow's own, or else the first there is. One that this
@@ -570,7 +574,7 @@ priv fn marrow_to(mut s: State, ix: u64, version: str, mut cmds: ui.Cmds<Msg>) {
 priv fn answer_notice(mut s: State, serial: u64, how: NoticeKey, mut cmds: ui.Cmds<Msg>) {
     if s.answered_now { return }
     let .Some(n) = s.said_as(serial) else { return }
-    if (how is .Undo && !n.undoes()) || (how is .Retry && n.retry is .None) || (how is .Raise && n.raises.is_empty()) { return }
+    if (how is .Undo && !n.undoes()) || (how is .Retry && n.retry is .None) || (how is .Raise && n.raises.is_empty()) || (how is .Suit && n.suits is .None) { return }
     s.answered_now = true
     s.hurry(mut cmds)
     if how is .Undo { undo(mut s, serial); return }
@@ -581,6 +585,19 @@ priv fn answer_notice(mut s: State, serial: u64, how: NoticeKey, mut cmds: ui.Cm
             let next = s.marrow_next(s.packs[ix])
             if !next.is_empty() { marrow_to(mut s, ix, next, mut cmds) }
         }
+        return
+    }
+    if how is .Suit {
+        let .Some(l) = n.suits else { return }
+        let .Some(ix) = s.packs.find_index({ p => p.id == l.pack }) else { return }
+        let .Some(at) = s.catalogue.find(l.id) else { return }
+        if s.packs[ix].has(l.id) || !s.catalogue.entries[at].runs_on(s.packs[ix].game) { return }
+        // It goes into that pack, whichever one is open, and the page stays.
+        let open = s.at
+        s.at = .Some(ix)
+        s.pressed(at)
+        add(mut s, at, mut cmds)
+        if open is .Some(_) { s.at = open }
         return
     }
     let .Some(r) = n.retry else { return }
