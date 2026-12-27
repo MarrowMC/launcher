@@ -4,7 +4,7 @@ NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR 
 
 | What | Where | Licence |
 | --- | --- | --- |
-| [Blood](https://github.com/anomalyco/blood) v0.0.23 (standard library, `pkg/abi`, `pkg/image`, `pkg/semver`, `pkg/tar`, `pkg/ui` and its subpackages, `pkg/zip`), not in this repository | Compiled into the launcher binary (locked in `package.lock`) | MIT, Copyright (c) 2026 Anomaly (text below; see also Blood's [THIRD-PARTY-NOTICES.md](https://github.com/anomalyco/blood/blob/v0.0.23/THIRD-PARTY-NOTICES.md) and [UNICODE-LICENSE.txt](https://github.com/anomalyco/blood/blob/v0.0.23/UNICODE-LICENSE.txt)) |
+| [Blood](https://github.com/anomalyco/blood) v0.0.24 (standard library, `pkg/abi`, `pkg/color`, `pkg/gpu`, `pkg/image`, `pkg/motion`, `pkg/semver`, `pkg/tar`, `pkg/ui` and its subpackages, `pkg/zip`), not in this repository | Compiled into the launcher binary (locked in `package.lock`) | MIT, Copyright (c) 2026 Anomaly (text below; see also Blood's [THIRD-PARTY-NOTICES.md](https://github.com/anomalyco/blood/blob/v0.0.24/THIRD-PARTY-NOTICES.md) and [UNICODE-LICENSE.txt](https://github.com/anomalyco/blood/blob/v0.0.24/UNICODE-LICENSE.txt)) |
 | Geist and Geist Mono | `fonts/` in packed releases (`launcher/fonts/` in this repository) | SIL Open Font License 1.1, in `fonts/OFL.txt` (`launcher/fonts/OFL.txt` in this repository) |
 | Captures from [MarrowMC/marrow](https://github.com/MarrowMC/marrow), and the icons cut from them | `art/` in packed releases (`launcher/art/` in this repository) | MIT for MarrowMC's captures only, in `art/LICENSE` (`launcher/art/LICENSE` in this repository); underlying Minecraft visuals belong to Mojang/Microsoft |
 | [wgpu-native](https://github.com/gfx-rs/wgpu-native) 29.0.1.1, not in this repository | `lib/libwgpu_native.so` in the finished folder for Linux, put there by `scripts/pack.sh` | MIT or Apache-2.0, taken under MIT, in `licences/wgpu-native.txt` and beside the library as `lib/libwgpu_native.LICENSE.txt` |
@@ -12,7 +12,7 @@ NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR 
 
 On macOS app bundles, `fonts/`, `art/`, `LICENSE` and `THIRD_PARTY_NOTICES.md` live inside `Marrow.app/Contents/Resources/`.
 
-## Blood v0.0.23
+## Blood v0.0.24
 
 ```text
 MIT License
@@ -38,8 +38,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-Components incorporated in Blood v0.0.23's standard library, `pkg/image` and `pkg/ui` carry these
-upstream notices (the MIT License permission text under `## Blood v0.0.23` above applies to each
+Components incorporated in Blood v0.0.24's standard library, `pkg/image` and `pkg/ui` carry these
+upstream notices (the MIT License permission text under `## Blood v0.0.24` above applies to each
 MIT-listed subcomponent below, with the copyright holder and year named in its entry; the full
 Unicode License V3, Zstandard BSD and wlr-protocols HPND-sell-variant texts are reproduced below, and
 Blood's full upstream `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` are linked in the table
@@ -54,6 +54,7 @@ above):
 - **image-rs** (`pkg/image/`): Copyright (c) PistonDevelopers and image-rs contributors. MIT or Apache-2.0, taken under MIT.
 - **wayland-protocols** (`pkg/ui/linux/third_party/`, Linux): `xdg-shell` (Copyright (c) 2008-2013 Kristian Høgsberg; 2013 Rafael Antognolli; 2013 Jasper St. Pierre; 2010-2013 Intel Corporation; 2015-2017 Samsung Electronics Co., Ltd; 2015-2017 Red Hat Inc.), `xdg-decoration-unstable-v1` (Copyright (c) 2018 Simon Ser), `cursor-shape-v1` (Copyright 2018 The Chromium Authors; 2023 Simon Ser). MIT License.
 - **wlr-protocols** (`pkg/ui/linux/protocols/`, Linux): `wlr-layer-shell` (Copyright © 2017 Drew DeVault). HPND-sell-variant (text below).
+- **Ghostty / libghostty-vt** (`pkg/ui/tokens/kitty.blood`): Kitty graphics protocol Unicode placeholder diacritic table from `libghostty-vt` 1.1.0. Copyright (c) Mitchell Hashimoto and Ghostty contributors. MIT License.
 
 ### Unicode License V3
 
