@@ -476,7 +476,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             // that runs meanwhile goes on in any case.
             if e is .Cancelled || (n > 0 && !s.is_entering(n)) { return }
             // An account could not be changed, which is no reason to end the sign-in under way.
-            if n == 0 && s.entering is .Some(_) { s.note(account.words(e), true); return }
+            if n == 0 && s.entering is .Some(_) { s.wrong(account.words(e), true); return }
             if s.playing is .None { s.spend_once() }
             s.turned_away(e, .None)
         }
@@ -495,7 +495,7 @@ pub fn State.hear(mut s: State, move w: Word) {
             let wanted: Option<u64> = match s.playing { .Some(p) => s.packs.find_index({ q => q.id == p.id }), .None => .None }
             s.playing = .None
             if e is .Cancelled { s.turned = .None; s.want_print() }
-            else if s.entering is .Some(_) { s.note(account.words(e), true) }
+            else if s.entering is .Some(_) { s.wrong(account.words(e), true) }
             else { s.turned_away(e, wanted) }
         }
         .Locked(yes) => s.advance(if yes { .Locked } else { .Checking }, game.Progress { step: .Looking })
@@ -641,6 +641,8 @@ pub fn State.hear(mut s: State, move w: Word) {
             }
             s.playing = .None
             s.latest = ""
+            s.latest_code = false
+            s.latest_at = ""
             s.old_code = false
             let again = std.mem.take(mut s.again)
             if !again.is_empty() && s.packs.find_index({ p => p.id == again }) is .Some(ix) {
@@ -653,6 +655,8 @@ pub fn State.hear(mut s: State, move w: Word) {
         .Stuck { said, todo, log, fix } => {
             s.spend_once()
             s.latest = ""
+            s.latest_code = false
+            s.latest_at = ""
             s.old_code = false
             let again = std.mem.take(mut s.again)
             if !again.is_empty() && s.packs.find_index({ p => p.id == again }) is .Some(ix) {
@@ -801,7 +805,7 @@ pub fn State.follow(mut s: State, link: str) {
         return
     }
     s.late = .None
-    if parsed is .None && (link.starts_with(HANDLED) || link.starts_with(SITE)) { s.note(leads_nowhere(link)); return }
+    if parsed is .None && (link.starts_with(HANDLED) || link.starts_with(SITE)) { s.wrong(leads_nowhere(link)); return }
     s.offer(link)
     if s.offered is .Some(_) { s.go(.Open) }
 }
@@ -817,6 +821,7 @@ priv fn either(words: Vec<str>) -> str {
 priv fn State.tried(mut s: State, dir: str, w: smith.Said) {
     let name = dir.clone()
     for p in s.packs { for i in p.items { if i.dir == dir { name = i.name.clone() } } }
+    if !(w is .Redrawn { .. }) || s.broken.lookup(dir) is .None { s.latest_code = false }
     match w {
         .Watching => { s.latest_bad = false; s.latest = "Save ${name}, and it changes in the game." }
         .Building => { s.latest_bad = false; s.latest = "Building ${name}." }
@@ -828,10 +833,13 @@ priv fn State.tried(mut s: State, dir: str, w: smith.Said) {
         // Code that is broken stays so, whatever was drawn since.
         .Redrawn { ms } => if s.broken.lookup(dir) is .None { s.latest_bad = false; s.latest = "${name} is up to date, ${ms / 1_000}.${ms % 1_000 / 100} s after you saved." }
         .Failed(m) => {
-            let a = (smith.Error.Mistake(m.clone())).advice()
-            s.broken.insert(dir.clone(), m.placed())
+            let what = m.placed()
+            s.broken.insert(dir.clone(), what.clone())
             s.latest_bad = true
-            s.latest = "${name}: ${a.said} ${a.todo}"
+            s.latest_code = true
+            // Where it is stands on the line above, so that this one has room for what is wrong.
+            s.latest_at = if m.file.is_empty() { name.clone() } else { "${name}, ${m.file}, line ${m.line}" }
+            s.latest = m.message.clone()
         }
         .Trapped { what, paused } => {
             let at = if what.file.is_empty() { "" } else if what.line == 0 { " in ${what.file}" } else { " in ${what.file}, line ${what.line}" }
@@ -896,7 +904,7 @@ priv fn State.open_link(mut s: State, link: Link) {
 
 /// Tells the player why a link could not be opened.
 priv fn State.say_missing(mut s: State, reached: bool) {
-    s.note(if reached { "That link leads to something Marrow does not have." } else { "Could not look that link up. Check your connection and open it again." })
+    s.wrong(if reached { "That link leads to something Marrow does not have." } else { "Could not look that link up. Check your connection and open it again." })
 }
 
 /// Opens the link that waited for the registry, or says why it cannot be. `reached` is whether the

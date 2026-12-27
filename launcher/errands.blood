@@ -62,6 +62,8 @@ pub enum Errand {
 
 pub enum News {
     Say(str)
+    /// Something did not work, or cannot be done.
+    Wrong(str)
     /// A log, ready to be copied.
     Log(str)
     /// Outcome of opening a GitHub issue form, with a redacted log to copy when it was trimmed.
@@ -635,20 +637,20 @@ priv fn copied(home: str, asked: bool) -> News needs { std.sys.Clock, std.sys.Fs
         if path.ends_with(".png") { return handed_file(path) }
         if game.has_zip_ext(path) { return keep(home, path, false) }
     }
-    match copied_png(CARD_MAX) { .Some(bytes) => handed(read_picture(bytes)), .None => .Say(if asked { "There is nothing to paste. Copy the link or the picture first." } else { "" }) }
+    match copied_png(CARD_MAX) { .Some(bytes) => handed(read_picture(bytes)), .None => .Wrong(if asked { "There is nothing to paste. Copy the link or the picture first." } else { "" }) }
 }
 
 /// Brings a shader pack into the library.
 priv fn keep(home: str, path: str, chosen: bool) -> News needs { std.sys.Fs } {
     match keep_packed(home, path) {
         .Ok(id) => .Brought { id: id.clone(), stock: whole_stock(home), chosen }
-        .Err(why) => if chosen { .ChoseNone(why.clone()) } else { .Say(why.clone()) }
+        .Err(why) => if chosen { .ChoseNone(why.clone()) } else { .Wrong(why.clone()) }
     }
 }
 
 priv fn handed(found: Option<Shared>, chosen: bool = false) -> News {
     let none = "There is no Marrow pack in that picture. Ask for the original, or for the link."
-    match found { .Some(s) => .Handed { pack: s.clone(), chosen }, .None => if chosen { .ChoseNone(none) } else { .Say(none) } }
+    match found { .Some(s) => .Handed { pack: s.clone(), chosen }, .None => if chosen { .ChoseNone(none) } else { .Wrong(none) } }
 }
 
 /// The same for a picture at a path from outside, which has to pass what a chosen one does. One on a
@@ -656,7 +658,7 @@ priv fn handed(found: Option<Shared>, chosen: bool = false) -> News {
 priv fn handed_file(path: str) -> News needs { std.sys.Fs } {
     match read_chosen_picture(path) {
         .Handed { pack, .. } => .Handed { pack: pack.clone(), chosen: false }
-        .ChoseNone(why) => .Say(why.clone())
+        .ChoseNone(why) => .Wrong(why.clone())
         other => other.clone()
     }
 }
@@ -821,7 +823,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
         let news: News = match errand {
             .Card { code, name, art } => {
                 let path = try { save_card(dir, code, name, art)? } catch { std.sys.IoError { .. } => "" }
-                if path.is_empty() { .Say("Could not save the picture. Check free disk space, or send the link.") } else {
+                if path.is_empty() { .Wrong("Could not save the picture. Check free disk space, or send the link.") } else {
                     reveal(path)
                     .Say("Saved to Downloads. Send it to anyone with Marrow.")
                 }
@@ -838,7 +840,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
                 .Wore { id: id.clone(), look: game.chosen_look(read_choice_text(of) ?? ""), among: placed.on ?? [] }
             } else { .Wore { id: id.clone(), look: .Other, among: [] } }
             .Shots(id) => .Took { id: id.clone(), shots: find_shots(home, id) }
-            .Copy { code, art } => .Say(if copy_card(home, code, art) { "Picture copied. Paste it into a chat." } else { "Could not copy the picture. Save it instead." })
+            .Copy { code, art } => if copy_card(home, code, art) { .Say("Picture copied. Paste it into a chat.") } else { .Wrong("Could not copy the picture. Save it instead.") }
             .Held { asked } => copied(home, asked)
             .Picture(path) => handed_file(path)
             .Find => .Found(find_cards(dir))
@@ -850,9 +852,9 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
                 reveal(path)
                 .Say("")
             }
-            .CopyLog { path, who } => match read_log(home, path) { .Some(text) => .Log(sendable(text, user_dir(), who)), .None => .Say("Could not read the log. Open it instead.") }
+            .CopyLog { path, who } => match read_log(home, path) { .Some(text) => .Log(sendable(text, user_dir(), who)), .None => .Wrong("Could not read the log. Open it instead.") }
             .Report(r) => open_report(home, user_dir(), r)
-            .Settle(s) => .Say(if write_settings(home, s) { "" } else { "Could not save your settings. Check free disk space." })
+            .Settle(s) => if write_settings(home, s) { .Say("") } else { .Wrong("Could not save your settings. Check free disk space.") }
             .Link(on) => turn_links(on)
             .MeetLinks { had } => meet_links(had)
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }
@@ -905,7 +907,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
                 let error = if runs { "${packed_name(id)} is in use. Close the game first." } else { match r { .Ok(_) => "", .Err(e) => { let a = e.advice(); "${a.said} ${a.todo}" } } }
                 .Dropped { id: id.clone(), stock: whole_stock(home), error }
             }
-            .Regain(id) => try { regain_packed(home, id)?; .Kept(whole_stock(home)) } catch { e => .Say("Could not put it back. Import its .zip again.") }
+            .Regain(id) => try { regain_packed(home, id)?; .Kept(whole_stock(home)) } catch { e => .Wrong("Could not put it back. Import its .zip again.") }
             .Faces(all) => .Faces(keep_skins(home, all))
             .Refresh => refresh(home, host, done)
             .Detail { id, pack } => detail(home, id, pack, host, done)

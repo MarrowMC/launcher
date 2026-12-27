@@ -90,15 +90,42 @@ test "how far a download is, and the line up to the version in use, can be told 
     assert contrast(full, rest) >= MARKS
 }
 
+test "a notice about something that did not work is red, and any other is not" {
+    let s = State.open(sample(), [], 1_000_000)
+    for bad in [false, true] {
+        s.notice = .None
+        if bad { s.wrong("Could not save the picture.") } else { s.note("Picture saved.") }
+        let ink = painted(plain_scene(s), ui.key("root").child("notice").child("float").index(s.serial).child("words").child("text")).color
+        assert (ink == .Some(s.look.danger)) == bad
+    }
+}
+
 test "a mod that does not build or crashes while the game runs says so in red, until it is well again" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [Item { id: "own", name: "Own", version: "1", dir: "/me/dev/own" }] }], 1_000_000)
     s.playing = .Some(Playing { id: "p1", at: .Running })
     let line = page_id().child("home").child("words").child("top").child("said").child("room").child("latest")
     let wrong = smith.Mistake { message: "no" }
+    let was = plain_scene(s).rect_of(page_id().child("home").child("words").child("top").child("said").child("title"))
     let all: [(smith.Said, bool)] = [(.Building, false), (.Failed(wrong.clone()), true), (.Redrawn { ms: 900 }, true), (.Swapped { ms: 900 }, false), (.Trapped { what: wrong, paused: true }, true), (.NeedsRestart { why: "Blocks changed." }, false)]
     for (said, bad) in all {
         s.hear(.Tried { dir: "/me/dev/own", said: said.clone() })
         assert painted(plain_scene(s), line).color == .Some(if bad { s.look.danger } else { s.look.bone })
+        // What the compiler says is in its own face, and stays so until a save is taken in.
+        assert face_of(plain_scene(s), line) == (if s.latest_code { FACE_CODE } else { FACE_TEXT })
+        assert s.latest_code == (said is .Failed(_) || said is .Redrawn { .. })
+        // Where it is takes the place of how long the game has run, and nothing moves for it.
+        let above = page_id().child("home").child("words").child("top").child("said").child("say").child("line")
+        assert (words_of(plain_scene(s), above) == s.latest_at) == s.latest_code
+        let head = plain_scene(s).rect_of(page_id().child("home").child("words").child("top").child("said").child("title"))
+        assert head is .Some(_) && head == was
+    }
+    // Ending the game clears the compiler line so the next run does not show it in place of play time.
+    for end in [Word.Closed, .Stuck { said: "Stopped.", todo: "", log: "", fix: .Nothing }] {
+        s.playing = .Some(Playing { id: "p1", at: .Running })
+        s.hear(.Tried { dir: "/me/dev/own", said: .Failed(smith.Mistake { message: "no", file: "lib.blood", line: 2 }) })
+        assert s.latest_code && !s.latest_at.is_empty()
+        s.hear(end.clone())
+        assert !s.latest_code && s.latest_at.is_empty() && s.latest.is_empty()
     }
 }
 
