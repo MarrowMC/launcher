@@ -37,7 +37,7 @@ test "only what is under way shows that it is" {
     let s = State.open(sample(), [], 1_000_000)
     s.enter(.Account)
     let mark = account_words().child("said").child("say").child("waiting")
-    let steps: Vec<(Option<account.Step>, bool)> = [(.None, true), (.Some(.Xbox), true), (.Some(.Minecraft), true), (.Some(.Code { code: "ABCD", url: "https://www.microsoft.com/link" }), false), (.Some(.Browser { url: "https://login.live.com" }), false)]
+    let steps: Vec<(Option<account.Step>, bool)> = [(.None, true), (.Some(.Xbox), true), (.Some(.Minecraft), true), (.Some(.Code { code: "ABCD", url: "https://www.microsoft.com/link" }), false), (.Some(.Browser { url: "https://login.microsoftonline.com" }), false)]
     for (step, works) in steps {
         s.entering = .Some(Entering { way: .Code, step: step.clone() })
         assert (plain_scene(s).rect_of(mark) is .Some(_)) == works
@@ -102,7 +102,7 @@ test "the keys of the account page stand as high whatever it says" {
         s.enter(.Account)
         let keys = account_words().child("keys")
         let at = (plain_scene(s).rect_of(keys) ?? assert false).y
-        let steps: Vec<Option<account.Step>> = [.None, .Some(.Browser { url: "https://login.live.com" }), .Some(.Code { code: "ABCD", url: "https://www.microsoft.com/link" }), .Some(.Xbox), .Some(.Minecraft)]
+        let steps: Vec<Option<account.Step>> = [.None, .Some(.Browser { url: "https://login.microsoftonline.com" }), .Some(.Code { code: "ABCD", url: "https://www.microsoft.com/link" }), .Some(.Xbox), .Some(.Minecraft)]
         for step in steps {
             s.entering = .Some(Entering { way: .Browser, step: step.clone() })
             assert (plain_scene(s).rect_of(keys) ?? assert false).y == at
@@ -231,7 +231,7 @@ priv fn at_the_door(knocks: std.sync.Channel<Knocked>, stops: std.sync.Channel<u
 }
 
 test "a sign-in that was called off before its turn is skipped, and the next one is not" {
-    provide { FakeSite.Live, account.Secrets.Memory, account.Turns.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Random.Live, std.sys.Env.Empty, std.sys.MemFs, std.tasks.PoolTasks, Bell } {
+    provide { FakeSite.Live, account.Secrets.Memory, account.Turns.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Random.Live, std.sys.Env.Fixed(std.sys.EnvMap.from([("MARROW_CLIENT", "11111111-2222-3333-4444-555555555555")])?), std.sys.MemFs, std.tasks.PoolTasks, Bell } {
         let knocks = std.sync.Channel.new<Knocked>(0)
         defer knocks.release()
         let stops = std.sync.Channel.new<u64>(0)

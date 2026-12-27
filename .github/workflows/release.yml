@@ -4,11 +4,6 @@ name: Release
 # still has to publish by hand. On a pull request that changes how this is done it only builds.
 on:
   workflow_dispatch:
-    inputs:
-      stand_in:
-        description: "Sign in with the ID of Minecraft itself. For tests inside the team, in a private repository only."
-        type: boolean
-        default: false
   push:
     tags: ["v*"]
   pull_request:
@@ -58,8 +53,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CLIENT: ${{ secrets.MARROW_MSA_CLIENT_ID || vars.MARROW_MSA_CLIENT_ID }}
           BUILD_OFFSET: ${{ vars.MARROW_BUILD_OFFSET }}
-          STAND_IN: ${{ inputs.stand_in }}
-          PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' launcher/build.blood)
@@ -103,15 +96,25 @@ jobs:
               echo "::error::BUILD $build must be greater than highest published build $max_build"; exit 1
             fi
           fi
-          # The same rule as in scripts/stamp.ps1: an ID of nothing but zeros is none.
-          source=$(sed -nE 's/^priv const CLIENT: str = "([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"$/\1/p' launcher/door.blood)
-          if [ -n "${CLIENT//[[:space:]]/}" ] || [ -n "${source//[0-]/}" ]; then sign_in=own
-          elif [ "$STAND_IN" != true ]; then sign_in=none
-          elif [ "$PRIVATE" = true ]; then sign_in=stand_in
-          else echo "::error::a public repository never offers a launcher with the ID of Minecraft itself"; exit 1
+          # The same rule as in scripts/stamp.ps1: a non-zero GUID.
+          guid='^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$'
+          client="${CLIENT#"${CLIENT%%[![:space:]]*}"}"
+          client="${client%"${client##*[![:space:]]}"}"
+          if [ -n "$client" ]; then
+            if [[ ! $client =~ $guid ]] || [ -z "${client//[0-]/}" ]; then
+              echo "::error::MARROW_MSA_CLIENT_ID is not a valid non-zero GUID"; exit 1
+            fi
+            sign_in=own
+          else
+            source=$(sed -nE 's/^priv const CLIENT: str = "([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"$/\1/p' launcher/door.blood)
+            if [ -n "${source//[0-]/}" ]; then sign_in=own
+            else sign_in=none
+            fi
           fi
-          if [ "$sign_in" != own ] && { [ "$GITHUB_REF_TYPE" = tag ] || { [ "$PRIVATE" != true ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; }; }; then
-            echo "::error::MARROW_MSA_CLIENT_ID (own sign-in) is required for tagged and public releases"; exit 1
+          # Allow PR (including fork PR) checks to build and test without MARROW_MSA_CLIENT_ID;
+          # require Marrow's own client ID on every non-PR run and tag push.
+          if [ "$sign_in" != own ] && { [ "$GITHUB_REF_TYPE" = tag ] || [ "$GITHUB_EVENT_NAME" != pull_request ]; }; then
+            echo "::error::MARROW_MSA_CLIENT_ID (own sign-in) is required for all non-PR release runs"; exit 1
           fi
           echo "sign_in=$sign_in" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -252,8 +255,7 @@ jobs:
           BUILD_NUM: ${{ needs.version.outputs.build }}
           TARGET: ${{ matrix.target }}
           CLIENT: ${{ secrets.MARROW_MSA_CLIENT_ID || vars.MARROW_MSA_CLIENT_ID }}
-          SIGN_IN: ${{ needs.version.outputs.sign_in }}
-        run: ./scripts/stamp.ps1 -Build ([uint64]$env:BUILD_NUM) -Target $env:TARGET -Client $env:CLIENT -StandIn:($env:SIGN_IN -eq 'stand_in')
+        run: ./scripts/stamp.ps1 -Build ([uint64]$env:BUILD_NUM) -Target $env:TARGET -Client $env:CLIENT
 
       - name: Pack
         if: runner.os == 'Windows'
@@ -395,33 +397,25 @@ jobs:
           MARROW_UPDATE_SIGNING_KEY: ${{ secrets.MARROW_UPDATE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          if [ "$SIGN_IN" = stand_in ]; then
-            echo "::notice::Stand-in builds are for internal testing only and are never given update.json or update.sig."
+          [ "$SIGN_IN" = own ] || { echo "::error::MARROW_MSA_CLIENT_ID is required to draft a release"; exit 1; }
+          node scripts/sign-release.mjs build-statement \
+            --dir files \
+            --version "$VERSION" \
+            --build "$BUILD_NUM" \
+            --channel "$CHANNEL" \
+            --require-targets windows-x86_64,linux-x86_64,macos-arm64 \
+            --out files/update.json
+          if [ -n "${MARROW_UPDATE_SIGNING_KEY//[[:space:]]/}" ]; then
+            node scripts/sign-release.mjs sign --statement files/update.json --key-env MARROW_UPDATE_SIGNING_KEY --out files/update.sig
+            node scripts/sign-release.mjs verify --statement files/update.json --sig files/update.sig --dir files
+          elif [ "$PRIVATE" != true ]; then
+            echo "::error::MARROW_UPDATE_SIGNING_KEY is required to sign a public release"; exit 1
           else
-            node scripts/sign-release.mjs build-statement \
-              --dir files \
-              --version "$VERSION" \
-              --build "$BUILD_NUM" \
-              --channel "$CHANNEL" \
-              --require-targets windows-x86_64,linux-x86_64,macos-arm64 \
-              --out files/update.json
-            if [ -n "${MARROW_UPDATE_SIGNING_KEY//[[:space:]]/}" ]; then
-              node scripts/sign-release.mjs sign --statement files/update.json --key-env MARROW_UPDATE_SIGNING_KEY --out files/update.sig
-              node scripts/sign-release.mjs verify --statement files/update.json --sig files/update.sig --dir files
-            elif [ "$PRIVATE" != true ]; then
-              echo "::error::MARROW_UPDATE_SIGNING_KEY is required to sign a public release"; exit 1
-            else
-              echo "::notice::Draft is unsigned. Sign locally with: node scripts/sign-release.mjs sign-draft --tag v$VERSION --repo $GITHUB_REPOSITORY --key <path-to-key>"
-            fi
+            echo "::notice::Draft is unsigned. Sign locally with: node scripts/sign-release.mjs sign-draft --tag v$VERSION --repo $GITHUB_REPOSITORY --key <path-to-key>"
           fi
           (cd files && LC_ALL=C sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS")
           mv "$RUNNER_TEMP/SHA256SUMS" files/ && cat files/SHA256SUMS
-          case $SIGN_IN in
-            none) echo "> **Do not publish this draft.** Nobody can sign in with it, so it cannot start the game: Marrow has no client ID from Microsoft yet." ;;
-            stand_in) echo "> **For tests inside the team only.** This build signs in with the ID of Minecraft itself. It must not leave this repository." ;;
-          esac > "$RUNNER_TEMP/notes.md"
-          [ ! -s "$RUNNER_TEMP/notes.md" ] || echo >> "$RUNNER_TEMP/notes.md"
-          bash scripts/notes.sh "$VERSION" >> "$RUNNER_TEMP/notes.md"
+          bash scripts/notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
           if gh release view "v$VERSION" --json isDraft >/dev/null 2>&1; then
             echo "::error::there is a draft or release of v$VERSION already. Delete the draft to make it again."; exit 1
           fi

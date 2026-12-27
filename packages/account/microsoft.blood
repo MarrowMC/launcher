@@ -137,7 +137,6 @@ pub fn Attempt.redeem(a: Attempt, code: [u8]) -> net.Request {
 }
 
 priv fn renew(client: Client, refresh: [u8]) -> net.Request {
-    if client.stands_in() { return live_renew(refresh) }
     let body = form_for(refresh)
     field(mut body, "client_id", client.id)
     field(mut body, "grant_type", "refresh_token")
@@ -147,7 +146,6 @@ priv fn renew(client: Client, refresh: [u8]) -> net.Request {
 }
 
 priv fn ask_ticket(client: Client) -> net.Request {
-    if client.stands_in() { return live_ticket() }
     let body: Vec<u8> = []
     field(mut body, "client_id", client.id)
     field(mut body, "scope", SCOPE)
@@ -160,7 +158,7 @@ pub fn Ticket.poll(t: Ticket, client: Client) -> net.Request {
     field(mut body, "client_id", client.id)
     field(mut body, "grant_type", "urn:ietf:params:oauth:grant-type:device_code")
     field(mut body, "device_code", t.device)
-    if client.stands_in() { live_post("oauth20_token.srf", move body) } else { post("token", move body) }
+    post("token", move body)
 }
 
 /// How Microsoft answered a request for tokens.
