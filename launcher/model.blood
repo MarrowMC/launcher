@@ -15,6 +15,9 @@ namespace launcher
 /// or the shader that its maker suggests and it does not have.
 @derive(Copy, Eq, Show) pub enum Line { Of(u64), Shaders(u64), Offer }
 
+/// One row on the Packs page: the empty note, a pack of the player's own, or the starter section.
+@derive(Copy, Eq, Show) pub enum Rack { Empty, Own(u64), ReadyHead, Ready(u64) }
+
 pub enum Msg {
     Window(ui.WindowInfo)
     Home
@@ -441,6 +444,8 @@ pub struct State {
     pub roll: f32 = 0.0
     pub sought: ui.TextField = ui.TextField {}
     pub shelf: Vec<u64> = []
+    /// The rows of Packs: the player's own, and below them starter packs not yet installed.
+    pub rack: Vec<Rack> = []
     pub racks: ui.VList
     pub mods: ui.VList
     pub catalogue: Catalogue
@@ -757,7 +762,7 @@ priv fn rolled_list(l: ui.VList, turn: u64) -> Rolled {
 pub fn State.page_rolled(s: State) -> Option<Rolled> {
     let r = match s.page {
         .Browse => rolled_list(if s.sort is .Local { s.piles } else { s.list }, s.turn)
-        .Packs if !s.packs.is_empty() => rolled_list(s.racks, s.turn)
+        .Packs if !s.rack.is_empty() => rolled_list(s.racks, s.turn)
         .Pack if s.tab is .Mods => rolled_list(s.mods, s.turn)
         _ => s.rolled ?? return .None
     }
@@ -920,7 +925,6 @@ pub fn State.enter(mut s: State, to: Page) {
             if s.packs.len() < SOUGHT_FROM { s.sought.set("") }
             s.reshelve(true)
             for i in 0..s.packs.len() { s.look_newer(i) }
-            if s.packs.is_empty() { for i in s.catalogue.ready() { s.want_row(i) } }
         }
         .Account => s.want_faces()
         .Settings => s.errands.push(.Weigh)
@@ -964,6 +968,7 @@ pub fn State.renew(mut s: State, fresh: Vec<Entry>) {
     s.page = moved_page(was, s.catalogue, s.page) ?? .Browse
     s.refind_there()
     if (s.page is .Pack || s.page is .Home) && s.at is .Some(ix) { s.look_over(ix); s.remod(true) }
+    if s.page is .Packs { s.reshelve(true) }
     let page = s.page
     // Whoever looks at a page keeps the picture they are on, large or not, and whatever is open.
     s.turn = keep_turn
@@ -1248,13 +1253,40 @@ pub fn State.recent(s: State) -> Vec<u64> {
     move out
 }
 
+priv const EMPTY_RACK_H: f32 = 44.0
+priv const READY_HEAD_H: f32 = 72.0
+
+/// Published packs offered below the player's own on Packs: Marrow's own when the catalogue has any,
+/// otherwise the first playable ones, leaving out any the player already has.
+pub fn State.offered_packs(s: State) -> Vec<u64> {
+    let official = s.catalogue.entries.any({ e => e.pack && e.official })
+    let out = [i for i in 0..s.catalogue.entries.len() if s.catalogue.entries[i].pack && (!official || s.catalogue.entries[i].official) && s.catalogue.entries[i].runs_on(GAME_LATEST) && !s.waits(i) && s.made_from(i) is .None]
+    out.truncate(READY_SHOWN)
+    move out
+}
+
+/// How tall a row of the Packs list is, with the air after the last one.
+pub fn State.rack_h(s: State, row: u64) -> f32 {
+    let base = match s.rack[row] { .Empty => EMPTY_RACK_H, .ReadyHead => READY_HEAD_H, .Own(_) | .Ready(_) => ENTRY_H }
+    base + (if row + 1 == s.rack.len() { FOOT } else { 0.0 })
+}
+
 /// Lays the packs out again, staying where it was if `keep`.
 pub fn State.reshelve(mut s: State, keep: bool) {
     s.laid += 1
     let was = s.racks.offset()
     let part = fold(s.sought.value.trim())
     s.shelf = [i for i in s.recent() if fold(s.packs[i].name).contains(part)]
-    s.racks = rows_for(s.shelf.len(), ENTRY_H, std.num.max(s.win.h - SHELF_TOP, ENTRY_H))
+    s.rack = if s.packs.is_empty() { [Rack.Empty] } else { [Rack.Own(i) for i in s.shelf] }
+    if part.is_empty() {
+        let offered = s.offered_packs()
+        if !offered.is_empty() {
+            s.rack.push(.ReadyHead)
+            for i in offered { s.rack.push(.Ready(i)) }
+        }
+    }
+    let heights = [ui.engine.units(s.rack_h(row)) for row in 0..s.rack.len()]
+    s.racks = ui.VList.from(s.rack.len(), 0, heights, [false for _ in s.rack], std.num.max(s.win.h - SHELF_TOP, ENTRY_H), ENTRY_H)
     if keep { let _ = s.racks.scroll_to(was) }
     s.show_shelf()
 }
@@ -1262,12 +1294,17 @@ pub fn State.reshelve(mut s: State, keep: bool) {
 /// Asks for the pictures of the packs in sight.
 pub fn State.show_shelf(mut s: State) {
     let at = s.racks.shown()
-    for row in at.first..std.num.min(at.end, s.shelf.len()) {
-        let i = s.shelf[row]
-        let ids = [m.id.clone() for m in s.packs[i].items if m.on]
-        s.want("${s.packs[i].art}@icon")
-        for n in 0..std.num.min(ids.len(), BROUGHT + 1) { s.want_icon(ids[n]) }
-        for art in [s.own_art(m.dir) for m in s.packs[i].items if m.on && !m.dir.is_empty()] { if !art.is_empty() { s.want("${art}@icon") } }
+    for row in at.first..std.num.min(at.end, s.rack.len()) {
+        match s.rack[row] {
+            .Own(i) if i < s.packs.len() => {
+                let ids = [m.id.clone() for m in s.packs[i].items if m.on]
+                s.want("${s.packs[i].art}@icon")
+                for n in 0..std.num.min(ids.len(), BROUGHT + 1) { s.want_icon(ids[n]) }
+                for art in [s.own_art(m.dir) for m in s.packs[i].items if m.on && !m.dir.is_empty()] { if !art.is_empty() { s.want("${art}@icon") } }
+            }
+            .Ready(entry) if entry < s.catalogue.entries.len() => s.want_row(entry)
+            _ => {}
+        }
     }
 }
 
