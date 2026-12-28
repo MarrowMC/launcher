@@ -54,8 +54,8 @@ priv fn stage_live_pack(home: str, pack: str) needs { std.sys.Fs } fails { std.s
 priv fn game_log(home: str, pack: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } { told_by_game(home, pack, "logs") }
 
 /// What the running game says of itself, by Marrow's own command.
-priv fn told_by_game(home: str, pack: str, what: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let tools: Option<smith.Tools> = try { smith.tools_here(home, live_marrow(), game.Platform.here())? } catch { e => .None }
+priv fn told_by_game(home: str, pack: str, what: str, marrow: str = "") -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let tools: Option<smith.Tools> = try { smith.tools_here(home, if marrow.is_empty() { live_marrow() } else { marrow.clone() }, game.Platform.here())? } catch { e => .None }
     let .Some(t) = tools else { return "" }
     let cmd = std.sys.command(t.marrow)
     for a in ["drive", what.clone(), "--game-dir", pack_dir(home, pack)] { std.sys.arg(mut cmd, a) }
@@ -198,6 +198,76 @@ test "pictures and texts that are saved show in the running game, and data waits
         for g in good { std.sys.Stdio.eprintln("  ${g}") }
         for g in good { assert g }
         assert last is .Ok(.Closed)
+    }
+}
+
+/// Needs `MARROW_BENCH_LIVE` too, the network, and in `MARROW_OWN_MOD` the folder of a mod somebody is
+/// making for a newer Marrow than `MARROW_OLD` (0.3.7 when unset). Nothing of it is published: the
+/// launcher builds it from that folder and the game loads that build.
+test "a mod you are making for a newer Marrow says so before it is built, and plays once the pack has that" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host, account.Secrets.Memory, account.Turns.Live } {
+        let home = std.sys.Env.var_non_empty("MARROW_BENCH_LIVE") ?? return
+        let from = std.sys.Env.var_non_empty("MARROW_OWN_MOD") ?? return
+        let old = std.sys.Env.var_non_empty("MARROW_OLD") ?? "0.3.7"
+        let found = smith.look(from.replace("\\", "/"))
+        assert found.len() == 1
+        let m = found[0].clone()
+        std.sys.Stdio.eprintln("  ${m.name} ${m.version} from ${m.dir}, written for Marrow ${m.sdk}")
+        let pack = "bench-live-own-${std.os.current_pid()}"
+        stage_live_pack(home, pack)?
+        defer { std.sys.Fs.remove_tree(pack_dir(home, pack)) ?? () }
+        let _ = ask_registry(home, "runtime.json")
+        let words = std.sync.Channel.new<Word>(1_000)
+        defer words.release()
+        let tell = words.sink()
+        defer tell.release()
+        let orders = std.sync.Channel.new<game.Order>(4)
+        defer orders.release()
+        let ask = orders.sink()
+        defer ask.release()
+        let mine = Item { id: m.id.clone(), name: m.name.clone(), version: m.version.clone(), dir: m.dir.clone() }
+        let before = Start { host: 0, id: pack.clone(), game: GAME_LATEST.clone(), marrow: old.clone(), uuid: "00000000000000000000000000000001", memory_mb: 3_072, mods: [mine], into: .World("flat"), headless: true }
+        // Play on a pack that keeps an older Marrow: it stops before anything is built or downloaded.
+        let first = play_one(home, before, orders, tell)?
+        let .Stuck { said, todo, fix, .. } = first else { std.sys.Stdio.eprintln("  ${old} did not stop it before the build"); assert false; return }
+        std.sys.Stdio.eprintln("  on ${old}: ${said} ${todo}")
+        let .NewMarrow(next) = fix else { assert false; return }
+        let s = Start { marrow: next.clone(), ..before.clone() }
+        let own = match look_up_own(s) { .All(all) => all.clone(), .Not(_) => [] }
+        assert own.len() == 1 && own_too_new(own, next, game.read_releases(last_answer(home, "runtime.json") ?? "", GAME_LATEST)) is .None
+        let good = false
+        let last: Result<Word, game.Error> = scope {
+            let player = fork {
+                let pass = Pass { name: "Tester", key: std.crypto.Secret.new(std.bytes.of_str("not-a-real-token")) }
+                play_as(home, s, own, Pick { have: "", want: next.clone() }, store.Plan { game: GAME_LATEST.clone(), mods: [], lost: [], left: 0, offline: false }, move pass, orders, tell)?
+            }
+            good = wait_for(words, "speaking") { w => w is .Speaking }
+            let said = ""
+            for _ in 0..480 {
+                if !good || said.contains("Tester joined the game") { break }
+                std.tasks.sleep(std.time.millis(250)) ?? break
+                said = std.sys.Fs.read_text("${pack_dir(home, pack)}/logs/launcher.log") ?? ""
+            }
+            good = good && said.contains("Tester joined the game")
+            std.tasks.sleep(std.time.millis(5_000)) ?? {}
+            said = std.sys.Fs.read_text("${pack_dir(home, pack)}/logs/launcher.log") ?? ""
+            // What the game wrote is kept, to be looked at after the pack is gone.
+            let kept = "${home}/kept/${pack}"
+            std.sys.Fs.make_dir_all(kept) ?? {}
+            copy_tree("${pack_dir(home, pack)}/logs", "${kept}/logs") ?? {}
+            std.sys.Stdio.eprintln("  logs kept in ${kept}")
+            for line in said.split("\n") { if line.contains(m.id) || line.contains("joined the game") || line.contains("[Marrow ERROR]") { std.sys.Stdio.eprintln("  log: ${line.trim()}") } }
+            // The game mounts a mod of the player's own from the pack's `.marrow/dev`, by its id.
+            let dev = [e.name.clone() for e in std.sys.Fs.list("${pack_dir(home, pack)}/.marrow/dev") ?? [] if e.name.starts_with("${m.id}.")]
+            std.sys.Stdio.eprintln("  mounted: ${dev}")
+            for line in told_by_game(home, pack, "logs", next).split("\n") { if line.contains(m.id) { std.sys.Stdio.eprintln("  marrow: ${line.trim()}") } }
+            good = good && !dev.is_empty() && !said.contains("[Marrow ERROR]") && !said.contains("quarantined")
+            let _ = ask.try_send(.Stop)
+            player.join()
+        }
+        let built = smith.last_good(home, m, next, GAME_LATEST)
+        if built is .Some(c) { std.sys.Stdio.eprintln("  built here: ${c.path}") }
+        assert good && last is .Ok(.Closed) && built is .Some(_)
     }
 }
 

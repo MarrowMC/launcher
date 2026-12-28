@@ -22,6 +22,25 @@ priv fn from_registry(s: Start) -> Start { Start { mods: [i.clone() for i in s.m
 
 priv fn stuck_on(id: str, a: game.Advice) -> Word { .Stuck { said: a.said.clone(), todo: a.todo.clone(), log: "", fix: .Without([id.clone()]) } }
 
+/// What is in the way when a mod the player is making is written for another Marrow than `marrow`,
+/// which the pack plays on. `out` is every release for its Minecraft, newest first. Building it
+/// anyway would only end in words from `marrow` about a line of its `marrow.blood`.
+priv fn own_too_new(own: Vec<smith.Made>, marrow: str, out: Vec<str>) -> Option<Word> {
+    let late = [m.clone() for m in own if !m.fits_marrow(marrow)]
+    if late.is_empty() { return .None }
+    let ids = [m.id.clone() for m in late]
+    let it = if late.len() == 1 { "it" } else { "them" }
+    let next = [v.clone() for v in out if !own.any({ m => !m.fits_marrow(v) })]
+    if next.is_empty() || !game.is_newer(next[0], marrow) {
+        let asks = late[0].unmet(marrow)
+        let range = if asks.is_empty() { "" } else { asks[0].clone() }
+        return .Some(.Stuck { said: "${late[0].name} is written for Marrow ${range}, and no such Marrow is out yet.", todo: "Change sdk in its marrow.blood to a Marrow that is out, or play without ${it}.", log: "", fix: .Without(ids) })
+    }
+    let from = [v.clone() for v in out if late[0].fits_marrow(v)]
+    let said = if late.len() == 1 { "${late[0].name} needs Marrow ${from[from.len() - 1]} or newer, and this pack plays on ${marrow}." } else { "${together([m.name.clone() for m in late])} need a newer Marrow than ${marrow}, which this pack plays on." }
+    .Some(.Stuck { said, todo: "Update this pack to Marrow ${next[0]}, or play without ${it}.", log: "", fix: .NewMarrow(next[0].clone()) })
+}
+
 /// What this mod needs a yes for and has none, as keys of `Pack.trusted`, and what of it reaches
 /// outside Minecraft. A yes was for what its folder asked for then, and no more.
 priv fn unasked(m: smith.Made, trusted: Vec<str>) -> (Vec<str>, Vec<str>) {

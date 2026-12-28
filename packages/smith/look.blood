@@ -22,6 +22,8 @@ priv const OUTSIDE: [str; 3] = ["Fs", "NetRaw", "Process"]
     pub kind: Kind
     /// Everything it asks the game for, without the dots: `Render`, `WorldWrite`, `Fs`.
     pub caps: Vec<str> = []
+    /// The releases of Marrow it and the mods built into it are written for, as ranges such as `^0.3.17`.
+    pub sdk: Vec<str> = []
     /// Its `marrow.blood` could not be read to the end, so it may ask for more than that.
     pub unclear: bool = false
     /// When a source of it was last saved, in nanoseconds since 1970. 0 when nobody can tell.
@@ -50,6 +52,21 @@ priv fn is_range(text: str) -> bool {
         if b == '*' || b == 'x' || b == 'X' || b == '^' || b == '~' || b == '=' || b == '>' || b == '<' || b == ',' || b == '|' { return true }
     }
     false
+}
+
+/// Whether this release of Marrow is one it is written for. `marrow` itself refuses the others, in
+/// words about the mod that are not about Marrow. A range nobody here can read is left to `marrow`.
+pub fn Made.fits_marrow(m: Made, marrow: str) -> bool { m.unmet(marrow).is_empty() }
+
+/// The ranges in `sdk` that this release of Marrow is not in.
+pub fn Made.unmet(m: Made, marrow: str) -> Vec<str> {
+    let have = semver.Version.parse(marrow) ?? return []
+    let out: Vec<str> = []
+    for range in m.sdk {
+        let want = semver.VersionReq.parse(range) ?? continue
+        if !want.matches(have) { out.push(range.clone()) }
+    }
+    move out
 }
 
 /// What it asks for that reaches outside Minecraft: files, the network or other programs. The page
@@ -110,6 +127,7 @@ priv fn read_made(dir: str, all: Vec<std.sys.DirEntry>, m: Manifest) -> Made nee
     let left = EDITED_MAX
     let edited = last_edit(dir, all, true, mut left)
     let caps = m.caps.clone()
+    let sdk: Vec<str> = if m.sdk.is_empty() { [] } else { [m.sdk.clone()] }
     let unclear = m.unclear
     if kind == .Several {
         let inside = list("${dir}/mods")
@@ -128,9 +146,10 @@ priv fn read_made(dir: str, all: Vec<std.sys.DirEntry>, m: Manifest) -> Made nee
             }
             unclear = unclear || one.unclear
             for c in one.caps { if !caps.contains(c) { caps.push(c.clone()) } }
+            if !one.sdk.is_empty() && !sdk.contains(one.sdk) { sdk.push(one.sdk.clone()) }
         }
     }
-    Made { dir: dir.clone(), id: m.id.clone(), name: if m.name.is_empty() { m.id.clone() } else { m.name.clone() }, version: m.version.clone(), games: m.games.clone(), kind, caps, unclear, edited }
+    Made { dir: dir.clone(), id: m.id.clone(), name: if m.name.is_empty() { m.id.clone() } else { m.name.clone() }, version: m.version.clone(), games: m.games.clone(), kind, caps, sdk, unclear, edited }
 }
 
 /// The manifest of the folder `dir`, which holds `all`.

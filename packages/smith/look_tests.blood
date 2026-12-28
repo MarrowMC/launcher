@@ -51,6 +51,12 @@ test "several mods that are built into one file are one" {
         save("w/mods/one/lib.blood", "", 8)?
         let all = look("w")
         assert all.len() == 1 && all[0].kind == .Several && all[0].id == "vessel" && !all[0].unclear && source_of(all[0]) == "w/mods" && all[0].edited == 8
+        assert look("w")[0].sdk.is_empty()
+        // What Marrow each of them is written for, the file they are built into is written for.
+        save("w/marrow.blood", "Mod { id: \"vessel\" sdk: \"^0.3.15\" mc: [\"26.4.1\"] }", 1)?
+        save("w/mods/one/marrow.blood", "Mod { id: \"one\" sdk: \"^0.3.17\" }", 1)?
+        save("w/mods/three/marrow.blood", "Mod { id: \"three\" sdk: \"^0.3.15\" }", 1)?
+        assert look("w")[0].sdk == ["^0.3.15", "^0.3.17"] && !look("w")[0].fits_marrow("0.3.16") && look("w")[0].fits_marrow("0.3.17")
         // A sub-mod manifest that cannot be parsed leaves the whole bundle unclear.
         save("w/mods/two/marrow.blood", "Mod { id: BAD caps: [.Process] }", 9)?
         assert look("w")[0].unclear
@@ -75,4 +81,14 @@ test "a mod says which Minecraft it is for" {
     assert !is_range("26.4-é") && is_range("^26.4-é")
     m.games = []
     assert !m.runs_on("26.4.1")
+}
+
+test "a mod says which Marrow it is written for, and a range nobody can read is left to marrow" {
+    let m = Made { dir: "", id: "a", name: "a", version: "1", games: ["26.4.1"], kind: .Mod, sdk: ["^0.3.17"] }
+    for (marrow, yes) in [("0.3.17", true), ("0.3.19", true), ("0.3.16", false), ("0.3.7", false), ("0.4.0", false), ("", true), ("nightly", true)] { assert m.fits_marrow(marrow) == yes }
+    assert m.unmet("0.3.7") == ["^0.3.17"] && m.unmet("0.3.19").is_empty()
+    m.sdk = []
+    assert m.fits_marrow("0.1.0")
+    m.sdk = ["not a range", "^0.3.15"]
+    assert m.fits_marrow("0.3.15") && !m.fits_marrow("0.3.14") && m.unmet("0.3.14") == ["^0.3.15"]
 }

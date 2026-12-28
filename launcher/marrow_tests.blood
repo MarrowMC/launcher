@@ -25,6 +25,44 @@ test "a pack keeps its Marrow until the player takes a newer one, and can go bac
     assert s.packs[0].marrow == "0.3.3" && s.marrow_next(s.packs[0]) == "0.3.10"
 }
 
+priv fn making(id: str, name: str, sdk: Vec<str>) -> smith.Made { smith.Made { dir: "/dev/${id}", id: id.clone(), name: name.clone(), version: "0.0.1", games: [GAME_LATEST.clone()], kind: .Mod, sdk: sdk.clone() } }
+
+test "a mod you are making that is written for a newer Marrow says so before it is built" {
+    let out: Vec<str> = ["0.3.19", "0.3.18", "0.3.17", "0.3.16", "0.3.15", "0.3.7"]
+    let dyson = making("dyson", "Dyson Cube", ["^0.3.17"])
+    let jade = making("jade", "Jade", ["^0.3.15"])
+    // It fits, or it does not say, and then it is built as before.
+    assert own_too_new([jade.clone(), dyson.clone()], "0.3.19", out) is .None
+    assert own_too_new([making("old", "Old", [])], "0.3.7", out) is .None
+    assert own_too_new([], "0.3.7", out) is .None
+    // Not the compiler's words about a line of its marrow.blood, but which Marrow it needs.
+    assert own_too_new([dyson.clone()], "0.3.16", out) is .Some(.Stuck { said, todo, fix, .. }) && said == "Dyson Cube needs Marrow 0.3.17 or newer, and this pack plays on 0.3.16." && todo == "Update this pack to Marrow 0.3.19, or play without it." && fix is .NewMarrow(v) && v == "0.3.19"
+    assert own_too_new([jade.clone(), dyson.clone()], "0.3.7", out) is .Some(.Stuck { said, todo, fix, .. }) && said == "Jade and Dyson Cube need a newer Marrow than 0.3.7, which this pack plays on." && todo == "Update this pack to Marrow 0.3.19, or play without them." && fix is .NewMarrow(v) && v == "0.3.19"
+    // The release it gets is the newest that suits all of them, also those that fit now.
+    let pinned = making("pinned", "Pinned", ["<0.3.19"])
+    assert own_too_new([pinned.clone(), dyson.clone()], "0.3.16", out) is .Some(.Stuck { fix, .. }) && fix is .NewMarrow(v) && v == "0.3.18"
+    // Written for a Marrow that is not out: no Marrow can help, only leaving it out.
+    assert own_too_new([making("ahead", "Ahead", ["^0.4.2"])], "0.3.19", out) is .Some(.Stuck { said, todo, fix, .. }) && said == "Ahead is written for Marrow ^0.4.2, and no such Marrow is out yet." && todo.starts_with("Change sdk in its marrow.blood") && fix is .Without(ids) && ids == ["ahead"]
+    assert own_too_new([dyson.clone()], "0.3.16", []) is .Some(.Stuck { fix, .. }) && fix is .Without(_)
+}
+
+test "one press puts the pack on the Marrow its own mod needs, and the one before stays a press away" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "Workshop", game: GAME_LATEST, marrow: "0.3.7" }], 1_000_000)
+    s.at = .Some(0)
+    s.newest.insert(GAME_LATEST.clone(), "0.3.19")
+    s.playing = .Some(Playing { id: "p1" })
+    s.hear(.Stuck { said: "Dyson Cube needs Marrow 0.3.17 or newer, and this pack plays on 0.3.7.", todo: "Update this pack to Marrow 0.3.19, or play without it.", log: "", fix: .NewMarrow("0.3.19") })
+    let fix = match s.trouble { .Some(t) => t.fix.clone(), .None => Fix.Nothing }
+    assert s.cure(s.packs[0], fix) == "Play with Marrow 0.3.19"
+    assert s.mend(0, fix) == "Workshop plays with Marrow 0.3.19 from now on."
+    assert s.packs[0].marrow == "0.3.19" && s.packs[0].marrow_was == "0.3.7" && s.unsaved.contains("p1")
+    // Once it is there, the key has nothing left to do, and never takes a pack back.
+    assert s.cure(s.packs[0], fix).is_empty() && s.cure(s.packs[0], Fix.NewMarrow("0.3.16")).is_empty() && s.mend(0, Fix.NewMarrow("0.3.16")).is_empty()
+    assert s.packs[0].marrow == "0.3.19"
+    // And the one it had is still a press away.
+    assert s.cure(s.packs[0], Fix.OldMarrow) == "Play with Marrow 0.3.7"
+}
+
 test "a mod that needs a newer Marrow than the pack has says so, and one press gives it that" {
     let s = State.open(sample(), [Pack { id: "p1", name: "Factory", game: GAME_LATEST, marrow: "0.3.8" }], 1_000_000)
     s.stocked = true

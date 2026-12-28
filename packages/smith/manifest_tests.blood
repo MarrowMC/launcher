@@ -9,6 +9,13 @@ test "a manifest is read whole, with comments, commas and fields nobody knows" {
     assert made_of("\u{feff}Mod { id: \"a\" }").id == "a"
 }
 
+test "the Marrow a mod is written for is read, wherever it stands" {
+    assert made_of("Mod {\n    id: \"jade\"\n    version: \"0.0.51\"\n    sdk: \"^0.3.15\"\n    namespaces: [\"jade\"]\n    mc: [\"26.4.1\"]\n    caps: [.Hud]\n}").sdk == "^0.3.15"
+    let late = made_of("Mod { id: \"a\" mc: [\"26.4.1\"] commands: [Command { name: \"x\", children: [Literal { name: \"y\" }] }] sdk: \"^0.3.17\" }")
+    assert late.sdk == "^0.3.17" && late.games == ["26.4.1"] && !late.unclear
+    assert made_of("Mod { id: \"a\" }").sdk.is_empty()
+}
+
 test "every kind of manifest is told apart, in the old way of saying it too" {
     for (text, kind) in [("Mod { id: \"a\" }", Kind.Mod), ("Library { id: \"a\" }", .Library), ("Kit { id: \"a\" }", .Library), ("Pack { id: \"a\" }", .Pack), ("Mod { id: \"a\" kind: .Library }", .Library), ("Mod { kind: .Kit id: \"a\" }", .Library)] {
         assert kind_of(made_of(text)) == kind

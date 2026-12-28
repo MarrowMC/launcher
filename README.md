@@ -30,7 +30,10 @@ that sign-in. Press "Always Allow". This stays so until Marrow is signed with an
 ## Making mods
 
 The launcher finds the mods you are working on and lists them in Browse, under Local. Put one in a pack, and Play builds it.
-While the game runs, saving a file builds it again and swaps the code in. New blocks, items and pictures need a
+Nothing has to be published to the registry first, and nobody has to merge anything: the build is made from your folder,
+on your computer, and kept in the launcher's own `made` folder.
+A pack keeps the Marrow it was first played with. When the `sdk` in your mod's `marrow.blood` asks for a newer one,
+Play says which Marrow it needs before building, and one press moves the pack to it. While the game runs, saving a file builds it again and swaps the code in. New blocks, items and pictures need a
 restart, and the launcher says so.
 
 It looks in your home folder, under `dev`, `code`, `projects`, `src`, `repos`, `source/repos`, `git`, `workspace`,
