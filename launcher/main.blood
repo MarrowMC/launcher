@@ -80,8 +80,10 @@ pub fn Args.again(a: Args) -> Vec<str> {
 priv fn relay_for(named: str) -> str { if named.is_empty() { RELAY } else if is_relay(named) { named.clone() } else { "" } }
 
 /// What the player is told of the relay they named. The program of players has no other place for it.
-priv fn relay_words(relay: str) -> str {
-    if is_relay(relay) { "Friends meet through ${relay} until Marrow closes." } else { "Nobody can join. --relay takes HOST:PORT, such as 192.0.2.1:4433." }
+priv fn relay_words(relay: str, enabled: bool = true) -> str {
+    if !is_relay(relay) { return "Nobody can join. --relay takes HOST:PORT, such as 192.0.2.1:4433." }
+    if !enabled { return "Play with friends is off in Settings, so --relay ${relay} is not active until you turn it on." }
+    "Friends meet through ${relay} until Marrow closes."
 }
 
 /// Whether `text` can name a relay. Whether one is there is only known by asking.
@@ -574,7 +576,7 @@ pub fn main() -> u8 {
         let s = State.open(known(art_dir(), root), move packs, now, true)
         s.unread = bad
         s.settings = read_settings(root)
-        if live && !a.relay.is_empty() && s.play_together() { s.note(relay_words(a.relay)) }
+        if live && !a.relay.is_empty() { s.note(relay_words(a.relay, s.play_together())) }
         s.way = way_in()
         s.newest = game.read_newest(last_answer(root, "runtime.json") ?? "")
         s.renewal.can = if self_exe.is_empty() { .Nowhere } else { can_renew() }

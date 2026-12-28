@@ -16,6 +16,7 @@ pub struct Sham {
     priv players: u64 = 1
     priv paused: bool = false
     priv share_to_lan: bool = false
+    priv ignores_escape: bool = false
     /// Every command it was given.
     priv told: Vec<str> = []
     /// One that says yes and does nothing, as the game does while a world loads.
@@ -94,7 +95,7 @@ pub fn Sham.answer_control(mut s: Sham, mut p: Plug) -> bool needs { std.sys.Net
         let body = "{\"ok\":true}"
         if text.starts_with("GET /state") {
             let server = if s.plays { "{\"tick\":${s.tick},\"player_count\":${s.players}}" } else { "null" }
-            let screen = if s.share_to_lan { "\"net.minecraft.client.gui.screens.ShareToLanScreen\"" } else if s.paused { "\"net.minecraft.client.gui.screens.PauseScreen\"" } else { "null" }
+            let screen = if s.share_to_lan { "\"net.minecraft.client.gui.screens.friends.FriendsListConfirmScreen\"" } else if s.paused { "\"net.minecraft.client.gui.screens.PauseScreen\"" } else { "null" }
             body = "{\"server\":${server},\"client\":{\"ready\":${s.plays},\"screen_class\":${screen}}}"
         } else { s.obey(text[cut + 4..].clone()) }
         reply = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n${body}"
@@ -110,6 +111,7 @@ priv const TOLD_OPEN: str = "/publish false "
 pub fn Sham.obey(mut s: Sham, body: str) needs { std.sys.Net } {
     s.told.push(body.clone())
     if body.contains("\"type\":\"key\"") && body.contains("\"escape\"") {
+        if s.ignores_escape { return }
         if s.share_to_lan { s.share_to_lan = false; s.paused = true }
         else if s.paused { s.paused = false }
         return
@@ -758,7 +760,11 @@ test "two workers on threads of their own meet, and only their channels are betw
                 if t.friend.s.visit is .Some(v) && v.step is .Offered && v.known { tell_it(mut t.friend.s, .Join) }
                 if t.host.s.asker() is .Some(_) { tell_it(mut t.host.s, .LetIn(true)) }
                 done = !where_to(t.friend).is_empty()
-                std.sys.Clock.sleep(std.time.millis(1))
+                    && t.friend.s.packs.len() == 1
+                    && !t.host.s.parties.is_empty()
+                    && t.host.s.parties[0].open
+                    && t.host.s.parties[0].friends.len() == 1
+                if !done { std.sys.Clock.sleep(std.time.millis(1)) }
             }
             ask1.close()
             ask2.close()
@@ -773,7 +779,12 @@ test "two workers on threads of their own meet, and only their channels are betw
         let _ = std.sync.Channel.into_vec(move calls2)
         let _ = std.sync.Channel.into_vec(move words1)
         let _ = std.sync.Channel.into_vec(move words2)
-        assert done && t.friend.s.packs.len() == 1 && t.host.s.parties[0].open && t.host.s.parties[0].friends.len() == 1
+        assert !where_to(t.friend).is_empty()
+        assert t.friend.s.packs.len() == 1
+        assert !t.host.s.parties.is_empty()
+        assert t.host.s.parties[0].open
+        assert t.host.s.parties[0].friends.len() == 1
+        assert done
         // Quitting shut the world, and what lets the friend in again is kept.
         assert t.game.told.len() >= 1 && read_kept("/host", "p1")? is .Some(k) && k.known.len() == 1
         t.close()
@@ -874,5 +885,104 @@ test "clicking Open to LAN inside a running world invites without restarting and
         tell_it(mut t.host.s, .LetIn(true))
         t.until("friend enters world") { t => !where_to(t.friend).is_empty() }
         t.close()
+    }
+}
+
+test "escape dismissal retries are capped when an invite screen ignores Escape" {
+    provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
+        set_out(["ember"])?
+        let t = table()?
+        t.host.plays()
+        t.game.plays = true
+        t.game.ignores_escape = true
+        t.game.share_to_lan = true
+        t.until("dismissal gives up after DISMISS_MAX attempts") { t =>
+            t.host.m.rooms.len() == 1 && !t.host.m.rooms[0].dismiss && !t.host.m.rooms[0].need_escape && t.game.told.filter({ cmd => cmd.contains("\"key\":\"escape\"") }).len() == DISMISS_MAX
+        }
+        // Keep polling while the screen stays open; no extra Escape should be posted.
+        let extra = std.sys.Clock.now() + 600 * MS_NS
+        while std.sys.Clock.now() < extra {
+            t.between.turn()
+            t.game.turn()
+            t.host.turn()
+        }
+        assert t.game.told.filter({ cmd => cmd.contains("\"key\":\"escape\"") }).len() == DISMISS_MAX
+        assert t.host.m.rooms[0].lan_seen && !t.host.m.rooms[0].dismiss
+        t.close()
+    }
+}
+
+test "a failed in-game invite is latched until the invite screen closes" {
+    provide { std.sys.MemFs, Sealed, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
+        set_out(["ember"])?
+        let game = Sham.open(pack_dir("/host", "p1"))?
+        let a = seat("/host", "Alex", [Pack { id: "p1", name: "Quiet Survival", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], "127.0.0.1:9")
+        a.plays()
+        game.plays = true
+        game.share_to_lan = true
+        let notices: u64 = 0
+        let deadline = std.sys.Clock.now() + 5 * SEC_NS
+        while notices == 0 && std.sys.Clock.now() < deadline {
+            game.turn()
+            a.s.sync_friends()
+            for c in a.s.take_calls() { a.m.hear(c) }
+            a.m.turn(MS_NS)
+            for w in std.mem.take(mut a.m.words) {
+                if w is .Unlinked { .. } { notices += 1 }
+                a.s.hear(w.clone())
+            }
+        }
+        assert notices == 1 && a.m.rooms.is_empty() && a.m.watch_seen
+        // Poll past two 500ms watch intervals while the screen stays open: must remain latched.
+        let quiet = std.sys.Clock.now() + 1_300 * MS_NS
+        while std.sys.Clock.now() < quiet {
+            game.turn()
+            a.s.sync_friends()
+            for c in a.s.take_calls() { a.m.hear(c) }
+            a.m.turn(MS_NS)
+            for w in std.mem.take(mut a.m.words) {
+                if w is .Unlinked { .. } { notices += 1 }
+                a.s.hear(w.clone())
+            }
+        }
+        assert notices == 1 && a.m.watch_seen
+        // Closing the invite screen clears the latch so opening it again retries once.
+        game.share_to_lan = false
+        let clear_by = std.sys.Clock.now() + 3 * SEC_NS
+        while a.m.watch_seen && std.sys.Clock.now() < clear_by {
+            game.turn()
+            a.m.turn(MS_NS)
+        }
+        assert !a.m.watch_seen
+        game.share_to_lan = true
+        let again_by = std.sys.Clock.now() + 3 * SEC_NS
+        while notices < 2 && std.sys.Clock.now() < again_by {
+            game.turn()
+            a.m.turn(MS_NS)
+            for w in std.mem.take(mut a.m.words) {
+                if w is .Unlinked { .. } { notices += 1 }
+                a.s.hear(w.clone())
+            }
+        }
+        assert notices == 2 && a.m.watch_seen
+        a.m.close()
+        game.close()
+    }
+}
+
+test "in-game invite screen is ignored when own mod is active or pack is unsigned" {
+    provide { std.sys.MemFs, Pocket, std.sys.Random.Live, std.sys.Net.Live } {
+        let g = std.json.decode<GameNow>("{\"server\":{\"tick\":10,\"player_count\":1},\"client\":{\"ready\":true,\"screen_class\":\"net.minecraft.client.gui.screens.friends.FriendsListConfirmScreen\"}}")?
+        assert g.is_invite_screen() && g.plays()
+        let k = Kept.make()?
+        // Unsigned pack (signed is .None): must not dismiss or schedule an in-game link.
+        let unsigned = Room { pack: "p1", kept: k.clone(), up: true, listens: true, signed: .None }
+        unsigned.heard(g.clone(), 100 * SEC_NS)
+        assert !unsigned.dismiss && !unsigned.need_escape && unsigned.link_due == 0 && !unsigned.link_in_game && !unsigned.lan_seen
+        // Own mod active (own is true) even with a signed pack: must not dismiss or schedule an in-game link.
+        let p = together.Pack.new(k.sign, k.id, "A", GAME_LATEST, [])?
+        let own_room = Room { pack: "p1", kept: move k, up: true, listens: true, own: true, signed: .Some(move p) }
+        own_room.heard(g, 100 * SEC_NS)
+        assert !own_room.dismiss && !own_room.need_escape && own_room.link_due == 0 && !own_room.link_in_game && !own_room.lan_seen
     }
 }

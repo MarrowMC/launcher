@@ -32,6 +32,8 @@ priv const AGAIN_FIRST: u64 = 2 * SEC_NS
 priv const AGAIN_MOST: u64 = 10 * SEC_NS
 /// A game that lost its way into the world is given this long to find it again.
 priv const GONE_IN: u64 = 3 * SEC_NS
+/// Maximum Escape attempts to dismiss an in-game invite screen before giving up.
+priv const DISMISS_MAX: u64 = 4
 
 /// What the game is being asked.
 @derive(Copy, Eq) pub enum GameAsk { State, Open, Door, Say, Key }
@@ -69,8 +71,9 @@ pub struct Room {
     priv spoken: Option<[u8; 32]> = .None
     /// One short line to show to the host in chat once back in the world.
     priv say_next: str = ""
-    /// Dismisses the vanilla LAN screen (and pause menu behind it) after an in-game invite.
+    /// Dismisses the in-game Friends screen (and pause menu behind it) after an in-game invite.
     priv dismiss: bool = false
+    priv dismiss_tries: u64 = 0
     priv need_escape: bool = false
     priv lan_seen: bool = false
     /// The question that is out.
@@ -163,16 +166,17 @@ pub struct Meeting {
     priv up: bool = false
     priv own: bool = false
     priv listens: bool = false
-    /// Watches the running game before any invite exists, so Open to LAN can invite directly.
+    /// Watches the running game before any invite exists, so the in-game Friends button invites directly.
     priv watch_out: Vec<Question> = []
     priv watch_next: u64 = 0
+    priv watch_seen: bool = false
     /// When the relay last answered anybody here.
     priv met_at: u64 = 0
     /// What there is to say.
     pub words: Vec<Word> = []
 }
 
-pub fn Meeting.open(home: str, relay: str) -> Meeting needs { std.sys.Fs } {
+pub fn Meeting.open(home: str, relay: str) -> Meeting {
     Meeting { home: home.clone(), relay_name: relay.clone(), friends: Friends {} }
 }
 
@@ -311,6 +315,7 @@ pub fn Room.runs(mut r: Room, home: str, up: bool, listens: bool, own: bool, now
     r.own = own
     r.paused = false
     r.dismiss = false
+    r.dismiss_tries = 0
     r.need_escape = false
     r.lan_seen = false
     r.say_next = ""
@@ -421,19 +426,28 @@ pub fn Room.heard(mut r: Room, g: GameNow, now: u64) needs { std.sys.Net } {
     r.next = now + if r.told && !r.open { LOOK_EVERY / 4 } else { LOOK_EVERY }
     let in_lan = g.is_invite_screen()
     r.paused = g.is_paused() || in_lan
-    if !in_lan && !g.is_paused() { r.dismiss = false }
-    if in_lan && !r.lan_seen && g.plays() {
+    let can_invite = !r.own && r.signed is .Some(_)
+    if (!in_lan && !g.is_paused()) || !can_invite { r.dismiss = false; r.dismiss_tries = 0 }
+    if can_invite && in_lan && !r.lan_seen && g.plays() {
         r.lan_seen = true
         r.dismiss = true
+        r.dismiss_tries = 1
         r.need_escape = true
         r.link_due = now + LINK_IN
         r.link_in_game = true
         r.next = now
-    } else if r.dismiss && in_lan {
-        r.need_escape = true
-        r.next = now
+    } else if can_invite && r.dismiss && in_lan {
+        if r.dismiss_tries < DISMISS_MAX {
+            r.dismiss_tries += 1
+            r.need_escape = true
+            r.next = now
+        } else {
+            r.dismiss = false
+            r.dismiss_tries = 0
+        }
     } else if r.dismiss && g.is_paused() {
         r.dismiss = false
+        r.dismiss_tries = 0
         r.need_escape = true
         r.next = now
     }
@@ -802,18 +816,24 @@ pub fn Meeting.invite(mut m: Meeting, id: str, shared: Option<Shared>, now: u64,
     }
     if m.playing == id && m.up { m.rooms[i].runs(m.home, true, m.listens, m.own, now) }
     if in_game {
-        m.rooms[i].dismiss = true
-        m.rooms[i].need_escape = true
         m.rooms[i].lan_seen = true
-        m.rooms[i].link_in_game = true
+        if !m.rooms[i].own && m.rooms[i].signed is .Some(_) {
+            m.rooms[i].dismiss = true
+            m.rooms[i].dismiss_tries = 1
+            m.rooms[i].need_escape = true
+            m.rooms[i].link_in_game = true
+            m.rooms[i].link_due = now + LINK_IN
+        }
+    } else {
+        m.rooms[i].link_due = now + LINK_IN
     }
-    m.rooms[i].link_due = now + LINK_IN
 }
 
-/// Watches the running game before any invite exists, so Open to LAN invites in one click without restarting.
+/// Watches the running game before any invite exists, so the in-game Friends button invites without restarting.
 priv fn Meeting.watch_game(mut m: Meeting, now: u64) needs { account.Secrets, std.sys.Fs, std.sys.Net, std.sys.Random } {
     if !m.watches_game() {
         close_question(mut m.watch_out)
+        m.watch_seen = false
         return
     }
     if !m.watch_out.is_empty() {
@@ -823,7 +843,10 @@ priv fn Meeting.watch_game(mut m: Meeting, now: u64) needs { account.Secrets, st
         m.watch_next = now + LOOK_EVERY / 2
         if got is .Said(text) {
             let g = (try std.json.decode<GameNow>(text)).ok() ?? GameNow {}
-            if g.is_invite_screen() && g.plays() {
+            if !g.is_invite_screen() {
+                m.watch_seen = false
+            } else if !m.watch_seen && g.plays() {
+                m.watch_seen = true
                 let pack = m.playing.clone()
                 let shared = m.playing_shared.clone()
                 m.invite(pack, shared, now, true)
@@ -949,6 +972,7 @@ pub fn Meeting.hear(mut m: Meeting, c: Called) needs { account.Secrets, std.sys.
         m.enabled = on
         if !on {
             close_question(mut m.watch_out)
+            m.watch_seen = false
             m.leave()
             for i in 0..m.rooms.len() { m.rooms[i].part(m.home); m.save(i) }
             m.rooms.clear()
@@ -983,7 +1007,7 @@ pub fn Meeting.hear(mut m: Meeting, c: Called) needs { account.Secrets, std.sys.
             for b in back { m.join(b) }
         }
         .Game { pack, up, own, listens } => {
-            if !up || pack != m.playing { close_question(mut m.watch_out) }
+            if !up || pack != m.playing { close_question(mut m.watch_out); m.watch_seen = false }
             m.playing = pack.clone()
             m.playing_shared = if up { c.shared.clone() } else { .None }
             m.up = up
@@ -1109,6 +1133,7 @@ pub fn Meeting.wait(mut m: Meeting, most: u64) needs { std.sys.Poll, std.sys.Clo
 /// Says goodbye to everybody and keeps what is to be kept.
 pub fn Meeting.close(mut m: Meeting) needs { account.Secrets, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
     close_question(mut m.watch_out)
+    m.watch_seen = false
     m.leave()
     for i in 0..m.rooms.len() { m.rooms[i].part(m.home); m.save(i) }
     m.rooms.clear()
