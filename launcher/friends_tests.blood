@@ -137,17 +137,29 @@ test "a pack that is deleted has no friends any more, and is nobody else's" {
     assert s.parties.is_empty() && s.bonds.is_empty() && s.calls.len() == 2 && s.calls[0] is .Uninvite(a) && a == "p1" && s.calls[1] is .Unbind(b) && b == "p2"
 }
 
-test "the game that already runs has to start again before friends can come" {
+test "a game started with play with friends on can invite without restarting, while one started while off still asks to restart" {
     let s = with_friends()
     s.start_at(0)
+    assert s.starts.len() == 1 && s.starts[0].friends && s.listens
     s.hear(.Speaking)
     tell_it(mut s, .Invite)
     s.sync_friends()
-    assert s.parties[0].owed == "It was started before you invited anybody."
-    tell_it(mut s, .PlayTogether)
-    assert s.stop_game && s.again == "p1"
-    s.hear(.Closed)
-    assert s.starts.len() == 2 && s.starts[1].friends && !s.starts[0].friends && s.parties[0].owed.is_empty()
+    assert s.parties.len() == 1 && s.parties[0].owed.is_empty()
+    // Edge case: started while Play Together was off, then Play Together turned on mid-session.
+    let s2 = State.open(sample(), [Pack { id: "p1", name: "Quiet Survival", game: GAME_LATEST }], 1_000_000)
+    s2.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Alex" }] }
+    s2.play_pack(0)
+    s2.start_at(0)
+    assert s2.starts.len() == 1 && !s2.starts[0].friends && !s2.listens
+    s2.hear(.Speaking)
+    tell_it(mut s2, .Together(true))
+    tell_it(mut s2, .Invite)
+    s2.sync_friends()
+    assert s2.parties[0].owed == "It was started before you invited anybody."
+    tell_it(mut s2, .PlayTogether)
+    assert s2.stop_game && s2.again == "p1"
+    s2.hear(.Closed)
+    assert s2.starts.len() == 2 && s2.starts[1].friends && !s2.starts[0].friends && s2.parties[0].owed.is_empty()
 }
 
 test "the second half of a double click neither stops a visit nor allows what has just come up" {

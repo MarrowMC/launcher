@@ -15,6 +15,7 @@ pub struct Sham {
     priv tick: u64 = 100
     priv players: u64 = 1
     priv paused: bool = false
+    priv share_to_lan: bool = false
     /// Every command it was given.
     priv told: Vec<str> = []
     /// One that says yes and does nothing, as the game does while a world loads.
@@ -93,7 +94,8 @@ pub fn Sham.answer_control(mut s: Sham, mut p: Plug) -> bool needs { std.sys.Net
         let body = "{\"ok\":true}"
         if text.starts_with("GET /state") {
             let server = if s.plays { "{\"tick\":${s.tick},\"player_count\":${s.players}}" } else { "null" }
-            body = "{\"server\":${server},\"client\":{\"ready\":${s.plays},\"screen_class\":${if s.paused { "\"net.minecraft.client.gui.screens.PauseScreen\"" } else { "null" }}}}"
+            let screen = if s.share_to_lan { "\"net.minecraft.client.gui.screens.ShareToLanScreen\"" } else if s.paused { "\"net.minecraft.client.gui.screens.PauseScreen\"" } else { "null" }
+            body = "{\"server\":${server},\"client\":{\"ready\":${s.plays},\"screen_class\":${screen}}}"
         } else { s.obey(text[cut + 4..].clone()) }
         reply = "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n${body}"
     }
@@ -107,7 +109,12 @@ priv const TOLD_OPEN: str = "/publish false "
 
 pub fn Sham.obey(mut s: Sham, body: str) needs { std.sys.Net } {
     s.told.push(body.clone())
-    if s.deaf || s.paused { return }
+    if body.contains("\"type\":\"key\"") && body.contains("\"escape\"") {
+        if s.share_to_lan { s.share_to_lan = false; s.paused = true }
+        else if s.paused { s.paused = false }
+        return
+    }
+    if s.deaf || s.paused || s.share_to_lan { return }
     if body.contains("/unpublish") { s.shut_world(); return }
     let at = (try body.find(TOLD_OPEN)).ok() ?? return
     let rest = body[at + TOLD_OPEN.len()..].clone()
@@ -811,5 +818,61 @@ test "the meeting worker stays idle while play with friends is off, and activate
         a.turn()
         assert a.m.is_idle() && a.m.rooms.is_empty() && a.s.parties.is_empty()
         a.m.close()
+    }
+}
+
+test "inviting from the launcher while already in a world opens it without restarting" {
+    provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
+        set_out(["ember"])?
+        let t = table()?
+        // Host starts Minecraft and enters a world BEFORE ever clicking Invite.
+        t.host.plays()
+        t.game.plays = true
+        t.host.turn()
+        assert t.host.s.listens && t.host.s.parties.is_empty() && t.host.m.rooms.is_empty() && t.host.m.relay is .None
+        // Click Invite while already in the world: no restart needed, link copied, world opens immediately.
+        tell_it(mut t.host.s, .Invite)
+        assert t.host.s.parties.len() == 1 && t.host.s.parties[0].owed.is_empty()
+        t.until("link, open world, and chat confirmation without restart") { t =>
+            t.host.copied.len() == 1 && t.host.s.parties[0].open && t.game.told.any({ cmd => cmd.contains("Invite link copied.") })
+        }
+        assert t.host.s.parties[0].owed.is_empty() && t.game.told.any({ cmd => cmd.contains("/publish false ") })
+        // Friend joins the already-running world directly.
+        t.friend.s.follow(t.host.copied[0])
+        t.until("friend looked") { t => t.friend.s.visit is .Some(v) && v.known }
+        tell_it(mut t.friend.s, .Join)
+        t.until("host asked") { t => t.host.s.asker() is .Some(_) }
+        tell_it(mut t.host.s, .LetIn(true))
+        t.until("friend ready to enter") { t => !where_to(t.friend).is_empty() }
+        assert t.friend.s.packs.len() == 1 && t.friend.s.packs[0].name.contains("Quiet Survival")
+        t.close()
+    }
+}
+
+test "clicking Open to LAN inside a running world invites without restarting and returns to the game" {
+    provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
+        set_out(["ember"])?
+        let t = table()?
+        // Host starts Minecraft and enters a world BEFORE ever inviting.
+        t.host.plays()
+        t.game.plays = true
+        t.host.turn()
+        assert t.host.s.parties.is_empty() && t.host.m.rooms.is_empty() && t.host.m.relay is .None
+        // Host opens Pause -> Open to LAN inside Minecraft.
+        t.game.share_to_lan = true
+        t.until("in-game invite dismisses LAN screen, copies link, opens world, and confirms in chat") { t =>
+            !t.game.share_to_lan && !t.game.paused && t.host.copied.len() == 1 && t.host.s.parties.len() == 1 && t.host.s.parties[0].open && t.game.told.any({ cmd => cmd.contains("Invite link copied.") })
+        }
+        assert t.host.s.parties[0].owed.is_empty()
+        assert t.game.told.any({ cmd => cmd.contains("\"key\":\"escape\"") })
+        assert t.game.told.any({ cmd => cmd.contains("/publish false ") })
+        // Friend uses the link copied from in-game and enters the running world.
+        t.friend.s.follow(t.host.copied[0])
+        t.until("friend looked") { t => t.friend.s.visit is .Some(v) && v.known }
+        tell_it(mut t.friend.s, .Join)
+        t.until("host asked") { t => t.host.s.asker() is .Some(_) }
+        tell_it(mut t.host.s, .LetIn(true))
+        t.until("friend enters world") { t => !where_to(t.friend).is_empty() }
+        t.close()
     }
 }

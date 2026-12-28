@@ -74,9 +74,9 @@ pub enum Word {
     Stocked(Vec<store.Stock>)
     /// Mods the pack is being played without, because nobody has built them yet.
     Without(Vec<str>)
-    /// There is an invite, and this is its link. `fresh` when it takes the place of another one, and
-    /// `reached` when friends can use it now.
-    Linked { pack: str, key: str, link: str, fresh: bool, reached: bool }
+    /// There is an invite, and this is its link. `fresh` when it takes the place of another one,
+    /// `reached` when friends can use it now, and `in_game` when asked from inside the running game.
+    Linked { pack: str, key: str, link: str, fresh: bool, reached: bool, in_game: bool = false }
     /// There is none, and why.
     Unlinked { pack: str, said: str }
     /// Something could not be kept. Nothing else stops for it.
@@ -477,7 +477,7 @@ priv fn State.take_in(mut s: State, move w: Word) {
             s.visit_fetches(n, done, total)
             for i in 0..s.coming.len() { if s.coming[i].n == n { s.coming[i].done = done; s.coming[i].total = total } }
         }
-        .Linked { pack, key, link, fresh, reached } => s.link_came(pack, key, link, fresh, reached)
+        .Linked { pack, key, link, fresh, reached, in_game } => s.link_came(pack, key, link, fresh, reached, in_game)
         .Unlinked { pack, said } => {
             s.parties.retain { p => p.pack != pack || !p.key.is_empty() }
             s.note(said)
@@ -1114,8 +1114,8 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     }
     s.playing = .Some(Playing { id: id.clone(), since: s.now })
     s.tried = s.packs[ix].items.clone()
-    let with_friends = s.play_together() && s.party(id) is .Some(_)
     let with_visits = s.play_together() && s.bond(id) is .Some(_)
+    let with_friends = s.play_together() && !with_visits
     s.listens = with_friends
     if s.play_together() { s.owe(ix) }
     s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted, trusted_at, agreed, approved, lent: s.packs[ix].lent.clone(), waived: s.packs[ix].waived.clone(), friends: with_friends, visits: with_visits, into })

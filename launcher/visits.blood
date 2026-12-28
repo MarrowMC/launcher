@@ -76,8 +76,18 @@ pub fn State.restart(mut s: State, move into: Into) {
 // The player's own packs.
 
 /// There is a link now, so it can be copied.
-pub fn State.link_came(mut s: State, pack: str, key: str, link: str, fresh: bool, reached: bool) {
-    let .Some(i) = s.party(pack) else { return }
+pub fn State.link_came(mut s: State, pack: str, key: str, link: str, fresh: bool, reached: bool, in_game: bool = false) {
+    if !s.play_together() { return }
+    let i = match s.party(pack) {
+        .Some(at) => at
+        .None => {
+            if !in_game { return }
+            let .Some(ix) = s.packs.find_index({ p => p.id == pack }) else { return }
+            s.parties.push(Party { pack: pack.clone() })
+            s.owe(ix)
+            s.parties.len() - 1
+        }
+    }
     s.parties[i].key = key.clone()
     s.to_copy = .Some(link.clone())
     let own = match s.packs.find_index({ p => p.id == pack }) { .Some(ix) => [it.name.clone() for it in s.packs[ix].made() if it.on], .None => [] }
@@ -89,7 +99,17 @@ pub fn State.link_came(mut s: State, pack: str, key: str, link: str, fresh: bool
 
 /// Takes in who is there and who asks.
 pub fn State.crowd(mut s: State, pack: str, friends: Vec<Friend>, asking: Vec<Friend>, open: bool, hidden: bool, needs: str) {
-    let .Some(i) = s.party(pack) else { return }
+    if !s.play_together() { return }
+    let i = match s.party(pack) {
+        .Some(at) => at
+        .None => {
+            if !(s.playing is .Some(p) && p.id == pack) { return }
+            let .Some(ix) = s.packs.find_index({ q => q.id == pack }) else { return }
+            s.parties.push(Party { pack: pack.clone() })
+            s.owe(ix)
+            s.parties.len() - 1
+        }
+    }
     s.parties[i].friends = friends.clone()
     s.parties[i].asking = asking.clone()
     s.parties[i].open = open
