@@ -105,10 +105,10 @@ test "what only players need is left out of a server, unless a mod it keeps come
     assert [i.id.clone() for i in h.client] == ["bloodstream"] && h.own == ["Lantern"]
 }
 
-test "a second press on Make server is ignored until the first finishes, and free_zip skips .part" {
-    let s = opened([Pack { id: "p1", name: "Mine", game: GAME_LATEST.clone() }, Pack { id: "p2", name: "Other", game: GAME_LATEST.clone() }])
-    s.go(.Share)
-    let host = page_id().child("share").child("all").child("host")
+test "a second press on Server pack is ignored until the first finishes, and free_zip skips .part" {
+    let s = opened([Pack { id: "p1", name: "Mine", game: GAME_LATEST.clone(), items: [item("ember")] }, Pack { id: "p2", name: "Other", game: GAME_LATEST.clone(), items: [item("ember")] }])
+    s.show_pack(0)
+    let host = page_id().child("head").child("line")
     let before = plain_scene(s)
     let key_rect = before.rect_of(host.child("server"))
     assert key_rect is .Some(_) && before.rect_of(host.child("busy")) is .None
@@ -125,6 +125,7 @@ test "a second press on Make server is ignored until the first finishes, and fre
     s.at = .Some(1)
     send(mut s, .MakeServer)
     assert !s.errands.any({ e => e is .Host(_) })
+    s.at = .Some(0)
 
     // A failure clears the guard and allows trying again.
     s.hosted(false, PLAY_FIRST)
@@ -146,4 +147,21 @@ test "a second press on Make server is ignored until the first finishes, and fre
         std.sys.write_text("dl/Mine server.zip.part", "half")?
         assert free_zip("dl", "Mine server") == "dl/Mine server 2.zip"
     }
+}
+
+test "Server pack is on the pack's own page beside Share, and Share does not offer it" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] }], 1_000_000)
+    s.show_pack(0)
+    let line = page_id().child("head").child("line")
+    let w = plain_scene(s)
+    assert w.rect_of(line.child("server")) is .Some(r) && w.rect_of(line.child("share")) is .Some(share) && r.x + r.w <= share.x
+    // A pack with nothing in it has nothing to host.
+    let none = State.open(sample(), [Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
+    none.show_pack(0)
+    assert plain_scene(none).rect_of(line.child("server")) is .None
+    s.go(.Share)
+    let all = page_id().child("share").child("all")
+    let shared = plain_scene(s)
+    assert shared.rect_of(all.child("keys").child("link")) is .Some(_) || shared.rect_of(all.child("keys").child("none")) is .Some(_)
+    assert shared.rect_of(all.child("host")) is .None
 }
