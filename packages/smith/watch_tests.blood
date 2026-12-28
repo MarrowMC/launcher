@@ -68,6 +68,24 @@ test "pictures reach the game where Marrow can, and are asked a restart for wher
     assert saw_all(mut d, Change { kit: true }, 13_000) == [.NeedsRestart { why: LOOKS_WHY }]
 }
 
+test "a new block or key ends the build and asks for a restart" {
+    let d = working()
+    provide { std.sys.MemFs } {
+        // Lines as Marrow writes them since the change that brought them (deb0d20).
+        let block = "{\"ok\":false,\"event\":\"restart_required\",\"reloaded\":false,\"restart_required\":true,\"kept_previous\":true,\"forced\":false,\"mods\":[\"glint\"],\"added\":[\"block:glint:second\",\"keybind:glint:dash\"],\"removed\":[],\"needs_restart\":[\"block:glint:second\",\"keybind:glint:dash\"],\"reason\":\"r\"}"
+        assert hear(block, coords()) == .Restart(CONTENT_WHY)
+        assert hear(std.json.encode(Line { event: "restart_required", needs_restart: ["keybind:glint:dash"] }), coords()) == .Restart(KEYS_WHY)
+        assert hear(std.json.encode(Line { event: "restart_required" }), coords()) == .Restart(CONTENT_WHY)
+        // Swapped all the same, which it says next.
+        assert hear(std.json.encode(Line { event: "restart_required", ok: true, needs_restart: ["item:glint:rod"] }), coords()) == .Nothing
+        assert saw_all(mut d, code_at(10_000), 10_200) == [.Building]
+        assert heard_all(mut d, hear(block, coords()), 10_400) == [.NeedsRestart { why: CONTENT_WHY }]
+    }
+    // Without the block again, the next save is swapped and counted from itself.
+    assert d.saves.is_empty() && saw_all(mut d, code_at(20_000), 20_200) == [.Building]
+    assert heard_all(mut d, .Swapped { build_ms: 1_500 }, 22_000) == [.Swapped { ms: 2_000 }]
+}
+
 test "a save is counted from when it was made" {
     let d = working()
     assert saw_all(mut d, code_at(10_000), 10_250) == [.Building]
