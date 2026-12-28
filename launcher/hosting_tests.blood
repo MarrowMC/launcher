@@ -104,3 +104,46 @@ test "what only players need is left out of a server, unless a mod it keeps come
     assert [i.id.clone() for i in h.mods] == ["bloodstream", "jei", "rift", "ember"]
     assert [i.id.clone() for i in h.client] == ["bloodstream"] && h.own == ["Lantern"]
 }
+
+test "a second press on Make server is ignored until the first finishes, and free_zip skips .part" {
+    let s = opened([Pack { id: "p1", name: "Mine", game: GAME_LATEST.clone() }, Pack { id: "p2", name: "Other", game: GAME_LATEST.clone() }])
+    s.go(.Share)
+    let host = page_id().child("share").child("all").child("host")
+    let before = plain_scene(s)
+    let key_rect = before.rect_of(host.child("server"))
+    assert key_rect is .Some(_) && before.rect_of(host.child("busy")) is .None
+
+    send(mut s, .MakeServer)
+    assert s.making_server && [1u64 for e in s.errands if e is .Host(_)].len() == 1
+    // A second press while queued, or after a worker has taken it and another pack is open, adds none.
+    send(mut s, .MakeServer)
+    assert [1u64 for e in s.errands if e is .Host(_)].len() == 1
+    let during = plain_scene(s)
+    assert during.rect_of(host.child("server")) is .None && during.rect_of(host.child("busy")) == key_rect
+    assert words_of(during, host.child("busy").child("words")) == "Making"
+    s.errands.clear()
+    s.at = .Some(1)
+    send(mut s, .MakeServer)
+    assert !s.errands.any({ e => e is .Host(_) })
+
+    // A failure clears the guard and allows trying again.
+    s.hosted(false, PLAY_FIRST)
+    assert !s.making_server && note(s) == PLAY_FIRST
+    assert plain_scene(s).rect_of(host.child("server")) is .Some(_)
+    send(mut s, .MakeServer)
+    assert s.making_server && [1u64 for e in s.errands if e is .Host(_)].len() == 1
+
+    // A finished export also clears the guard and allows another.
+    s.errands.clear()
+    s.hosted(true, "Server saved.")
+    assert !s.making_server && note(s) == "Server saved."
+    send(mut s, .MakeServer)
+    assert s.making_server && [1u64 for e in s.errands if e is .Host(_)].len() == 1
+
+    // An unfinished .part file keeps its name from being picked again.
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("dl")?
+        std.sys.write_text("dl/Mine server.zip.part", "half")?
+        assert free_zip("dl", "Mine server") == "dl/Mine server 2.zip"
+    }
+}

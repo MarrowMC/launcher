@@ -66,6 +66,8 @@ pub enum News {
     Say(str)
     /// Something did not work, or cannot be done.
     Wrong(str)
+    /// How making a server .zip went.
+    Hosted { ok: bool, text: str }
     /// A log, ready to be copied.
     Log(str)
     /// Outcome of opening a GitHub issue form, with a redacted log to copy when it was trimmed.
@@ -833,9 +835,9 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
             .Host(h) => match host_pack(home, dir, h) {
                 .Zip { path, kept } => {
                     reveal(path)
-                    .Say(hosted_words(h, kept))
+                    .Hosted { ok: true, text: hosted_words(h, kept) }
                 }
-                .Not(why) => .Wrong(why.clone())
+                .Not(why) => .Hosted { ok: false, text: why.clone() }
             }
             .Worlds(id) => .Lives { id: id.clone(), worlds: find_places(home, id) }
             .Saves(id) => .Saved { id: id.clone(), own: find_own_saves(home, id, SAVES_MAX), others: find_elsewhere(home, ordinary_game(), id) }
