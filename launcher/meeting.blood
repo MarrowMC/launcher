@@ -355,7 +355,7 @@ pub fn Room.look(mut r: Room, home: str, me: str, now: u64) needs { std.sys.Net,
         if ask_control(c, "POST", "/act", "{\"type\":\"key\",\"key\":\"escape\"}", now + ANSWER_IN) is .Some(q) { r.out.push(move q) }
         return
     }
-    if is_player(me) && r.tick > 0 && !r.paused && !r.lan_seen && !r.say_next.is_empty() && read_control(pack_dir(home, r.pack)) is .Some(c) {
+    if is_player(me) && r.tick > 0 && !r.paused && !r.lan_seen && !r.tell_open && !r.say_next.is_empty() && read_control(pack_dir(home, r.pack)) is .Some(c) {
         let line = std.mem.take(mut r.say_next)
         r.asked = .Say
         if ask_control(c, "POST", "/act", say_in_game(me, line), now + ANSWER_IN) is .Some(q) { r.out.push(move q) }
@@ -419,7 +419,7 @@ priv fn say_in_game(to: str, line: str) -> str {
 pub fn Room.heard(mut r: Room, g: GameNow, now: u64) needs { std.sys.Net } {
     r.heard_at = now
     r.next = now + if r.told && !r.open { LOOK_EVERY / 4 } else { LOOK_EVERY }
-    let in_lan = g.is_share_to_lan()
+    let in_lan = g.is_invite_screen()
     r.paused = g.is_paused() || in_lan
     if !in_lan && !g.is_paused() { r.dismiss = false }
     if in_lan && !r.lan_seen && g.plays() {
@@ -823,7 +823,7 @@ priv fn Meeting.watch_game(mut m: Meeting, now: u64) needs { account.Secrets, st
         m.watch_next = now + LOOK_EVERY / 2
         if got is .Said(text) {
             let g = (try std.json.decode<GameNow>(text)).ok() ?? GameNow {}
-            if g.is_share_to_lan() && g.plays() {
+            if g.is_invite_screen() && g.plays() {
                 let pack = m.playing.clone()
                 let shared = m.playing_shared.clone()
                 m.invite(pack, shared, now, true)
@@ -1038,12 +1038,12 @@ pub fn Meeting.turn(mut m: Meeting, most: u64) needs { account.Secrets, std.sys.
         for r in mut m.rooms { r.tell(m.n, !m.me.is_empty(), now, mut m.words) }
         return
     }
-    if !m.rooms.is_empty() || !m.roads.is_empty() { m.find(now) }
     let busy = false
     if m.watches_game() {
         m.watch_game(now)
         busy = busy || !m.watch_out.is_empty()
     }
+    if !m.rooms.is_empty() || !m.roads.is_empty() { m.find(now) }
     for i in 0..m.rooms.len() {
         // The address is hidden, or shown, from when nobody plays there any more. Friends who only wait
         // are let go, and their launchers come back by themselves.
