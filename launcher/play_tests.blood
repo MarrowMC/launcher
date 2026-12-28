@@ -735,14 +735,92 @@ test "one press on the first page makes the pack, with its shader, and goes on t
 test "the first pack installed on the page of packs is there at once" {
     let s = State.open(lit_shop(), [], 1_000_000)
     let at = s.catalogue.find("starter", true) ?? 99
-    let list = page_id().child("packs")
+    let late = s.catalogue.find("late", true) ?? 99
+    let list = page_id().child("packs").child("list")
     tell_it(mut s, .Packs)
-    assert plain_scene(s).rect_of(list.child("ready")) is .Some(_)
+    assert s.rack == [Rack.Empty, .ReadyHead, .Ready(at), .Ready(late)]
+    let before = plain_scene(s)
+    assert before.rect_of(list.index(0).child("empty")) is .Some(_) && before.rect_of(list.index(1).child("ready_head")) is .Some(_)
     tell_it(mut s, .AddEntry(at))
     s.found_out("starter", true, false)
     assert s.packs.len() == 1 && s.page is .Packs && s.shelf == [0]
+    // The installed pack moves up to the player's own, and the other offered pack stays below.
+    assert s.rack == [Rack.Own(0), .ReadyHead, .Ready(late)]
     let w = plain_scene(s)
-    assert w.rect_of(list.child("none")) is .None && w.rect_of(list.child("list")) is .Some(_)
+    assert w.rect_of(page_id().child("packs").child("none")) is .None && w.rect_of(list.index(0).child("pack").index(0)) is .Some(_) && w.rect_of(list.index(1).child("ready_head")) is .Some(_)
+}
+
+test "making a new pack keeps starter packs on Packs, and Back returns to where it began" {
+    let c = sample()
+    let starter = c.find("starter", true) ?? 99
+    let late = c.find("late", true) ?? 99
+    c.entries[starter].official = true
+    let s = State.open(move c, [], 1_000_000)
+    // First-run Play names the starter pack, says there are no packs yet, and opens its page.
+    let home = plain_scene(s)
+    let words = page_id().child("home").child("words")
+    assert words_of(home, words.child("intro").child("kind")) == "No packs yet · Starter pack"
+    assert words_of(home, words.child("intro").child("title")) == "Starter"
+    assert words_of(home, words.child("say").child("meta")) == "by Lowlight · 2 mods · Minecraft ${GAME_LATEST}"
+    home.input_with(mut s, .Activate { id: words.child("also").child("about") }, paint, react)
+    assert s.page == .Mod(starter)
+    tell_it(mut s, .Back)
+    assert s.page is .Home
+
+    // Creating a pack from Play opens it on Mods, and Packs still lists the official starter pack below it.
+    tell_it(mut s, .NewPack)
+    assert s.page is .Pack && s.tab is .Mods && s.packs.len() == 1
+    tell_it(mut s, .Back)
+    assert s.page is .Home
+    tell_it(mut s, .Packs)
+    assert s.offered_packs() == [starter] && !s.offered_packs().contains(late)
+    assert s.rack == [Rack.Own(0), .ReadyHead, .Ready(starter)]
+    let packs = plain_scene(s)
+    let head = page_id().child("packs").child("list").index(1).child("ready_head").child("line")
+    assert words_of(packs, head.child("words")) == "Starter packs"
+    assert words_of(packs, head.child("note")) == "Not installed"
+    packs.input_with(mut s, .Activate { id: head.child("browse") }, paint, react)
+    assert s.page is .Browse && s.sort is .Packs
+
+    // Creating a pack from Packs returns to Packs on Back; installing the only official pack hides
+    // the section instead of substituting a community pack.
+    tell_it(mut s, .Packs)
+    s.tab = .Setup
+    tell_it(mut s, .NewPack)
+    assert s.page is .Pack && s.tab is .Mods && s.packs.len() == 2
+    tell_it(mut s, .Back)
+    assert s.page is .Packs
+    tell_it(mut s, .Steady(s.hurried))
+    tell_it(mut s, .AddEntry(starter))
+    s.found_out("starter", true, false)
+    assert s.offered_packs().is_empty() && !s.rack.contains(.ReadyHead)
+
+    // Deleting the starter pack offers it again; deleting the rest returns to the empty first run.
+    let made = s.made_from(starter) ?? 99
+    s.show_pack(made)
+    tell_it(mut s, .DeletePack)
+    assert s.page is .Packs && s.offered_packs() == [starter] && s.rack.contains(.Ready(starter))
+    while !s.packs.is_empty() { s.show_pack(0); tell_it(mut s, .DeletePack) }
+    assert s.page is .Home && s.at is .None
+    tell_it(mut s, .Packs)
+    assert s.rack == [Rack.Empty, .ReadyHead, .Ready(starter)]
+}
+
+test "empty Packs scrolls in a small window and refreshes offered packs on catalogue renewal" {
+    let s = State.open(sample(60), [], 1_000_000)
+    small_window(mut s)
+    tell_it(mut s, .Packs)
+    assert s.rack.len() == 2 + READY_SHOWN && s.page_rolled() is .Some(_)
+    tell_it(mut s, .Scroll(200.0))
+    assert s.racks.offset() > 0
+    // Renewing the catalogue while on Packs keeps offered indices in bounds.
+    s.renew([Entry { id: "only", name: "Only", kind: .Utility, author: "MarrowMC", official: true, summary: "One.", pack: true, games: [GAME_LATEST.clone()], releases: [Release { version: "1.0.0", notes: "" }] }])
+    assert s.rack.len() == 3 && s.rack[2] == .Ready(0)
+    // Searching hides the starter section so only matching packs of the player's own show.
+    s.packs = [Pack { id: "p${i}", name: "Pack ${i}", game: GAME_LATEST } for i in 0..SOUGHT_FROM]
+    s.sought.set("Pack 3")
+    s.reshelve(false)
+    assert s.shelf == [3] && s.rack == [Rack.Own(3)]
 }
 
 test "Undo brings a deleted pack back and leaves the player on their page" {

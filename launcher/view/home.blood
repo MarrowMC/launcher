@@ -388,12 +388,29 @@ priv fn home_page(mut v: ui.View<Msg>, s: State, k: Kit) {
 priv const HERO_LETTER: f32 = 10.0
 priv const HERO_AIR: f32 = 64.0
 
-/// Before there is a pack: one press makes the one to begin with and plays it.
+/// Who made a published pack, how many mods it holds, and which Minecraft it runs on.
+priv fn starter_meta(e: Entry) -> str {
+    let parts: Vec<str> = []
+    if !e.author.is_empty() { parts.push("by ${e.author}") }
+    if e.count > 0 { parts.push(count_of(e.count, "mod", "mods")) }
+    if !e.games.is_empty() { parts.push("Minecraft ${e.games[0]}") }
+    std.text.join(parts, " · ")
+}
+
+/// Before there is a pack: introduces one starter pack honestly, and lets one press install and play it.
 priv fn first(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
     let e = s.catalogue.entries[entry]
+    let long = is_long(s.win, e.name)
+    let meta = starter_meta(e)
     v.col("words", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-        v.text("title", "Ready to play.", k.title)
-        v.col("say", ui.Box { max_w: ASIDE_W }) { mut v => v.text("line", e.summary, k.soft) }
+        v.col("intro", ui.Box { gap: 6.0, max_w: dark_w(s.win) + FAINT_W }) { mut v =>
+            v.text("kind", if e.official { "No packs yet · Starter pack" } else { "No packs yet · Suggested pack" }, k.small)
+            v.text("title", e.name, if long { k.head } else { k.title })
+        }
+        v.col("say", ui.Box { max_w: ASIDE_W, gap: 8.0 }) { mut v =>
+            v.text("line", e.summary, k.soft)
+            if !meta.is_empty() { v.text("meta", meta, k.small) }
+        }
         if s.suggested(entry) is .Some(at) && s.catalogue.entries[at].runs_on(GAME_LATEST) {
             v.row("look", ui.Box { h: .Fixed(28.0), align: .Center, gap: 12.0 }) { mut v =>
                 switch(mut v, "on", "With the ${s.catalogue.entries[at].name} shader", s.with_look, k, .WithLook(!s.with_look))
@@ -402,7 +419,7 @@ priv fn first(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
         }
         v.spacer("air", .Fixed(1.0), .Fixed(8.0))
         v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
-            let label = "Play ${e.name}"
+            let label = "Install and play"
             // As wide while it looks up what is in the pack, so that nothing beside it moves.
             let max_w = std.num.max(page_w(s.win) - 2.0 * EDGE - 160.0, HERO_W)
             let w = std.num.min(std.num.max(HERO_W, label.len().to_f32() * HERO_LETTER + HERO_AIR), max_w)
@@ -418,6 +435,7 @@ priv fn first(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
             hero(mut v, "new", "New pack", false, k.quiet, .NewPack, .Some(.Plus))
         }
         v.row("also", ui.Box { h: .Fixed(18.0), align: .Center, gap: 20.0 }) { mut v =>
+            link(mut v, k, "about", "What's inside", k.link_small, .OpenMod(entry))
             link(mut v, k, "packs", "Browse packs", k.link_small, .BrowseFor(.Packs))
             link(mut v, k, "open", "Import", k.link_small, .OpenShared)
         }
@@ -483,20 +501,33 @@ priv fn packs_page(mut v: ui.View<Msg>, s: State, k: Kit) {
         press(mut v, "new", "New pack", .Hug, PLAY_H, k.bone, .NewPack, .Some(.Plus))
     }
     v.col("packs", ui.Box { h: .Fill, max_w: column_w(s.win), pad: ui.Insets { left: aside_w(s.win), top: SHELF_AIR, right: 0.0, bottom: 0.0 }, style: k.clip }) { mut v =>
-        if s.packs.is_empty() {
-            v.col("ready", ui.Box { pad: ui.Insets.xy(EDGE - REACH, 0.0) }) { mut v =>
-                v.row("none", ui.Box { pad: ui.Insets { left: REACH, top: 8.0, right: REACH, bottom: 16.0 } }) { mut v => v.text("words", "Nothing here yet. Make a pack, or start from one of these.", k.soft) }
-                for i in s.catalogue.ready() { v.row_at("ready", i, ui.Box {}) { mut v => entry_row(mut v, s, i, false, k) } }
-            }
-        } else if s.shelf.is_empty() {
+        if !s.packs.is_empty() && s.shelf.is_empty() {
             v.row("none", ui.Box { pad: ui.Insets.xy(EDGE, 8.0) }) { mut v => v.text("words", "No pack by that name.", k.soft) }
         } else {
             let at = s.racks.shown()
+            let official = s.catalogue.entries.any({ e => e.pack && e.official })
             v.list("list", ui.Box { h: .Fill }, at) { mut v =>
-                for row in at.first..std.num.min(at.end, s.shelf.len()) {
-                    let i = s.shelf[row]
-                    if i >= s.packs.len() { continue }
-                    v.row_ix(row, ui.Box { h: .Fixed(ENTRY_H + (if row + 1 == s.shelf.len() { FOOT } else { 0.0 })), pad: ui.Insets.xy(EDGE - REACH, 0.0) }) { mut v => pack_row(mut v, s, i, k) }
+                for row in at.first..std.num.min(at.end, s.rack.len()) {
+                    v.row_ix(row, ui.Box { h: .Fixed(s.rack_h(row)), pad: ui.Insets.xy(EDGE - REACH, 0.0) }) { mut v =>
+                        match s.rack[row] {
+                            .Empty => v.row("empty", ui.Box { h: .Fixed(EMPTY_RACK_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+                                v.text("words", "You have no packs yet.", k.soft)
+                                if s.rack.len() == 1 { link(mut v, k, "browse", "Browse packs", k.link_small, .BrowseFor(.Packs)) }
+                            }
+                            .Own(i) => if i < s.packs.len() { pack_row(mut v, s, i, k) }
+                            .ReadyHead => v.col("ready_head", ui.Box { h: .Fixed(READY_HEAD_H), justify: .End, pad: ui.Insets { left: REACH, top: 0.0, right: REACH, bottom: 10.0 } }) { mut v =>
+                                hair_h(mut v, "rule", k)
+                                v.spacer("air", .Fixed(1.0), .Fixed(20.0))
+                                v.row("line", ui.Box { align: .End, gap: 10.0 }) { mut v =>
+                                    v.text("words", if official { "Starter packs" } else { "Ready-made packs" }, k.strong)
+                                    v.text("note", "Not installed", k.small)
+                                    v.spacer("air", .Fill, .Fixed(1.0))
+                                    link(mut v, k, "browse", "Browse all", k.link_small, .BrowseFor(.Packs))
+                                }
+                            }
+                            .Ready(entry) => if entry < s.catalogue.entries.len() { entry_row(mut v, s, entry, false, k) }
+                        }
+                    }
                 }
             }
         }
