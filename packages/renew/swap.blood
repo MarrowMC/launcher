@@ -2,7 +2,8 @@
 /// the keeper, does it once the window is closed:
 ///
 /// 1. the new one is started where it lies, and has to draw a frame nobody sees;
-/// 2. everything beside the program is moved, and then the program itself, in one step;
+/// 2. everything beside the program is moved, and then the program itself, in one step. In a folder
+///    both have, only what the new one brings is moved: the rest may be the player's own;
 /// 3. the old ones stay in `old` until the new one has drawn its window, and are put back when it
 ///    does not.
 ///
@@ -12,7 +13,13 @@
 namespace renew
 
 /// A release that lies unpacked and is ready to go in.
-@derive(std.Json) pub struct Staged { pub version: str, pub build: u64 }
+@derive(std.Json) pub struct Staged {
+    pub version: str
+    pub build: u64
+    /// The launcher that made it ready.
+    pub by: str = ""
+    pub by_build: u64 = 0
+}
 
 @derive(std.Json) priv struct Swap {
     priv from: str
@@ -21,10 +28,15 @@ namespace renew
     /// Whether everything has been moved, and how often the new one has been started since.
     priv moved: bool = false
     priv starts: u64 = 0
-    /// What goes in beside the program, and which of it was there before.
+    /// What goes in beside the program, by its path in the folder, and which of it was there before.
     priv names: Vec<str>
     priv had: Vec<str>
+    /// What the program was called then.
+    priv core: str = ""
 }
+
+/// A build whose archive was whole and still could not be used, and the launcher that found out.
+@derive(std.Json) priv struct Refused { priv build: u64, priv by: str, priv by_build: u64 }
 
 /// What the launcher is started with to do this work.
 pub const SWAP: str = "--swap"
@@ -46,6 +58,7 @@ pub fn Place.staged_note(p: Place) -> str { "${p.work()}/ready.json" }
 /// The note that says how far a swap has come.
 pub fn Place.swap_note(p: Place) -> str { "${p.work()}/swap.json" }
 priv fn Place.spoiled_note(p: Place) -> str { "${p.work()}/spoiled.json" }
+priv fn Place.refused_note(p: Place) -> str { "${p.work()}/refused.json" }
 /// The copy of the launcher that performs the swap after this window closes.
 pub fn Place.keeper(p: Place) -> str { "${p.work()}/${if std.os.windows() { "keeper.exe" } else { "keeper" }}" }
 priv fn Place.aside(p: Place) -> str { "${p.work()}/aside" }
@@ -53,7 +66,7 @@ priv fn Place.aside(p: Place) -> str { "${p.work()}/aside" }
 priv fn read_swap(p: Place) -> Option<Swap> needs { std.sys.Fs } {
     if !exists(p.swap_note()) { return .None }
     let s = std.json.decode<Swap>(read_note(p.swap_note())) ?? return .None
-    for n in s.names { if !is_safe(n) || n.contains("/") { return .None } }
+    for n in s.names { if !is_safe(n) || n.ends_with("/") { return .None } }
     .Some(move s)
 }
 
@@ -62,6 +75,13 @@ pub fn staged(p: Place) -> Option<Staged> needs { std.sys.Fs } {
     if !exists(p.staged_note()) || !exists("${p.fresh()}/${p.program}") { return .None }
     let s = std.json.decode<Staged>(read_note(p.staged_note())) ?? return .None
     .Some(move s)
+}
+
+/// The same, when `me` made it ready. A player who has put in another version by hand since then does
+/// not want what the one before had in store.
+pub fn staged_by(p: Place, me: Me) -> Option<Staged> needs { std.sys.Fs } {
+    let s = staged(p) ?? return .None
+    if s.by == me.version && s.by_build == me.build { .Some(move s) } else { .None }
 }
 
 pub fn unstage(p: Place) needs { std.sys.Fs } {
@@ -77,6 +97,20 @@ priv fn spoil(p: Place, build: u64) needs { std.sys.Fs } {
     if all.contains(build) { return }
     all.push(build)
     let _ = write_note(p.spoiled_note(), std.json.encode(all))
+}
+
+/// Builds `me` fetched and could not use. Fetching them again would change nothing, though another
+/// launcher may do better.
+priv fn refused_by(p: Place, me: Me) -> Vec<u64> needs { std.sys.Fs } {
+    let all: Vec<Refused> = std.json.decode<Vec<Refused>>(read_note(p.refused_note())) ?? []
+    [r.build for r in all if r.by == me.version && r.by_build == me.build]
+}
+
+priv fn refuse(p: Place, me: Me, build: u64) needs { std.sys.Fs } {
+    let all = refused_by(p, me)
+    if all.contains(build) { return }
+    all.push(build)
+    let _ = write_note(p.refused_note(), std.json.encode([Refused { build: b, by: me.version.clone(), by_build: me.build } for b in all]))
 }
 
 /// Takes the one lock on this copy of the launcher, for as long as the descriptor is open. The
@@ -144,19 +178,49 @@ priv fn place_core(p: Place) needs { std.sys.Fs, std.sys.Clock } fails { std.sys
     shift(new, now)?
 }
 
+/// What stands at `path` itself, never at the end of a link, if anything does.
+priv fn standing(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { return .None } else { fail std.sys.io(kind, path) }
+    }
+    .Some(st.kind)
+}
+
+/// Finds what has to be moved. A player may have unpacked the launcher among files of their own, so a
+/// folder that is there already stays where it is, and what is new in it goes in piece by piece. A
+/// link is one piece. A folder where the new one has a file could be anybody's, so that is refused.
+priv fn find_pieces(p: Place, sub: str, mut w: Swap) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(if sub.is_empty() { p.fresh() } else { "${p.fresh()}/${sub}" })? {
+        let n = if sub.is_empty() { e.name.clone() } else { "${sub}/${e.name}" }
+        if n == p.core() { continue }
+        let there = standing("${p.root}/${n}")?
+        if there is .Some(.Dir) {
+            if !(e.kind is .Dir) { fail std.sys.io(.Exists, n) }
+            find_pieces(p, n, mut w)?
+            continue
+        }
+        if there is .Some(_) { w.had.push(n.clone()) }
+        w.names.push(n)
+    }
+}
+
+/// Moves one piece, into a folder that may not be there yet.
+priv fn shift_into(from: str, to: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(to) ?? ".")?
+    shift(from, to)?
+}
+
 /// Moves everything, or nothing.
 priv fn move_in(p: Place, from: str, s: Staged) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    let core = p.core()
     try {
-        let names = [e.name.clone() for e in std.sys.Fs.list(p.fresh())? if e.name != core]
-        let had = [n.clone() for n in names if exists("${p.root}/${n}")]
+        let w = Swap { from: from.clone(), to: s.version.clone(), build: s.build, names: [], had: [], core: p.core() }
+        find_pieces(p, "", mut w)?
         sweep(p.kept())
         std.sys.Fs.make_dir_all(p.kept())?
-        let w = Swap { from: from.clone(), to: s.version.clone(), build: s.build, names, had }
         if !write_note(p.swap_note(), std.json.encode(w)) { return false }
         let done = try {
             for n in w.names {
-                if w.had.contains(n) { shift("${p.root}/${n}", "${p.kept()}/${n}")? }
+                if w.had.contains(n) { shift_into("${p.root}/${n}", "${p.kept()}/${n}")? }
                 shift("${p.fresh()}/${n}", "${p.root}/${n}")?
             }
             place_core(p)?
@@ -185,10 +249,13 @@ priv fn put_back(p: Place, w: Swap, core_swapped: bool) -> bool needs { std.sys.
             let was = w.had.contains(n)
             // Its turn never came.
             if exists(new) && (exists(old) || !was) == false { continue }
-            if exists(now) && !exists(new) { shift(now, new)? }
-            if was && exists(old) { shift(old, now)? }
+            // The folder it was unpacked in may have been cleared already.
+            if exists(now) && !exists(new) { shift_into(now, new)? }
+            if was && exists(old) { shift_into(old, now)? }
         }
-        let (now, new, old) = ("${p.root}/${core}", "${p.fresh()}/${core}", "${p.kept()}/${core}")
+        // The player may have given the program another name since.
+        let was = if w.core.is_empty() || w.core.contains("/") || w.core.contains("\\") || w.core == ".." { core.clone() } else { w.core.clone() }
+        let (now, new, old) = ("${p.root}/${core}", "${p.fresh()}/${was}", "${p.kept()}/${was}")
         if core != p.program {
             if core_swapped && exists(old) { std.sys.Fs.exchange(old, now)? }
         } else if exists(old) && !exists(new) {
@@ -230,12 +297,12 @@ priv fn open_alone(p: Place, args: Vec<str>) needs { std.sys.Process } {
     if start(p, args) is .Some(c) { let_go(move c) }
 }
 
-/// Puts in what is ready, in a process of its own. Answers whether the new one is in.
-pub fn change(p: Place, from: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+/// Puts in what `me` made ready, in a process of its own. Answers whether the new one is in.
+pub fn change(p: Place, me: Me, from: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let .Some(fd) = hold(p, LEAVE_NS) else { return false }
     defer std.sys.Fs.close_quiet(move fd)
     if exists(p.swap_note()) { return false }
-    let .Some(s) = staged(p) else { return false }
+    let .Some(s) = staged_by(p, me) else { unstage(p); return false }
     if !proves_itself(p) {
         spoil(p, s.build)
         unstage(p)
@@ -245,9 +312,9 @@ pub fn change(p: Place, from: str) -> bool needs { std.sys.Fs, std.sys.Clock, st
 }
 
 /// The keeper's whole life. With `open` it starts the launcher when it is done and stays until the
-/// new one has drawn, or puts the old one back.
-pub fn keep(p: Place, from: str, open: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
-    let changed = change(p, from)
+/// new one has drawn, or puts the old one back. `me` is the keeper itself, a copy of what is installed.
+pub fn keep(p: Place, me: Me, from: str, open: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let changed = change(p, me, from)
     if !open { return }
     let .Some(c) = start(p, []) else {
         if changed { give_up(p); open_alone(p, []) }
@@ -316,10 +383,10 @@ pub fn drew(p: Place, me: Me) needs { std.sys.Fs, std.sys.Clock } {
 }
 
 /// Clears what earlier changes left. The lock has to be held.
-priv fn tidy(p: Place) needs { std.sys.Fs } {
+priv fn tidy(p: Place, me: Me) needs { std.sys.Fs } {
     if exists(p.swap_note()) { return }
     for path in [p.kept(), p.aside(), p.keeper(), "${p.work()}/lib"] { sweep(path) }
-    if staged(p) is .None { unstage(p) }
+    if staged_by(p, me) is .None { unstage(p) }
 }
 
 /// Copies regular files from `lib/` beside the program into the work folder so a Linux keeper with
@@ -343,7 +410,7 @@ priv fn copy_keeper_libs(p: Place) needs { std.sys.Fs } fails { std.sys.IoError 
 
 /// Leaves a keeper behind to put in what is ready. This program should end now.
 pub fn hand_off(p: Place, me: Me, open: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
-    if !is_safe_work(p) || staged(p) is .None || exists(p.swap_note()) { return false }
+    if !is_safe_work(p) || staged_by(p, me) is .None || exists(p.swap_note()) { return false }
     let keeper = p.keeper()
     let copied = try {
         sweep(keeper)

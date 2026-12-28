@@ -41,7 +41,8 @@ pub fn is_safe(name: str) -> bool {
 
 /// Unpacks `archive` to `to`, which is made new. Nothing is left there when it fails.
 pub fn unpack(archive: str, to: str, wants: Vec<str>, program: str) needs { std.sys.Fs } fails { Flaw } {
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(archive, ARCHIVE_MAX) ?? fail Flaw.Unreadable
+    // It was whole a moment ago, so this says nothing about what is in it.
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(archive, ARCHIVE_MAX) ?? fail Flaw.Disk
     let limits = zip.Options { max_entries: FILES_MAX, max_archive_bytes: ARCHIVE_MAX, max_entry_bytes: ONE_MAX, max_inflated_bytes: ALL_MAX, max_inflate_bytes: ONE_MAX }
     let all = zip.Archive.from_bytes_with(bytes.view_of(), limits) ?? fail Flaw.Unreadable
     // Every name and entry kind is looked at before the first is written.
@@ -96,4 +97,15 @@ pub fn unpack(archive: str, to: str, wants: Vec<str>, program: str) needs { std.
             std.sys.Fs.sync(fd, .Stable)?
         } catch { std.sys.IoError { .. } => fail Flaw.Disk }
     }
+}
+
+/// Unpacks a release to where a new launcher is made ready, and gives the program in it the name the
+/// player gave theirs, so that it goes in where that one is.
+priv fn make_ready(p: Place, archive: str) needs { std.sys.Fs, std.sys.Clock } fails { Flaw } {
+    let named = if p.ships_as.is_empty() { p.program.clone() } else { p.ships_as.clone() }
+    unpack(archive, p.fresh(), p.needs, named)?
+    if named == p.program { return }
+    // Something else in the release may have that name already.
+    if !named.eq_ignore_ascii_case(p.program) && exists("${p.fresh()}/${p.program}") { fail Flaw.Unsafe }
+    shift("${p.fresh()}/${named}", "${p.fresh()}/${p.program}") catch { std.sys.IoError { .. } => fail Flaw.Disk }
 }
