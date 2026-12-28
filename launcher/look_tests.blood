@@ -283,6 +283,25 @@ test "the line under what is chosen is as wide as that, and is not crimson" {
     assert w.slab.shown.style[n.to_u64()].bg == .Some(s.look.bone)
 }
 
+test "the open place on the rail is highlighted on its own ground, with no edge bar" {
+    let s = State.open(sample(), [], 1_000_000)
+    let rail = ui.key("root").child("body").child("rail")
+    let w = plain_scene(s)
+    let play_room = rail.child("play").child("ring").child("room")
+    let packs_room = rail.child("packs").child("ring").child("room")
+    assert painted(w, play_room).bg == .Some(s.look.row_on) && painted(w, packs_room).bg is .None
+    assert painted(w, rail.child("play").child("face").child("name")).color == .Some(s.look.bone)
+    assert painted(w, rail.child("packs").child("face").child("name")).color == .Some(s.look.faint)
+    assert w.rect_of(rail.child("play").child("open")) is .None
+    s.know(account.Book { chosen: "u0", accounts: [account.Account { uuid: "u0", name: "Alex" }] })
+    s.enter(.Account)
+    let x = plain_scene(s)
+    let account_room = rail.child("account").child("ring").child("room")
+    assert painted(x, account_room).bg == .Some(s.look.row_on) && painted(x, play_room).bg is .None
+    assert painted(x, rail.child("account").child("face").child("name")).color == .Some(s.look.bone)
+    assert x.rect_of(rail.child("account").child("open")) is .None
+}
+
 test "the names of the other accounts are as easy to read as other words, and only their faces stand back" {
     let s = State.open(sample(), [], 1_000_000)
     s.know(account.Book { chosen: "u0", accounts: [account.Account { uuid: "u${i}", name: "Player_${i}" } for i in 0..3] })
