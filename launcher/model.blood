@@ -77,6 +77,9 @@ pub enum Msg {
     /// Opens Browse at one kind of thing.
     BrowseFor(Sort)
     Filter(Option<Kind>)
+    SortBy(Order)
+    /// Opens a part of a mod's page.
+    ShowPart(ModTab)
     /// Lists only what is on this computer, or everything again.
     OnlyHere
     /// Opens or closes the choice of pack that mods are added to, and makes it.
@@ -157,6 +160,8 @@ pub enum Msg {
     Note(ui.FieldChange)
     /// Shows the open pack's own folder.
     OpenFiles
+    /// Makes a .zip to host the open pack on a server of its own.
+    MakeServer
     /// Puts the open pack back to the version with this number.
     GoBack(u64)
     /// Makes a new pack from the version with this number.
@@ -440,6 +445,7 @@ pub struct State {
     pub search: ui.TextField = ui.TextField {}
     pub sort: Sort = .Mods
     pub kind: Option<Kind> = .None
+    pub order: Order = .Name
     /// How many answer the search in each kind.
     pub counts: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0]
     /// How many mods there are of each kind, whatever is searched for.
@@ -624,6 +630,7 @@ pub struct State {
     /// The mod page: which capture. By entry, where the line between two pictures was left, from 0
     /// to 1.
     pub shot: u64 = 0
+    pub part: ModTab = .Description
     /// Published packs, by id, whose suggested shader comes along when they are downloaded.
     pub along: Vec<str> = []
     /// The first of its captures in the strip under the large one.
@@ -918,6 +925,7 @@ pub fn State.enter(mut s: State, to: Page) {
         .Pack => if s.at is .Some(ix) { s.show_pack(ix) }
         .Mod(entry) => {
             s.shot = 0
+            s.part = .Description
             s.strip = 0
             s.powers = false
             s.want_mod(entry)
@@ -1346,10 +1354,12 @@ pub fn State.refind(mut s: State) {
     }
     s.found.truncate(picked)
     s.found_for = s.game()
-    // A search has the best answer first, whatever it is.
+    // A search has the best answer first, whatever it is, unless the player asked for the newest.
     let looks = s.search.value.trim().is_empty()
-    if looks && s.sort is .Mods { s.found = s.by_name() }
-    if looks && s.kind is .None { s.found = s.parts_last() }
+    let newest = s.sort is .Mods && s.order is .Updated
+    if newest { s.found = s.by_updated() }
+    else if looks && s.sort is .Mods { s.found = s.by_name() }
+    if looks && s.kind is .None && !newest { s.found = s.parts_last() }
     let late: Vec<u64> = []
     let kept: u64 = 0
     for i in 0..s.found.len() {
@@ -1371,6 +1381,17 @@ pub fn State.refind(mut s: State) {
 priv fn State.by_name(s: State) -> Vec<u64> {
     let out = s.found.clone()
     out.sort_by { (a: u64, b: u64) -> std.Ordering => s.catalogue.lines[a].cmp(s.catalogue.lines[b]) }
+    move out
+}
+
+/// What was found, the newest versions first. Whatever nobody has said a day of comes after, by name.
+priv fn State.by_updated(s: State) -> Vec<u64> {
+    let days = [s.catalogue.entries[i].updated_on() for i in 0..s.catalogue.entries.len()]
+    let out = s.found.clone()
+    out.sort_by { (a: u64, b: u64) -> std.Ordering =>
+        if days[a] == days[b] { s.catalogue.lines[a].cmp(s.catalogue.lines[b]) }
+        else if days[a].is_empty() { .Greater } else if days[b].is_empty() { .Less } else { days[b].cmp(days[a]) }
+    }
     move out
 }
 

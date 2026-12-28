@@ -1,0 +1,106 @@
+namespace launcher
+
+priv const JAR_SHA1: str = "20079a472e74225dc17f924ae69eb7710b372f58"
+
+/// A clot of the registry's, as a pack's lock names it, whose bytes are `text`.
+priv fn clot_layer(text: str) -> store.Layer {
+    let bytes = std.bytes.of_str(text)
+    store.Layer { kind: "clot-${store.this_system()}", blake3: std.enc.hex_32(std.hash.blake3(bytes.view_of())), size: bytes.len(), urls: ["https://github.com/MarrowMC/registry/releases/download/t/${text}.clot"] }
+}
+
+priv fn lock_mod(id: str, version: str, text: str) -> str {
+    let l = clot_layer(text)
+    "{\"id\":\"${id}\",\"version\":\"${version}\",\"layers\":[{\"kind\":\"${l.kind}\",\"blake3\":\"${l.blake3}\",\"size\":${l.size},\"urls\":[\"${l.urls[0]}\"]}]}"
+}
+
+/// A home where pack `p1` was played with Marrow 0.3.6: its lock, the files that names, Marrow, and
+/// what Minecraft says of its server.
+priv fn lay_played(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(pack_dir(home, "p1"))?
+    std.sys.write_text("${pack_dir(home, "p1")}/marrow.lock.json", "{\"schema\":1,\"mc\":\"26.4.1\",\"marrow\":\"0.3.6\",\"mods\":[${lock_mod("jei", "0.0.4", "items")},${lock_mod("bloodstream", "0.0.2", "colour")}]}")?
+    for text in ["items", "colour"] {
+        let path = clot_layer(text).path(home)
+        std.sys.Fs.make_dir_all(path[0..path.rfind("/") ?? 0].clone())?
+        std.sys.write_text(path, text)?
+    }
+    let runtime = "${home}/runtimes/0.3.6"
+    std.sys.Fs.make_dir_all(runtime)?
+    let library = if std.os.windows() { "marrow.dll" } else if std.os.macos() { "libmarrow.dylib" } else { "libmarrow.so" }
+    for name in ["marrow-agent-core.jar", "marrow-bridge-core.jar", library.clone(), "libmarrow_metal.dylib"] { std.sys.write_text("${runtime}/${name}", "piece of marrow")? }
+    std.sys.write_text("${runtime}/runtime.json", "{\"games\":[\"26.4.1\"]}")?
+    std.sys.Fs.make_dir_all("${home}/games/versions/26.4.1")?
+    std.sys.write_text("${home}/games/versions/26.4.1/26.4.1.json", "{\"id\":\"26.4.1\",\"downloads\":{\"server\":{\"url\":\"https://piston-data.mojang.com/v1/objects/${JAR_SHA1}/server.jar\",\"sha1\":\"${JAR_SHA1}\",\"size\":64187408}}}")?
+}
+
+priv fn hosting_p1() -> Hosting {
+    Hosting { id: "p1", name: "Factory: night", game: "26.4.1", memory_mb: 4096, mods: [item("jei", "0.0.4"), item("bloodstream", "0.0.2")], client: [Item { id: "bloodstream", name: "Bloodstream", version: "0.0.2" }], own: ["Lantern"] }
+}
+
+priv fn text_in(z: zip.Archive, path: str) -> str {
+    let bytes: Vec<u8> = try { z.bytes(path, zip.Options.default())? } catch { _ => [] }
+    std.text.from_utf8_slice(bytes.view_of()) ?? ""
+}
+
+test "a played pack becomes a server to unpack, without the mods only players need" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("marrow-host")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path().replace("\\", "/")
+        lay_played(home)?
+        let out = "${home}/downloads"
+        let .Zip { path, kept } = host_pack(home, out, hosting_p1()) else { assert false; return }
+        // A colon is no part of a file's name.
+        assert path == "${out}/Factory- night server.zip" && kept == 1
+        let z = zip.Archive.from_bytes(std.sys.Fs.read(path)?.view_of())?
+        let names = [e.path.clone() for e in z.entries()]
+        let root = "Factory- night server"
+        assert names.contains("${root}/mods/jei.clot") && !names.any({ n => n.contains("bloodstream") })
+        assert text_in(z, "${root}/mods/jei.clot") == "items"
+        for name in ["marrow/marrow-agent-core.jar", "marrow/marrow-bridge-core.jar", "eula.txt", "server.properties", "README.txt"] { assert names.contains("${root}/${name}") }
+        // Mojang's own jar is fetched and checked by the script, never carried.
+        assert !names.any({ n => n.ends_with("server.jar") })
+        let script = if std.os.windows() { text_in(z, "${root}/start.bat") } else { text_in(z, "${root}/start.sh") }
+        assert script.contains(JAR_SHA1) && script.contains("-Dmarrow.server=true") && script.contains("-Dmarrow.mc=26.4.1") && script.contains("-Xmx4096M")
+        assert script.contains("jei.clot") && !script.contains("bloodstream")
+        // Nobody accepts Minecraft's EULA for the player.
+        assert text_in(z, "${root}/eula.txt").contains("eula=false") && !text_in(z, "${root}/eula.txt").contains("eula=true\n")
+        assert text_in(z, "${root}/server.properties").starts_with("motd=Factory: night")
+        let readme = text_in(z, "${root}/README.txt")
+        assert readme.contains("jei 0.0.4") && readme.contains("Bloodstream 0.0.2") && readme.contains("Lantern") && readme.contains("Marrow 0.3.6")
+        // A second one does not take the place of the first.
+        let .Zip { path: again, .. } = host_pack(home, out, hosting_p1()) else { assert false; return }
+        assert again == "${out}/Factory- night server 2.zip"
+    }
+}
+
+test "a server is only made of what was played and checked, and says what to do otherwise" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("marrow-host-not")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path().replace("\\", "/")
+        let out = "${home}/downloads"
+        // Never played.
+        assert host_pack(home, out, hosting_p1()) == .Not(PLAY_FIRST)
+        lay_played(home)?
+        // Changed since: another version of a mod, or one more mod.
+        assert host_pack(home, out, Hosting { mods: [item("jei", "0.0.5"), item("bloodstream", "0.0.2")], ..hosting_p1() }) == .Not(CHANGED)
+        assert host_pack(home, out, Hosting { mods: [item("jei", "0.0.4"), item("bloodstream", "0.0.2"), item("rift", "0.2.0")], ..hosting_p1() }) == .Not(CHANGED)
+        // A file in the store that is no longer what was checked.
+        std.sys.write_text(clot_layer("items").path(home), "itemz")?
+        assert host_pack(home, out, hosting_p1()) == .Not("A file of jei is damaged. ${PLAY_FIRST}")
+        std.sys.write_text(clot_layer("items").path(home), "items")?
+        // A server address of any other shape than Mojang's own is not written into a script.
+        std.sys.write_text("${home}/games/versions/26.4.1/26.4.1.json", "{\"downloads\":{\"server\":{\"url\":\"https://example.com/${JAR_SHA1}/server.jar\",\"sha1\":\"${JAR_SHA1}\",\"size\":1}}}")?
+        assert host_pack(home, out, hosting_p1()) == .Not(PLAY_FIRST)
+        assert !std.sys.Fs.exists(out)?
+    }
+}
+
+test "what only players need is left out of a server, unless a mod it keeps comes with it" {
+    let s = opened([Pack { id: "p1", name: "Mine", game: GAME_LATEST.clone(), items: [item("bloodstream", "0.2.0"), item("jei", "0.2.0"), item("rift", "0.2.0"), item("ember", "0.2.0"), Item { id: "lantern", name: "Lantern", version: "0.1.0", dir: "/dev/lantern" }, item("chandelier", "0.2.0", false)] }])
+    for id in ["bloodstream", "ember", "chandelier"] { s.catalogue.entries[s.catalogue.find(id) ?? 99].side = .Yours }
+    let h = s.hosting(0)
+    // Rift comes with Ember, so Ember stays. Chandelier is off, and Lantern is made here.
+    assert [i.id.clone() for i in h.mods] == ["bloodstream", "jei", "rift", "ember"]
+    assert [i.id.clone() for i in h.client] == ["bloodstream"] && h.own == ["Lantern"]
+}

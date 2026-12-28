@@ -26,6 +26,12 @@ pub fn Sort.name(s: Sort) -> str { match s { .Mods => "Mods", .Packs => "Packs",
 
 pub fn Sort.place(s: Sort) -> u64 { match s { .Mods => 0, .Packs => 1, .Shaders => 2, .Local => 3 } }
 
+/// How Browse lines up mods: by name, or the newest versions first.
+@derive(Copy, Eq, Show) pub enum Order { Name, Updated }
+
+/// Which part of a mod's page is open.
+@derive(Copy, Eq, Show) pub enum ModTab { Description, Versions, Relations }
+
 /// A mod, a pack someone published, or a shader.
 pub struct Entry {
     pub id: str
@@ -43,6 +49,8 @@ pub struct Entry {
     /// Newest first. Empty until its maker puts one out.
     pub releases: Vec<Release> = []
     pub latest: str = ""
+    /// The day its newest version came out, as `2026-12-25`, when the registry's index says so.
+    pub updated: str = ""
     /// The capture that stands for it, a name in `art/`, or empty when it has none.
     pub art: str = ""
     pub shots: Vec<Shot> = []
@@ -141,6 +149,21 @@ pub fn Entry.sort(e: Entry) -> Sort { if e.pack { .Packs } else if is_shader(e.i
 /// The index may know of a newer one than the entry's own page did when it was last read, or that the
 /// newest was taken back.
 pub fn Entry.version(e: Entry) -> str { if e.releases.is_empty() || !e.latest.is_empty() { e.latest.clone() } else { e.releases[0].version.clone() } }
+
+/// `day` when it is a real day, as `2026-12-25`, or else nothing.
+pub fn day_of(day: str) -> str { if day_words(day).is_empty() { "" } else { day[0..10].clone() } }
+
+/// The day its newest version came out, or nothing when nobody has said. The index knows that of
+/// every entry, and a page of an entry of the version it lists.
+pub fn Entry.updated_on(e: Entry) -> str {
+    if !e.updated.is_empty() { return e.updated.clone() }
+    let now = e.version()
+    for r in e.releases { if r.version == now { return day_of(r.at) } }
+    ""
+}
+
+/// The day its first version came out, as far as the versions here go back.
+pub fn Entry.created_on(e: Entry) -> str { if e.releases.is_empty() { "" } else { day_of(e.releases[e.releases.len() - 1].at) } }
 
 /// Whether what a pack holds is known for its newest version, and not only for an older one.
 pub fn Entry.known(e: Entry) -> bool { !e.mods.is_empty() && (e.releases.is_empty() || e.latest.is_empty() || e.latest == e.releases[0].version || e.held(e.latest) == e.mods) }

@@ -282,20 +282,57 @@ priv fn about_words(mut v: ui.View<Msg>, e: Entry, k: Kit, whole: bool = false) 
     }
 }
 
-/// The page's main column: how it looks, what it is, and what goes with it.
+/// What a mod comes with, as places in the catalogue.
+priv fn brings(s: State, e: Entry) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in e.needs { if s.catalogue.find(id) is .Some(at) { out.push(at) } }
+    move out
+}
+
+/// Published packs that hold a mod. A pack is held by none.
+priv fn held_in(s: State, e: Entry) -> Vec<u64> { if e.pack { [] } else { s.catalogue.holding(e.id) } }
+
+/// The part of the page that is open. One that has nothing to show is not.
+priv fn part_of(s: State, e: Entry) -> ModTab {
+    match s.part {
+        .Versions if !e.releases.is_empty() => .Versions
+        .Relations if !brings(s, e).is_empty() || !held_in(s, e).is_empty() => .Relations
+        _ => .Description
+    }
+}
+
+/// The parts of the page, as tabs. Each says how much is in it.
+priv fn parts(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
+    let on = part_of(s, e)
+    let related = brings(s, e).len() + held_in(s, e).len()
+    v.row("parts", ui.Box { h: .Fixed(TABS_H), gap: 24.0 }) { mut v =>
+        tab(mut v, "description", "Description", on is .Description, k, .ShowPart(.Description))
+        if !e.releases.is_empty() { tab(mut v, "versions", "Versions ${e.releases.len()}", on is .Versions, k, .ShowPart(.Versions)) }
+        if related > 0 { tab(mut v, "relations", "Relations ${related}", on is .Relations, k, .ShowPart(.Relations)) }
+    }
+}
+
+/// The page's main column: how it looks and what it is, its versions, or what goes with it.
 priv fn story(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
     if is_shader(e.id) { shader_story(mut v, s, entry, e, k); return }
     v.col("story", ui.Box { gap: 34.0 }) { mut v =>
-        if !e.shots.is_empty() { stage(mut v, s, entry, e, k) }
-        if e.pack { contents(mut v, s, e, k) }
-        let rest = cut_short(s, e)
-        if rest || !e.about.is_empty() { about_words(mut v, e, k, rest) }
-        if !e.does.is_empty() { does(mut v, e, k) }
-        if !e.presses.is_empty() { presses(mut v, e, k) }
-        if !e.releases.is_empty() { if e.pack { releases(mut v, e, k) } else { release_keys(mut v, s, entry, e, k) } }
-        if !e.pack {
-            let packs = s.catalogue.holding(e.id)
-            if !packs.is_empty() { short_list(mut v, s, "holding", "Included in", packs, k) }
+        parts(mut v, s, e, k)
+        match part_of(s, e) {
+            .Versions => if e.pack { releases(mut v, e, k) } else { release_keys(mut v, s, entry, e, k) }
+            .Relations => {
+                let brought = brings(s, e)
+                if !brought.is_empty() { short_list(mut v, s, "brings", "Comes with", brought, k) }
+                let packs = held_in(s, e)
+                if !packs.is_empty() { short_list(mut v, s, "holding", "Included in", packs, k) }
+            }
+            .Description => {
+                if !e.shots.is_empty() { stage(mut v, s, entry, e, k) }
+                if e.pack { contents(mut v, s, e, k) }
+                let rest = cut_short(s, e)
+                if rest || !e.about.is_empty() { about_words(mut v, e, k, rest) }
+                if !e.does.is_empty() { does(mut v, e, k) }
+                if !e.presses.is_empty() { presses(mut v, e, k) }
+            }
         }
     }
 }
@@ -514,10 +551,21 @@ priv fn side(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
     v.col("side", ui.Box { w: .Fixed(SIDE_W), gap: 28.0 }) { mut v =>
         if e.pack { pack_powers(mut v, s, e, k) } else { powers(mut v, s, e, k) }
         v.col("facts", ui.Box { gap: 11.0 }) { mut v =>
+            v.text("label", "About", k.small)
+            let updated = day_words(e.updated_on())
+            if !updated.is_empty() { fact(mut v, "updated", "Updated", updated, k) }
+            let first = day_words(e.created_on())
+            if !first.is_empty() { fact(mut v, "first", "First version", first, k) }
             fact(mut v, "game", "Minecraft", e.games[0], k)
             if !e.pack { fact(mut v, "side", "Needed by", match e.side { .Yours => "Only you", .Server => "The server", .Everyone => "Everyone playing" }, k) }
+            if !e.pack {
+                let kinds: Vec<str> = [e.kind.name()]
+                for c in e.also { kinds.push(c.name()) }
+                fact(mut v, "kinds", if kinds.len() == 1 { "Category" } else { "Categories" }, std.text.join(kinds, ", "), k)
+            }
             if !e.license.is_empty() { fact(mut v, "license", "License", e.license, k) }
             if e.upstream is .Some(u) { fact(mut v, "original", "Original", u.name, k) }
+            fact(mut v, "id", "Project ID", e.id, k)
         }
         if !e.needs.is_empty() { needs(mut v, s, e, k) }
         if s.catalogue.find(e.suggests) is .Some(at) { suggests(mut v, s, e, at, k) }
@@ -594,6 +642,8 @@ priv fn who(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, keyed: bool, k:
                 v.row("facts", ui.Box { gap: 20.0, align: .Center }) { mut v =>
                     link(mut v, k, "maker", "By ${e.author}", k.link_small, .OpenMaker(entry))
                     if !keyed && e.upstream is .Some(_) { v.text("port", "Unofficial port", k.small) }
+                    let updated = day_words(e.updated_on())
+                    if !updated.is_empty() { v.text("updated", "Updated ${updated}", k.small) }
                     v.text_box("version", version_words(s, e), .Fill, .Fixed(18.0), k.small)
                 }
                 if keyed && e.upstream is .Some(_) { v.text("port", "Unofficial port", k.small) }
