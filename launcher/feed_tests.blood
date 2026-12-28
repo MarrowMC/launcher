@@ -92,6 +92,25 @@ test "a version that is not built yet does not take the one before it away" {
     assert new.entries[0].version() == "0.0.3" && new.entries[0].ready == .Some(false)
 }
 
+test "a row names the newest version that is built, also when the one known here is older than that" {
+    let on = store.this_system()
+    // This launcher last heard of 0.0.1. Since then came 0.0.2, and 0.0.3 has no builds yet.
+    let c = Catalogue.from(glow_index("0.0.1", "\"${on}\"")).renewed(glow_index("0.0.3", ""))
+    assert c.entries[0].version() == "0.0.1" && c.entries[0].ready == .Some(true)
+    c.entries[0].games = [GAME_LATEST.clone()]
+    let s = State.open(c, [], 1_000_000)
+    send(mut s, .Browse)
+    assert s.standing(0) is .Add && s.errands.any({ e => e is .Detail { id, .. } && id == "glow" })
+    if glow_page(false) is .Some(e) { s.catalogue.tell(e) }
+    assert s.catalogue.entries[0].version() == "0.0.2" && s.standing(0) is .Add
+    // The index says the same as before, which takes nothing back.
+    assert s.catalogue.renewed(glow_index("0.0.3", "")).entries[0].version() == "0.0.2"
+    // Whose newest version is built is not asked about before somebody opens it.
+    let t = State.open(Catalogue.from(glow_index("0.0.2", "\"${on}\"")), [], 1_000_000)
+    send(mut t, .Browse)
+    assert !t.errands.any({ e => e is .Detail { .. } })
+}
+
 priv fn duo_index(v: str, builds: str) -> Vec<Entry> { (read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"packs\":[{\"id\":\"duo\",\"name\":\"Duo\",\"latest\":\"${v}\",\"mod_count\":2,\"builds\":[${builds}]}]}") ?? Feed { schema: 1 }).entries() }
 priv fn duo_version(v: str, glow: str, yanked: bool) -> str { "{\"version\":\"${v}\",\"mc\":\"26.4.1\",\"yanked\":${yanked},\"mods\":[{\"id\":\"glow\",\"version\":\"${glow}\"}]}" }
 priv fn duo_page(yanked: bool) -> Option<Entry> { read_entry("{\"schema\":1,\"id\":\"duo\",\"name\":\"Duo\",\"mc\":\"26.4.1\",\"versions\":[${duo_version("0.0.7", "0.0.4", yanked)},${duo_version("0.0.8", "0.0.5", false)}]}", true) }
