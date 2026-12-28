@@ -236,6 +236,7 @@ pub fn State.agreed(s: State, t: Visit) -> Visit {
     for id in t.wary { if !next.trusts.contains(id) { next.trusts.push(id.clone()) } }
     for g in t.gains { for c in g.caps { next.caps.push(gain_key(g.id, g.version, c)) } }
     next.shown = t.pack.mods.clone()
+    next.shown_game = t.pack.game.clone()
     move next
 }
 
@@ -253,6 +254,9 @@ pub fn State.fetch_visit(mut s: State) {
 /// Whether two lists name the same versions.
 priv fn same_versions(a: Vec<SharedMod>, b: Vec<SharedMod>) -> bool { a.len() == b.len() && a.all({ m => b.any({ o => o.i == m.i && o.v == m.v }) }) }
 
+/// Whether the pack on show still has the same mods and Minecraft version as when the player said yes.
+priv fn Visit.same_shown(t: Visit) -> bool { same_versions(t.shown, t.pack.mods) && t.shown_game == t.pack.game }
+
 /// The friend's launcher said what is played there now.
 pub fn State.theirs(mut s: State, hash: str, name: str, game: str, mods: Vec<SharedMod>, stay: Vec<str>) {
     let .Some(t) = on_show(s) else { return }
@@ -260,7 +264,7 @@ pub fn State.theirs(mut s: State, hash: str, name: str, game: str, mods: Vec<Sha
     let next = Visit { hash: hash.clone(), let_in: true, stay: stay.clone(), ..t.clone() }
     next.pack = Shared { name: if tidy(name, NAME_MAX) { name.clone() } else { t.pack.name.clone() }, game: game.clone(), art: t.pack.art.clone(), mods: mods.clone() }
     // What was on show when the player said yes needs no other yes.
-    if !same_versions(t.shown, mods) {
+    if !next.same_shown() {
         let was = [m.item(s.catalogue) for m in t.shown]
         let now = [m.item(s.catalogue) for m in mods]
         next.change = if was.is_empty() { "" } else { as_deed(changes(was, now)) }
@@ -287,7 +291,7 @@ priv fn as_deed(said: str) -> str {
 pub fn State.go_on(mut s: State) {
     let .Some(t) = on_show(s) else { return }
     if t.hash.is_empty() || !t.known || t.step is .Offered || !t.stuck.is_empty() || !t.change.is_empty() { return }
-    if t.asks() || !same_versions(t.shown, t.pack.mods) {
+    if t.asks() || !t.same_shown() {
         // The page did not name what this asks for when it was pressed.
         let next = Visit { step: .Offered, ..t.clone() }
         s.visit = .Some(move next)
@@ -355,7 +359,7 @@ pub fn State.visit_fetched(mut s: State, ok: bool, missed: Vec<Missed>) {
         return
     }
     s.visit = .Some(move next)
-    if !t.hash.is_empty() && !t.bond.is_empty() && t.known && t.change.is_empty() && !t.asks() && !(t.step is .Offered) && same_versions(t.shown, t.pack.mods) { s.ask(.Have(t.hash.clone())) }
+    if !t.hash.is_empty() && !t.bond.is_empty() && t.known && t.change.is_empty() && !t.asks() && !(t.step is .Offered) && t.same_shown() { s.ask(.Have(t.hash.clone())) }
 }
 
 /// Bytes that have come of the pack on show.
@@ -386,7 +390,7 @@ pub fn State.rejoin(mut s: State) {
 /// The registry has another mod under that name than the friend plays.
 pub fn State.unlike(mut s: State, ids: Vec<str>) {
     let .Some(t) = on_show(s) else { return }
-    let next = Visit { step: .Offered, stuck: "${together([s.name_of(id) for id in ids])} ${if ids.len() == 1 { "is" } else { "are" }} not what the registry has under that name, so nothing of it was installed.", ..t.clone() }
+    let next = Visit { step: .Offered, stuck: "${together([s.name_of(id) for id in ids])} ${if ids.len() == 1 { "does" } else { "do" }} not match what the registry has under that name, so Marrow did not join.", ..t.clone() }
     s.visit = .Some(move next)
 }
 

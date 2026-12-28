@@ -30,14 +30,16 @@ pub const KNOWN_MAX: u64 = 128
 pub fn Kept.invite(k: Kept) -> reach.Invite { reach.Invite { host: std.crypto.x25519_public(k.key), secret: k.secret, terms: reach.Terms { one_use: false, ask_first: true } } }
 
 pub fn Kept.encode(k: Kept) -> Vec<u8> {
-    let out = std.bytes.Bytes.with_capacity(256 + k.known.len() * 113)
+    let count = std.num.min(k.known.len(), KNOWN_MAX)
+    let out = std.bytes.Bytes.with_capacity(256 + count * 113)
     out.push_byte(KEPT)
     out.push_bytes(k.key)
     out.push_bytes(k.sign)
     out.push_bytes(k.id)
     out.push_bytes(k.secret)
-    out.push_byte(k.known.len().to_u8())
-    for d in k.known {
+    out.push_byte(count.to_u8())
+    for i in 0..count {
+        let d = k.known[i]
         out.push_bytes(d.who)
         out.push_bytes(d.secret)
         out.push_u64_le(d.last)
@@ -60,6 +62,7 @@ pub fn Kept.decode(bytes: [u8]) -> Option<Kept> {
     for i in 0..16 { k.id[i] = id[i] }
     k.secret = take_32(mut r)?
     let count = r.u8()?
+    if count.to_u64() > KNOWN_MAX { return .None }
     for _ in 0..count.to_u64() {
         let d = Known { who: take_32(mut r)?, secret: take_32(mut r)? }
         d.last = r.u64_le()?
@@ -94,10 +97,13 @@ pub fn Kept.make() -> Kept needs { std.sys.Random } fails { account.Secrets.Faul
     Kept { key, sign, id, secret }
 }
 
-/// An item of the keychain, which belongs to this home and to no other.
+/// An item of the keychain, which belongs to this home and to no other, within Windows' 64-byte limit.
 priv fn vault_name(home: str, what: str) -> str {
     let sum = std.hash.blake3(std.bytes.of_str(home).view_of())
-    "friends-${std.enc.hex_str(sum)[0..16]}-${what}"
+    let head = "friends-${std.enc.hex_str(sum)[0..16]}-"
+    if head.len() + what.len() <= 64 { return "${head}${what}" }
+    let tag = std.hash.blake3(std.bytes.of_str(what).view_of())
+    "${head}h-${std.enc.hex_str(tag)[0..32]}"
 }
 
 priv fn read_kept(home: str, pack: str) -> Option<Kept> needs { account.Secrets } fails { account.Secrets.Fault } {

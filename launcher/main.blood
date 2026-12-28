@@ -71,7 +71,7 @@ priv fn scale_for(w: f32, h: f32) -> u64 {
 pub fn Args.again(a: Args) -> Vec<str> {
     let out: Vec<str> = []
     if !a.relay.is_empty() { out.push("--relay"); out.push(a.relay.clone()) }
-    if !a.link.is_empty() { out.push(a.link.clone()) }
+    if !a.link.is_empty() { out.push("--"); out.push(a.link.clone()) }
     move out
 }
 
@@ -122,11 +122,11 @@ priv fn parse_args(args: Vec<str>) -> Args {
             "--relay" => { a.relay = if value.is_empty() { "?" } else { move value }; 2 }
             // URL-scheme handlers pass `--` before the URI so an unencoded quote cannot inject flags.
             "--" => {
-                if args.len() == i + 2 && (value.starts_with(HANDLED) || value.starts_with(SITE) || read_invite(value) is .Some(_)) { a.link = move value }
+                if args.len() == i + 2 && (value.starts_with(HANDLED) || value.starts_with(SITE) || is_invite_uri(value) || (value.ends_with(".png") && (value.starts_with("/") || value.byte(1) == ':'))) { a.link = move value }
                 break
             }
             other => {
-                if other.starts_with(HANDLED) || other.starts_with(SITE) || read_invite(other) is .Some(_) { a.link = other.clone() }
+                if other.starts_with(HANDLED) || other.starts_with(SITE) || is_invite_uri(other) { a.link = other.clone() }
                 // A picture dropped on the launcher's icon, or opened with it. The system gives
                 // the whole path, which the window that is open already can read too.
                 if other.ends_with(".png") && (other.starts_with("/") || other.byte(1) == ':') { a.link = other.clone() }

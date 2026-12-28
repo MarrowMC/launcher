@@ -85,7 +85,11 @@ test "a relay of one's own is taken from the command line, and never from a link
     let link = invite_link(i, "Moss", Shared { name: "A", game: GAME_LATEST.clone() })
     let here = "marrow://join${link[link.find("#")?..]}"
     let a = parse_args(["--relay", "192.0.2.1:4433", link.clone()])
-    assert a.relay == "192.0.2.1:4433" && a.link == link && a.again() == ["--relay", "192.0.2.1:4433", link.clone()]
+    assert a.relay == "192.0.2.1:4433" && a.link == link && a.again() == ["--relay", "192.0.2.1:4433", "--", link.clone()]
+    let round = parse_args(a.again())
+    assert round.relay == a.relay && round.link == a.link
+    // Command-line arguments require an explicit URI prefix, not an invite embedded in arbitrary text.
+    assert parse_args(["--flag ${link}"]).link.is_empty() && parse_args(["--", "text ${here}"]).link.is_empty()
     // The system hands a link over after `--`, where nothing is a flag any more.
     assert parse_args(["--", here.clone()]).link == here
     let odd = parse_args(["--", here.clone(), "--relay", "192.0.2.9:1"])

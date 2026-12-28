@@ -50,3 +50,16 @@ test "which packs have friends is in a file, and nothing that lets anybody in" {
         assert f.open.len() == 1 && f.open[0].hidden && f.theirs.len() == 1 && f.theirs[0].name == "Mara"
     }
 }
+
+test "known friends cap at KNOWN_MAX without wrapping u8, and long pack ids stay within 64-byte keychain names" {
+    let k = Kept { key: [1; 32], sign: [2; 32], id: [3; 16], secret: [4; 32] }
+    for i in 0u64..260 { k.known.push(Known { who: [(i & 0xff).to_u8(); 32], secret: [6; 32], name: "F${i}" }) }
+    let raw = k.encode()
+    let .Some(back) = Kept.decode(raw.view_of()) else { assert false; return }
+    assert back.known.len() == KNOWN_MAX
+    let long_a = "in-${std.text.repeat("a", 50)}"
+    let long_b = "in-${std.text.repeat("b", 50)}"
+    let name_a = vault_name("/home/user", long_a)
+    let name_b = vault_name("/home/user", long_b)
+    assert name_a.len() <= 64 && name_b.len() <= 64 && name_a != name_b
+}
