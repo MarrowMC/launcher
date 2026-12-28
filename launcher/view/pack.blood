@@ -304,13 +304,24 @@ priv fn setup(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
                     memory_keys(mut v, s.memory_of(p), k, .PackMemory(false), .PackMemory(true))
                 }
                 access(mut v, s, p, k)
-                low_line(mut v, s, "files", "Files", "Its worlds, screenshots and settings.", k) { mut v => press(mut v, "key", "Open folder", .Hug, KEY_H, k.quiet, .OpenFiles) }
+                low_line(mut v, s, "files", "Files", "Its worlds, screenshots and settings.", k) { mut v =>
+                    // A server pack is these files made ready to host, without the mods only players need.
+                    if !p.items.is_empty() {
+                        // As wide while it is being made, so nothing beside it moves.
+                        if s.making_server { v.row("busy", ui.Box { w: .Fixed(SERVER_W), h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v => v.text("words", "Making", k.soft) } }
+                        else { press(mut v, "server", "Server pack", .Fixed(SERVER_W), KEY_H, k.quiet, .MakeServer) }
+                    }
+                    press(mut v, "key", "Open folder", .Hug, KEY_H, k.quiet, .OpenFiles)
+                }
                 low_line(mut v, s, "copy", "Duplicate this pack", "The same mods and versions in a new pack, to try things in. Worlds stay here.", k) { mut v => press(mut v, "key", "Duplicate", .Hug, KEY_H, k.quiet, .CopyPack) }
                 low_line(mut v, s, "delete", "Delete this pack", "You can undo it right after. Its worlds stay in your files, in the \"removed\" folder.", k) { mut v => press(mut v, "key", "Delete", .Hug, KEY_H, k.red, .DeletePack) }
             }
         }
     }
 }
+
+/// The key that makes a server pack, and the word in its place while it is made.
+priv const SERVER_W: f32 = 120.0
 
 /// From the top of the window to the first row under a pack's tabs.
 pub const PACK_HEAD_H: f32 = 180.0 + FACTS_H
@@ -356,13 +367,6 @@ priv fn pack_page(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
         v.row("line", ui.Box { h: .Fixed(PLAY_H), align: .Center, gap: if wide(s.win) { 12.0 } else { 8.0 } }) { mut v =>
             name_field(mut v, s, k)
             pack_get(mut v, s, ix, if wide(s.win) { 136.0 } else { 52.0 }, PLAY_H, k)
-            // What hosts it for friends, beside what hands it to them.
-            // As wide while it is being made, so nothing beside it moves.
-            let server_w: f32 = if wide(s.win) { 144.0 } else { 104.0 }
-            if !p.items.is_empty() {
-                if s.making_server { v.row("busy", ui.Box { w: .Fixed(server_w), h: .Fixed(PLAY_H), align: .Center, justify: .Center }) { mut v => v.text("words", "Making", k.soft) } }
-                else { press(mut v, "server", if wide(s.win) { "Server pack" } else { "Server" }, .Fixed(server_w), PLAY_H, k.quiet, .MakeServer, .Some(.Get)) }
-            }
             press(mut v, "share", "Share", .Hug, PLAY_H, k.quiet, .Share)
             if !p.items.is_empty() { press(mut v, "add", "Add mods", .Hug, PLAY_H, k.quiet, .FindMods) }
             // One key and one place for it, also while the pack is being played.

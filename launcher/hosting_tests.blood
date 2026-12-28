@@ -108,7 +108,8 @@ test "what only players need is left out of a server, unless a mod it keeps come
 test "a second press on Server pack is ignored until the first finishes, and free_zip skips .part" {
     let s = opened([Pack { id: "p1", name: "Mine", game: GAME_LATEST.clone(), items: [item("ember")] }, Pack { id: "p2", name: "Other", game: GAME_LATEST.clone(), items: [item("ember")] }])
     s.show_pack(0)
-    let host = page_id().child("head").child("line")
+    s.tab = .Setup
+    let host = page_id().child(turn_key("setup", s.turn)).child("all").child("lines").child("files").child("keys")
     let before = plain_scene(s)
     let key_rect = before.rect_of(host.child("server"))
     assert key_rect is .Some(_) && before.rect_of(host.child("busy")) is .None
@@ -149,16 +150,20 @@ test "a second press on Server pack is ignored until the first finishes, and fre
     }
 }
 
-test "Server pack is on the pack's own page beside Share, and Share does not offer it" {
+test "Server pack is in a pack's settings, not in its head, and Share does not offer it" {
     let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST, items: [item("ember")] }], 1_000_000)
     s.show_pack(0)
     let line = page_id().child("head").child("line")
+    assert plain_scene(s).rect_of(line.child("server")) is .None && plain_scene(s).rect_of(line.child("share")) is .Some(_)
+    s.tab = .Setup
+    let lines = page_id().child(turn_key("setup", s.turn)).child("all").child("lines")
     let w = plain_scene(s)
-    assert w.rect_of(line.child("server")) is .Some(r) && w.rect_of(line.child("share")) is .Some(share) && r.x + r.w <= share.x
+    assert w.rect_of(lines.child("files").child("keys").child("server")) is .Some(r) && r.y + r.h <= WINDOW_H
     // A pack with nothing in it has nothing to host.
     let none = State.open(sample(), [Pack { id: "p2", name: "B", game: GAME_LATEST }], 1_000_000)
     none.show_pack(0)
-    assert plain_scene(none).rect_of(line.child("server")) is .None
+    none.tab = .Setup
+    assert plain_scene(none).rect_of(lines.child("files").child("keys").child("server")) is .None && plain_scene(none).rect_of(lines.child("files").child("keys").child("key")) is .Some(_)
     s.go(.Share)
     let all = page_id().child("share").child("all")
     let shared = plain_scene(s)
