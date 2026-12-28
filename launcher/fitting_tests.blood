@@ -55,6 +55,29 @@ test "a pack that was never played gets the newest Marrow its mods are ready for
     }
 }
 
+test "a new pack with a mod you are making gets a Marrow it is written for, and a played pack keeps its own" {
+    provide { std.sys.MemFs, Alone, std.sys.Clock.Test, store.Direct.Live, std.tasks.PoolTasks } {
+        told_before("behind", [OLD_SDK])?
+        std.sys.Fs.write("/m/registry/v1/runtime.json", std.bytes.of_str("{\"releases\":[${release_line("0.3.19", NEW_SDK)},${release_line("0.3.16", NEW_SDK)},${release_line("0.3.7", OLD_SDK)}]}"))?
+        let dyson = smith.Made { dir: "/dev/dyson", id: "dyson", name: "Dyson Cube", version: "0.0.1", games: ["26.4.1"], kind: .Mod, sdk: ["^0.3.17"] }
+        let saying_nothing = smith.Made { sdk: [], ..dyson.clone() }
+        assert marrow_for("/m", wanted_ids("behind"), "26.4.1") == "0.3.7"
+        assert marrow_for("/m", wanted_ids("behind"), "26.4.1", [saying_nothing.clone()]) == "0.3.7"
+        // The registry's mod waits for a build. The player's own could never be built on 0.3.7.
+        assert marrow_for("/m", wanted_ids("behind"), "26.4.1", [dyson.clone()]) == "0.3.19"
+        assert marrow_for("/m", [], "26.4.1", [dyson.clone()]) == "0.3.19"
+        // When no release suits it, the pick is as before, and Play says why.
+        let ahead = smith.Made { sdk: ["^0.4.0"], ..dyson.clone() }
+        assert marrow_for("/m", wanted_ids("behind"), "26.4.1", [ahead.clone()]) == "0.3.7"
+        let pinned = Start { host: 0, id: "p1", game: "26.4.1", marrow: "0.3.7", uuid: "u", memory_mb: 2_048, mods: [] }
+        let kept = pick_marrow("/m", pinned, [dyson.clone()])?
+        assert kept.want == "0.3.7"
+        let fresh = Start { host: 0, id: "p2", game: "26.4.1", marrow: "", uuid: "u", memory_mb: 2_048, mods: [] }
+        let first = pick_marrow("/m", fresh, [dyson.clone()])?
+        assert first.want == "0.3.19"
+    }
+}
+
 test "fitting skips empty or invalid schemas, stops after four releases, and respects ABI 4 compatibility" {
     provide { std.sys.MemFs, Alone, std.sys.Clock.Test, store.Direct.Live, std.tasks.PoolTasks } {
         told_before("behind", [OLD_SDK])?

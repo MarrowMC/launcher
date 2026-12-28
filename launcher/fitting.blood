@@ -42,12 +42,14 @@ priv fn fitting(home: str, mods: Vec<store.Wanted>, on: str, releases: Vec<str>)
 
 /// The same, from all there are. The registry is only asked when nothing is known, since what it
 /// said when the launcher was opened is new enough.
-priv fn marrow_for(home: str, mods: Vec<store.Wanted>, on: str) -> str needs { store.Direct, net.Net, std.sys.Fs, std.tasks.Tasks } {
+priv fn marrow_for(home: str, mods: Vec<store.Wanted>, on: str, own: Vec<smith.Made> = []) -> str needs { store.Direct, net.Net, std.sys.Fs, std.tasks.Tasks } {
     let have = game.marrow_here(runtime_dir(home), on, game.Platform.here()) ?? ""
     let all = game.read_releases(last_answer(home, "runtime.json") ?? "", on)
     if have.is_empty() && all.is_empty() { if ask_registry(home, "runtime.json") is .Fresh(t) { all = game.read_releases(t, on) } }
     // One that is here and that the registry has not told of is newer than its last answer.
     let from: Vec<str> = if !have.is_empty() && (all.is_empty() || game.is_newer(have, all[0])) { [have] } else { [] }
     for v in all { from.push(v.clone()) }
-    fitting(home, mods, on, from)
+    // Mods the player is making are written for some releases only, and no other can build them.
+    let fit = [v.clone() for v in from if !own.any({ m => !m.fits_marrow(v) })]
+    fitting(home, mods, on, if fit.is_empty() { from } else { fit })
 }

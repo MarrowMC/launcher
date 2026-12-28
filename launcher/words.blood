@@ -161,6 +161,8 @@ pub enum Fix {
     LessMemory
     /// Go back to the Marrow it had before.
     OldMarrow
+    /// Take this newer Marrow, which a mod the player is making is written for.
+    NewMarrow(str)
     /// Go back to what was in it when it last worked.
     AsBefore
 }
@@ -185,6 +187,7 @@ pub fn State.cure(s: State, p: Pack, f: Fix) -> str {
             if next == now { "" } else { "Play with ${gigabytes(next)}" }
         }
         .OldMarrow => if p.marrow_was.is_empty() { "" } else { "Play with Marrow ${p.marrow_was}" }
+        .NewMarrow(v) => if v.is_empty() || !game.is_newer(v, p.marrow) { "" } else { "Play with Marrow ${v}" }
         .AsBefore => if p.worked.is_empty() { "" } else { "Play as it last worked" }
     }
 }
@@ -261,6 +264,11 @@ pub fn State.mend(mut s: State, ix: u64, f: Fix) -> str {
             s.packs[ix].use_marrow(was)
             s.touch(ix)
             return "${s.packs[ix].name} is back on Marrow ${was}."
+        }
+        .NewMarrow(v) => {
+            if v.is_empty() || !game.is_newer(v, s.packs[ix].marrow) { return "" }
+            s.give_marrow(ix, v)
+            return "${s.packs[ix].name} plays with Marrow ${v} from now on."
         }
         .AsBefore => {
             s.packs[ix].as_it_worked(s.now)
