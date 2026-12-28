@@ -789,6 +789,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.typed(.Note, was)
         }
         .OpenFiles => if s.at is .Some(ix) { s.errands.push(.Reveal("${s.folder}/instances/${s.packs[ix].id}")) }
+        .MakeServer => if s.at is .Some(ix) {
+            s.errands.push(.Host(s.hosting(ix)))
+            say(mut s, mut cmds, "Making the server.")
+        }
         .OpenFolder => s.errands.push(.Reveal(s.folder.clone()))
         .Feedback(kind) => {
             if s.too_soon() { return }
@@ -981,6 +985,13 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.refind()
             s.attend(mut cmds, .Search)
         }
+        .SortBy(order) => {
+            s.settle_news()
+            s.order = order
+            s.refind()
+            s.attend(mut cmds, .Search)
+        }
+        .ShowPart(part) => s.part = part
         .OnlyHere => {
             s.settle_news()
             s.only_here = !s.only_here

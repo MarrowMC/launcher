@@ -34,6 +34,8 @@ pub struct Listed {
     pub permissions: Option<Vec<str>> = .None
     pub needs_pc_access: bool = false
     pub latest: Option<str> = .None
+    /// The day `latest` came out, as `2026-12-25`. Only the index says this.
+    pub updated: Option<str> = .None
     /// The systems its latest version is built for, such as `windows-x86_64`. Nothing when an answer
     /// does not say.
     pub builds: Option<Vec<str>> = .None
@@ -250,7 +252,9 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
         before: if before.is_empty() { .None } else { .Some(before) }
         does: [line(d, POINT_MAX) for d in l.does], presses: [Press { key: line(p.key, KEY_MAX), does: line(p.does, POINT_MAX) } for p in l.presses]
         asks, reaches_out, told
-        ready: l.ready(), schemas: l.schemas(), pack, mods, count, games: [game], latest
+        ready: l.ready(), schemas: l.schemas(), pack, mods, count, games: [game]
+        // A day for a version that is not the one shown would say something untrue.
+        updated: if picked is .None { day_of(l.updated ?? "") } else { "" }, latest
         suggests: match l.recommended_shader { .Some(id) if pack && is_id(id) => "${SHADER}${id}", _ => "" }
         side: match l.side { "client" => .Yours, "server" => .Server, _ => .Everyone }
         license: line(l.license, 32), source: secure(l.repo)
@@ -301,6 +305,7 @@ pub fn Entry.over(e: Entry, was: Entry) -> Entry {
         n.unbuilt = n.version()
         if e.pack { n.count = was.count }
         n.latest = was.version()
+        n.updated = was.updated.clone()
         n.ready = .Some(true)
         n.schemas = was.schemas.clone()
         n.asks = was.asks.clone()
@@ -314,6 +319,7 @@ pub fn Entry.over(e: Entry, was: Entry) -> Entry {
         if !held.is_empty() {
             n.unbuilt = was.unbuilt.clone()
             n.latest = was.version()
+            n.updated = was.updated.clone()
             n.ready = was.ready
             n.count = held.len()
             n.mods = move held
@@ -321,6 +327,7 @@ pub fn Entry.over(e: Entry, was: Entry) -> Entry {
             // A cached page older than the index must not forget which newer version is unbuilt.
             n.unbuilt = was.unbuilt.clone()
             n.latest = was.version()
+            n.updated = was.updated.clone()
             n.ready = was.ready
         } else if n.ready is .None && n.version() == was.unbuilt {
             n.ready = .Some(false)
@@ -334,6 +341,7 @@ pub fn Entry.over(e: Entry, was: Entry) -> Entry {
     if n.ready is .None && n.version() == was.version() { n.ready = was.ready }
     if n.schemas.is_empty() && n.version() == was.version() { n.schemas = was.schemas.clone() }
     if n.latest.is_empty() { n.latest = was.latest.clone() }
+    if n.updated.is_empty() && n.version() == was.version() { n.updated = was.updated.clone() }
     if n.about.is_empty() { n.about = was.about.clone() }
     if n.does.is_empty() { n.does = was.does.clone() }
     if n.presses.is_empty() { n.presses = was.presses.clone() }

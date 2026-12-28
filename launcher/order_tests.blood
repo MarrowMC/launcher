@@ -1,0 +1,68 @@
+namespace launcher
+
+priv fn names_of(s: State) -> Vec<str> { [s.catalogue.entries[i].name.clone() for i in s.found] }
+
+priv fn dated(mut s: State, id: str, day: str) { s.catalogue.entries[s.catalogue.find(id) ?? 99].updated = day.clone() }
+
+test "mods can line up by the day of their newest version, and those nobody gave a day come after by name" {
+    let s = opened([])
+    dated(mut s, "vein", "2026-12-20")
+    dated(mut s, "rift", "2026-12-26")
+    dated(mut s, "brazier", "2026-11-02")
+    send(mut s, .Browse)
+    send(mut s, .List(.Mods))
+    let by_name = names_of(s)
+    send(mut s, .SortBy(.Updated))
+    // Bloodstream is for another Minecraft, so it still waits at the end.
+    assert names_of(s) == ["Rift", "Vein", "Brazier", "Chandelier", "Ember", "Gatekeeper", "JEI", "Refined Storage 2", "Shrine", "Vault", "Bloodstream"]
+    // Whoever asked for the newest keeps that while searching.
+    s.search.set("r")
+    s.research()
+    assert s.catalogue.entries[s.found[0]].id == "rift" && s.catalogue.entries[s.found[1]].id == "vein"
+    // And gets the usual list back.
+    s.search.set("")
+    s.research()
+    send(mut s, .SortBy(.Name))
+    assert names_of(s) == by_name
+}
+
+test "a mod's day is the index's, or else the one its page gives the version shown, and never a made-up one" {
+    let l = Listed { id: "lamp", name: "Lamp", latest: .Some("0.0.2"), updated: .Some("2026-12-25") }
+    assert (l.entry("26.4.1", false) ?? Entry { id: "", name: "", kind: .Utility, author: "", summary: "" }).updated_on() == "2026-12-25"
+    let bad = Listed { id: "lamp", name: "Lamp", latest: .Some("0.0.2"), updated: .Some("25/12/2026") }
+    assert (bad.entry("26.4.1", false) ?? Entry { id: "", name: "", kind: .Utility, author: "", summary: "" }).updated_on() == ""
+    let page = Listed { id: "lamp", name: "Lamp", versions: [ListedVersion { version: "0.0.1", released: "2026-12-01" }, ListedVersion { version: "0.0.2", released: "2026-12-24" }] }
+    let e = page.entry("26.4.1", false) ?? Entry { id: "", name: "", kind: .Utility, author: "", summary: "" }
+    assert e.updated_on() == "2026-12-24" && e.created_on() == "2026-12-01"
+    // The index's shorter answer keeps the day that was known of the same version.
+    let short = Listed { id: "lamp", name: "Lamp", latest: .Some("0.0.2") }
+    let n = (short.entry("26.4.1", false) ?? Entry { id: "", name: "", kind: .Utility, author: "", summary: "" }).over(Entry { updated: "2026-12-24", ..e })
+    assert n.updated_on() == "2026-12-24"
+}
+
+test "the index's day of each mod is read, and one with none is read all the same" {
+    let feed = read_feed("{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"lamp\",\"name\":\"Lamp\",\"latest\":\"0.0.2\",\"updated\":\"2026-12-25\"},{\"id\":\"wick\",\"name\":\"Wick\",\"latest\":null,\"updated\":null}]}") ?? Feed { schema: 0 }
+    let all = feed.entries()
+    assert all.len() == 2 && all[0].updated_on() == "2026-12-25" && all[1].id == "wick" && all[1].updated_on() == ""
+}
+
+test "a mod's page has parts, each opened by its tab, and a new page opens at its description" {
+    let s = opened([])
+    let rift = s.catalogue.find("rift") ?? 99
+    send(mut s, .OpenMod(rift))
+    let e = s.catalogue.entries[rift].clone()
+    assert part_of(s, e) is .Description
+    send(mut s, .ShowPart(.Versions))
+    assert part_of(s, e) is .Versions
+    // Rift comes with Ember, and Starter holds it.
+    send(mut s, .ShowPart(.Relations))
+    assert part_of(s, e) is .Relations && brings(s, e).len() == 1 && held_in(s, e).len() == 1
+    // A page with nothing related shows its description instead.
+    let brazier = s.catalogue.find("brazier") ?? 99
+    // Later than the second half of a double click.
+    send(mut s, .Steady(s.hurried))
+    send(mut s, .OpenMod(brazier))
+    assert s.part is .Description
+    s.part = .Relations
+    assert part_of(s, s.catalogue.entries[brazier]) is .Description
+}

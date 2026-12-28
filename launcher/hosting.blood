@@ -1,0 +1,281 @@
+/// A pack as a server of its own: one .zip to unpack where the server runs. It holds the mods the pack
+/// was last played with, checked again, without those only players need, Marrow itself, and a script
+/// that starts it all. Minecraft's own server.jar is never in it: the script gets that from Mojang and
+/// checks it, and the player accepts Minecraft's EULA themselves.
+namespace launcher
+
+/// What it takes to make a server of a pack: what is on in it, which of those only players need, and
+/// the names of mods made on this computer, which stay here.
+pub struct Hosting {
+    pub id: str
+    pub name: str
+    pub game: str
+    pub memory_mb: u64
+    /// The registry's mods that are on, as Play takes them.
+    pub mods: Vec<Item> = []
+    /// Those of them that only players need.
+    pub client: Vec<Item> = []
+    pub own: Vec<str> = []
+}
+
+/// What a server of the pack at `ix` is made of. A mod that only players need stays when a mod the
+/// server keeps needs it.
+pub fn State.hosting(s: State, ix: u64) -> Hosting {
+    let p = s.packs[ix]
+    let mods = [i.clone() for i in p.items if i.on && !is_shader(i.id) && i.dir.is_empty()]
+    let needed: Set<str> = Set.new()
+    for i in mods {
+        if s.players_only(i.id) { continue }
+        if s.catalogue.find(i.id) is .Some(at) { for n in s.catalogue.entries[at].needs { let _ = needed.insert(n.clone()) } }
+    }
+    Hosting {
+        id: p.id.clone(), name: p.name.clone(), game: p.game.clone(), memory_mb: s.memory_of(p)
+        client: [i.clone() for i in mods if s.players_only(i.id) && !needed.contains(i.id)]
+        own: [i.name.clone() for i in p.items if i.on && !i.dir.is_empty()]
+        mods
+    }
+}
+
+/// Whether the registry says that only players need this mod, and no server.
+priv fn State.players_only(s: State, id: str) -> bool {
+    match s.catalogue.find(id) { .Some(at) => s.catalogue.entries[at].side is .Yours, .None => false }
+}
+
+/// A server that was made, or why not.
+@derive(Eq, Show) priv enum Hosted { Zip { path: str, kept: u64 }, Not(str) }
+
+priv const PLAY_FIRST: str = "Play this pack once, so that everything it needs is here and checked. Then make the server again."
+priv const CHANGED: str = "This pack changed since it was last played. Play it once, then make the server again."
+/// The version file of a Minecraft is a few hundred kilobytes.
+priv const VERSION_MAX: u64 = 8_388_608
+priv const SERVER_JARS: str = "https://piston-data.mojang.com/v1/objects/"
+
+@derive(std.Json) priv struct Download { priv url: str = "", priv sha1: str = "", priv size: u64 = 0 }
+@derive(std.Json) priv struct Downloads { priv server: Option<Download> = .None }
+@derive(std.Json) priv struct VersionFile { priv downloads: Downloads = Downloads {} }
+
+/// Whether `s` is 40 small hex digits.
+priv fn is_sha1(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for i in 0..40 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// Mojang's server.jar for `game`, from the version file Play got. Only an address of exactly the
+/// shape Mojang uses is taken, so nothing else can end up in the scripts.
+priv fn server_jar(home: str, game: str) -> Option<Download> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("${games_dir(home)}/versions/${game}/${game}.json", VERSION_MAX) ?? return .None
+    let file = std.json.decode_bytes<VersionFile>(bytes.view_of()) ?? return .None
+    let .Some(d) = file.downloads.server else { return .None }
+    if !is_sha1(d.sha1) || d.size == 0 || d.url != "${SERVER_JARS}${d.sha1}/server.jar" { return .None }
+    .Some(d)
+}
+
+/// Whether the lock holds exactly these mods at these versions, as Play left it.
+priv fn locks_these(lock: store.Lock, mods: Vec<Item>) -> bool {
+    if lock.mods.len() != mods.len() { return false }
+    for i in mods { if i.version.is_empty() || !lock.mods.any({ m => m.id == i.id && m.version == i.version }) { return false } }
+    true
+}
+
+/// The pack's name as the server's message of the day: plain letters only, as that file wants them.
+priv fn motd(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b >= 32u8 && b < 127u8 && b != '\\' { out.push_byte(b) }
+    }
+    let clean = (out.to_str() ?? "").trim().clone()
+    if clean.is_empty() { "A Marrow server" } else { clean }
+}
+
+/// Lines for the system the server is for: Windows wants a carriage return before each new line.
+priv fn lines(all: Vec<str>, windows: bool) -> str {
+    let end = if windows { "\r\n" } else { "\n" }
+    "${std.text.join(all, end)}${end}"
+}
+
+/// The script that starts the server on Windows. Paths are quoted, since the folder it was unpacked
+/// in may have spaces.
+priv fn start_bat(game: str, memory_mb: u64, library: str, clots: Vec<str>, jar: Download) -> str {
+    let mods = std.text.join(["%~dp0mods\\${c}" for c in clots], ";")
+    let got = "$$ErrorActionPreference='Stop'; Invoke-WebRequest -UseBasicParsing -Uri '${jar.url}' -OutFile 'server.jar.part'; $$h = -join ([Security.Cryptography.SHA1]::Create().ComputeHash([IO.File]::ReadAllBytes('server.jar.part')) | ForEach-Object { $$_.ToString('x2') }); if ($$h -ne '${jar.sha1}') { [IO.File]::Delete('server.jar.part'); throw 'The download did not match. Try again.' }; [IO.File]::Move('server.jar.part', 'server.jar')"
+    lines([
+        "@echo off"
+        "rem Starts this Marrow server. The Marrow launcher made it."
+        "cd /d \"%~dp0\""
+        "findstr /x /c:\"eula=true\" eula.txt >nul 2>nul"
+        "if errorlevel 1 ("
+        "  echo Read the Minecraft EULA at https://aka.ms/MinecraftEULA"
+        "  echo If you agree, open eula.txt and change eula=false to eula=true. Then start this again."
+        "  pause"
+        "  exit /b 1"
+        ")"
+        "where java >nul 2>nul"
+        "if errorlevel 1 ("
+        "  echo Java 25 is needed to run this server. Install it, then start this again."
+        "  pause"
+        "  exit /b 1"
+        ")"
+        "if not exist server.jar ("
+        "  echo Downloading the Minecraft ${game} server from Mojang..."
+        "  powershell -NoProfile -Command \"${got}\""
+        "  if errorlevel 1 ("
+        "    pause"
+        "    exit /b 1"
+        "  )"
+        ")"
+        "java -Xmx${memory_mb}M -Xss8m --enable-native-access=ALL-UNNAMED \"-javaagent:%~dp0marrow\\marrow-agent-core.jar\" -Dmarrow.server=true -Dmarrow.mc=${game} \"-Dmarrow.dll=%~dp0marrow\\${library}\"${if clots.is_empty() { "" } else { " \"-Dmarrow.clot=${mods}\"" }} -jar server.jar nogui"
+        "pause"
+    ], true)
+}
+
+/// The same on Linux and macOS.
+priv fn start_sh(game: str, memory_mb: u64, library: str, clots: Vec<str>, jar: Download) -> str {
+    let mods = std.text.join(["$$here/mods/${c}" for c in clots], ":")
+    lines([
+        "#!/bin/sh"
+        "# Starts this Marrow server. The Marrow launcher made it."
+        "cd \"$$(dirname \"$$0\")\" || exit 1"
+        "here=\"$$(pwd)\""
+        "if ! grep -qx 'eula=true' eula.txt 2>/dev/null; then"
+        "  echo 'Read the Minecraft EULA at https://aka.ms/MinecraftEULA'"
+        "  echo 'If you agree, open eula.txt and change eula=false to eula=true. Then start this again.'"
+        "  exit 1"
+        "fi"
+        "command -v java >/dev/null 2>&1 || { echo 'Java 25 is needed to run this server. Install it, then start this again.'; exit 1; }"
+        "if [ ! -f server.jar ]; then"
+        "  echo 'Downloading the Minecraft ${game} server from Mojang...'"
+        "  curl -fL -o server.jar.part '${jar.url}' || exit 1"
+        "  if command -v sha1sum >/dev/null 2>&1; then sum=$$(sha1sum server.jar.part | cut -d' ' -f1); else sum=$$(shasum -a 1 server.jar.part | cut -d' ' -f1); fi"
+        "  if [ \"$$sum\" != '${jar.sha1}' ]; then rm -f server.jar.part; echo 'The download did not match. Try again.'; exit 1; fi"
+        "  mv server.jar.part server.jar"
+        "fi"
+        "exec java -Xmx${memory_mb}M -Xss8m --enable-native-access=ALL-UNNAMED \"-javaagent:$$here/marrow/marrow-agent-core.jar\" -Dmarrow.server=true -Dmarrow.mc=${game} \"-Dmarrow.dll=$$here/marrow/${library}\"${if clots.is_empty() { "" } else { " \"-Dmarrow.clot=${mods}\"" }} -jar server.jar nogui"
+    ], false)
+}
+
+/// What to read first.
+priv fn readme(h: Hosting, lock: store.Lock, kept: Vec<store.Mod>, script: str, system: str, windows: bool) -> str {
+    let all: Vec<str> = [
+        "${h.name} server"
+        ""
+        "Minecraft ${lock.mc} with Marrow ${lock.marrow}, for ${system} servers. The Marrow launcher made it from this pack as it was last played."
+        ""
+        "1. Install Java 25."
+        "2. Read the Minecraft EULA at https://aka.ms/MinecraftEULA. If you agree, open eula.txt and change eula=false to eula=true."
+        "3. Run ${script}. The first time, it downloads Minecraft's own server.jar from Mojang and checks it."
+        ""
+        "Players join with the same pack in Marrow. To host a world you have, put its folder here and name it world."
+        ""
+        count_of(kept.len(), "mod:", "mods:")
+    ]
+    for m in kept { all.push("  ${m.id} ${m.version}") }
+    if !h.client.is_empty() {
+        all.push("")
+        all.push("Left out, since only players need ${if h.client.len() == 1 { "it" } else { "them" }}:")
+        for i in h.client { all.push("  ${i.name} ${i.version}") }
+    }
+    if !h.own.is_empty() {
+        all.push("")
+        all.push("Left out, since ${if h.own.len() == 1 { "it is" } else { "they are" }} made on that computer and stay there:")
+        for name in h.own { all.push("  ${name}") }
+    }
+    lines(all, windows)
+}
+
+/// A file that can be run on Linux and macOS once unpacked.
+priv fn put_program(mut z: zip.Archive, path: str, text: str) fails { zip.Error } {
+    let bytes = std.bytes.of_str(text)
+    // Made on Unix, and readable and runnable by everyone.
+    z.put_entry(zip.Entry { path: path.clone(), method: .Stored, crc32: std.hash.crc32(bytes.view_of()), uncompressed_size: bytes.len(), raw_compressed: bytes.clone(), version_made_by: 0x0314u16, external_attrs: 0x81ED0000u32 })?
+}
+
+/// `dir/name.zip`, or with a number after the name when that is taken.
+priv fn free_zip(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let path = "${dir}/${name}.zip"
+    let n: u64 = 2
+    while std.sys.Fs.exists(path) ?? false {
+        path = "${dir}/${name} ${n}.zip"
+        n += 1
+    }
+    move path
+}
+
+/// Makes the server of a pack in `dir`, from what its last game was made of.
+priv fn host_pack(home: str, dir: str, h: Hosting) -> Hosted needs { std.sys.Fs } {
+    if !is_pack_id(h.id) { return .Not(PLAY_FIRST) }
+    let had = try { store.read_lock(pack_dir(home, h.id))? } catch { e => return .Not("${e.advice().said} ${e.advice().todo}") }
+    let .Some(lock) = had else { return .Not(PLAY_FIRST) }
+    if !game.is_plain_version(lock.marrow) || !game.is_plain_version(lock.mc) { return .Not(PLAY_FIRST) }
+    if lock.mc != h.game || !locks_these(lock, h.mods) { return .Not(CHANGED) }
+    let on = game.Platform.here()
+    let runtime = "${runtime_dir(home)}/${lock.marrow}"
+    let marrow = try { (game.Runtime { dir: runtime.clone() }).check(lock.mc, on)? } catch { _ => return .Not("Marrow ${lock.marrow}, which this pack plays with, is no longer here. ${PLAY_FIRST}") }
+    let .Some(jar) = server_jar(home, lock.mc) else { return .Not(PLAY_FIRST) }
+    let windows = on.os == .Windows
+    let slash = marrow.library.rfind("/") ?? marrow.library.len()
+    let library = if slash < marrow.library.len() { marrow.library[slash + 1..].clone() } else { marrow.library.clone() }
+    let root = "${file_name(h.name)} server"
+    let kind = "clot-${store.this_system()}"
+    let z = zip.Archive.new()
+    let kept: Vec<store.Mod> = []
+    let clots: Vec<str> = []
+    try {
+        for m in lock.mods {
+            if h.client.any({ c => c.id == m.id }) { continue }
+            if !is_id(m.id) { return .Not(CHANGED) }
+            let built = [l.clone() for l in m.layers if l.kind == kind]
+            if built.is_empty() { return .Not("${m.id} ${m.version} has no build for this computer. ${PLAY_FIRST}") }
+            for i in 0..built.len() {
+                let l = built[i]
+                // The store checked it once. What goes to another computer is checked again.
+                let bytes = std.sys.Fs.read_regular_bounded_nofollow(l.path(home), l.size + 1) ?? return .Not("A file of ${m.id} is missing. ${PLAY_FIRST}")
+                if bytes.len() != l.size || std.enc.hex_32(std.hash.blake3(bytes.view_of())) != l.blake3 { return .Not("A file of ${m.id} is damaged. ${PLAY_FIRST}") }
+                let name = if built.len() == 1 { "${m.id}.clot" } else { "${m.id}-${i + 1}.clot" }
+                z.put("${root}/mods/${name}", bytes.view_of(), .Deflated)?
+                clots.push(name)
+            }
+            kept.push(m.clone())
+        }
+        for name in ["marrow-agent-core.jar", "marrow-bridge-core.jar"] {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("${runtime}/${name}", LAYER_MOST) ?? return .Not("Marrow ${lock.marrow} is not whole. ${PLAY_FIRST}")
+            z.put("${root}/marrow/${name}", bytes.view_of(), .Stored)?
+        }
+        let lib = std.sys.Fs.read_regular_bounded_nofollow(marrow.library, LAYER_MOST) ?? return .Not("Marrow ${lock.marrow} is not whole. ${PLAY_FIRST}")
+        z.put("${root}/marrow/${library}", lib.view_of(), .Deflated)?
+        let memory = std.num.max(h.memory_mb, 1024)
+        let script = if windows { "start.bat" } else { "start.sh" }
+        if windows { z.put("${root}/start.bat", std.bytes.of_str(start_bat(lock.mc, memory, library, clots, jar)).view_of(), .Deflated)? }
+        else { put_program(mut z, "${root}/start.sh", start_sh(lock.mc, memory, library, clots, jar))? }
+        z.put("${root}/eula.txt", std.bytes.of_str(lines(["# Minecraft's EULA is at https://aka.ms/MinecraftEULA", "# Change this to eula=true if you agree to it.", "eula=false"], windows)).view_of(), .Deflated)?
+        z.put("${root}/server.properties", std.bytes.of_str(lines(["motd=${motd(h.name)}"], windows)).view_of(), .Deflated)?
+        let system = match on.os { .Windows => "Windows", .Mac => "macOS", .Linux => "Linux" }
+        z.put("${root}/README.txt", std.bytes.of_str(readme(h, lock, kept, script, system, windows)).view_of(), .Deflated)?
+    } catch { _ => return .Not("Could not put the server together. Check free disk space, and try again.") }
+    let path = free_zip(dir, root)
+    let part = "${path}.part"
+    let wrote = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write(part, z.to_bytes())?
+        std.sys.Fs.rename(part, path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        std.sys.Fs.remove(part) ?? ()
+        return .Not("Could not save the server. Check free disk space, and try again.")
+    }
+    .Zip { path, kept: kept.len() }
+}
+
+/// The most one of Marrow's own files may be.
+priv const LAYER_MOST: u64 = 268_435_456
+
+/// What the player hears once the server is made.
+priv fn hosted_words(h: Hosting, kept: u64) -> str {
+    let left = if h.client.is_empty() { "" } else { ", without ${together([i.name.clone() for i in h.client])}, which only players need" }
+    "Server saved to Downloads with ${count_of(kept, "mod", "mods")}${left}. Its README says how to start it."
+}

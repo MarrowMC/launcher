@@ -7,6 +7,8 @@ pub enum Errand {
     Card { code: str, name: str, art: str }
     /// Draw the same card, ready to paste into a chat.
     Copy { code: str, art: str }
+    /// Make a server of a pack, and leave it in Downloads.
+    Host(Hosting)
     /// Look for a pack in a picture that was copied, or in the picture at a path. `asked` when the
     /// player is on the page for that, and is told when nothing was copied.
     Held { asked: bool }
@@ -827,6 +829,13 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
                     reveal(path)
                     .Say("Saved to Downloads. Send it to anyone with Marrow.")
                 }
+            }
+            .Host(h) => match host_pack(home, dir, h) {
+                .Zip { path, kept } => {
+                    reveal(path)
+                    .Say(hosted_words(h, kept))
+                }
+                .Not(why) => .Wrong(why.clone())
             }
             .Worlds(id) => .Lives { id: id.clone(), worlds: find_places(home, id) }
             .Saves(id) => .Saved { id: id.clone(), own: find_own_saves(home, id, SAVES_MAX), others: find_elsewhere(home, ordinary_game(), id) }
