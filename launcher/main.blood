@@ -343,6 +343,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             let is_link = errand is .Link(_) | .MeetLinks { .. }
             let is_bring = errand is .BringWorld { .. }
             let is_tidy = errand is .Tidy { .. }
+            let is_host = errand is .Host(_)
             if !a.shot.is_empty() && !a.live && (errand is .Detail { .. } || errand is .Seek { .. } || is_refresh) {
                 if is_refresh { s.refreshing = false }
                 continue
@@ -360,6 +361,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 if is_refresh { s.refreshing = false }
                 if is_choose { s.choosing = false }
                 if is_tidy { s.clearing = false }
+                if is_host { s.making_server = false }
                 if is_link { s.linking = false; s.link_next = .None }
                 if is_bring { s.copying = ""; s.copying_into = "" }
             }
@@ -370,6 +372,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             match n {
                 .Say(text) => s.note(text.clone())
                 .Wrong(text) => s.wrong(text.clone())
+                .Hosted { ok, text } => s.hosted(ok, text)
                 .Log(text) => { s.to_copy = .Some(text.clone()); s.note("Log copied, without your sign-in. Paste it where you ask for help.") }
                 .Reported { copy, say } => { if !copy.is_empty() { s.to_copy = .Some(copy.clone()) }; s.note(say.clone()) }
                 .Fresh(all) => {

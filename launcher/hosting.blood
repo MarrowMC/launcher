@@ -198,7 +198,7 @@ priv fn put_program(mut z: zip.Archive, path: str, text: str) fails { zip.Error 
 priv fn free_zip(dir: str, name: str) -> str needs { std.sys.Fs } {
     let path = "${dir}/${name}.zip"
     let n: u64 = 2
-    while std.sys.Fs.exists(path) ?? false {
+    while (std.sys.Fs.exists(path) ?? false) || (std.sys.Fs.exists("${path}.part") ?? false) {
         path = "${dir}/${name} ${n}.zip"
         n += 1
     }
@@ -278,4 +278,10 @@ priv const LAYER_MOST: u64 = 268_435_456
 priv fn hosted_words(h: Hosting, kept: u64) -> str {
     let left = if h.client.is_empty() { "" } else { ", without ${together([i.name.clone() for i in h.client])}, which only players need" }
     "Server saved to Downloads with ${count_of(kept, "mod", "mods")}${left}. Its README says how to start it."
+}
+
+/// Takes in how making a server .zip went.
+pub fn State.hosted(mut s: State, ok: bool, text: str) {
+    s.making_server = false
+    if ok { s.note(text.clone()) } else { s.wrong(text.clone()) }
 }
