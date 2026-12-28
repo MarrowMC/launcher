@@ -51,6 +51,27 @@ test "a mistake in a manifest names it" {
     }
 }
 
+test "what Marrow finds before it builds has its file and its line too" {
+    provide { std.sys.MemFs } {
+        // As 0.3.22 says them.
+        let x = read_mistake("C:/work/coords/gui/screen.blood:4: 'on_client_tick' uses 'marrow.Net', but mod 'coords' does not grant it; add .Net to caps in C:/work/coords/marrow.blood", coords())
+        assert x.file == "gui/screen.blood" && x.line == 4 && x.message == "'on_client_tick' uses 'marrow.Net', but mod 'coords' does not grant it; add .Net to caps in marrow.blood"
+        assert Error.Mistake(x).advice().todo == "Fix gui/screen.blood, line 4, and save."
+        let args = read_mistake("C:/work/coords/lib.blood:12: 'on_client_tick' must take 0 arguments (read event data via marrow.Core.event_context())", coords())
+        assert args.file == "lib.blood" && args.line == 12 && args.message == "'on_client_tick' must take 0 arguments (read event data via marrow.Core.event_context())"
+        // One of several mods, and a mod that stands in a folder called mods itself.
+        let one = read_mistake("w/mods/fast-chunks/lib.blood:3: no", vessel())
+        assert one.file == "mods/fast-chunks/lib.blood" && one.line == 3 && one.message == "no"
+        let deep = Made { dir: "C:/mods/coords", ..coords() }
+        assert read_mistake("C:/mods/coords/gui/a.blood:7: no", deep) == Mistake { message: "no", file: "gui/a.blood", line: 7, whole: "C:/mods/coords/gui/a.blood:7: no" }
+        // A file somewhere else is not one of this mod.
+        for said in ["C:/work/coords2/lib.blood:4: no", "C:/work/coords/lib.blood:4 no", "C:/work/coords/lib.blood:0: no", "C:/work/coords/lib.blood:"] {
+            let other = read_mistake(said, coords())
+            assert other.file.is_empty() && other.line == 0 && other.whole == said
+        }
+    }
+}
+
 test "whatever else is said is passed on as it is" {
     provide { std.sys.MemFs } {
         for said in ["pack solve failed: coords needs echo", "", " ", "mods/", "mods/a", "mods/a.blood:", "mods/a.blood:x", "[", "[x", "rejected", "blood build", "(", ")", "a.b)", "(a.b)", "marrow.blood: ", "mods/\nx.blood:3", "marrow.blood: at line "] {
