@@ -572,9 +572,9 @@ pub fn main() -> u8 {
         let none: Vec<Pack> = []
         let (packs, bad) = if a.card.is_empty() && !a.proof { read_packs(root) } else { (move none, 0u64) }
         let s = State.open(known(art_dir(), root), move packs, now, true)
-        if live && !a.relay.is_empty() { s.note(relay_words(a.relay)) }
         s.unread = bad
         s.settings = read_settings(root)
+        if live && !a.relay.is_empty() && s.play_together() { s.note(relay_words(a.relay)) }
         s.way = way_in()
         s.newest = game.read_newest(last_answer(root, "runtime.json") ?? "")
         s.renewal.can = if self_exe.is_empty() { .Nowhere } else { can_renew() }
@@ -591,7 +591,7 @@ pub fn main() -> u8 {
             let book: Option<account.Book> = try account.read_book(root)
             if book is .Some(b) { s.know(b) }
         }
-        if live { s.restore_friends(read_friends(root)) }
+        if live && s.play_together() { s.restore_friends(read_friends(root)) }
         // Pictures of the window are taken of what is here, so they come out the same every time.
         if (a.shot.is_empty() || a.live) && !a.proof { s.queue_refresh(); s.seek_made() }
         s.win.w = a.size.w
@@ -629,7 +629,7 @@ pub fn main() -> u8 {
             "mods" => update(mut s, .List(.Mods), mut ui.Cmds.new<Msg>())
             "shaders" => update(mut s, .List(.Shaders), mut ui.Cmds.new<Msg>())
             "yours" | "local" => update(mut s, .List(.Local), mut ui.Cmds.new<Msg>())
-            "friends" => { s.tab = .Friends; if s.at is .Some(ix) { s.show_pack(ix) } }
+            "friends" => if s.play_together() { s.tab = .Friends; if s.at is .Some(ix) { s.show_pack(ix) } }
             "setup" => { s.tab = .Setup; if s.at is .Some(ix) { s.show_pack(ix) } }
             _ => {}
         }

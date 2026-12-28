@@ -81,6 +81,8 @@ pub enum Word {
     Unlinked { pack: str, said: str }
     /// Something could not be kept. Nothing else stops for it.
     Unsaved(str)
+    /// Saved friends state read when experimental play-with-friends is turned on.
+    Restored(Friends)
     /// Everything there is to say about a pack that friends come to. This and all that follow carry
     /// the number of the last call that was heard.
     Crowd { n: u64, pack: str, friends: Vec<Friend>, asking: Vec<Friend>, open: bool, hidden: bool, needs: str }
@@ -481,6 +483,7 @@ priv fn State.take_in(mut s: State, move w: Word) {
             s.note(said)
         }
         .Unsaved(said) => s.note(said)
+        .Restored(f) => if s.play_together() { s.restore_friends(f) }
         .Crowd { n, pack, friends, asking, open, hidden, needs } => if n == s.called { s.crowd(pack, friends, asking, open, hidden, needs) }
         .Way { n, step, let_in } => if n == s.called { s.way_is(step, let_in) }
         .Theirs { n, hash, name, game, mods, stay } => if n == s.called { s.theirs(hash, name, game, mods, stay) }
@@ -1111,9 +1114,11 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     }
     s.playing = .Some(Playing { id: id.clone(), since: s.now })
     s.tried = s.packs[ix].items.clone()
-    s.listens = s.party(id) is .Some(_)
-    s.owe(ix)
-    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted, trusted_at, agreed, approved, lent: s.packs[ix].lent.clone(), waived: s.packs[ix].waived.clone(), friends: s.party(s.packs[ix].id) is .Some(_), visits: s.bond(s.packs[ix].id) is .Some(_), into })
+    let with_friends = s.play_together() && s.party(id) is .Some(_)
+    let with_visits = s.play_together() && s.bond(id) is .Some(_)
+    s.listens = with_friends
+    if s.play_together() { s.owe(ix) }
+    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted, trusted_at, agreed, approved, lent: s.packs[ix].lent.clone(), waived: s.packs[ix].waived.clone(), friends: with_friends, visits: with_visits, into })
 }
 
 /// Takes in who has signed in, and asks for their faces.

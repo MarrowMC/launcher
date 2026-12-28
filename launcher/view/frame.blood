@@ -10,8 +10,10 @@ priv fn notices(mut v: ui.View<Msg>, s: State, all: Vec<Notice>, k: Kit, win: ui
     let most = std.num.max(std.f32.floor((win.h - 2.0 * NOTICE_AIR - SILL_H - (n - 1.0) * NOTICE_GAP) / n) - 16.0, NOTICE_LINE)
     // Over the page alone: the places at the side can always be pressed.
     v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .End, gap: NOTICE_GAP, pad: ui.Insets { left: RAIL_W + NOTICE_AIR, top: NOTICE_AIR, right: NOTICE_AIR, bottom: NOTICE_AIR }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
-        if s.asker() is .Some((at, f)) { asker(mut v, s, at, f, k) }
-        else if s.visit is .Some(t) && t.step is .There | .Closed && !t.change.is_empty() { changed(mut v, s, t, k) }
+        if s.play_together() {
+            if s.asker() is .Some((at, f)) { asker(mut v, s, at, f, k) }
+            else if s.visit is .Some(t) && t.step is .There | .Closed && !t.change.is_empty() { changed(mut v, s, t, k) }
+        }
         for n in all { notice(mut v, n, k, most) }
     }
 }
@@ -96,7 +98,7 @@ pub fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings)
         // Enter plays as soon as the launcher is open, unless the keyboard is on something else.
         // What went wrong or is asked wants to be read first, so it takes a press on the key itself.
-        if s.page is .Home && s.at is .Some(ix) && s.playing is .None && !(s.trouble is .Some(t) && t.id == s.packs[ix].id) && s.focus.is_none() { v.key(.Enter, ui.Mods {}, if s.at is .Some(ix) && s.bond(s.packs[ix].id) is .Some(_) { .JoinPack(ix) } else { .Play }) }
+        if s.page is .Home && s.at is .Some(ix) && s.playing is .None && !(s.trouble is .Some(t) && t.id == s.packs[ix].id) && s.focus.is_none() { v.key(.Enter, ui.Mods {}, if s.play_together() && s.at is .Some(ix) && s.bond(s.packs[ix].id) is .Some(_) { .JoinPack(ix) } else { .Play }) }
         if s.takes_back() { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }
         v.row("body", ui.Box { h: .Fill }) { mut v =>
             rail(mut v, s, k)
@@ -112,7 +114,7 @@ pub fn draw(_w: Win, s: State, mut v: ui.View<Msg>) {
                     .Maker(maker) => maker_page(mut v, s, maker, k)
                     .Share => if s.at is .Some(ix) { share_page(mut v, s, ix, k) }
                     .Open => open_page(mut v, s, k)
-                    .Join => join_page(mut v, s, k)
+                    .Join => if s.play_together() { join_page(mut v, s, k) } else { home_page(mut v, s, k) }
                     .Pack => if s.at is .Some(ix) { pack_page(mut v, s, ix, k) }
                 }
             }
@@ -132,7 +134,7 @@ pub fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         sh.window_with(.Main, "Card", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: CARD_W, h: card_h(s.code_len) }, min: .None } })
         return
     }
-    let title = match s.at { .Some(ix) if s.shown && (s.page is .Home || s.page is .Pack) => "${s.packs[ix].name} - Marrow", _ => if s.page is .Join && s.visit is .Some(t) { "${t.title()} - Marrow" } else { "Marrow" } }
+    let title = match s.at { .Some(ix) if s.shown && (s.page is .Home || s.page is .Pack) => "${s.packs[ix].name} - Marrow", _ => if s.play_together() && s.page is .Join && s.visit is .Some(t) { "${t.title()} - Marrow" } else { "Marrow" } }
     sh.window_with(.Main, title, ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.Size { w: s.win.w, h: s.win.h }

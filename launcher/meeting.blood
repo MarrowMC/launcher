@@ -139,6 +139,7 @@ pub struct Road {
 pub struct Meeting {
     priv home: str
     priv relay_name: str
+    priv enabled: bool = false
     priv relay: Option<std.sys.SocketAddr> = .None
     priv find_at: u64 = 0
     priv me: str = ""
@@ -161,11 +162,11 @@ pub struct Meeting {
 }
 
 pub fn Meeting.open(home: str, relay: str) -> Meeting needs { std.sys.Fs } {
-    Meeting { home: home.clone(), relay_name: relay.clone(), friends: read_friends(home) }
+    Meeting { home: home.clone(), relay_name: relay.clone(), friends: Friends {} }
 }
 
 /// Whether there is nobody to meet, so that the worker can sleep until it is called.
-pub fn Meeting.is_idle(m: Meeting) -> bool { m.me.is_empty() || (m.roads.is_empty() && m.friends.open.is_empty()) }
+pub fn Meeting.is_idle(m: Meeting) -> bool { !m.enabled || m.me.is_empty() || (m.roads.is_empty() && m.friends.open.is_empty()) }
 
 priv fn pack_file(home: str, pack: str, kind: str) -> str { "${home}/friends/${pack}.${kind}" }
 
@@ -855,7 +856,30 @@ pub fn Meeting.unbind(mut m: Meeting, pack: str) needs { account.Secrets, std.sy
 pub fn Meeting.hear(mut m: Meeting, c: Called) needs { account.Secrets, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
     let now = std.sys.Clock.now()
     m.n = c.n
+    if c.call is .Enabled(on) {
+        if on == m.enabled { return }
+        m.enabled = on
+        if !on {
+            m.leave()
+            for i in 0..m.rooms.len() { m.rooms[i].part(m.home); m.save(i) }
+            m.rooms.clear()
+            m.friends = Friends {}
+            m.me = ""
+            m.playing = ""
+            m.up = false
+            m.own = false
+            m.listens = false
+            return
+        }
+        m.friends = read_friends(m.home)
+        m.words.push(.Restored(m.friends.clone()))
+        m.find_at = 0
+        if !m.me.is_empty() { m.furnish() }
+        return
+    }
+    if !m.enabled { return }
     match c.call {
+        .Enabled(_) => {}
         .Me(name) => {
             if name == m.me { return }
             // Whoever is connected knows the other name. The way to a friend is begun again with the new one.

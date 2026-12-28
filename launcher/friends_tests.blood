@@ -3,6 +3,7 @@ namespace launcher
 
 priv fn with_friends() -> State {
     let s = State.open(sample(), [Pack { id: "p1", name: "Quiet Survival", game: GAME_LATEST }, Pack { id: "p2", name: "Iron Works", game: GAME_LATEST }], 1_000_000)
+    s.settings.play_together = true
     s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Alex" }] }
     s.play_pack(0)
     move s
@@ -190,4 +191,52 @@ test "the keys of Join stand still from the offer to the world, also in the smal
             y = at.y
         }
     }
+}
+
+test "play with friends is off by default, hides its controls and links, and toggles cleanly in Settings" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "Quiet Survival", game: GAME_LATEST }], 1_000_000)
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Alex" }] }
+    s.play_pack(0)
+    assert !s.play_together() && !Settings {}.play_together
+    // Flag OFF: Invite button and Friends tab are hidden.
+    let home_off = plain_scene(s)
+    let home_keys = page_id().child("home").child("words").child("top").child("keys")
+    assert home_off.rect_of(home_keys.child("play")) is .Some(_) && home_off.rect_of(home_keys.child("invite")) is .None
+    tell_it(mut s, .EditPack)
+    let pack_off = plain_scene(s)
+    assert pack_off.rect_of(page_id().child("head").child("tabs").child("friends")) is .None
+    // Flag OFF: friend actions, invite links, and sync_friends do no background work.
+    tell_it(mut s, .Show(.Friends))
+    assert !(s.tab is .Friends)
+    tell_it(mut s, .Home)
+    tell_it(mut s, .Invite)
+    assert s.parties.is_empty() && s.calls.is_empty()
+    s.sync_friends()
+    assert s.calls.is_empty()
+    let link = invite_link(reach.Invite { host: [7; 32], secret: [8; 32], terms: reach.Terms { one_use: false } }, "Moss", Shared { name: "Iron Works", game: GAME_LATEST.clone() })
+    s.follow(link.clone())
+    assert !(s.page is .Join) && s.visit is .None && s.calls.is_empty() && s.gets.is_empty() && s.notice is .Some(n) && n.text.contains("Settings")
+    s.start_at(0)
+    assert s.starts.len() == 1 && !s.starts[0].friends && !s.starts[0].visits && !s.listens
+    s.playing = .None
+    s.starts.clear()
+    // Flag ON: Settings toggle persists, shows Invite and Friends tab, and enables invite links.
+    tell_it(mut s, .Together(true))
+    s.sync_friends()
+    assert s.play_together() && s.errands.any({ e => e is .Settle(st) && st.play_together }) && s.calls.any({ c => c is .Enabled(true) })
+    s.calls.clear()
+    let home_on = plain_scene(s)
+    assert home_on.rect_of(home_keys.child("invite")) is .Some(_)
+    tell_it(mut s, .EditPack)
+    let pack_on = plain_scene(s)
+    assert pack_on.rect_of(page_id().child("head").child("tabs").child("friends")) is .Some(_)
+    tell_it(mut s, .Show(.Friends))
+    assert s.tab is .Friends
+    s.follow(link)
+    assert s.page is .Join && s.visit is .Some(_)
+    // Turning back OFF clears live state, leaves Join/Friends, and notifies the worker.
+    tell_it(mut s, .Together(false))
+    assert !s.play_together() && s.page is .Home && s.visit is .None && s.parties.is_empty() && s.bonds.is_empty() && s.tab is .Mods
+    s.sync_friends()
+    assert s.calls.any({ c => c is .Enabled(false) })
 }

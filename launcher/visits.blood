@@ -31,6 +31,15 @@ pub fn State.take_calls(mut s: State) -> Vec<Called> {
 
 /// Has the worker know who plays, and what is being played.
 pub fn State.sync_friends(mut s: State) {
+    let on = s.play_together()
+    if on != s.told_together {
+        s.told_together = on
+        // Enabled must reach the worker before any call queued on the same turn.
+        let rest = std.mem.take(mut s.calls)
+        s.ask(.Enabled(on))
+        for c in move rest { s.calls.push(move c) }
+    }
+    if !on { return }
     let me = match s.me() { .Some(i) => s.book.accounts[i].name.clone(), .None => "" }
     if me != s.told_me {
         s.told_me = me.clone()
@@ -119,6 +128,10 @@ priv fn on_show(s: State) -> Option<Visit> { match s.visit { .Some(v) => .Some(v
 
 /// Opens the page of the world a link leads to, and nothing more.
 pub fn State.open_invite(mut s: State, i: Invited) {
+    if !s.play_together() {
+        s.note("Play with friends is off. Turn it on in Settings to open invite links.")
+        return
+    }
     let .Some(way) = reach.Invite.parse(i.key) else { return }
     let key = std.enc.hex_str(way.host)
     s.pasted.set("")

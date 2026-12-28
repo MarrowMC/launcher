@@ -196,7 +196,7 @@ priv fn made_with(mut v: ui.View<Msg>, s: State, ix: u64, calm: bool, k: Kit) {
             if !next.is_empty() { v.text("next", "${next} is out", k.small_lit) }
         }
         heed(mut v, k.focus, v.scope_id().child("made"))
-        if s.party(p.id) is .Some(_) {
+        if s.play_together() && s.party(p.id) is .Some(_) {
             v.row("friends", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: focal(mut v, v.scope_id().child("friends"), ui.Style { radius: R_KEY }) }) { mut v =>
                 v.on_click(.Friends)
                 v.text("words", if s.runs(ix) { "Who can join" } else { "Friends can join" }, k.small_lit)
@@ -308,8 +308,8 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let again = !cure.is_empty() && !asks && !(trouble is .Some(t) && t.fix is .Back { .. })
     // Two or three answers need the room. The way to edit the pack stands under them then.
     let answers = now is .None && (asks || again || (trouble is .Some(t) && t.fix is .Back { .. }))
-    let party = s.party(p.id)
-    let bond = s.bond(p.id)
+    let party: Option<u64> = if s.play_together() { s.party(p.id) } else { .None }
+    let bond: Option<u64> = if s.play_together() { s.bond(p.id) } else { .None }
     let line = match now {
         .Some(q) => if party is .Some(i) && q.at is .Running && !q.stopping { s.parties[i].line() } else { doing(s, q) }
         .None => match trouble { .Some(t) => t.said.clone(), .None => if bond is .Some(i) { s.bonds[i].line() } else { about(s, p) } }
@@ -371,7 +371,7 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                     let n = s.asked_of(p, t.fix).len()
                     if n > 0 { hero(mut v, "without", if n == 1 { "Play without it" } else { "Play without them" }, false, k.quiet, .PlayWithout) }
                 } else if !answers { hero(mut v, "edit", if bond is .Some(_) { "See mods" } else { "Edit pack" }, false, k.quiet, .EditPack) }
-                if bond is .None && (now is .Some(_) || trouble is .None) { hero(mut v, "invite", "Invite", false, k.quiet, .Invite, .Some(.Share)) }
+                if s.play_together() && bond is .None && (now is .Some(_) || trouble is .None) { hero(mut v, "invite", "Invite", false, k.quiet, .Invite, .Some(.Share)) }
                 // What would put it right may not be what they want, so the same again stays possible.
                 if now is .None && again { hero(mut v, "retry", "Try again", false, k.quiet, .Play) }
                 if !owed.is_empty() { hero(mut v, "together", "Restart for all", false, k.quiet, .PlayTogether) }
@@ -497,8 +497,8 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
                 v.text("name", p.name, k.strong)
                 v.text_box("about", s.pack_words(i), .Fill, .Fixed(20.0), k.soft)
-                if s.bond(p.id) is .Some(b) { together_line(mut v, s, s.bonds[b].here(), s.bonds[b].line(), k) }
-                else if s.runs(i) && s.party(p.id) is .Some(at) { together_line(mut v, s, s.parties[at].here(), s.parties[at].line(), k) }
+                if s.play_together() && s.bond(p.id) is .Some(b) { together_line(mut v, s, s.bonds[b].here(), s.bonds[b].line(), k) }
+                else if s.play_together() && s.runs(i) && s.party(p.id) is .Some(at) { together_line(mut v, s, s.parties[at].here(), s.parties[at].line(), k) }
                 else if s.runs(i) { v.text("now", "Running", k.small_lit) }
                 else {
                     v.row("past", ui.Box { gap: 10.0 }) { mut v =>
@@ -513,7 +513,7 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
         // keep free for it, nor has a row with a download to offer, and a press anywhere on the row
         // does the same.
         let short = s.is_short(i)
-        let theirs = s.bond(p.id) is .Some(_)
+        let theirs = s.play_together() && s.bond(p.id) is .Some(_)
         if wide(s.win) && !short {
             away(mut v, if theirs { "Mods" } else { "Edit" }, BROUGHT_W, k, .EditAt(i)) { mut v =>
                 let on = [j for j in 0..p.items.len() if p.items[j].on]

@@ -51,7 +51,7 @@ shared folders such as `sdk/`, `runtimes/` and `cache/` and records the new path
 
 ## Playing with friends
 
-Experimental: the transport encryption in [ligament](https://github.com/MarrowMC/ligament) has not been audited yet and has not been tested across two separate homes or on macOS/arm64.
+Experimental (off by default): turn on **Play with friends (experimental)** in Settings to enable it. The transport encryption in [ligament](https://github.com/MarrowMC/ligament) has not been audited yet and has not been tested across two separate homes or on macOS/arm64.
 
 Two launchers find each other through a relay, a small program from [ligament](https://github.com/MarrowMC/ligament).
 `relay.marrowmc.com:443/udp` is not answering yet. Until it is, run a relay and name it to both launchers:

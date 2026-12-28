@@ -142,6 +142,7 @@ pub struct Seat { priv home: str, priv s: State, priv m: Meeting, priv copied: V
 
 priv fn seat(home: str, name: str, packs: Vec<Pack>, relay: str) -> Seat needs { std.sys.Fs } {
     let s = State.open(sample(), packs.clone(), 1_000_000)
+    s.settings.play_together = true
     s.book = account.Book { chosen: name.clone(), accounts: [account.Account { uuid: name.clone(), name: name.clone() }] }
     s.restore_friends(read_friends(home))
     if !packs.is_empty() { s.play_pack(0) }
@@ -542,8 +543,9 @@ test "the worker makes an invite on its own thread, and ends when it is told to"
         let from = std.sys.Clock.now()
         scope {
             let w = fork { run_friends("/host", "127.0.0.1:9", calls, tell) }
-            let _ = ask.send(Called { n: 1, call: .Me("Alex") })
-            let _ = ask.send(Called { n: 2, call: .Invite("p1") })
+            let _ = ask.send(Called { n: 1, call: .Enabled(true) })
+            let _ = ask.send(Called { n: 2, call: .Me("Alex") })
+            let _ = ask.send(Called { n: 3, call: .Invite("p1") })
             let link = ""
             while link.is_empty() && std.sys.Clock.now() < from + 20 * SEC_NS { if words.recv_timeout(SEC_NS) is .Ok(.Linked { link: l, reached, .. }) { link = l.clone(); assert !reached } }
             assert read_invite(link) is .Some(i) && i.name == "Alex"
@@ -777,6 +779,37 @@ test "a keychain that is locked makes no invite and claims none" {
         tell_it(mut a.s, .Invite)
         a.turn()
         assert a.s.parties.is_empty() && a.copied.is_empty() && a.notes.len() == 1 && a.notes[0].contains("keychain")
+        a.m.close()
+    }
+}
+
+test "the meeting worker stays idle while play with friends is off, and activates or shuts down as toggled" {
+    provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
+        set_out(["ember"])?
+        let between = Between.open()?
+        defer shut_fd(between.fd)
+        // Even with saved invite metadata on disk, flag OFF keeps the worker completely idle.
+        let k = Kept.make()?
+        write_kept("/host", "p1", k)?
+        assert write_friends("/host", Friends { open: [OpenPack { pack: "p1" }] })
+        let s = State.open(sample(), [Pack { id: "p1", name: "Quiet Survival", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }], 1_000_000)
+        s.book = account.Book { chosen: "Alex", accounts: [account.Account { uuid: "Alex", name: "Alex" }] }
+        s.play_pack(0)
+        let a = Seat { home: "/host", s: move s, m: Meeting.open("/host", between.at()) }
+        a.turn()
+        assert a.m.is_idle() && a.m.rooms.is_empty() && a.m.relay is .None && a.s.parties.is_empty()
+        // Toggling flag ON restores saved parties and brings the room online.
+        tell_it(mut a.s, .Together(true))
+        let until = std.sys.Clock.now() + 5 * SEC_NS
+        while std.sys.Clock.now() < until && !(a.s.parties.len() == 1 && a.m.rooms.len() == 1 && !a.m.rooms[0].wires.is_empty() && a.m.rooms[0].wires[0].ready) {
+            between.turn()
+            a.turn()
+        }
+        assert a.s.parties.len() == 1 && a.m.rooms.len() == 1 && a.m.rooms[0].wires[0].ready
+        // Toggling flag OFF tears down rooms/sockets cleanly and returns to idle.
+        tell_it(mut a.s, .Together(false))
+        a.turn()
+        assert a.m.is_idle() && a.m.rooms.is_empty() && a.s.parties.is_empty()
         a.m.close()
     }
 }
