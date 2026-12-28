@@ -1,0 +1,77 @@
+/// The link into a friend's world: `https://marrowmc.com/join#INVITE.NAME.PACK`. What lets somebody in
+/// stands after the `#`, which a browser never sends to the site. `NAME` and `PACK` only say what to
+/// show before the friend has answered. Nobody signed them, so what is played is what the friend's
+/// launcher says once it has let the player in, and that is checked again.
+namespace launcher
+
+/// What a link into somebody's world says.
+@derive(Eq)
+pub struct Invited {
+    /// The part that lets the player in, as `reach` reads it.
+    pub key: str
+    /// What the friend calls themselves, or nothing.
+    pub name: str = ""
+    /// Their pack. Its mods are empty when the link does not name them.
+    pub pack: Shared
+}
+
+priv const JOIN: str = "https://marrowmc.com/join#"
+/// The same as programs hand it over. Some put a slash before the `#`.
+priv const JOIN_HERE: [str; 2] = ["marrow://join#", "marrow://join/#"]
+/// Chats cut off what is longer, so a pack with very many mods is left out of the link.
+priv const INVITE_MAX: u64 = 1_800
+/// Bytes a name may have, as in `reach`.
+priv const FRIEND_NAME_MAX: u64 = 31
+
+/// A name from outside: nothing that cannot be seen or turns text around, and cut at a whole letter.
+pub fn friend_name(raw: str) -> str {
+    let out = ""
+    for c in raw.chars() {
+        if c < 32u32 || (c >= 127u32 && c < 160u32) || c == 0x61cu32 || c == 0x200bu32 || c == 0x200eu32 || c == 0x200fu32 || (c >= 0x2028u32 && c <= 0x202eu32) || (c >= 0x2060u32 && c <= 0x206fu32) || c == 0xfeffu32 { continue }
+        if out.len() + 4 > FRIEND_NAME_MAX { break }
+        out.push_char(c)
+    }
+    out.trim().clone()
+}
+
+/// What to call somebody whose name is not known.
+priv fn named(name: str) -> str { if name.is_empty() { "Your friend" } else { name.clone() } }
+
+pub fn invite_link(i: reach.Invite, name: str, pack: Shared) -> str {
+    let head = "${i.link()}.${std.enc.base64_str(std.bytes.of_str(friend_name(name)).view_of(), .UrlNoPad)}"
+    let few = Shared { mods: [], shaders: [], ..pack.clone() }
+    for p in [pack.clone(), few] {
+        let .Some(bytes) = p.bytes(true) else { continue }
+        let whole = "${head}.${std.enc.base64_str(bytes.view_of(), .UrlNoPad)}"
+        if whole.len() <= INVITE_MAX { return move whole }
+    }
+    move head
+}
+
+/// The first whole link into a world in a message. One that is broken anywhere is none.
+pub fn read_invite(text: str) -> Option<Invited> {
+    let from = text.len()
+    for start in [JOIN.clone(), JOIN_HERE[0].clone(), JOIN_HERE[1].clone()] {
+        if (try text.find(start)).ok() is .Some(at) { from = std.num.min(from, at + start.len()) }
+    }
+    if from == text.len() { return .None }
+    let end = from
+    while end < text.len() && (std.text.is_ascii_alnum(text.byte(end)) || text.byte(end) == '-' || text.byte(end) == '_' || text.byte(end) == '.') { end += 1 }
+    // A full stop after the link belongs to the message.
+    while end > from && text.byte(end - 1) == '.' { end -= 1 }
+    let whole = text[from..end].clone()
+    let parts = whole.split(".")
+    let key = "${JOIN}${parts[0]}"
+    if parts.len() > 3 || reach.Invite.parse(key) is .None { return .None }
+    let name = ""
+    if parts.len() > 1 {
+        let raw = std.enc.base64_decode_vec(std.bytes.of_str(parts[1]).view_of(), .UrlNoPad) ?? return .None
+        name = friend_name(raw.to_str() ?? return .None)
+    }
+    let pack = Shared { name: "A pack", game: GAME_LATEST.clone() }
+    if parts.len() > 2 {
+        let raw = std.enc.base64_decode_vec(std.bytes.of_str(parts[2]).view_of(), .UrlNoPad) ?? return .None
+        pack = Shared.read(raw, true) ?? return .None
+    }
+    .Some(Invited { key, name, pack: move pack })
+}

@@ -1,0 +1,430 @@
+/// Going into a friend's world, as the player sees it: from the link to the pack, its files, the yes
+/// it takes and the game. What the friend's launcher says is never taken for a yes of the player's.
+namespace launcher
+
+/// Asks something of the worker that knows the way.
+pub fn State.ask(mut s: State, move c: Call) {
+    s.called += 1
+    s.calls.push(move c)
+}
+
+/// The calls that wait, with what goes along with each.
+pub fn State.take_calls(mut s: State) -> Vec<Called> {
+    let out: Vec<Called> = []
+    let first = s.called + 1 - s.calls.len()
+    for c in std.mem.take(mut s.calls) {
+        let one = Called { n: first + out.len(), call: c.clone() }
+        match c {
+            .Invite(id) | .Relink(id) | .Game { pack: id, .. } => if s.packs.find_index({ p => p.id == id }) is .Some(ix) { one.shared = .Some(Shared { shaders: [], ..s.packs[ix].shared() }) }
+            .Join | .Bound(_) => if s.visit is .Some(t) {
+                one.link = t.link.clone()
+                one.name = t.host.name.clone()
+                one.bond = t.bond.clone()
+                if s.packs.find_index({ p => p.id == t.bond }) is .Some(ix) { one.extras = [(i.id.clone(), i.version.clone()) for i in s.packs[ix].items if i.dir.is_empty() && !is_shader(i.id) && !s.packs[ix].given.contains(i.id)] }
+            }
+            _ => {}
+        }
+        out.push(move one)
+    }
+    move out
+}
+
+/// Has the worker know who plays, and what is being played.
+pub fn State.sync_friends(mut s: State) {
+    let me = match s.me() { .Some(i) => s.book.accounts[i].name.clone(), .None => "" }
+    if me != s.told_me {
+        s.told_me = me.clone()
+        // Nobody asks without a name. The page is as it was before the press, which leads to signing in.
+        if me.is_empty() && s.visit is .Some(t) && !(t.step is .Offered) { s.visit = .Some(Visit { step: .Offered, let_in: false, change: "", ..t.clone() }) }
+        s.ask(.Me(me))
+    }
+    let (pack, up) = match s.playing { .Some(p) => (p.id.clone(), p.at is .Running), .None => ("", false) }
+    if pack != s.told_game || up != s.told_up {
+        s.told_game = pack.clone()
+        s.told_up = up
+        s.ask(.Game { pack, up, own: s.tried.any({ i => i.on && !i.dir.is_empty() }), listens: s.listens })
+    }
+}
+
+/// What was so when the launcher ran last. Packs that are gone since are passed over.
+pub fn State.restore_friends(mut s: State, f: Friends) {
+    for o in f.open { if s.packs.any({ p => p.id == o.pack }) && s.party(o.pack) is .None { s.parties.push(Party { pack: o.pack.clone(), hidden: o.hidden }) } }
+    for t in f.theirs { if s.packs.any({ p => p.id == t.pack }) && s.bond(t.pack) is .None { s.bonds.push(Bond { pack: t.pack.clone(), host: Friend { key: t.key.clone(), name: named(t.name) }, unsure: true }) } }
+}
+
+/// What came from the friend, as it is in the player's pack.
+pub fn Pack.theirs(p: Pack) -> Vec<SharedMod> { [SharedMod { i: i.id.clone(), v: i.version.clone() } for i in p.items if p.given.contains(i.id) && !is_shader(i.id)] }
+
+/// Starts the game that runs again, and has it go to `into`.
+pub fn State.restart(mut s: State, move into: Into) {
+    let .Some(p) = s.playing else { return }
+    s.again = p.id.clone()
+    s.again_into = move into
+    s.stop_game = true
+    s.playing = .Some(Playing { id: p.id.clone(), at: p.at, got: p.got, since: p.since, stopping: true })
+}
+
+// The player's own packs.
+
+/// There is a link now, so it can be copied.
+pub fn State.link_came(mut s: State, pack: str, key: str, link: str, fresh: bool, reached: bool) {
+    let .Some(i) = s.party(pack) else { return }
+    s.parties[i].key = key.clone()
+    s.to_copy = .Some(link.clone())
+    let own = match s.packs.find_index({ p => p.id == pack }) { .Some(ix) => [it.name.clone() for it in s.packs[ix].made() if it.on], .None => [] }
+    let said = if fresh { "New link copied. The old one no longer works." } else { "Invite link copied. Send it to a friend." }
+    if !own.is_empty() { said = "Invite link copied. ${together(own)} ${if own.len() == 1 { "is" } else { "are" }} only on this computer, so friends cannot join while ${if own.len() == 1 { "it is" } else { "they are" }} on." }
+    else if !reached { said.push(" Nobody can reach you right now.") }
+    s.note(said)
+}
+
+/// Takes in who is there and who asks.
+pub fn State.crowd(mut s: State, pack: str, friends: Vec<Friend>, asking: Vec<Friend>, open: bool, hidden: bool, needs: str) {
+    let .Some(i) = s.party(pack) else { return }
+    s.parties[i].friends = friends.clone()
+    s.parties[i].asking = asking.clone()
+    s.parties[i].open = open
+    s.parties[i].hidden = hidden
+    s.parties[i].needs = needs.clone()
+    s.want_friends()
+}
+
+/// What the player changed in a pack that is being played with friends.
+pub fn State.owe(mut s: State, ix: u64) {
+    let .Some(i) = s.party(s.packs[ix].id) else { return }
+    if !s.runs(ix) || !(s.playing is .Some(p) && p.at is .Running) { s.parties[i].owed = ""; return }
+    let said = changes(s.tried, s.packs[ix].items)
+    s.parties[i].owed = if !s.listens { "It was started before you invited anybody." } else if said.is_empty() { "" } else { "${said} Restart to play with it." }
+}
+
+/// A pack that is gone has no friends any more, and is nobody else's.
+pub fn State.part_from(mut s: State, id: str) {
+    if s.party(id) is .Some(i) {
+        let _ = s.parties.remove(i) ?? return
+        s.ask(.Uninvite(id.clone()))
+    }
+    if s.bond(id) is .Some(i) {
+        let _ = s.bonds.remove(i) ?? return
+        if s.visit is .Some(t) && t.bond == id {
+            s.visit = .None
+            s.ask(.Leave)
+        }
+        s.ask(.Unbind(id.clone()))
+    }
+}
+
+// A friend's world.
+
+priv fn on_show(s: State) -> Option<Visit> { match s.visit { .Some(v) => .Some(v.clone()), .None => .None } }
+
+/// Opens the page of the world a link leads to, and nothing more.
+pub fn State.open_invite(mut s: State, i: Invited) {
+    let .Some(way) = reach.Invite.parse(i.key) else { return }
+    let key = std.enc.hex_str(way.host)
+    s.pasted.set("")
+    if s.parties.any({ p => p.key == key }) { s.note("This is your own link. Send it to a friend."); return }
+    if s.visit is .Some(t) && !(t.step is .Offered | .Ended | .Refused | .Lost | .Full) {
+        if t.host.key != key { s.note("You are on your way into ${t.title()}. Leave it first.") }
+        s.go(.Join)
+        return
+    }
+    let bond = match s.bonds.find_index({ b => b.host.key == key }) { .Some(b) => s.bonds[b].pack.clone(), .None => "" }
+    s.visit = .Some(Visit { host: Friend { key, name: named(i.name) }, pack: Shared { shaders: [], ..i.pack.clone() }, link: i.key.clone(), bond, known: false })
+    s.look_visit()
+    s.go(.Join)
+}
+
+/// Finds out how much of the pack on show is here, and what it would ask for.
+pub fn State.look_visit(mut s: State) {
+    let .Some(t) = on_show(s) else { return }
+    s.tickets += 1
+    let next = Visit { looks: s.tickets, known: false, ..t.clone() }
+    s.visit = .Some(move next)
+    if t.pack.mods.is_empty() && t.hash.is_empty() { return }
+    let g = Get { n: s.tickets, pack: t.bond.clone(), mods: [store.Wanted { id: m.i.clone(), version: m.v.clone() } for m in t.pack.mods], game: t.pack.game.clone(), look: true, sizes: true, trusted: t.trusts.clone(), trusted_at: ["${m.i}@${m.v}" for m in t.shown if !m.v.is_empty() && tracks_trust(t.trusts, m.i)], approved: t.caps.clone() }
+    if s.packs.find_index({ p => p.id == t.bond }) is .Some(ix) {
+        g.marrow = s.packs[ix].marrow.clone()
+        for k in s.packs[ix].trusted { if !g.trusted.contains(k) { g.trusted.push(k.clone()) } }
+        for k in s.packs[ix].trusted_at { if !g.trusted_at.contains(k) { g.trusted_at.push(k.clone()) } }
+    }
+    s.gets.push(move g)
+}
+
+/// Whether it takes a yes to something first.
+pub fn Visit.asks(v: Visit) -> bool { !v.wary.is_empty() || !v.gains.is_empty() }
+
+/// What that is, in the words Play has for it.
+pub fn State.asks_for(s: State, v: Visit) -> str {
+    let said: Vec<str> = []
+    if !v.gains.is_empty() { said.push(s.gains_words(v.gains)) }
+    if !v.wary.is_empty() { 
+        // What is new in a mod has been named, and is not said of it twice.
+        let rest = s.reach_words(v.bond, v.wary, v.gains, v.could)
+        if !rest.is_empty() { said.push(rest) }
+    }
+    std.text.join(said, " ")
+}
+
+/// The word on the key that joins.
+pub fn Visit.key(v: Visit, plain: str) -> str { if v.asks() { "Allow and join" } else { plain.clone() } }
+
+/// What each of those could do, to be looked up by its id.
+priv fn known_of(could: Vec<(str, Vec<str>)>) -> Map<str, Vec<str>> {
+    let out: Map<str, Vec<str>> = Map.new()
+    for (key, caps) in could { out.insert(key.clone(), caps.clone()) }
+    move out
+}
+
+/// Takes in what looking came to.
+pub fn State.sized(mut s: State, n: u64, lacks: u64, left: u64, wary: Vec<str>, could: Vec<(str, Vec<str>)>, gains: Vec<store.Gain>, missed: Vec<Missed>, said: str) {
+    let .Some(t) = on_show(s) else { return }
+    if t.looks != n { return }
+    let next = Visit { known: said.is_empty() && !missed.any({ m => m.why is .Unseen | .UnknownMarrow }), lacks, wary: wary.clone(), gains: gains.clone(), stuck: "", ..t.clone() }
+    next.could = known_of(could)
+    if next.asks() && s.asks_for(next) != s.asks_for(t) { s.posed += 1 }
+    if t.step is .There | .Closed { next.change_size = left } else { next.total = left; next.done = 0 }
+    next.stuck = s.cannot(next, missed)
+    // What its mods may do cannot be said, so nothing of it is taken either.
+    if !next.known && !t.hash.is_empty() && t.step is .Asking | .Waiting { next.step = .Lost }
+    s.visit = .Some(move next)
+    s.go_on()
+}
+
+/// Why a mod keeps the player out, unless it is only that nobody could be asked.
+pub fn State.cannot(s: State, t: Visit, missed: Vec<Missed>) -> str {
+    for m in missed {
+        if m.why is .Unseen | .UnknownMarrow { continue }
+        return m.why.advice(s.name_of(m.id)).said
+    }
+    ""
+}
+
+/// Whether what is asked has only just come up. A press now was meant for the key that stood there.
+pub fn State.visit_too_soon(s: State, t: Visit) -> bool { t.asks() && s.posed != s.posed_seen }
+
+/// The player wants to go in, and says yes to what the page names.
+pub fn State.join(mut s: State) {
+    let .Some(t) = on_show(s) else { return }
+    if s.visit_too_soon(t) { return }
+    if !t.stuck.is_empty() && t.step is .Offered { return }
+    if s.playing is .Some(p) && p.id != t.bond {
+        let name = match s.packs.find_index({ q => q.id == p.id }) { .Some(ix) => s.packs[ix].name.clone(), .None => "Another pack" }
+        s.note(running_words(name))
+        return
+    }
+    if s.me() is .None {
+        // They come back to this page and press there, with everything it names in sight.
+        s.bound_visit = true
+        s.go(.Account)
+        return
+    }
+    let next = s.agreed(t)
+    next.step = .Asking
+    next.change = ""
+    let first = next.hash.is_empty() && t.known && !next.pack.mods.is_empty() && next.gets == 0
+    s.visit = .Some(move next)
+    s.ask(.Join)
+    if !t.known { s.look_visit() }
+    // Asking and getting go on together. What comes is only what the registry has under those names.
+    if first { s.fetch_visit() }
+    s.go_on()
+}
+
+/// The visit with everything allowed that its page names.
+pub fn State.agreed(s: State, t: Visit) -> Visit {
+    let next = Visit { wary: [], gains: [], ..t.clone() }
+    for id in t.wary { if !next.trusts.contains(id) { next.trusts.push(id.clone()) } }
+    for g in t.gains { for c in g.caps { next.caps.push(gain_key(g.id, g.version, c)) } }
+    next.shown = t.pack.mods.clone()
+    move next
+}
+
+pub fn State.fetch_visit(mut s: State) {
+    let .Some(t) = on_show(s) else { return }
+    s.tickets += 1
+    let mods = [store.Wanted { id: m.i.clone(), version: m.v.clone() } for m in t.pack.mods]
+    let marrow = match s.packs.find_index({ p => p.id == t.bond }) { .Some(ix) => s.packs[ix].marrow.clone(), .None => "" }
+    s.coming.push(Coming { n: s.tickets, name: t.pack.name.clone(), pack: t.bond.clone(), game: t.pack.game.clone(), marrow: marrow.clone(), ids: [m.i.clone() for m in t.pack.mods], mods: [store.Wanted { id: m.id.clone(), version: m.version.clone() } for m in mods] })
+    s.gets.push(Get { n: s.tickets, pack: t.bond.clone(), mods, game: t.pack.game.clone(), marrow, told: true })
+    let next = Visit { gets: s.tickets, ..t.clone() }
+    s.visit = .Some(move next)
+}
+
+/// Whether two lists name the same versions.
+priv fn same_versions(a: Vec<SharedMod>, b: Vec<SharedMod>) -> bool { a.len() == b.len() && a.all({ m => b.any({ o => o.i == m.i && o.v == m.v }) }) }
+
+/// The friend's launcher said what is played there now.
+pub fn State.theirs(mut s: State, hash: str, name: str, game: str, mods: Vec<SharedMod>, stay: Vec<str>) {
+    let .Some(t) = on_show(s) else { return }
+    if t.hash == hash { return }
+    let next = Visit { hash: hash.clone(), let_in: true, stay: stay.clone(), ..t.clone() }
+    next.pack = Shared { name: if tidy(name, NAME_MAX) { name.clone() } else { t.pack.name.clone() }, game: game.clone(), art: t.pack.art.clone(), mods: mods.clone() }
+    // What was on show when the player said yes needs no other yes.
+    if !same_versions(t.shown, mods) {
+        let was = [m.item(s.catalogue) for m in t.shown]
+        let now = [m.item(s.catalogue) for m in mods]
+        next.change = if was.is_empty() { "" } else { as_deed(changes(was, now)) }
+        if !(t.step is .There | .Closed) { next.step = .Offered }
+    }
+    s.visit = .Some(move next)
+    for m in mods { s.want_icon(m.i) }
+    s.look_visit()
+}
+
+/// `Added Ember. Removed Rift.` as it follows a name: `added Ember, removed Rift`.
+priv fn as_deed(said: str) -> str {
+    let out: Vec<str> = []
+    for p in said.split(". ") {
+        let part = p.trim()
+        if part.is_empty() { continue }
+        let one = if part.ends_with(".") { part[0..part.len() - 1].clone() } else { part.clone() }
+        out.push("${std.text.ascii_lower_str(one[0..1].clone())}${one[1..]}")
+    }
+    std.text.join(out, ", ")
+}
+
+/// Goes on once nothing is left to be asked: puts the friend's pack among the player's and gets it.
+pub fn State.go_on(mut s: State) {
+    let .Some(t) = on_show(s) else { return }
+    if t.hash.is_empty() || !t.known || t.step is .Offered || !t.stuck.is_empty() || !t.change.is_empty() { return }
+    if t.asks() || !same_versions(t.shown, t.pack.mods) {
+        // The page did not name what this asks for when it was pressed.
+        let next = Visit { step: .Offered, ..t.clone() }
+        s.visit = .Some(move next)
+        return
+    }
+    let ix: u64 = match s.packs.find_index({ p => p.id == t.bond }) {
+        .Some(at) => at
+        .None => s.keep_new(Pack { id: pack_id(s), name: fresh_name(s.packs, short_name("${t.pack.name} with ${t.host.name}")), game: t.pack.game.clone(), art: t.pack.art.clone() })
+    }
+    let id = s.packs[ix].id.clone()
+    let gone = [i.clone() for i in s.packs[ix].given if !t.pack.mods.any({ m => m.i == i })]
+    for g in gone { s.packs[ix].remove(g) }
+    for m in t.pack.mods {
+        match s.packs[ix].index(m.i) {
+            .Some(i) => {
+                s.packs[ix].items[i].version = m.v.clone()
+                s.packs[ix].items[i].dir = ""
+                s.packs[ix].items[i].on = true
+            }
+            .None => s.packs[ix].items.push(m.item(s.catalogue))
+        }
+    }
+    s.packs[ix].given = [m.i.clone() for m in t.pack.mods]
+    s.packs[ix].game = t.pack.game.clone()
+    // The friend's world turns away whoever has more than its own mods, unless only they see it.
+    let aside: Vec<str> = []
+    for i in 0..s.packs[ix].items.len() {
+        let it = s.packs[ix].items[i].clone()
+        if !it.on || is_shader(it.id) || s.packs[ix].given.contains(it.id) || (it.dir.is_empty() && t.stay.contains(it.id)) { continue }
+        s.packs[ix].items[i].on = false
+        aside.push(it.name.clone())
+    }
+    if !aside.is_empty() { s.note("Turned off ${together(aside)}, which ${t.host.name} does not have.") }
+    for k in t.trusts { if !s.packs[ix].trusted.contains(k) { s.packs[ix].trusted.push(k.clone()) } }
+    for m in t.shown {
+        if !m.v.is_empty() && tracks_trust(t.trusts, m.i) {
+            s.packs[ix].trusted_at.retain { a => trusted_at_id(a) != m.i }
+            s.packs[ix].trusted_at.push("${m.i}@${m.v}")
+        }
+    }
+    if !t.caps.is_empty() {
+        let had = s.approved.lookup(id) ?? []
+        for k in t.caps { if !had.contains(k) { had.push(k.clone()) } }
+        s.approved.insert(id.clone(), move had)
+    }
+    s.touch(ix)
+    let next = Visit { bond: id.clone(), ..t.clone() }
+    s.visit = .Some(move next)
+    if s.bond(id) is .None { s.bonds.push(Bond { pack: id.clone(), host: Friend { key: t.host.key.clone(), name: t.host.name.clone() }, unsure: true }) }
+    // Also for one that was here, whose link may be a new one.
+    s.ask(.Bound(id))
+    s.fetch_visit()
+}
+
+priv fn short_name(name: str) -> str { name[0..name.floor_char_boundary(std.num.min(name.len(), NAME_MAX))].trim().clone() }
+
+/// The files of the pack on show have come, or have not.
+pub fn State.visit_fetched(mut s: State, ok: bool, missed: Vec<Missed>) {
+    let .Some(t) = on_show(s) else { return }
+    let next = Visit { gets: 0, done: if ok { t.total } else { 0 }, ..t.clone() }
+    if !ok {
+        next.stuck = s.cannot(next, missed)
+        next.step = if next.stuck.is_empty() { .Lost } else { .Offered }
+        s.visit = .Some(move next)
+        return
+    }
+    s.visit = .Some(move next)
+    if !t.hash.is_empty() && !t.bond.is_empty() && t.known && t.change.is_empty() && !t.asks() && !(t.step is .Offered) && same_versions(t.shown, t.pack.mods) { s.ask(.Have(t.hash.clone())) }
+}
+
+/// Bytes that have come of the pack on show.
+pub fn State.visit_fetches(mut s: State, n: u64, done: u64, total: u64) {
+    let .Some(t) = on_show(s) else { return }
+    if t.gets != n || n == 0 { return }
+    let next = Visit { done, total, ..t.clone() }
+    s.visit = .Some(move next)
+}
+
+/// Takes what the friend changed, and goes back in with it.
+pub fn State.rejoin(mut s: State) {
+    let .Some(t) = on_show(s) else { return }
+    if t.change.is_empty() || !t.stuck.is_empty() || s.visit_too_soon(t) { return }
+    if !t.known { s.look_visit(); return }
+    let next = s.agreed(t)
+    next.step = .Starting
+    next.let_in = true
+    next.change = ""
+    next.done = 0
+    next.total = t.change_size
+    next.change_size = 0
+    s.visit = .Some(move next)
+    s.ask(.Rejoin)
+    s.go_on()
+}
+
+/// The registry has another mod under that name than the friend plays.
+pub fn State.unlike(mut s: State, ids: Vec<str>) {
+    let .Some(t) = on_show(s) else { return }
+    let next = Visit { step: .Offered, stuck: "${together([s.name_of(id) for id in ids])} ${if ids.len() == 1 { "is" } else { "are" }} not what the registry has under that name, so nothing of it was installed.", ..t.clone() }
+    s.visit = .Some(move next)
+}
+
+pub fn State.way_is(mut s: State, step: Step, let_in: bool) {
+    let .Some(t) = on_show(s) else { return }
+    if s.bond(t.bond) is .Some(i) {
+        s.bonds[i].open = step is .There
+        s.bonds[i].unsure = !(step is .There | .Waiting | .Closed)
+    }
+    // A page that waits for the player stays until they have pressed.
+    if t.step is .Offered && !(step is .Refused | .Ended) { return }
+    if t.step == step && t.let_in == (let_in || t.let_in) { return }
+    let next = Visit { step, let_in: let_in || t.let_in, ..t.clone() }
+    if step is .There && !(t.step is .There) { next.host.since = s.now }
+    s.visit = .Some(move next)
+    s.want_print()
+}
+
+/// The world answers, so the game goes there.
+pub fn State.go_in(mut s: State, at: str) {
+    let .Some(t) = on_show(s) else { return }
+    let .Some(ix) = s.packs.find_index({ p => p.id == t.bond }) else { return }
+    if t.step is .Offered || !t.change.is_empty() || s.me() is .None { return }
+    // It is asked again once another game has ended.
+    if s.playing is .Some(p) && (p.id != t.bond || p.stopping) { return }
+    let next = Visit { step: .Starting, let_in: true, ..t.clone() }
+    s.visit = .Some(move next)
+    s.ask(.Going)
+    if s.playing is .Some(_) { s.restart(.Server(at.clone())) } else { s.start_at(ix, .Server(at.clone())) }
+}
+
+/// The game with the pack `id` has ended. Whoever was in a friend's world, or could not get there, is
+/// no longer on the way. Whoever waits for the friend goes on waiting.
+pub fn State.visit_over(mut s: State, id: str) {
+    let .Some(t) = on_show(s) else { return }
+    if t.bond != id || !(t.step is .There | .Starting | .Out) { return }
+    let shown = s.page is .Join
+    s.visit = .None
+    s.ask(.Leave)
+    if shown && s.packs.find_index({ p => p.id == id }) is .Some(ix) { s.play_pack(ix) }
+}

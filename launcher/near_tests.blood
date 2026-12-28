@@ -1,0 +1,27 @@
+/// Questions to a port on this computer, and what counts as an answer.
+namespace launcher
+
+priv fn all_of(got: Heard) -> str { match got { .Later => "later", .Yes => "yes", .No => "no", .Said(t) => t.clone() } }
+
+test "an answer of local control is taken whole, however it is cut" {
+    let plain = "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n{\"a\":1}"
+    for n in 0..plain.len() { assert all_of(says_http(plain[0..n].clone(), false)) == "later" }
+    assert all_of(says_http(plain, false)) == "{\"a\":1}"
+    let pieces = "HTTP/1.1 200 OK\r\nTransfer-encoding: chunked\r\n\r\n4\r\n{\"a\"\r\n3\r\n:1}\r\n0\r\n\r\n"
+    assert all_of(says_http(pieces, false)) == "{\"a\":1}"
+    assert all_of(says_http("HTTP/1.1 401 No\r\nContent-Length: 0\r\n\r\n", false)) == "no"
+}
+
+test "a world is ready when somebody stands in it, and the title screen is none" {
+    let there = std.json.decode<GameNow>("{\"in_world\":true,\"server\":{\"tick\":4,\"player_count\":1,\"level_id\":\"x\"},\"client\":{\"ready\":true,\"screen_class\":\"net.minecraft.client.gui.screens.PauseScreen\"}}")?
+    assert there.plays() && there.is_paused()
+    let title = std.json.decode<GameNow>("{\"in_world\":true,\"server\":null,\"client\":{\"ready\":false,\"screen_class\":\"TitleScreen\"}}")?
+    assert !title.plays() && !title.is_paused()
+    assert !(std.json.decode<GameNow>("{\"server\":{\"tick\":1,\"player_count\":0},\"client\":{\"ready\":true,\"screen_class\":null}}")?).plays()
+}
+
+test "only what answers as a world does is one" {
+    assert all_of(says_world([5u8, 0u8, 3u8, '{', '}'])) == "yes"
+    assert all_of(says_world([200u8, 1u8, 0u8, 190u8, 1u8, '{'])) == "yes"
+    assert all_of(says_world([5u8, 0u8])) == "later" && all_of(says_world([5u8, 0u8, 3u8, 'x'])) == "no"
+}

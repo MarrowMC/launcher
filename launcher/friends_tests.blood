@@ -1,0 +1,189 @@
+/// Playing with friends: what is said, what is asked of the worker, and where the keys stand.
+namespace launcher
+
+priv fn with_friends() -> State {
+    let s = State.open(sample(), [Pack { id: "p1", name: "Quiet Survival", game: GAME_LATEST }, Pack { id: "p2", name: "Iron Works", game: GAME_LATEST }], 1_000_000)
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Alex" }] }
+    s.play_pack(0)
+    move s
+}
+
+priv fn friend(key: str, name: str, since: u64 = 0) -> Friend { Friend { key: key.clone(), name: name.clone(), since } }
+
+test "an invitation stands until it is stopped, and is made once" {
+    let s = with_friends()
+    tell_it(mut s, .Invite)
+    tell_it(mut s, .Invite)
+    assert s.parties.len() == 1 && s.calls.len() == 2
+    tell_it(mut s, .Uninvite)
+    assert s.party("p1") is .None && s.calls.len() == 3
+}
+
+test "who asked first is answered first, and a no lets nobody in" {
+    let s = with_friends()
+    tell_it(mut s, .Invite)
+    s.parties[0].asking = [friend("a", "Moss"), friend("b", "Jo")]
+    tell_it(mut s, .LetIn(false))
+    assert s.parties[0].friends.is_empty() && s.asker() is .Some((_, f)) && f.key == "b"
+    tell_it(mut s, .LetIn(true))
+    assert s.asker() is .None && s.parties[0].friends.len() == 1 && s.parties[0].friends[0].key == "b"
+    // Nobody waits any more, so another press does nothing.
+    let n = s.calls.len()
+    tell_it(mut s, .LetIn(true))
+    assert s.calls.len() == n && s.parties[0].friends.len() == 1
+}
+
+test "the line says who is there" {
+    let p = Party { pack: "p1" }
+    assert p.line() == "Friends can join once you are in a world."
+    p.open = true
+    assert p.line() == "Your world is open. Nobody has joined yet."
+    p.friends = [friend("a", "Moss", 5), friend("b", "Jo"), friend("c", "Tin", 6)]
+    assert p.line() == "Playing with Moss and Tin."
+    let b = Bond { pack: "p2", host: friend("a", "Moss") }
+    assert b.line() == "Moss is not playing right now." && b.here().is_empty()
+    b.open = true
+    assert b.line() == "Moss is playing now."
+    b.others = [friend("b", "Jo")]
+    assert b.line() == "Moss and Jo are playing now."
+}
+
+test "a friend's pack is joined, and leaving goes back" {
+    let s = with_friends()
+    s.bonds = [Bond { pack: "p2", host: friend("a", "Moss"), open: true }]
+    tell_it(mut s, .Packs)
+    tell_it(mut s, .JoinPack(1))
+    assert s.page is .Join && s.visit is .Some(t) && t.step is .Asking && t.pack.name == "Iron Works"
+    tell_it(mut s, .Browse)
+    tell_it(mut s, .Home)
+    assert s.page is .Join
+    tell_it(mut s, .Steady(s.hurried))
+    tell_it(mut s, .Leave)
+    assert s.page is .Home && s.visit is .None
+}
+
+test "a link opens the page of a friend's world whichever way it comes, and does nothing by itself" {
+    let i = reach.Invite { host: [7; 32], secret: [8; 32], terms: reach.Terms { one_use: false } }
+    let pack = Shared { name: "Iron Works", game: GAME_LATEST.clone(), mods: [SharedMod { i: "ember", v: "1.0.0" }] }
+    let link = invite_link(i, "Moss", pack)
+    let hash = link[(link.find("#")? + 1)..].clone()
+    for way in [link.clone(), "marrow://join#${hash}", "marrow://join/#${hash}", "Come and play: ${link}."] {
+        let s = with_friends()
+        // What an earlier link had on show does not come instead.
+        s.offered = .Some(pack.clone())
+        s.follow(way)
+        assert s.page is .Join && s.visit is .Some(v) && v.host.name == "Moss" && v.step is .Offered && v.pack.name == "Iron Works"
+        assert s.packs.len() == 2 && s.calls.is_empty() && s.starts.is_empty() && s.gets.len() == 1 && s.gets[0].sizes
+    }
+    let s = with_friends()
+    s.follow("${link[0..60]}")
+    assert s.visit is .None && !(s.page is .Join)
+}
+
+test "a relay of one's own is taken from the command line, and never from a link" {
+    let i = reach.Invite { host: [7; 32], secret: [8; 32], terms: reach.Terms { one_use: false } }
+    let link = invite_link(i, "Moss", Shared { name: "A", game: GAME_LATEST.clone() })
+    let here = "marrow://join${link[link.find("#")?..]}"
+    let a = parse_args(["--relay", "192.0.2.1:4433", link.clone()])
+    assert a.relay == "192.0.2.1:4433" && a.link == link && a.again() == ["--relay", "192.0.2.1:4433", link.clone()]
+    // The system hands a link over after `--`, where nothing is a flag any more.
+    assert parse_args(["--", here.clone()]).link == here
+    let odd = parse_args(["--", here.clone(), "--relay", "192.0.2.9:1"])
+    assert odd.relay.is_empty() && odd.link.is_empty()
+    assert parse_args(["--relay"]).relay == "?" && parse_args([]).again().is_empty()
+    for good in ["192.0.2.1:4433", "relay.marrowmc.com:443", "relay.example.com:4433"] { assert is_relay(good) }
+    for bad in ["", "?", "192.0.2.1", "192.0.2.1:", ":4433", "192.0.2.1:0", "192.0.2.1:65536", "udp://192.0.2.1:4433", "a b:1", "[::1]:4433"] { assert !is_relay(bad) && (bad.is_empty() || relay_for(bad).is_empty()) }
+    assert relay_for("") == RELAY && relay_for("192.0.2.1:4433") == "192.0.2.1:4433"
+    assert relay_words("192.0.2.1:4433").contains("192.0.2.1:4433") && relay_words("?").contains("Nobody can join.")
+}
+
+test "a link to one's own world is told apart, and one on the way is not lost to another" {
+    let i = reach.Invite { host: [7; 32], secret: [8; 32], terms: reach.Terms { one_use: false } }
+    let link = invite_link(i, "Alex", Shared { name: "A", game: GAME_LATEST.clone() })
+    let s = with_friends()
+    s.parties = [Party { pack: "p1", key: std.enc.hex_str(i.host) }]
+    s.follow(link)
+    assert s.visit is .None && s.notice is .Some(n) && n.text == "This is your own link. Send it to a friend."
+    s.parties = []
+    s.visit = .Some(Visit { host: friend("a", "Moss"), pack: s.packs[1].shared(), step: .Waiting })
+    s.follow(link)
+    assert s.visit is .Some(v) && v.host.name == "Moss" && s.notice is .Some(n) && n.text == "You are on your way into Moss's world. Leave it first."
+}
+
+test "words from before the last press are passed over" {
+    let s = with_friends()
+    tell_it(mut s, .Invite)
+    s.hear(.Crowd { n: s.called, pack: "p1", friends: [friend("a", "Moss")], asking: [], open: true, hidden: false, needs: "" })
+    assert s.parties[0].friends.len() == 1 && s.parties[0].open
+    s.page = .Pack
+    tell_it(mut s, .ForgetFriend(0))
+    assert s.parties[0].friends.is_empty()
+    s.hear(.Crowd { n: s.called - 1, pack: "p1", friends: [friend("a", "Moss")], asking: [], open: true, hidden: false, needs: "" })
+    assert s.parties[0].friends.is_empty()
+}
+
+test "a pack that is deleted has no friends any more, and is nobody else's" {
+    let s = with_friends()
+    tell_it(mut s, .Invite)
+    s.bonds = [Bond { pack: "p2", host: friend("a", "Moss") }]
+    s.calls.clear()
+    s.part_from("p1")
+    s.part_from("p2")
+    assert s.parties.is_empty() && s.bonds.is_empty() && s.calls.len() == 2 && s.calls[0] is .Uninvite(a) && a == "p1" && s.calls[1] is .Unbind(b) && b == "p2"
+}
+
+test "the game that already runs has to start again before friends can come" {
+    let s = with_friends()
+    s.start_at(0)
+    s.hear(.Speaking)
+    tell_it(mut s, .Invite)
+    s.sync_friends()
+    assert s.parties[0].owed == "It was started before you invited anybody."
+    tell_it(mut s, .PlayTogether)
+    assert s.stop_game && s.again == "p1"
+    s.hear(.Closed)
+    assert s.starts.len() == 2 && s.starts[1].friends && !s.starts[0].friends && s.parties[0].owed.is_empty()
+}
+
+test "the second half of a double click neither stops a visit nor allows what has just come up" {
+    let s = with_friends()
+    s.book = account.Book { chosen: "u", accounts: [account.Account { uuid: "u", name: "Me" }] }
+    s.visit = .Some(Visit { host: friend("a", "Moss"), pack: Shared { name: "A", game: GAME_LATEST.clone(), mods: [SharedMod { i: "ember", v: "1.0.0" }] }, looks: 5 })
+    s.go(.Join)
+    tell_it(mut s, .Join)
+    tell_it(mut s, .Leave)
+    assert s.visit is .Some(v) && v.step is .Asking
+    // A friend who said yes brings a question with them, where Stop was a moment ago.
+    s.theirs("ab", "A", GAME_LATEST, [SharedMod { i: "ember", v: "2.0.0" }], [])
+    let .Some(now) = on_show(s) else { assert false; return }
+    s.hear(.Sized { n: now.looks, lacks: 1, left: 9, wary: ["ember"], could: [("ember", ["Process"])], gains: [], missed: [], said: "" })
+    tell_it(mut s, .Join)
+    assert s.visit is .Some(v) && v.step is .Offered && v.asks() && v.trusts.is_empty()
+    assert s.asks_for(on_show(s) ?? now).ends_with("can start other programs.")
+    // The same said again is no new question.
+    s.posed_seen = s.posed
+    s.hear(.Sized { n: now.looks, lacks: 1, left: 9, wary: ["ember"], could: [("ember", ["Process"])], gains: [], missed: [], said: "" })
+    assert s.posed_seen == s.posed
+    tell_it(mut s, .Join)
+    assert s.visit is .Some(v) && !(v.step is .Offered) && v.trusts == ["ember"]
+    tell_it(mut s, .Steady(s.hurried))
+    tell_it(mut s, .Leave)
+    assert s.visit is .None
+}
+
+test "the keys of Join stand still from the offer to the world, also in the smallest window" {
+    for small in [false, true] {
+        let s = with_friends()
+        if small { small_window(mut s) }
+        let y: f32 = -1.0
+        for step in [Step.Offered, Step.Asking, Step.Waiting, Step.Starting, Step.There, Step.Closed, Step.Refused, Step.Ended, Step.Lost, Step.Full, Step.Out] {
+            s.visit = .Some(Visit { host: friend("a", "Moss"), pack: s.packs[1].shared(), step, lacks: 2, done: 1, total: 9_000_000 })
+            s.page = .Join
+            let w = plain_scene(s)
+            let at = w.rect_of(ui.key("root").child("body").child("page").child("join").child("words").child("top").child("keys")) ?? assert false
+            assert y < 0.0 || at.y == y
+            assert at.y + at.h <= s.win.h
+            y = at.y
+        }
+    }
+}

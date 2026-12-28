@@ -6,10 +6,10 @@ namespace launcher
 
 /// `Mod` holds a catalogue index, and `Maker` one by the person it shows.
 /// `Home` is the open pack ready to play, and `Pack` is what is in it.
-@derive(Copy, Eq, Show) pub enum Page { Home, Browse, Packs, Pack, Mod(u64), Maker(u64), Share, Open, Account, Settings }
+@derive(Copy, Eq, Show) pub enum Page { Home, Browse, Packs, Pack, Mod(u64), Maker(u64), Share, Open, Account, Settings, Join }
 
 /// The parts of a pack's page.
-@derive(Copy, Eq, Show) pub enum Tab { Mods, Worlds, Versions, Setup }
+@derive(Copy, Eq, Show) pub enum Tab { Mods, Worlds, Friends, Versions, Setup }
 
 /// A row of a pack's list: one of its items, the heading over its shaders with how many there are,
 /// or the shader that its maker suggests and it does not have.
@@ -249,6 +249,26 @@ pub enum Msg {
     /// Does what is next for the launcher itself, and picks which of its versions to get.
     Renew
     Channel(renew.Channel)
+    /// Lets friends come into the open pack's worlds, and copies the link that brings them.
+    Invite
+    Uninvite
+    /// Makes a new link and lets the old one go.
+    Relink
+    /// Whether friends reach the open pack over the relay alone.
+    HideAddress(bool)
+    /// Yes or no to the friend who waits first.
+    LetIn(bool)
+    /// Has a friend of the open pack ask again.
+    ForgetFriend(u64)
+    /// Who may come into the open pack.
+    Friends
+    /// Starts the game again with what changed, for everyone in it.
+    PlayTogether
+    /// Goes into the world on show, or into the one that a pack belongs to.
+    Join
+    JoinPack(u64)
+    Leave
+    Rejoin
     /// The window has kept its size since the change with this serial.
     Settled(u64)
 }
@@ -469,6 +489,10 @@ pub struct State {
     pub hasty: bool = false
     /// When skins that did not come may be sent for again, in seconds.
     pub faces_at: u64 = 0
+    /// Questions that have come up on the page of a friend's world, and up to which of them they have
+    /// stood there long enough to be read.
+    pub posed: u64 = 0
+    pub posed_seen: u64 = 0
     /// Something just left a list, and the row after it slid under the pointer.
     pub slid: bool = false
     /// Something was added a moment ago. The key that the keyboard was on is gone with that, so a second
@@ -717,6 +741,23 @@ pub struct State {
     pub errands: Vec<Errand> = []
     pub away: u64 = 0
     pub to_copy: Option<str> = .None
+    /// The player's packs that friends come to, those that are a friend's, the friend's world that
+    /// is on show or being played, and work for the worker that knows the way.
+    pub parties: Vec<Party> = []
+    pub bonds: Vec<Bond> = []
+    pub visit: Option<Visit> = .None
+    pub calls: Vec<Call> = []
+    /// Calls there have been, and what the worker was last told of who plays what.
+    pub called: u64 = 0
+    priv told_me: str = ""
+    priv told_game: str = ""
+    priv told_up: bool = false
+    /// Whether the game that runs was started so that friends can come.
+    pub listens: bool = false
+    /// Whether somebody wanted to join a friend when they were asked to sign in.
+    priv bound_visit: bool = false
+    /// Where the game goes that is started again.
+    priv again_into: Into = .Menu
     pub to_paste: bool = false
     /// Pictures the window holds, those to ask for, and how many have yet to arrive.
     pub held: Vec<Held> = []
@@ -976,6 +1017,11 @@ pub fn State.enter(mut s: State, to: Page) {
             s.want_card(shared, s.code.clone())
         }
         .Open => s.errands.push(.Find)
+        .Join => {
+            s.want_friends()
+            if s.visit is .Some(t) { for m in t.pack.mods { if s.catalogue.find(m.i) is .Some(at) { s.want("${s.catalogue.entries[at].art}@icon") } } }
+            s.want_print()
+        }
         .Maker(one) => s.want_maker(one)
     }
 }
@@ -1114,6 +1160,7 @@ pub fn State.offer(mut s: State, text: str) {
         .Some(Pack(id)) => return s.open_entry(id, true)
         .Some(Shader(id)) => return s.open_entry(s.catalogue.shader_id(id), false)
         .Some(Shared(p)) => .Some(p.clone())
+        .Some(Joins(i)) => return s.open_invite(i)
         .None => .None
     }
     let found: Option<Shared> = if linked is .None { try read_code(text) } else { move linked }
@@ -1181,15 +1228,22 @@ pub fn State.scale(s: State) -> f32 { s.win.scale * s.zoom }
 
 /// The print the Play page shows, sized for the window as it is now.
 priv fn State.print_key(s: State) -> Option<str> {
-    if !(s.page is .Home) { return .None }
-    let .Some(ix) = s.at else { return .None }
     let size = print_size(s.win)
     let px = dots(s.scale())
     let dot = px.to_f32() / s.scale()
     // No print is made past a size. In a window larger than that it has fewer dots, a little larger.
     let fit = std.num.min((PRINT_MAX / px).to_f32() * dot / std.num.max(size.w, size.h), 1.0)
-    let ink = if s.runs(ix) && s.playing is .Some(p) && p.at is .Running { "@live" } else { "@print" }
-    .Some("${s.packs[ix].art}:${(size.w * fit / dot).to_u64()}x${(size.h * fit / dot).to_u64()}${ink}")
+    let art = ""
+    let live = false
+    if s.page is .Join && s.visit is .Some(t) {
+        art = t.pack.art.clone()
+        live = t.step is .There
+    } else if s.page is .Home && s.at is .Some(ix) {
+        art = s.packs[ix].art.clone()
+        live = s.runs(ix) && s.playing is .Some(p) && p.at is .Running
+    } else { return .None }
+    let ink = if live { "@live" } else { "@print" }
+    .Some("${art}:${(size.w * fit / dot).to_u64()}x${(size.h * fit / dot).to_u64()}${ink}")
 }
 
 /// Asks for that print, one at a time, so dragging the window's edge never queues a hundred.
@@ -1513,6 +1567,7 @@ pub fn State.reveal(mut s: State) {
 
 pub fn State.touch(mut s: State, ix: u64) {
     s.packs[ix].forget_gone()
+    s.owe(ix)
     let pack = s.packs[ix].id.clone()
     if s.at == .Some(ix) && s.want_newer(s.packs[ix]).is_empty() { s.unsay { n => n.raises == pack } }
     let has_approved = s.approved.contains(pack)

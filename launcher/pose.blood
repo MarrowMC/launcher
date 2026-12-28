@@ -124,8 +124,80 @@ pub fn State.pose(mut s: State, how: str) {
                     }
                     s.trouble = .Some(Trouble { id, said: "Lantern needs Marrow 0.3.17 or newer, and this pack plays on 0.3.7.", todo: "Update this pack to Marrow 0.3.19, or play without it.", log: "", fix: .NewMarrow("0.3.19") })
                 }
-                _ => {}
+                _ => s.pose_friends(how, ix)
             }
         }
     }
+}
+
+/// Friends who are not real, for the same pictures. No worker runs, so nobody is reached.
+priv fn State.pose_friends(mut s: State, how: str, ix: u64) {
+    let id = s.packs[ix].id.clone()
+    let mara = Friend { key: "f1", name: "Mossvale" }
+    let jo = Friend { key: "f2", name: "Copperjo" }
+    let tin = Friend { key: "f3", name: "Tinwickle" }
+    let more: Vec<Friend> = [Friend { key: "f4", name: "Oakhollow" }, Friend { key: "f5", name: "Pebblewren" }, Friend { key: "f6", name: "Emberlynx_the_2nd" }]
+    let play = Playing { id: id.clone(), at: .Running, since: s.now - 1_500 }
+    let theirs = Shared { name: "Iron Works", game: GAME_LATEST.clone(), art: "factory", mods: [SharedMod { i: m.clone(), v: "" } for m in ["mekanism", "enderio", "refinedstorage", "laserio", "jei", "vessel"]] }
+    let visit = Visit { host: mara.clone(), pack: move theirs, lacks: 4, total: 16_400_000 }
+    // Whoever plays with friends has the mods.
+    let all = s.stock.clone()
+    for p in s.packs { for i in p.items { if !all.any({ o => o.id == i.id }) { all.push(store.Stock { id: i.id.clone(), version: i.version.clone(), bytes: 0, schema: "" }) } } }
+    s.take_stock(all)
+    match how {
+        "invited" => { s.parties = [Party { pack: id }]; s.notice = .Some(Notice { serial: 1, text: "Invite link copied. Send it to a friend." }) }
+        "alone" => { s.parties = [Party { pack: id }]; s.playing = .Some(play) }
+        "asks" => { s.parties = [Party { pack: id, open: true, asking: [mara] }]; s.playing = .Some(play) }
+        "together" => { s.parties = [Party { pack: id, open: true, friends: [Friend { since: s.now - 720, ..mara }, Friend { since: s.now - 180, ..jo }] }]; s.playing = .Some(play) }
+        "crowd" => {
+            s.packs[ix].name = "The very long winter at the lighthouse"
+            s.name.set(s.packs[ix].name)
+            let all: Vec<Friend> = [Friend { since: s.now - 2820, ..mara }, Friend { since: s.now - 1860, ..jo }, Friend { since: s.now - 720, ..tin }]
+            for f in more { all.push(Friend { key: f.key.clone(), name: f.name.clone(), since: s.now - 120 }) }
+            s.parties = [Party { pack: id, open: true, friends: move all }]
+            s.playing = .Some(play)
+        }
+        "owed" => { s.parties = [Party { pack: id, open: true, owed: "Added Ender IO. Restart to play with it.", friends: [Friend { since: s.now - 720, ..mara }, Friend { since: s.now - 180, ..jo }] }]; s.playing = .Some(play) }
+        "friends" => {
+            s.parties = [Party { pack: id, open: true, friends: [Friend { since: s.now - 720, ..mara }, Friend { seen: s.now - 93_600, ..jo }, tin] }]
+            s.playing = .Some(play)
+            s.tab = .Friends
+            s.show_pack(ix)
+        }
+        "uninvited" => { s.tab = .Friends; s.show_pack(ix) }
+        "packs" => {
+            s.parties = [Party { pack: id, open: true, friends: [Friend { since: s.now - 180, ..jo }] }]
+            s.playing = .Some(play)
+            for (at, open) in [(1u64, true), (2u64, false)] { if at < s.packs.len() && at != ix { s.bonds.push(Bond { pack: s.packs[at].id.clone(), host: if open { mara.clone() } else { tin.clone() }, others: if open { [more[0].clone()] } else { [] }, open }) } }
+            s.enter(.Packs)
+        }
+        "theirs" => if s.packs.len() > 1 {
+            s.play_pack(1)
+            s.bonds = [Bond { pack: s.packs[1].id.clone(), host: Friend { since: s.now - 2820, ..mara }, others: [Friend { since: s.now - 720, ..jo }], open: true }]
+        }
+        "offered" => { s.visit = .Some(visit); s.go(.Join) }
+        "joining" => { s.visit = .Some(Visit { step: .Asking, done: 9_200_000, ..visit }); s.go(.Join) }
+        "waiting" => { s.visit = .Some(Visit { step: .Waiting, let_in: true, ..visit }); s.go(.Join) }
+        "starting" => { s.visit = .Some(Visit { step: .Starting, let_in: true, ..visit }); s.go(.Join) }
+        "inside" => { s.visit = .Some(Visit { step: .There, let_in: true, host: Friend { since: s.now - 2820, ..mara }, others: [Friend { since: s.now - 720, ..jo }], ..visit }); s.go(.Join) }
+        "added" => { s.visit = .Some(Visit { step: .There, let_in: true, host: Friend { since: s.now - 2820, ..mara }, others: [Friend { since: s.now - 720, ..jo }], change: "added Ember", change_size: 1_200_000, ..visit }); s.go(.Join) }
+        "denied" => { s.visit = .Some(Visit { step: .Refused, ..visit }); s.go(.Join) }
+        "lost" => { s.visit = .Some(Visit { step: .Lost, ..visit }); s.go(.Join) }
+        "allow" => {
+            let wary = if s.catalogue.entries.is_empty() { "mekanism" } else { s.catalogue.entries[0].id.clone() }
+            s.visit = .Some(Visit { wary: [wary.clone()], could: known_of([(wary, ["Fs", "NetRaw"])]), gains: [store.Gain { id: "jei", version: "1.0.0", caps: ["WorldWrite"] }], ..visit })
+            s.go(.Join)
+        }
+        "barred" => { s.visit = .Some(Visit { stuck: "Vessel has no build for this computer yet.", ..visit }); s.go(.Join) }
+        "unnamed" => { s.visit = .Some(Visit { known: false, lacks: 0, total: 0, pack: Shared { mods: [], ..visit.pack.clone() }, ..visit }); s.go(.Join) }
+        "full" => { s.visit = .Some(Visit { step: .Full, ..visit }); s.go(.Join) }
+        "out" => { s.visit = .Some(Visit { step: .Out, let_in: true, ..visit }); s.go(.Join) }
+        "asked" => { s.visit = .Some(Visit { step: .Closed, let_in: true, change: "added Ember", change_size: 1_200_000, wary: ["ember"], could: known_of([("ember", ["NetRaw"])]), ..visit }); s.go(.Join) }
+        "needs" => { s.parties = [Party { pack: id, needs: "Go back to the game, and friends can join.", friends: [jo] }]; s.playing = .Some(play) }
+        "restart" => { s.parties = [Party { pack: id, owed: "It was started before you invited anybody.", needs: "Restart the game, and friends can join." }]; s.playing = .Some(play) }
+        "ended" => { s.visit = .Some(Visit { step: .Ended, ..visit }); s.go(.Join) }
+        _ => {}
+    }
+    s.want_friends()
+    s.want_print()
 }

@@ -2,7 +2,7 @@
 /// on a worker, so a slow disk never costs a frame.
 namespace launcher
 
-priv struct Args {
+pub struct Args {
     /// Render one frame offscreen to this PNG and exit.
     priv shot: str = ""
     priv page: str = ""
@@ -27,6 +27,8 @@ priv struct Args {
     priv time: bool = false
     /// Draw one frame that nobody sees and exit, to show that this launcher works here.
     priv proof: bool = false
+    /// Where to meet friends instead of Marrow's own relay, as `HOST:PORT`.
+    priv relay: str = ""
 }
 
 /// Turns a capture waits after its last picture, so the frame that shows it has been drawn.
@@ -65,6 +67,31 @@ priv fn scale_for(w: f32, h: f32) -> u64 {
     (std.num.clamp(fits, 1.0, SCALE_MAX) * 1_000.0).to_u64()
 }
 
+/// What a launcher that takes over from this one has to be started with.
+pub fn Args.again(a: Args) -> Vec<str> {
+    let out: Vec<str> = []
+    if !a.relay.is_empty() { out.push("--relay"); out.push(a.relay.clone()) }
+    if !a.link.is_empty() { out.push(a.link.clone()) }
+    move out
+}
+
+/// Where friends are met. If what was named cannot be a relay it is nowhere, instead of somewhere
+/// else than was asked for.
+priv fn relay_for(named: str) -> str { if named.is_empty() { RELAY } else if is_relay(named) { named.clone() } else { "" } }
+
+/// What the player is told of the relay they named. The program of players has no other place for it.
+priv fn relay_words(relay: str) -> str {
+    if is_relay(relay) { "Friends meet through ${relay} until Marrow closes." } else { "Nobody can join. --relay takes HOST:PORT, such as 192.0.2.1:4433." }
+}
+
+/// Whether `text` can name a relay. Whether one is there is only known by asking.
+priv fn is_relay(text: str) -> bool {
+    let at = text.rfind(":") ?? return false
+    let port = std.num.parse_u64(text[at + 1..]) ?? return false
+    let host = text[..at]
+    port > 0 && port < 65_536 && !host.is_empty() && !host.contains(":") && !host.contains("/") && !host.contains(" ")
+}
+
 priv fn read_args() -> Args needs { std.sys.Env } { parse_args(std.os.args()) }
 
 priv fn parse_args(args: Vec<str>) -> Args {
@@ -92,13 +119,14 @@ priv fn parse_args(args: Vec<str>) -> Args {
             "--get" => { a.get = move value; 2 }
             "--time" => { a.time = true; 1 }
             "--proof" => { a.proof = true; 1 }
+            "--relay" => { a.relay = if value.is_empty() { "?" } else { move value }; 2 }
             // URL-scheme handlers pass `--` before the URI so an unencoded quote cannot inject flags.
             "--" => {
-                if args.len() == i + 2 && (value.starts_with(HANDLED) || value.starts_with(SITE)) { a.link = move value }
+                if args.len() == i + 2 && (value.starts_with(HANDLED) || value.starts_with(SITE) || read_invite(value) is .Some(_)) { a.link = move value }
                 break
             }
             other => {
-                if other.starts_with(HANDLED) || other.starts_with(SITE) { a.link = other.clone() }
+                if other.starts_with(HANDLED) || other.starts_with(SITE) || read_invite(other) is .Some(_) { a.link = other.clone() }
                 // A picture dropped on the launcher's icon, or opened with it. The system gives
                 // the whole path, which the window that is open already can read too.
                 if other.ends_with(".png") && (other.starts_with("/") || other.byte(1) == ':') { a.link = other.clone() }
@@ -245,6 +273,7 @@ priv struct Long {
     priv ungets: std.sync.Sink<u64>
     /// What an errand that clears leaves alone after all, by the number it has.
     priv spares: std.sync.Sink<(u64, str)>
+    priv calls: std.sync.Sink<Called>
 }
 
 priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: std.sync.Channel<str>, asks: std.sync.Sink<Ask>, ready: std.sync.Channel<Picture>, chores: std.sync.Sink<Sent>, news: std.sync.Channel<News>, long: Long, words: std.sync.Channel<Word>, began: u64) -> u8
@@ -268,6 +297,9 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
     // When each notice was first seen, and the latest active double-click guard.
     let noticed: Vec<(u64, u64)> = []
     let hurried: Option<(u64, u64)> = .None
+    let asker = ""
+    let posed: u64 = 0
+    let posed_at = opened
     while r.next(mut s, shell, draw, update) {
         turns += 1
         let at = std.sys.Clock.now()
@@ -453,9 +485,17 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         for start in std.mem.take(mut s.starts) { let _ = long.starts.send(Start { host, ..start.clone() }) }
         for n in std.mem.take(mut s.ungets) { let _ = long.ungets.send(n) }
         for get in std.mem.take(mut s.gets) { if (a.shot.is_empty() || a.live) && long.gets.send(Get { host, ..get.clone() }) is .Ok(_) { s.out_getting += 1 } }
+        // A picture of the window calls nobody.
+        if a.shot.is_empty() {
+            s.sync_friends()
+            for c in s.take_calls() { let _ = long.calls.send(Called { host, ..c.clone() }) }
+        }
         for wish in std.mem.take(mut s.renewal.wishes) { let _ = long.wishes.send(wish.clone()) }
         while words.try_recv() is .Ok(w) { s.hear(w); r.invalidate(.Main) }
         if s.renewal.left { return 0 }
+        // Whoever asks to come in is most often waiting for somebody who is in the game.
+        let asks = match s.asker() { .Some((_, f)) => f.key.clone(), .None => "" }
+        if asks != asker { if !asks.is_empty() && a.shot.is_empty() { frame_call() }; asker = move asks }
         if std.mem.take(mut s.to_copy) is .Some(text) { let _ = r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
         if s.to_paste {
             s.to_paste = false
@@ -479,11 +519,16 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 .Some(i) => if std.sys.Clock.now() - noticed[i].1 > NOTICE_NS { s.unsay { n => n.serial == serial }; r.invalidate(.Main) }
             }
         }
+        // A question about a friend's mods counts as read once it has stood there for a moment.
+        if s.posed != s.posed_seen {
+            if posed != s.posed { posed = s.posed; posed_at = std.sys.Clock.now() }
+            else if std.sys.Clock.now() - posed_at > (HASTE_MS * 1_000_000).to_u64() { s.posed_seen = s.posed }
+        }
         if a.shot.is_empty() {
             // Sync after draining `words` so a newly shown update pill is clickable before `r.next` blocks.
             frame_reserve(s.sill_reserve())
             s.ask_again(s.now, front, returned)
-            r.set_idle_wait_ms(if lands || hasty { LANDS_LOOK_MS } else if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+            r.set_idle_wait_ms(if lands || hasty || s.posed != s.posed_seen { LANDS_LOOK_MS } else if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }
         if !a.shot.is_empty() && s.waiting.is_empty() && s.away == 0 && s.out_getting == 0 { still += 1 }
         if still == SETTLED / 2 && a.over is .Some((x, y)) { let _ = r.with_window(.Main) { w => let _ = w.post_event(ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } }
@@ -503,26 +548,31 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
 
 pub fn main() -> u8 {
     // The system's own environment is for one thread. This copy of it is for them all.
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, Bell, Front, Frame, Clip, account.Secrets.Live, account.Keychain, account.Turns.Live, game.Machine.Live, game.Kernel, store.Host } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, Bell, Front, Frame, Clip, account.Secrets.Live, account.Keychain, account.Turns.Live, game.Machine.Live, game.Kernel, store.Host } {
         if kept_house() { return 0 }
         let _ = net.set_agent(user_agent())
         let began = std.sys.Clock.now()
         let a = read_args()
         let root = storage_home()
         let live = a.shot.is_empty() && a.card.is_empty() && !a.time && !a.proof
-        if live && hand_over(root, a.link) { return 0 }
+        if live && hand_over(root, a.link) {
+            if a.relay.is_empty() { return 0 }
+            std.sys.Stdio.eprintln("Marrow is already open and goes on without --relay. Close it, then start it again.")
+            return 5
+        }
         let key: Option<std.os.Fd> = if live { key_of(root) } else { .None }
         defer put_down(move key)
         if !is_my_turn(key, TURN_NS, { left => hand_over(root, a.link, left) }) { return 0 }
         let self_exe = std.sys.Process.self_path() ?? ""
         let here = place_of(self_exe)
-        if live && !self_exe.is_empty() && !renew.begin(here, myself(), if a.link.is_empty() { [] } else { [a.link.clone()] }) { return 0 }
+        if live && !self_exe.is_empty() && !renew.begin(here, myself(), a.again()) { return 0 }
         if live { take_into_use(root); move_home(root); move_runtimes(root) }
         let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
         // A process that only draws a card has no business with the player's packs.
         let none: Vec<Pack> = []
         let (packs, bad) = if a.card.is_empty() && !a.proof { read_packs(root) } else { (move none, 0u64) }
         let s = State.open(known(art_dir(), root), move packs, now, true)
+        if live && !a.relay.is_empty() { s.note(relay_words(a.relay)) }
         s.unread = bad
         s.settings = read_settings(root)
         s.way = way_in()
@@ -541,6 +591,7 @@ pub fn main() -> u8 {
             let book: Option<account.Book> = try account.read_book(root)
             if book is .Some(b) { s.know(b) }
         }
+        if live { s.restore_friends(read_friends(root)) }
         // Pictures of the window are taken of what is here, so they come out the same every time.
         if (a.shot.is_empty() || a.live) && !a.proof { s.queue_refresh(); s.seek_made() }
         s.win.w = a.size.w
@@ -578,6 +629,7 @@ pub fn main() -> u8 {
             "mods" => update(mut s, .List(.Mods), mut ui.Cmds.new<Msg>())
             "shaders" => update(mut s, .List(.Shaders), mut ui.Cmds.new<Msg>())
             "yours" | "local" => update(mut s, .List(.Local), mut ui.Cmds.new<Msg>())
+            "friends" => { s.tab = .Friends; if s.at is .Some(ix) { s.show_pack(ix) } }
             "setup" => { s.tab = .Setup; if s.at is .Some(ix) { s.show_pack(ix) } }
             _ => {}
         }
@@ -625,13 +677,15 @@ pub fn main() -> u8 {
         let gets = std.sync.Channel.new<Get>(0)
         let ungets = std.sync.Channel.new<u64>(0)
         let spares = std.sync.Channel.new<(u64, str)>(0)
-        let long = Long { knocks: knocks.sink(), stops: stops.sink(), starts: starts.sink(), orders: orders.sink(), hosts: hosts.sink(), drawn: drawn.sink(), wishes: wishes.sink(), gets: gets.sink(), ungets: ungets.sink(), spares: spares.sink() }
+        let calls = std.sync.Channel.new<Called>(0)
+        let long = Long { knocks: knocks.sink(), stops: stops.sink(), starts: starts.sink(), orders: orders.sink(), hosts: hosts.sink(), drawn: drawn.sink(), wishes: wishes.sink(), gets: gets.sink(), ungets: ungets.sink(), spares: spares.sink(), calls: calls.sink() }
         let (can, follows) = (s.renewal.can, s.settings.follows())
-        let code: u8 = scope(max_concurrency = 18) {
+        let code: u8 = scope(max_concurrency = 19) {
             let door = fork { keep_door(root, knocks, stops, words_tx) }
             let games = fork { run_games(root, starts, orders, words_tx) }
             let scrubber = fork { if live { scrub_packs(root) } }
             let loads = fork { run_downloads(root, gets, ungets, words_tx) }
+            let friends = fork { if live { run_friends(root, relay_for(a.relay), calls, words_tx) } }
             // A launcher that only takes a picture meets nobody.
             let fetch_pics = (a.shot.is_empty() || a.live) && a.card.is_empty() && !a.proof
             if !live { long.hosts.close(); long.drawn.close() }
@@ -669,6 +723,8 @@ pub fn main() -> u8 {
             // What is on its way stops, and carries on from there the next time it is asked for.
             for c in s.coming { let _ = long.ungets.send(c.n) }
             long.gets.close()
+            // Friends hear a goodbye, and who they are is kept.
+            long.calls.close()
             // Nobody waits for a server once the window is closed.
             net.Native.cancel_all()
             runner.cancel()
@@ -676,6 +732,7 @@ pub fn main() -> u8 {
             let _ = door.join()
             let _ = games.join()
             let _ = loads.join()
+            let _ = friends.join()
             let _ = renewer.join()
             asks_tx.close()
             let _ = one.join()
@@ -685,7 +742,7 @@ pub fn main() -> u8 {
             let _ = fetcher.join()
             result
         }
-        let Long { knocks: a_tx, stops: b_tx, starts: c_tx, orders: d_tx, hosts: e_tx, drawn: f_tx, wishes: g_tx, gets: h_tx, ungets: i_tx, spares: j_tx } = move long
+        let Long { knocks: a_tx, stops: b_tx, starts: c_tx, orders: d_tx, hosts: e_tx, drawn: f_tx, wishes: g_tx, gets: h_tx, ungets: i_tx, spares: j_tx, calls: k_tx } = move long
         a_tx.release()
         b_tx.release()
         c_tx.release()
@@ -696,7 +753,9 @@ pub fn main() -> u8 {
         h_tx.release()
         i_tx.release()
         j_tx.release()
+        k_tx.release()
         let _ = std.sync.Channel.into_vec(move spares)
+        let _ = std.sync.Channel.into_vec(move calls)
         let _ = std.sync.Channel.into_vec(move gets)
         let _ = std.sync.Channel.into_vec(move ungets)
         let _ = std.sync.Channel.into_vec(move drawn)

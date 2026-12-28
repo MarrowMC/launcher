@@ -1,0 +1,1018 @@
+/// The way between two computers, on a worker of its own: it holds the door of every pack that friends
+/// are invited to, and walks to a friend's. It takes each `Call` and answers with words. Everything here
+/// goes round in one loop that never waits for long, since it also carries the game's own traffic.
+///
+/// It says how things stand and never how they changed, with the number of the last call it heard. So
+/// whatever was said before a press is known to be old, and nothing has to be said twice.
+namespace launcher
+
+/// Where two computers find each other.
+pub const RELAY: str = "relay.marrowmc.com:443"
+
+priv const MS_NS: u64 = 1_000_000
+priv const SEC_NS: u64 = 1_000_000_000
+/// How long a turn may wait while nobody plays with anybody, and while an answer is on its way.
+priv const REST_NS: u64 = 50 * MS_NS
+priv const BUSY_NS: u64 = 5 * MS_NS
+/// How often the running game is asked about its world.
+priv const LOOK_EVERY: u64 = SEC_NS
+priv const ANSWER_IN: u64 = 3 * SEC_NS
+/// How long the game may take to do as it was told before it is told again.
+priv const OBEY_IN: u64 = 10 * SEC_NS
+/// How long a game that was just started may be silent.
+priv const WAKE_IN: u64 = 90 * SEC_NS
+priv const FIND_EVERY: u64 = 30 * SEC_NS
+/// A link is handed out when friends can use it, or after this long without.
+priv const LINK_IN: u64 = 4 * SEC_NS
+priv const SAY_EVERY: u64 = 100 * MS_NS
+/// A relay that answers nobody for this long may have another address by now.
+priv const LOST_IN: u64 = 60 * SEC_NS
+/// Between two tries to reach a friend who is not there.
+priv const AGAIN_FIRST: u64 = 2 * SEC_NS
+priv const AGAIN_MOST: u64 = 10 * SEC_NS
+/// A game that lost its way into the world is given this long to find it again.
+priv const GONE_IN: u64 = 3 * SEC_NS
+
+/// What the game is being asked.
+@derive(Copy, Eq) pub enum GameAsk { State, Open, Door, Say }
+
+/// The sockets of a pack that is met now.
+pub struct Wire {
+    priv live: reach.Live
+    priv host: reach.Host
+    /// What is said about the pack, once there is one that was signed.
+    priv owner: Vec<share.Owner> = []
+    priv hidden: bool
+    /// Whether friends can find it now.
+    priv ready: bool = false
+    /// Whether friends come out at the port of a world.
+    priv leads: bool = false
+}
+
+/// A pack that friends are invited to.
+pub struct Room {
+    priv pack: str
+    priv name: str = ""
+    priv game: str = ""
+    priv kept: Kept
+    priv hidden: bool = false
+    /// One, or none while it cannot be met.
+    priv wires: Vec<Wire> = []
+    priv signed: Option<together.Pack> = .None
+    /// Whether its game runs, whether that one listens to the launcher, and whether it is played with
+    /// what friends cannot get.
+    priv up: bool = false
+    priv listens: bool = false
+    priv own: bool = false
+    priv up_at: u64 = 0
+    /// Who waits at the door and has been spoken of in the game.
+    priv spoken: Option<[u8; 32]> = .None
+    /// The question that is out.
+    priv out: Vec<Question> = []
+    priv asked: GameAsk = .State
+    priv next: u64 = 0
+    priv heard_at: u64 = 0
+    priv tick: u64 = 0
+    priv players: u64 = 0
+    priv paused: bool = false
+    /// The port its world is opened on, whether the game was told so and when, and whether it did it.
+    priv port: u16 = 0u16
+    priv tell_open: bool = false
+    priv told: bool = false
+    priv told_at: u64 = 0
+    priv open: bool = false
+    /// Friends wait for the world to come back, until then.
+    priv again: u64 = 0
+    /// Who is in the world, and since when in seconds.
+    priv there: Vec<([u8; 32], u64)> = []
+    /// When its link is to be handed out, and whether it is a new one.
+    priv link_due: u64 = 0
+    priv link_fresh: bool = false
+    /// The pack as the link shows it.
+    priv shared: Option<Shared> = .None
+    /// Who was just removed, and until when they are turned away.
+    priv shy: Vec<([u8; 32], u64)> = []
+    priv met_at: u64 = 0
+    priv learn_at: u64 = 0
+    priv said: str = ""
+    priv said_n: u64 = 0
+    priv say_at: u64 = 0
+}
+
+/// The sockets of the way to a friend.
+pub struct Track { priv live: reach.Live, priv guest: reach.Guest }
+
+/// The way into a friend's world.
+pub struct Road {
+    priv link: str
+    /// The key that this player is known by.
+    priv key: [u8; 32]
+    priv invite: reach.Invite
+    priv bond: str
+    priv extras: Vec<(str, str)> = []
+    priv lines: Vec<Track> = []
+    priv follower: share.Follower
+    priv step: Step = .Asking
+    priv let_in: bool = false
+    /// Since when they are connected.
+    priv in_at: u64 = 0
+    /// When to try again, and how often that was in vain.
+    priv dial_at: u64 = 0
+    priv tries: u64 = 0
+    /// Every file of the newest pack is here, and they are what the friend plays with.
+    priv ready: bool = false
+    /// The game is on its way there, or there, and since when it has no way.
+    priv going: bool = false
+    priv up: bool = false
+    priv inside: bool = false
+    priv lone_at: u64 = 0
+    /// They were in the world, so its end is not the same as never having begun.
+    priv was_there: bool = false
+    priv out: Vec<Question> = []
+    priv next: u64 = 0
+    priv said: str = ""
+    priv said_pack: str = ""
+    priv said_n: u64 = 0
+    priv say_at: u64 = 0
+}
+
+pub struct Meeting {
+    priv home: str
+    priv relay_name: str
+    priv relay: Option<std.sys.SocketAddr> = .None
+    priv find_at: u64 = 0
+    priv me: str = ""
+    /// The last call that was heard.
+    priv n: u64 = 0
+    priv friends: Friends
+    priv rooms: Vec<Room> = []
+    priv roads: Vec<Road> = []
+    /// The wall clock of the last dial. The next one has to be later.
+    priv dialled: u64 = 0
+    /// The pack that is being played, and how.
+    priv playing: str = ""
+    priv up: bool = false
+    priv own: bool = false
+    priv listens: bool = false
+    /// When the relay last answered anybody here.
+    priv met_at: u64 = 0
+    /// What there is to say.
+    pub words: Vec<Word> = []
+}
+
+pub fn Meeting.open(home: str, relay: str) -> Meeting needs { std.sys.Fs } {
+    Meeting { home: home.clone(), relay_name: relay.clone(), friends: read_friends(home) }
+}
+
+/// Whether there is nobody to meet, so that the worker can sleep until it is called.
+pub fn Meeting.is_idle(m: Meeting) -> bool { m.me.is_empty() || (m.roads.is_empty() && m.friends.open.is_empty()) }
+
+priv fn pack_file(home: str, pack: str, kind: str) -> str { "${home}/friends/${pack}.${kind}" }
+
+priv fn read_signed(home: str, pack: str, kind: str) -> Option<together.Pack> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(pack_file(home, pack, kind), together.PACK_MAX) ?? return .None
+    (try together.Pack.read(bytes.view_of())).ok()
+}
+
+priv fn write_signed(home: str, pack: str, kind: str, p: together.Pack) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all("${home}/friends")?; std.sys.Fs.write_atomic(pack_file(home, pack, kind), p.signed.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn drop_signed(home: str, pack: str) needs { std.sys.Fs } { for kind in ["mine", "seen", "have"] { std.sys.Fs.remove(pack_file(home, pack, kind)) ?? {} } }
+
+priv fn seconds() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+
+/// The mod as everybody who asks the registry finds it, from what it said here.
+priv fn registry_mod(home: str, id: str, version: str) -> Option<together.Mod> needs { std.sys.Fs } {
+    let p = store.put_out(home, id, version)?
+    .Some(together.Mod.new(id, version, p.side, [together.Layer { kind: l.kind.clone(), blake3: l.blake3.clone(), size: l.size } for l in p.layers]))
+}
+
+priv fn close_question(mut out: Vec<Question>) needs { std.sys.Net } {
+    for q in out { q.close() }
+    out.clear()
+}
+
+// A pack of the player's own.
+
+/// Puts out what the game was started with, as friends are to have it.
+pub fn Room.publish(mut r: Room, home: str) needs { std.sys.Fs } {
+    if r.own { return }
+    let lock: Option<store.Lock> = (try store.read_lock(pack_dir(home, r.pack))) .ok() ?? .None
+    let .Some(l) = lock else { r.signed = .None; return }
+    let mods: Vec<together.Mod> = []
+    for m in l.mods {
+        let .Some(one) = registry_mod(home, m.id, m.version) else { r.signed = .None; return }
+        mods.push(move one)
+    }
+    if r.signed is .None { r.signed = read_signed(home, r.pack, "mine") }
+    let next: Option<together.Pack> = match r.signed {
+        .Some(p) => (try p.next(r.kept.sign, r.name, l.mc, mods.clone())).ok() ?? .None
+        .None => .None
+    }
+    if r.signed is .None { next = (try together.Pack.new(r.kept.sign, r.kept.id, r.name, l.mc, move mods)).ok() }
+    let .Some(p) = next else { return }
+    let _ = write_signed(home, r.pack, "mine", p)
+    r.signed = .Some(p.clone())
+    for w in mut r.wires {
+        if w.owner.is_empty() { w.share(p); continue }
+        let _ = w.owner[0].host.publish(p.clone(), together.Change { hash: p.hash, restarts: true })
+    }
+}
+
+/// Friends hear of the pack from now on. Whoever came while there was none comes again for it.
+pub fn Wire.share(mut w: Wire, p: together.Pack) {
+    w.owner.push(share.Owner.new(together.Host { pack: p.clone() }))
+    w.host.node.config.talks = true
+    w.host.node.leave()
+}
+
+pub fn Room.meet(mut r: Room, relay: std.sys.SocketAddr) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let made: Option<Wire> = try {
+        let live = reach.Live.open(relay, reach.Tunnel.to_game(0u16))?
+        let near = live.near(relay)
+        let seed = fresh_key() ?? fail std.sys.io(.Invalid, "random")
+        .Some(Wire { live: move live, host: reach.Host.new(r.kept.key, seed, reach.Config { relay, hidden: r.hidden, near }), hidden: r.hidden })
+    } catch { std.sys.IoError { .. } => .None }
+    let .Some(w) = move made else { return false }
+    w.host.door.invite(r.kept.invite())
+    for d in r.kept.known { w.host.door.devices.push(reach.Device { who: d.who, secret: d.secret, last: d.last, blocked: d.blocked }) }
+    if r.signed is .Some(p) { w.share(p) }
+    r.wires.push(move w)
+    true
+}
+
+/// Says goodbye to whoever is there, and closes.
+pub fn Room.part(mut r: Room, home: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    r.shut(home)
+    close_question(mut r.out)
+    r.hang_up()
+}
+
+pub fn Room.hang_up(mut r: Room) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while r.wires.try_pop() is .Some(w) {
+        w.host.node.leave()
+        w.go(0)
+        let Wire { live, .. } = move w
+        live.close()
+    }
+}
+
+/// Has the game close its world to others, if it is open. It is said once, and nobody waits for it.
+priv fn close_world(home: str, pack: str, now: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let .Some(c) = read_control(pack_dir(home, pack)) else { return }
+    let .Some(q) = ask_control(c, "POST", "/act", "{\"type\":\"cmd\",\"text\":\"/unpublish\"}", now + ANSWER_IN) else { return }
+    for _ in 0..50 {
+        if !(q.turn(std.sys.Clock.now()) is .Later) { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    q.close()
+}
+
+pub fn Room.shut(mut r: Room, home: str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    if r.told && r.up { close_world(home, r.pack, std.sys.Clock.now()) }
+    r.closed()
+}
+
+/// The world is gone, or not open to anybody.
+pub fn Room.closed(mut r: Room) {
+    r.open = false
+    r.told = false
+    r.tell_open = false
+    r.tick = 0
+    r.players = 0
+    for w in mut r.wires { for o in mut w.owner { if o.host.world is .Open { o.host.turn(.Closed) } } }
+}
+
+/// The game with this pack began to run, or ended.
+pub fn Room.runs(mut r: Room, home: str, up: bool, listens: bool, own: bool, now: u64) needs { std.sys.Net, std.sys.Fs } {
+    if r.up == up { return }
+    close_question(mut r.out)
+    r.closed()
+    r.up = up
+    r.listens = listens
+    r.own = own
+    r.paused = false
+    r.up_at = now
+    r.heard_at = 0
+    r.next = now
+    if up { r.publish(home) }
+}
+
+/// Goes on with opening the world. An `ok` of the game's only says that it heard, so what counts is
+/// that a world answers on the port.
+pub fn Room.look(mut r: Room, home: str, me: str, now: u64) needs { std.sys.Net, std.sys.Fs } {
+    if !r.up || !r.listens { return }
+    if !r.out.is_empty() {
+        let got = r.out[0].turn(now)
+        if got is .Later { return }
+        close_question(mut r.out)
+        match r.asked {
+            .State => match move got {
+                .Said(text) => r.heard((try std.json.decode<GameNow>(text)).ok() ?? GameNow {}, now)
+                _ => r.next = now + LOOK_EVERY
+            }
+            .Open => {
+                if got is .Said(_) | .Yes {
+                    r.told = true
+                    r.told_at = now
+                }
+                r.next = now + LOOK_EVERY / 10
+            }
+            .Door => {
+                r.next = now + LOOK_EVERY / 4
+                if got is .Yes { r.opened() }
+            }
+            .Say => {}
+        }
+        return
+    }
+    if is_player(me) && r.unspoken() is .Some((who, name)) && read_control(pack_dir(home, r.pack)) is .Some(c) {
+        r.spoken = .Some(who)
+        r.asked = .Say
+        if ask_control(c, "POST", "/act", say_in_game(me, "${name} wants to join. Go to Marrow to let them in."), now + ANSWER_IN) is .Some(q) { r.out.push(move q) }
+        return
+    }
+    if now < r.next { return }
+    r.next = now + LOOK_EVERY
+    let .Some(c) = read_control(pack_dir(home, r.pack)) else { return }
+    if r.tell_open {
+        r.tell_open = false
+        r.asked = .Open
+        if ask_control(c, "POST", "/act", "{\"type\":\"cmd\",\"text\":\"/publish false ${r.port}\"}", now + ANSWER_IN) is .Some(q) { r.out.push(move q) }
+        return
+    }
+    // Whoever has been told to open is asked in turn whether it did, and how it is.
+    if r.told && !r.open && !(r.asked is .Door) {
+        r.asked = .Door
+        if ask_world(r.port, now + ANSWER_IN) is .Some(q) { r.out.push(move q) } else { r.next = now + LOOK_EVERY / 4 }
+        return
+    }
+    r.asked = .State
+    if ask_control(c, "GET", "/state", "", now + ANSWER_IN) is .Some(q) { r.out.push(move q) }
+}
+
+/// Whoever waits and has not been spoken of to a player who is in the world. In the pause menu the
+/// game would keep the line, and say it when it is no longer so.
+pub fn Room.unspoken(r: Room) -> Option<([u8; 32], str)> {
+    if !r.open || r.paused || r.wires.is_empty() { return .None }
+    let door = r.wires[0].host.door
+    let i = door.waits() ?? return .None
+    let who = door.knocks[i].who
+    if r.spoken is .Some(s) && s == who { return .None }
+    let name = friend_name(door.knocks[i].name)
+    .Some((who, if name.is_empty() || name == "?" { "Somebody" } else { name }))
+}
+
+/// Whether `name` is one of Minecraft's, so that nothing else can get into a command with it.
+priv fn is_player(name: str) -> bool {
+    if name.is_empty() || name.len() > 16 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b == '_' || (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')) { return false }
+    }
+    true
+}
+
+/// Has the game show a line in the chat to the player alone. They are named, for it is the world that
+/// says it and not they. The name in the line comes from outside, so it is only ever text, and has no
+/// colours of its own.
+priv fn say_in_game(to: str, line: str) -> str {
+    let text = std.json.encode(line.replace("\u{a7}", ""))
+    "{\"type\":\"cmd\",\"text\":${std.json.encode("/tellraw ${to} {\"text\":${text}}")}}"
+}
+
+pub fn Room.heard(mut r: Room, g: GameNow, now: u64) needs { std.sys.Net } {
+    r.heard_at = now
+    r.next = now + if r.told && !r.open { LOOK_EVERY / 4 } else { LOOK_EVERY }
+    r.paused = g.is_paused()
+    let .Some(s) = g.server else { r.closed(); return }
+    // Another world counts from the start again.
+    if s.tick < r.tick { r.closed() }
+    r.tick = s.tick
+    r.players = s.player_count
+    if r.open || r.own || r.signed is .None || r.wires.is_empty() || !g.plays() { return }
+    // What was said in the pause menu is done as soon as the player is back.
+    if r.told && r.paused { r.told_at = now }
+    if r.told && now < r.told_at + OBEY_IN { return }
+    // A game that did not do it is told again, for the same port. Friends who are still on their way
+    // out of the last world come out at the old one, so then it is that one too.
+    if r.port == 0u16 || (!r.told && r.wires[0].live.tunnel.pipes.is_empty()) { r.port = free_port() }
+    if r.port == 0u16 { return }
+    r.tell_open = true
+    r.next = now
+}
+
+pub fn Room.opened(mut r: Room) {
+    r.open = true
+    r.again = 0
+    for w in mut r.wires {
+        if w.live.tunnel.pipes.is_empty() { w.live.tunnel = reach.Tunnel.to_game(r.port) }
+        w.leads = true
+        for o in mut w.owner { o.host.turn(.Open) }
+    }
+}
+
+priv fn host_goes(mut l: reach.Live, mut h: reach.Host, mut o: Vec<share.Owner>, wall: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    l.hear { from, bytes, now => h.receive(from, bytes, now, wall) }
+    l.pump(mut h.node)
+    for one in mut o { one.turn(mut h.node) }
+    l.say { mut out, now => h.send(mut out, now) }
+}
+
+pub fn Wire.go(mut w: Wire, wall: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    host_goes(mut w.live, mut w.host, mut w.owner, wall)
+    let ready = w.ready
+    for e in w.host.node.events { match e { .Ready => ready = true, .NoRelay => ready = false, _ => {} } }
+    w.host.node.events.clear()
+    w.ready = ready
+}
+
+/// Carries what there is to carry.
+pub fn Room.go(mut r: Room, wall: u64, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if r.again > 0 && now >= r.again {
+        r.again = 0
+        for w in mut r.wires { for o in mut w.owner { if o.host.world is .Coming { o.host.turn(.Closed) } } }
+    }
+    for w in mut r.wires {
+        // While no world is open friends come out nowhere, for anybody may have that port by then.
+        if !r.open && w.leads && w.live.tunnel.pipes.is_empty() {
+            w.live.tunnel = reach.Tunnel.to_game(0u16)
+            w.leads = false
+        }
+        w.go(wall)
+    }
+}
+
+/// Takes in who was let in, and says whether that is news to keep.
+pub fn Room.learn(mut r: Room, wall: u64, now: u64) -> bool {
+    let news = false
+    r.shy.retain { s => now < s.1 }
+    let shy = [s.0 for s in r.shy]
+    let barred = [k.who for k in r.kept.known if k.blocked]
+    if r.wires.try_pop() is .Some(w) {
+        w.host.door.devices.retain { d => !d.blocked || shy.contains(d.who) || barred.contains(d.who) }
+        for d in w.host.door.devices {
+            if shy.contains(d.who) { continue }
+            let i = r.kept.known.find_index({ k => k.who == d.who }) ?? r.kept.known.len()
+            if i == r.kept.known.len() {
+                if i >= KNOWN_MAX { let _ = r.kept.known.remove(r.kept.known.find_index({ k => !k.blocked }) ?? 0) ?? continue; i -= 1 }
+                r.kept.known.push(Known { who: d.who, secret: d.secret })
+                news = true
+            }
+            r.kept.known[i].last = d.last
+            r.kept.known[i].secret = d.secret
+        }
+        for p in w.host.node.peers {
+            let name = friend_name(p.name)
+            if r.kept.known.find_index({ k => k.who == p.who }) is .Some(i) && !name.is_empty() && name != "?" && r.kept.known[i].name != name { r.kept.known[i].name = name; news = true }
+        }
+        // Nobody can tell the launcher who of its friends is in the world. Whoever is connected and has
+        // the same pack is, as long as the world counts that many.
+        let in_now: Vec<[u8; 32]> = []
+        if r.open && r.players > 1 {
+            for o in w.owner { for f in o.friends { if f.line.is_ready(o.host) && !in_now.contains(f.line.friend.who) { in_now.push(f.line.friend.who) } } }
+            in_now.truncate(r.players - 1)
+        }
+        for t in r.there {
+            if in_now.contains(t.0) { continue }
+            if r.kept.known.find_index({ k => k.who == t.0 }) is .Some(i) { r.kept.known[i].seen = wall; news = true }
+        }
+        r.there.retain { t => in_now.contains(t.0) }
+        for who in in_now { if !r.there.any({ t => t.0 == who }) { r.there.push((who, wall)) } }
+        r.wires.push(move w)
+    }
+    news
+}
+
+/// What keeps friends out, if anything does that the player can change or should know.
+pub fn Room.needs(r: Room, signed_in: bool, met: bool, now: u64) -> str {
+    if !signed_in { return "Sign in, and friends can join." }
+    if r.up && r.own { return "Friends cannot join while a mod of your own is on." }
+    if !met { return "Friends cannot reach you right now." }
+    if !r.up || r.open { return "" }
+    if !r.listens || (r.heard_at == 0 && now >= r.up_at + WAKE_IN) { return "Restart the game, and friends can join." }
+    if r.signed is .None { return "Friends cannot join with the mods that are on." }
+    if r.told && r.paused { return "Go back to the game, and friends can join." }
+    if r.told && now >= r.told_at + OBEY_IN - SEC_NS { return "Your world did not open to friends. Leave it and go in again." }
+    ""
+}
+
+/// Everything there is to say about it, when that is news.
+pub fn Room.tell(mut r: Room, n: u64, signed_in: bool, now: u64, mut words: Vec<Word>) {
+    if n == r.said_n && now < r.say_at { return }
+    r.say_at = now + SAY_EVERY
+    let met = !r.wires.is_empty() && r.wires[0].ready
+    let wired = !r.wires.is_empty()
+    // The first answer takes a moment, and until then nothing is wrong.
+    let needs = r.needs(signed_in, met || (wired && now < r.met_at + LINK_IN), now)
+    let friends: Vec<Friend> = []
+    for k in r.kept.known {
+        if k.blocked { continue }
+        let since: u64 = match r.there.find_index({ t => t.0 == k.who }) { .Some(i) => r.there[i].1, .None => 0 }
+        friends.push(Friend { key: std.enc.hex_str(k.who), name: named(k.name), since, seen: k.seen })
+    }
+    let asking: Vec<Friend> = []
+    for w in r.wires {
+        if w.host.door.waits() is .Some(i) {
+            let name = friend_name(w.host.door.knocks[i].name)
+            asking.push(Friend { key: std.enc.hex_str(w.host.door.knocks[i].who), name: if name.is_empty() || name == "?" { "Somebody" } else { name } })
+        }
+    }
+    let said = "${r.open} ${r.hidden} ${needs}"
+    for f in friends { said.push("|${f.key} ${f.name} ${f.since} ${f.seen}") }
+    for f in asking { said.push("?${f.key} ${f.name}") }
+    if n == r.said_n && said == r.said { return }
+    r.said = move said
+    r.said_n = n
+    words.push(.Crowd { n, pack: r.pack.clone(), friends: move friends, asking: move asking, open: r.open, hidden: r.hidden, needs })
+}
+
+// The way to a friend.
+
+priv fn guest_goes(mut l: reach.Live, mut g: reach.Guest, mut f: share.Follower) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    l.hear { from, bytes, now => g.receive(from, bytes, now) }
+    l.pump(mut g.node)
+    f.turn(mut g.node, l.now)
+    l.say { mut out, now => g.send(mut out, now) }
+    g.node.events.clear()
+}
+
+pub fn Road.go(mut d: Road) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(l) = d.lines.try_pop() else { return }
+    guest_goes(mut l.live, mut l.guest, mut d.follower)
+    d.lines.push(move l)
+}
+
+pub fn Road.is_over(d: Road) -> bool { d.step is .Refused | .Ended | .Lost | .Full }
+
+pub fn Road.part(mut d: Road) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    close_question(mut d.out)
+    while d.lines.try_pop() is .Some(l) {
+        l.guest.node.leave()
+        guest_goes(mut l.live, mut l.guest, mut d.follower)
+        let Track { live, .. } = move l
+        live.close()
+    }
+}
+
+/// Begins to knock, on the sockets there are or on new ones.
+pub fn Road.dial(mut d: Road, relay: std.sys.SocketAddr, me: str, when: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let seed = fresh_key() ?? return false
+    let made = (try reach.Guest.new(d.key, seed, d.invite, me, when, reach.Config { relay })).ok()
+    let .Some(guest) = move made else { return false }
+    d.dial_at = 0
+    if !d.lines.is_empty() {
+        d.lines[0].guest = move guest
+        return true
+    }
+    let live: Option<reach.Live> = try { .Some(reach.Live.open(relay, reach.Tunnel.for_game(0u16)?)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(l) = move live else { return false }
+    d.lines.push(Track { live: move l, guest: move guest })
+    true
+}
+
+/// Why it did not work out, or is over, and whether to try again by itself.
+pub fn Road.fell(mut d: Road, why: reach.Why, now: u64) {
+    d.in_at = 0
+    let waits = d.let_in || d.step is .Waiting | .Closed
+    match why {
+        .Refused => d.step = .Refused
+        .BadInvite => d.step = .Ended
+        .Full => d.step = .Full
+        .NoAnswer | .NoWay if !waits => d.step = .Lost
+        _ => {
+            d.step = if d.was_there { .Closed } else { .Waiting }
+            d.dial_at = now + std.num.min(AGAIN_FIRST << std.num.min(d.tries, 3), AGAIN_MOST)
+            d.tries += 1
+        }
+    }
+    d.going = d.going && !d.inside
+    d.inside = false
+}
+
+/// Works out how far it has got.
+pub fn Road.think(mut d: Road, now: u64) {
+    if d.lines.is_empty() || d.is_over() || d.dial_at > 0 { return }
+    if d.lines[0].guest.node.over is .Some(why) { d.fell(why, now); return }
+    if d.lines[0].guest.node.peers.is_empty() { return }
+    if d.in_at == 0 { d.in_at = now }
+    d.let_in = true
+    if d.follower.guest.follow is .Some(f) && f.split is .Some(_) { d.follower.guest.settle() }
+    if !d.follower.is_linked() || d.follower.guest.follow is .None {
+        // Friends who never played this pack have nothing to show yet.
+        if now >= d.in_at + GONE_IN { d.step = if d.was_there { .Closed } else { .Waiting } }
+        return
+    }
+    d.tries = 0
+    if !(d.follower.guest.world is .Open) {
+        d.going = d.going && !d.inside
+        d.inside = false
+        d.lone_at = 0
+        d.step = if d.was_there { .Closed } else { .Waiting }
+        return
+    }
+    if !d.going {
+        if !(d.step is .Out) { d.step = if d.was_there { .Starting } else { .Asking } }
+        return
+    }
+    let has_way = d.up && !d.lines[0].live.tunnel.pipes.is_empty()
+    if has_way {
+        d.inside = true
+        d.was_there = true
+        d.lone_at = 0
+        d.step = .There
+        return
+    }
+    if !d.inside { d.step = .Starting; return }
+    if d.lone_at == 0 { d.lone_at = now }
+    if now >= d.lone_at + GONE_IN {
+        d.step = .Out
+        d.going = false
+        d.inside = false
+        d.was_there = false
+    }
+}
+
+/// Sees whether the friend's world answers, once all that it takes is here.
+pub fn Road.look(mut d: Road, n: u64, now: u64, mut words: Vec<Word>) needs { std.sys.Net } {
+    if !d.out.is_empty() {
+        let got = d.out[0].turn(now)
+        if got is .Later { return }
+        close_question(mut d.out)
+        d.next = now + LOOK_EVERY
+        if got is .Yes && d.ready && !d.going && !d.lines.is_empty() { words.push(.GoIn { n, at: "127.0.0.1:${d.lines[0].live.tunnel.port}" }) }
+        return
+    }
+    if !d.ready || d.going || d.step is .Out || d.is_over() || d.dial_at > 0 || d.lines.is_empty() || now < d.next { return }
+    if d.lines[0].guest.node.peers.is_empty() || !(d.follower.guest.world is .Open) { return }
+    d.next = now + LOOK_EVERY
+    if ask_world(d.lines[0].live.tunnel.port, now + ANSWER_IN) is .Some(q) { d.out.push(move q) }
+}
+
+pub fn Road.tell(mut d: Road, home: str, n: u64, now: u64, mut words: Vec<Word>) needs { std.sys.Fs } {
+    if n == d.said_n && now < d.say_at { return }
+    d.say_at = now + SAY_EVERY
+    let step = d.step
+    let said = "${n} ${step} ${d.let_in}"
+    if said != d.said { d.said = move said; words.push(.Way { n, step, let_in: d.let_in }) }
+    d.said_n = n
+    if d.follower.guest.follow is .Some(f) && d.let_in {
+        let hash = std.enc.hex_str(f.seen.hash)
+        if d.ready && !(f.have is .Some(h) && h.hash == f.seen.hash) { d.ready = false }
+        let key = "${n} ${hash}"
+        if key == d.said_pack { return }
+        d.said_pack = move key
+        let stay: Vec<str> = []
+        for e in d.extras { if store.put_out(home, e.0, e.1) is .Some(p) && p.side == "client" { stay.push(e.0.clone()) } }
+        words.push(.Theirs { n, hash, name: f.seen.name.clone(), game: f.seen.game.clone(), mods: [SharedMod { i: m.id.clone(), v: m.version.clone() } for m in f.seen.mods], stay: move stay })
+    }
+}
+
+/// The player said yes to the pack with this hash, and its files are here. They have to be the very
+/// ones the friend plays with, which the registry's word on them shows.
+pub fn Road.have(mut d: Road, home: str, hash: str, n: u64, now: u64, mut words: Vec<Word>) needs { std.sys.Fs } {
+    let .Some(seen) = (match d.follower.guest.follow { .Some(f) => .Some(f.seen.clone()), .None => .None }) else { return }
+    if std.enc.hex_str(seen.hash) != hash { return }
+    let unlike = [m.id.clone() for m in seen.mods if !(registry_mod(home, m.id, m.version) is .Some(o) && o.matches(m))]
+    if !unlike.is_empty() { words.push(.Unlike { n, ids: move unlike }); return }
+    let _ = d.follower.guest.press(together.Change { hash: seen.hash, restarts: true }, now)
+    d.follower.guest.ready(seen.hash, now)
+    d.ready = true
+    d.next = now
+    if !d.bond.is_empty() { let _ = write_signed(home, d.bond, "seen", seen); let _ = write_signed(home, d.bond, "have", seen) }
+}
+
+// All of it.
+
+pub fn Meeting.save(mut m: Meeting, i: u64) needs { account.Secrets } {
+    try { write_kept(m.home, m.rooms[i].pack, m.rooms[i].kept)? } catch { f => m.words.push(.Unsaved("${vault_words(f)} Until then your friends are asked for again when the launcher starts.")) }
+}
+
+/// Looks up where friends find each other. Without a network that takes a while, so it is only done
+/// while nobody is connected.
+pub fn Meeting.find(mut m: Meeting, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns } {
+    if m.relay is .Some(_) {
+        if m.met_at == 0 || m.rooms.any({ r => r.wires.any({ w => w.ready || !w.host.node.peers.is_empty() }) }) || m.roads.any({ d => d.lines.any({ l => !l.guest.node.peers.is_empty() }) }) { m.met_at = now }
+        if now < m.met_at + LOST_IN { return }
+    } else if now < m.find_at { return }
+    m.met_at = now
+    let was = m.relay
+    // An address that cannot be looked up now may still be the right one.
+    if reach.resolve_relay(m.relay_name) is .Some(a) { m.relay = .Some(a) }
+    if was is .Some(a) && m.relay is .Some(b) && a.text() != b.text() { for r in mut m.rooms { r.hang_up() } }
+    m.find_at = now + FIND_EVERY
+}
+
+/// Takes out what the keychain has for the packs that friends are invited to.
+pub fn Meeting.furnish(mut m: Meeting) needs { account.Secrets, std.sys.Fs } {
+    let gone: Vec<str> = []
+    for o in m.friends.open {
+        if m.rooms.any({ r => r.pack == o.pack }) { continue }
+        let kept: Result<Option<Kept>, account.Secrets.Fault> = try read_kept(m.home, o.pack)
+        match move kept {
+            .Ok(.Some(k)) => m.rooms.push(Room { pack: o.pack.clone(), kept: move k, hidden: o.hidden, signed: read_signed(m.home, o.pack, "mine") })
+            .Ok(.None) => gone.push(o.pack.clone())
+            .Err(f) => { m.words.push(.Unsaved(vault_words(f))); return }
+        }
+    }
+    if gone.is_empty() { return }
+    m.friends.open.retain { o => !gone.contains(o.pack) }
+    let _ = write_friends(m.home, m.friends)
+    for pack in gone { m.words.push(.Unlinked { pack: pack.clone(), said: "An invite is no longer in this computer's keychain. Copy a new link." }) }
+}
+
+pub fn Meeting.invite(mut m: Meeting, id: str, now: u64) needs { account.Secrets, std.sys.Fs, std.sys.Net, std.sys.Random } {
+    if !m.rooms.any({ r => r.pack == id }) {
+        let kept: Result<Kept, account.Secrets.Fault> = try {
+            match read_kept(m.home, id)? {
+                .Some(k) => k.clone()
+                .None => { let k = Kept.make()?; write_kept(m.home, id, k)?; k }
+            }
+        }
+        match move kept {
+            .Err(f) => { m.words.push(.Unlinked { pack: id.clone(), said: vault_words(f) }); return }
+            .Ok(k) => m.rooms.push(Room { pack: id.clone(), kept: move k, signed: read_signed(m.home, id, "mine") })
+        }
+        if !m.friends.open.any({ o => o.pack == id }) { m.friends.open.push(OpenPack { pack: id.clone() }) }
+        if !write_friends(m.home, m.friends) {
+            m.friends.open.retain { o => o.pack != id }
+            let _ = m.rooms.try_pop()
+            m.words.push(.Unlinked { pack: id.clone(), said: "Marrow could not write to its folder, so there is no invite." })
+            return
+        }
+        m.find_at = 0
+    }
+    let .Some(i) = m.rooms.find_index({ r => r.pack == id }) else { return }
+    if m.playing == id && m.up { m.rooms[i].runs(m.home, true, m.listens, m.own, now) }
+    m.rooms[i].link_due = now + LINK_IN
+}
+
+pub fn Meeting.uninvite(mut m: Meeting, id: str) needs { account.Secrets, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    if m.rooms.find_index({ r => r.pack == id }) is .Some(i) {
+        let .Some(r) = m.rooms.try_remove(i) else { return }
+        r.part(m.home)
+    }
+    m.friends.open.retain { o => o.pack != id }
+    std.sys.Fs.remove(pack_file(m.home, id, "mine")) ?? {}
+    let ok = write_friends(m.home, m.friends)
+    try { account.Secrets.delete(vault_name(m.home, "in-${id}"))? } catch { f => { m.words.push(.Unsaved(vault_words(f))); return } }
+    if !ok { m.words.push(.Unsaved("Nobody can join now, but Marrow could not write that to its folder.")) }
+}
+
+pub fn Meeting.relink(mut m: Meeting, i: u64, now: u64) needs { account.Secrets, std.sys.Random } {
+    let old = m.rooms[i].kept.secret
+    let done: Result<(), account.Secrets.Fault> = try {
+        m.rooms[i].kept.secret = fresh_key()?
+        write_kept(m.home, m.rooms[i].pack, m.rooms[i].kept)?
+    }
+    if done is .Err(f) {
+        m.rooms[i].kept.secret = old
+        m.words.push(.Unsaved("${vault_words(f)} The old link still works."))
+        return
+    }
+    for w in mut m.rooms[i].wires {
+        w.host.door.revoke(old)
+        w.host.door.invite(m.rooms[i].kept.invite())
+    }
+    m.rooms[i].link_due = now + LINK_IN
+    m.rooms[i].link_fresh = true
+}
+
+/// The player's yes or no to somebody who waits.
+pub fn Room.decide(mut r: Room, who: str, yes: bool, now: u64) {
+    let .Some(w) = r.wires.try_pop() else { return }
+    if w.host.door.knocks.find_index({ k => std.enc.hex_str(k.who) == who }) is .Some(k) {
+        let (key, name) = (w.host.door.knocks[k].who, friend_name(w.host.door.knocks[k].name))
+        if yes { r.shy.retain { s => s.0 != key } }
+        w.host.decide(key, yes, now)
+        if yes && w.host.door.devices.any({ d => d.who == key }) {
+            r.kept.known.retain { o => o.who != key }
+            r.kept.known.push(Known { who: key, secret: [0; 32], name })
+        }
+    }
+    r.wires.push(move w)
+}
+
+/// Has somebody ask again. For a moment they are turned away, since their launcher comes back by itself.
+pub fn Room.forget(mut r: Room, who: str, now: u64) {
+    let .Some(k) = r.kept.known.find_index({ k => std.enc.hex_str(k.who) == who }) else { return }
+    let key = r.kept.known[k].who
+    let _ = r.kept.known.try_remove(k)
+    r.shy.push((key, now + 60 * SEC_NS))
+    for w in mut r.wires { w.host.block(key) }
+}
+
+pub fn Meeting.join(mut m: Meeting, c: Called) needs { account.Secrets, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let link = c.link.clone()
+    let bad = ""
+    if link.is_empty() { link = try { read_way(m.home, c.bond)? ?? "" } catch { f => { bad = vault_words(f); "" } } }
+    if m.roads.len() == 1 && !link.is_empty() && m.roads[0].link == link && !m.roads[0].is_over() {
+        m.roads[0].bond = c.bond.clone()
+        m.roads[0].extras = c.extras.clone()
+        if m.roads[0].step is .Out { m.roads[0].step = .Asking }
+        return
+    }
+    m.leave()
+    let mine: Option<[u8; 32]> = try { .Some(my_key(m.home)?) } catch { f => { bad = vault_words(f); .None } }
+    if !bad.is_empty() { m.words.push(.Unsaved(bad.clone())) }
+    let (.Some(key), .Some(invite)) = (mine, reach.Invite.parse(link)) else {
+        m.words.push(.Way { n: c.n, step: if bad.is_empty() { .Ended } else { .Lost }, let_in: false })
+        return
+    }
+    let follow: Option<together.Follow> = if c.bond.is_empty() { .None } else {
+        match read_signed(m.home, c.bond, "seen") { .Some(seen) => .Some(together.Follow { seen: seen.clone(), have: read_signed(m.home, c.bond, "have") }), .None => .None }
+    }
+    m.find_at = 0
+    m.roads.push(Road { link, invite, key, bond: c.bond.clone(), extras: c.extras.clone(), up: m.up && m.playing == c.bond && !c.bond.is_empty(), follower: share.Follower.new(together.Guest.new(m.me, move follow)), dial_at: 1 })
+}
+
+pub fn Meeting.leave(mut m: Meeting) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } { while m.roads.try_pop() is .Some(d) { d.part() } }
+
+/// Keeps the way to the friend beside the pack that is theirs.
+pub fn Meeting.bind(mut m: Meeting, pack: str, c: Called) needs { account.Secrets, std.sys.Fs } {
+    if m.roads.is_empty() { return }
+    m.roads[0].bond = pack.clone()
+    m.roads[0].extras = c.extras.clone()
+    if m.roads[0].follower.guest.follow is .Some(f) { let _ = write_signed(m.home, pack, "seen", f.seen) }
+    m.friends.theirs.retain { t => t.pack != pack }
+    m.friends.theirs.push(TheirPack { pack: pack.clone(), key: std.enc.hex_str(m.roads[0].invite.host), name: friend_name(c.name) })
+    let bad = try { write_way(m.home, pack, m.roads[0].link)?; "" } catch { f => vault_words(f) }
+    if bad.is_empty() && !write_friends(m.home, m.friends) { bad = "Marrow could not write to its folder." }
+    if !bad.is_empty() { m.words.push(.Unsaved("${bad} You need the link again the next time.")) }
+}
+
+pub fn Meeting.unbind(mut m: Meeting, pack: str) needs { account.Secrets, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if m.roads.len() == 1 && m.roads[0].bond == pack { m.leave() }
+    m.friends.theirs.retain { t => t.pack != pack }
+    drop_signed(m.home, pack)
+    let _ = write_friends(m.home, m.friends)
+    account.Secrets.delete(vault_name(m.home, "to-${pack}")) ?? {}
+}
+
+/// Takes in one call.
+pub fn Meeting.hear(mut m: Meeting, c: Called) needs { account.Secrets, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let now = std.sys.Clock.now()
+    m.n = c.n
+    match c.call {
+        .Me(name) => {
+            if name == m.me { return }
+            // Whoever is connected knows the other name. The way to a friend is begun again with the new one.
+            let back = [Called { n: c.n, call: .Join, link: d.link.clone(), bond: d.bond.clone(), extras: d.extras.clone() } for d in m.roads if !d.is_over()]
+            m.leave()
+            for i in 0..m.rooms.len() { m.rooms[i].part(m.home); m.save(i) }
+            m.me = friend_name(name)
+            m.find_at = 0
+            if m.me.is_empty() { return }
+            m.furnish()
+            for b in back { m.join(b) }
+        }
+        .Game { pack, up, own, listens } => {
+            m.playing = pack.clone()
+            m.up = up
+            m.own = own
+            m.listens = listens
+            for r in mut m.rooms {
+                let mine = r.pack == pack && up
+                if mine && c.shared is .Some(p) { r.name = p.name.clone() }
+                r.runs(m.home, mine, listens, own, now)
+            }
+            for d in mut m.roads {
+                let theirs = !pack.is_empty() && d.bond == pack
+                d.up = theirs && up
+                if !theirs { d.going = false; d.inside = false }
+            }
+        }
+        .Invite(id) => {
+            m.invite(id, now)
+            for r in mut m.rooms { if r.pack == id && c.shared is .Some(p) { r.shared = .Some(p.clone()); r.name = p.name.clone() } }
+        }
+        .Uninvite(id) => m.uninvite(id)
+        .Relink(id) => if m.rooms.find_index({ r => r.pack == id }) is .Some(i) { m.relink(i, now) }
+        .Hide { pack, on } => {
+            for r in mut m.rooms { if r.pack == pack { r.hidden = on } }
+            for o in mut m.friends.open { if o.pack == pack { o.hidden = on } }
+            if !write_friends(m.home, m.friends) { m.words.push(.Unsaved("Marrow could not write that to its folder, so it counts only until the launcher closes.")) }
+        }
+        .Answer { pack, who, yes } => if m.rooms.find_index({ r => r.pack == pack }) is .Some(i) {
+            m.rooms[i].decide(who, yes, now)
+            if yes { let _ = m.rooms[i].learn(seconds(), now); m.save(i) }
+        }
+        .Forget { pack, who } => if m.rooms.find_index({ r => r.pack == pack }) is .Some(i) { m.rooms[i].forget(who, now); m.save(i) }
+        .Again(id) => for r in mut m.rooms {
+            if r.pack != id { continue }
+            r.closed()
+            r.again = now + 300 * SEC_NS
+            for w in mut r.wires { for o in mut w.owner { o.host.turn(.Coming) } }
+        }
+        .Join => m.join(c)
+        .Leave => m.leave()
+        .Rejoin => for d in mut m.roads { d.going = false; d.inside = false }
+        .Have(hash) => for d in mut m.roads { d.have(m.home, hash, c.n, now, mut m.words) }
+        .Bound(pack) => m.bind(pack, c)
+        .Unbind(pack) => m.unbind(pack)
+        .Going => for d in mut m.roads { d.going = true; d.inside = false; d.lone_at = 0 }
+    }
+}
+
+/// Goes round once, and waits for as long as nothing happens, but no longer than `most`.
+pub fn Meeting.turn(mut m: Meeting, most: u64) needs { account.Secrets, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Fs } {
+    let now = std.sys.Clock.now()
+    let wall = seconds()
+    if m.is_idle() {
+        for r in mut m.rooms { r.tell(m.n, !m.me.is_empty(), now, mut m.words) }
+        return
+    }
+    m.find(now)
+    let busy = false
+    for i in 0..m.rooms.len() {
+        // The address is hidden, or shown, from when nobody plays there any more. Friends who only wait
+        // are let go, and their launchers come back by themselves.
+        if !m.rooms[i].wires.is_empty() && m.rooms[i].wires[0].hidden != m.rooms[i].hidden && m.rooms[i].wires[0].live.tunnel.pipes.is_empty() { m.rooms[i].hang_up() }
+        if m.rooms[i].wires.is_empty() && m.relay is .Some(a) && m.rooms[i].meet(a) { m.rooms[i].met_at = now }
+        m.rooms[i].go(wall, now)
+        m.rooms[i].look(m.home, m.me, now)
+        if now >= m.rooms[i].learn_at {
+            m.rooms[i].learn_at = now + SAY_EVERY
+            if m.rooms[i].learn(wall, now) { m.save(i) }
+        }
+        m.hand_out(i, now)
+        m.rooms[i].tell(m.n, true, now, mut m.words)
+        busy = busy || !m.rooms[i].out.is_empty()
+    }
+    for i in 0..m.roads.len() {
+        if m.roads[i].dial_at > 0 && now >= m.roads[i].dial_at {
+            m.dialled = std.num.max(m.dialled + 1, std.sys.Clock.wall().ns.to_u64())
+            let ok = false
+            if m.relay is .Some(a) { ok = m.roads[i].dial(a, m.me, m.dialled) }
+            if !ok { m.roads[i].dial_at = 0; m.roads[i].fell(.NoAnswer, now) }
+        }
+        m.roads[i].go()
+        m.roads[i].think(now)
+        m.roads[i].look(m.n, now, mut m.words)
+        m.roads[i].tell(m.home, m.n, now, mut m.words)
+        busy = busy || !m.roads[i].out.is_empty()
+    }
+    m.wait(std.sys.Clock.now() + std.num.min(most, if busy { BUSY_NS } else { REST_NS }))
+}
+
+/// Hands out a link that was asked for.
+pub fn Meeting.hand_out(mut m: Meeting, i: u64, now: u64) {
+    if m.rooms[i].link_due == 0 { return }
+    let reached = !m.rooms[i].wires.is_empty() && m.rooms[i].wires[0].ready
+    if !reached && m.relay is .Some(_) && now < m.rooms[i].link_due { return }
+    let pack = Shared { name: "A pack", game: GAME_LATEST.clone() }
+    if m.rooms[i].shared is .Some(p) { pack = p.clone() }
+    let invite = m.rooms[i].kept.invite()
+    m.rooms[i].link_due = 0
+    m.words.push(.Linked { pack: m.rooms[i].pack.clone(), key: std.enc.hex_str(invite.host), link: invite_link(invite, m.me, pack), fresh: std.mem.replace(mut m.rooms[i].link_fresh, false), reached })
+}
+
+/// Waits where the game is being carried, and else where anybody may come. The others are looked at
+/// again when that is over, which is soon.
+pub fn Meeting.wait(mut m: Meeting, most: u64) needs { std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let until = most
+    for r in m.rooms { for w in r.wires { until = std.num.min(until, w.host.due(now)) } }
+    for d in m.roads { for l in d.lines { if l.guest.node.over is .None { until = std.num.min(until, l.guest.due(now)) } } }
+    for d in mut m.roads { for l in mut d.lines { if !l.live.tunnel.pipes.is_empty() { l.live.wait(until) ?? {}; return } } }
+    for r in mut m.rooms { for w in mut r.wires { if !w.live.tunnel.pipes.is_empty() { w.live.wait(until) ?? {}; return } } }
+    for d in mut m.roads { for l in mut d.lines { l.live.wait(until) ?? {}; return } }
+    for r in mut m.rooms { for w in mut r.wires { w.live.wait(until) ?? {}; return } }
+    if until > now { std.sys.Clock.sleep(std.time.nanos(until - now)) }
+}
+
+/// Says goodbye to everybody and keeps what is to be kept.
+pub fn Meeting.close(mut m: Meeting) needs { account.Secrets, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    m.leave()
+    for i in 0..m.rooms.len() { m.rooms[i].part(m.home); m.save(i) }
+    m.rooms.clear()
+}
+
+/// The worker. It sleeps while nobody is to be met.
+pub fn run_friends(home: str, relay: str, calls: std.sync.Channel<Called>, tell: std.sync.Sink<Word>)
+    needs { account.Secrets, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Fs, Bell } {
+    let m = Meeting.open(home, relay)
+    let host: u64 = 0
+    loop {
+        if m.is_idle() && m.words.is_empty() {
+            let c = try { calls.recv()? } catch { std.sync.ChannelClosed {} => break }
+            host = c.host
+            m.hear(c)
+        }
+        let ended = false
+        loop {
+            match calls.try_recv() {
+                .Ok(c) => { host = c.host; m.hear(c) }
+                .Err(.Closed) => { ended = true; break }
+                .Err(_) => break
+            }
+        }
+        if ended { break }
+        m.turn(REST_NS)
+        if m.words.is_empty() { continue }
+        for w in std.mem.take(mut m.words) { let _ = tell.send(w.clone()) }
+        ring(host)
+    }
+    m.close()
+}

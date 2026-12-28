@@ -1,0 +1,32 @@
+/// The link into a friend's world.
+namespace launcher
+
+priv fn an_invite() -> reach.Invite { reach.Invite { host: [7; 32], secret: [9; 32], terms: reach.Terms { one_use: false } } }
+
+test "a link into a world says whose it is and what is played, however it is handed over" {
+    let pack = Shared { name: "Iron Works", game: GAME_LATEST.clone(), mods: [SharedMod { i: "ember", v: "1.0.0" }] }
+    let link = invite_link(an_invite(), "Mara", pack)
+    for text in [link.clone(), "come in: ${link}.", link.replace("https://marrowmc.com/join#", "marrow://join#"), link.replace("https://marrowmc.com/join#", "marrow://join/#")] {
+        assert read_invite(text) is .Some(i) && i.name == "Mara" && i.pack == pack && reach.Invite.parse(i.key) == .Some(an_invite())
+        assert read_link(text) is .Some(.Joins(_))
+    }
+    // The bare link that `reach` writes is one too.
+    assert read_invite(an_invite().link()) is .Some(i) && i.name.is_empty() && i.pack.mods.is_empty()
+}
+
+test "a link that is broken anywhere is none" {
+    let link = invite_link(an_invite(), "Mara", Shared { name: "Iron Works", game: GAME_LATEST.clone() })
+    assert read_invite(link[0..link.len() - 3]) is .None
+    assert read_invite("${link}.x") is .None
+    assert read_invite("https://marrowmc.com/join#abc") is .None
+    assert read_invite(link.replace("https://marrowmc.com/", "https://example.com/")) is .None
+}
+
+test "a link stays short enough for a chat, and names from outside are cleaned" {
+    let mods = [SharedMod { i: "mod-${i * 7919}-${i * 104_729}", v: "1.${i}.0" } for i in 0..400]
+    let link = invite_link(an_invite(), "Mara", Shared { name: "Everything", game: GAME_LATEST.clone(), mods: move mods })
+    assert link.len() <= INVITE_MAX && read_invite(link) is .Some(i) && i.pack.name == "Everything" && i.pack.mods.is_empty()
+    assert friend_name("\u{202e}Ma\nra\u{200b} ") == "Mara"
+    let long = friend_name(std.text.repeat("\u{1f525}", 40))
+    assert long.len() <= FRIEND_NAME_MAX && long.len() % 4 == 0 && !long.is_empty()
+}

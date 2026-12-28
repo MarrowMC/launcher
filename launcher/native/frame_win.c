@@ -210,6 +210,13 @@ void marrow_frame_do(uint32_t what) {
     PostMessageW(held, WM_SYSCOMMAND, how, 0);
 }
 
+// Lights up the key in the taskbar until the player comes, and takes nothing from whoever is in front.
+void marrow_frame_call(void) {
+    if (!held || GetForegroundWindow() == held) return;
+    FLASHWINFO f = { .cbSize = sizeof(f), .hwnd = held, .dwFlags = FLASHW_TRAY, .uCount = 3 };
+    FlashWindowEx(&f);
+}
+
 // The window's place, to put it back to after its scale changed and Blood sized it for a title.
 void marrow_frame_keep(int32_t *at) {
     RECT r = { 0, 0, 0, 0 };

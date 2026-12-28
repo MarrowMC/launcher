@@ -74,6 +74,26 @@ pub enum Word {
     Stocked(Vec<store.Stock>)
     /// Mods the pack is being played without, because nobody has built them yet.
     Without(Vec<str>)
+    /// There is an invite, and this is its link. `fresh` when it takes the place of another one, and
+    /// `reached` when friends can use it now.
+    Linked { pack: str, key: str, link: str, fresh: bool, reached: bool }
+    /// There is none, and why.
+    Unlinked { pack: str, said: str }
+    /// Something could not be kept. Nothing else stops for it.
+    Unsaved(str)
+    /// Everything there is to say about a pack that friends come to. This and all that follow carry
+    /// the number of the last call that was heard.
+    Crowd { n: u64, pack: str, friends: Vec<Friend>, asking: Vec<Friend>, open: bool, hidden: bool, needs: str }
+    /// How far the way into a friend's world has got.
+    Way { n: u64, step: Step, let_in: bool }
+    /// The friend's pack, as they signed it. `stay` are the player's own mods that can come along.
+    Theirs { n: u64, hash: str, name: str, game: str, mods: Vec<SharedMod>, stay: Vec<str> }
+    /// The friend's world answers at this address on this computer.
+    GoIn { n: u64, at: str }
+    /// These are not the mods the registry has under that name, so they are not played.
+    Unlike { n: u64, ids: Vec<str> }
+    /// How much of a friend's pack is here, and what it asks for.
+    Sized { n: u64, lacks: u64, left: u64, wary: Vec<str>, could: Vec<(str, Vec<str>)>, gains: Vec<store.Gain>, missed: Vec<Missed>, said: str }
 }
 
 /// A pack on its way to being played, or being played.
@@ -431,7 +451,7 @@ priv fn State.can_return(s: State, p: Pack, m: Absent) -> bool {
     if m.dir.is_empty() { s.catalogue.find(m.id) is .Some(_) } else { s.made.any({ o => o.dir == m.dir }) }
 }
 
-priv fn State.gains_words(s: State, more: Vec<store.Gain>) -> str {
+pub fn State.gains_words(s: State, more: Vec<store.Gain>) -> str {
     std.text.join(["${s.name_of(g.id)} can now also ${either([cap_words(c) for c in g.caps])}." for g in more], " ")
 }
 
@@ -443,12 +463,40 @@ pub fn State.runs(s: State, ix: u64) -> bool { match s.playing { .Some(p) => p.i
 pub fn State.hear(mut s: State, move w: Word) {
     // Whoever has pressed Stop is asked nothing any more. The game ends like one that was closed.
     if s.playing is .Some(p) && p.stopping && w is .NoPass(_) | .Wary(_) | .Missed { .. } | .AskCaps { .. } { s.hear(.Closed); return }
+    let was = match s.playing { .Some(p) => p.id.clone(), .None => "" }
+    s.take_in(move w)
+    if !was.is_empty() && s.playing is .None { s.visit_over(was) }
+}
+
+priv fn State.take_in(mut s: State, move w: Word) {
     match move w {
         .Renewed(said) => s.hear_renewal(said)
-        .Fetching { n, done, total } => for i in 0..s.coming.len() { if s.coming[i].n == n { s.coming[i].done = done; s.coming[i].total = total } }
+        .Fetching { n, done, total } => {
+            s.visit_fetches(n, done, total)
+            for i in 0..s.coming.len() { if s.coming[i].n == n { s.coming[i].done = done; s.coming[i].total = total } }
+        }
+        .Linked { pack, key, link, fresh, reached } => s.link_came(pack, key, link, fresh, reached)
+        .Unlinked { pack, said } => {
+            s.parties.retain { p => p.pack != pack || !p.key.is_empty() }
+            s.note(said)
+        }
+        .Unsaved(said) => s.note(said)
+        .Crowd { n, pack, friends, asking, open, hidden, needs } => if n == s.called { s.crowd(pack, friends, asking, open, hidden, needs) }
+        .Way { n, step, let_in } => if n == s.called { s.way_is(step, let_in) }
+        .Theirs { n, hash, name, game, mods, stay } => if n == s.called { s.theirs(hash, name, game, mods, stay) }
+        .GoIn { n, at } => if n == s.called { s.go_in(at) }
+        .Unlike { n, ids } => if n == s.called { s.unlike(ids) }
+        .Sized { n, lacks, left, wary, could, gains, missed, said } => {
+            s.out_getting = if s.out_getting > 0 { s.out_getting - 1 } else { 0 }
+            s.sized(n, lacks, left, wary, could, gains, missed, said)
+        }
         .Fetched { n, ids, missed, said } => {
             s.out_getting = if s.out_getting > 0 { s.out_getting - 1 } else { 0 }
+            let mine = n > 0 && s.visit is .Some(t) && t.gets == n
+            let ok = missed.is_empty() && said.is_empty()
+            let lost = [Missed { id: m.id.clone(), why: m.why.clone() } for m in missed]
             s.fetched(n, ids, missed, said)
+            if mine { s.visit_fetched(ok, lost) }
         }
         .Stocked(all) => s.take_stock(all)
         .Without(ids) => for id in ids { if s.later.lookup(id) is .None { s.later.insert(id.clone(), later_words(.NoBuild)) } }
@@ -474,6 +522,7 @@ pub fn State.hear(mut s: State, move w: Word) {
                 s.play_pack(ix)
                 s.start(into)
             }
+            if came && std.mem.replace(mut s.bound_visit, false) && s.visit is .Some(_) { s.go(.Join) }
         }
         .Entering { n, step } => if n > 0 && s.entering is .Some(e) && e.n == n {
             if step is .Browser { url } { s.errands.push(.Visit(url.clone())) }
@@ -654,7 +703,8 @@ pub fn State.hear(mut s: State, move w: Word) {
             s.old_code = false
             let again = std.mem.take(mut s.again)
             if !again.is_empty() && s.packs.find_index({ p => p.id == again }) is .Some(ix) {
-                s.start_at(ix, .Menu)
+                let into = std.mem.replace(mut s.again_into, .Menu)
+                s.start_at(ix, move into)
                 return
             }
             if s.page is .Home && s.at is .Some(ix) { s.errands.push(.Worlds(s.packs[ix].id.clone())) }
@@ -718,13 +768,13 @@ priv fn reach_from(caps: Vec<str>) -> Vec<str> {
 /// Stands for whatever a mod of the player's own asks for in a `marrow.blood` that cannot be read.
 priv const UNCLEAR: str = "Unclear"
 
-/// What the exact version about to be played could do outside Minecraft, as Play reported it.
-/// Never falls back to the catalogue's latest version, so a missing report fails closed.
-priv fn State.reach_of(s: State, id: str) -> Vec<str> { s.could.lookup(id) ?? [] }
+/// What the mods Play asks about could do. Never falls back to the catalogue's latest version, so a
+/// missing report fails closed.
+pub fn State.wary_words(s: State, pack: str, ids: Vec<str>, known: Vec<store.Gain> = []) -> str { s.reach_words(pack, ids, known, s.could) }
 
-/// What the mods the player is asked about could do, each by its name. Those that could do the same
-/// share a sentence. What `known` names already is left out.
-pub fn State.wary_words(s: State, pack: str, ids: Vec<str>, known: Vec<store.Gain> = []) -> str {
+/// What mods could do, each by its name. Those that could do the same share a sentence. What `known`
+/// names already is left out. `could` is what the very versions in question ask for.
+pub fn State.reach_words(s: State, pack: str, ids: Vec<str>, known: Vec<store.Gain>, could: Map<str, Vec<str>>) -> str {
     let keys: Vec<str> = []
     for id in ids { if !keys.contains(mod_of(id)) { keys.push(mod_of(id)) } }
     let groups: Vec<(str, Vec<str>)> = []
@@ -739,7 +789,7 @@ pub fn State.wary_words(s: State, pack: str, ids: Vec<str>, known: Vec<store.Gai
         }
         let deeds: Vec<str> = []
         if ids.contains(key) {
-            let caps = s.reach_of(key)
+            let caps = could.lookup(key) ?? []
             if !caps.any({ c => is_reach(bare_cap_name(c)) }) { deeds.push("reach outside Minecraft") }
             for c in caps {
                 let name = bare_cap_name(c)
@@ -801,6 +851,12 @@ priv fn State.refresh_cooling(s: State) -> bool {
 pub fn State.follow(mut s: State, link: str) {
     if link.is_empty() { return }
     let parsed = read_link(link)
+    // Whatever another link had on show, this one leads to a friend.
+    if parsed is .Some(.Joins(i)) {
+        s.late = .None
+        s.open_invite(i)
+        return
+    }
     if parsed is .None && !link.starts_with(HANDLED) && !link.starts_with(SITE) && link.ends_with(".png") {
         s.late = .None
         s.errands.push(.Picture(link.clone()))
@@ -896,7 +952,7 @@ priv fn State.lacks(s: State, link: Link) -> bool {
         .Mod(id) => s.catalogue.find(id) is .None
         .Pack(id) => s.catalogue.find(id, true) is .None
         .Shader(id) => s.catalogue.find(s.catalogue.shader_id(id)) is .None
-        .Shared(_) => false
+        .Shared(_) | .Joins(_) => false
     }
 }
 
@@ -906,6 +962,7 @@ priv fn State.open_link(mut s: State, link: Link) {
         .Mod(id) => s.open_entry(id, false)
         .Pack(id) => s.open_entry(id, true)
         .Shader(id) => s.open_entry(s.catalogue.shader_id(id), false)
+        .Joins(i) => s.open_invite(i)
         .Shared(_) => {}
     }
 }
@@ -949,6 +1006,7 @@ pub fn State.unbind(mut s: State) {
 /// Whoever leaves the sign-in page for another one no longer waits for a game. They may still sign
 /// in, and then nothing starts behind their back.
 pub fn State.wander(mut s: State) {
+    s.bound_visit = false
     if s.bound.is_empty() { return }
     s.stop_ahead(false)
     s.unbind()
@@ -968,6 +1026,7 @@ pub fn State.stay_out(mut s: State) {
     s.stop_ahead(false)
     s.unbind()
     if s.playing is .None { s.spend_once() }
+    s.bound_visit = false
 }
 
 /// Sends for what anybody may download of the pack at `ix` while its player signs in.
@@ -1052,7 +1111,9 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     }
     s.playing = .Some(Playing { id: id.clone(), since: s.now })
     s.tried = s.packs[ix].items.clone()
-    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted, trusted_at, agreed, approved, lent: s.packs[ix].lent.clone(), waived: s.packs[ix].waived.clone(), into })
+    s.listens = s.party(id) is .Some(_)
+    s.owe(ix)
+    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted, trusted_at, agreed, approved, lent: s.packs[ix].lent.clone(), waived: s.packs[ix].waived.clone(), friends: s.party(s.packs[ix].id) is .Some(_), visits: s.bond(s.packs[ix].id) is .Some(_), into })
 }
 
 /// Takes in who has signed in, and asks for their faces.

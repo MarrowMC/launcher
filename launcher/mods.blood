@@ -136,6 +136,33 @@ priv fn may_skip(l: store.Lost, last: Option<store.Lock>) -> bool {
     match last { .Some(lock) => !lock.mods.any({ m => m.id == l.id }), .None => true }
 }
 
+/// What of a plan may reach outside Minecraft or hear the player, without their yes to it, and what
+/// each of those outside could do there.
+priv fn wary_of(home: str, p: store.Plan, trusted: Vec<str>, trusted_at: Vec<str>) -> (Vec<str>, Vec<(str, Vec<str>)>) needs { std.sys.Fs } {
+    let wary: Vec<str> = []
+    let ears: Vec<str> = []
+    let could: Vec<(str, Vec<str>)> = []
+    for f in p.mods {
+        let caps = store.caps_of(home, f.mod.id, f.mod.version)
+        let reach = reach_from(caps)
+        // `reach` also has what nobody here knows, which could be anything.
+        let outside = f.mod.needs_pc_access || !reach.is_empty()
+        // Asking for nothing and nobody knowing what it asks for are two things. The second needs a yes
+        // to this very version.
+        let unsure = !store.knows(home, f.mod.id, f.mod.version) && !(trusted.contains(f.mod.id) && trusted_at.contains("${f.mod.id}@${f.mod.version}"))
+        if (unsure || (outside && !trusted.contains(f.mod.id))) && !wary.contains(f.mod.id) {
+            wary.push(f.mod.id.clone())
+            could.push((f.mod.id.clone(), move reach))
+        }
+        if caps.any({ c => is_mic_cap(c) }) {
+            let key = hears(f.mod.id)
+            if !trusted.contains(key) && !ears.contains(key) { ears.push(key) }
+        }
+    }
+    for key in ears { wary.push(key.clone()) }
+    (move wary, move could)
+}
+
 /// Everything a pack is made of, as long as all of it can be had and the player trusts it.
 priv fn look_up_mods(home: str, s: Start, schema: store.Schema, marrow: str, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Looked
     needs { store.Direct, std.sys.Fs, std.tasks.Tasks, Bell } {
@@ -153,27 +180,7 @@ priv fn look_up_mods(home: str, s: Start, schema: store.Schema, marrow: str, ord
         let _ = tell.send(.Without([l.id.clone() for l in p.lost]))
         ring(s.host)
     }
-    let wary: Vec<str> = []
-    let ears: Vec<str> = []
-    let could: Vec<(str, Vec<str>)> = []
-    for f in p.mods {
-        let caps = store.caps_of(home, f.mod.id, f.mod.version)
-        let reach = reach_from(caps)
-        // `reach` also has what nobody here knows, which could be anything.
-        let outside = f.mod.needs_pc_access || !reach.is_empty()
-        // Asking for nothing and nobody knowing what it asks for are two things. The second needs a yes
-        // to this very version.
-        let unsure = !store.knows(home, f.mod.id, f.mod.version) && !(s.trusted.contains(f.mod.id) && s.trusted_at.contains("${f.mod.id}@${f.mod.version}"))
-        if (unsure || (outside && !s.trusted.contains(f.mod.id))) && !wary.contains(f.mod.id) {
-            wary.push(f.mod.id.clone())
-            could.push((f.mod.id.clone(), move reach))
-        }
-        if caps.any({ c => is_mic_cap(c) }) {
-            let key = hears(f.mod.id)
-            if !s.trusted.contains(key) && !ears.contains(key) { ears.push(key) }
-        }
-    }
-    for key in ears { wary.push(key.clone()) }
+    let (wary, could) = wary_of(home, p, s.trusted, s.trusted_at)
     let gained = pack_gains(home, s, p, last)
     if !could.is_empty() { let _ = tell.send(.Could(could)) }
     if !wary.is_empty() { let _ = tell.send(.About([Asked { id: f.mod.id.clone(), version: f.mod.version.clone(), caps: store.caps_of(home, f.mod.id, f.mod.version) } for f in p.mods if tracks_trust(wary, f.mod.id)])) }

@@ -1,0 +1,52 @@
+/// What the keychain holds for playing with friends.
+namespace launcher
+
+/// A keychain that lasts as long as the test.
+priv layer Pocket: account.Secrets {
+    let items: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> = std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new())
+    fn read(name: str) -> Option<Vec<u8>> fails { account.Secrets.Fault } { items.with_mutex { mut m => m.lookup(name) } }
+    fn write(name: str, value: [u8]) fails { account.Secrets.Fault } {
+        if value.len() > account.ITEM_MAX { fail .TooLarge }
+        items.with_mutex { mut m => m.insert(name.clone(), value.to_vec()) }
+    }
+    fn delete(name: str) fails { account.Secrets.Fault } { items.with_mutex { mut m => { let _ = m.remove(name) } } }
+}
+
+/// One that is locked.
+priv layer Sealed: account.Secrets {
+    fn read(_name: str) -> Option<Vec<u8>> fails { account.Secrets.Fault } { fail .Refused }
+    fn write(_name: str, _value: [u8]) fails { account.Secrets.Fault } { fail .Refused }
+    fn delete(_name: str) fails { account.Secrets.Fault } { fail .Refused }
+}
+
+test "an invite and everybody who was let in come back as they were, and as many as may be fit" {
+    provide { Pocket, std.sys.Random.Live } {
+        let k = Kept.make()?
+        for i in 0..KNOWN_MAX { k.known.push(Known { who: [i.to_u8(); 32], secret: [3; 32], last: i, seen: 9, blocked: i == 1, name: std.text.repeat("m", 31) }) }
+        write_kept("/a", "p1", k)?
+        let .Some(b) = read_kept("/a", "p1")? else { assert false; return }
+        assert b.key == k.key && b.sign == k.sign && b.id == k.id && b.invite() == k.invite() && b.known.len() == KNOWN_MAX
+        assert b.known[1].blocked && !b.known[2].blocked && b.known[7].last == 7 && b.known[7].name.len() > 20
+        // Another home of the same player has its own.
+        assert read_kept("/b", "p1")? is .None && read_kept("/a", "p2")? is .None
+        assert my_key("/a")? == my_key("/a")? && my_key("/a")? != my_key("/b")?
+    }
+}
+
+test "an item that is cut or longer than it says is none" {
+    let k = Kept { key: [1; 32], sign: [2; 32], id: [3; 16], secret: [4; 32], known: [Known { who: [5; 32], secret: [6; 32], name: "Mara" }] }
+    let whole = k.encode()
+    assert Kept.decode(whole.view_of()) is .Some(_)
+    for n in 0..whole.len() { assert Kept.decode(whole.view_of()[0..n]) is .None }
+    whole.push(0u8)
+    assert Kept.decode(whole.view_of()) is .None
+}
+
+test "which packs have friends is in a file, and nothing that lets anybody in" {
+    provide { std.sys.MemFs } {
+        assert read_friends("/a").open.is_empty()
+        assert write_friends("/a", Friends { open: [OpenPack { pack: "p1", hidden: true }, OpenPack { pack: "../x" }], theirs: [TheirPack { pack: "p2", key: std.text.repeat("ab", 32), name: "Mara\n" }] })
+        let f = read_friends("/a")
+        assert f.open.len() == 1 && f.open[0].hidden && f.theirs.len() == 1 && f.theirs[0].name == "Mara"
+    }
+}

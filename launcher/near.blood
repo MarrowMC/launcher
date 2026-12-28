@@ -1,0 +1,180 @@
+/// One short question to a port on this computer: whether anybody answers there, what the running
+/// game's own local control says, or whether a Minecraft world is at the other end. Nothing waits
+/// here. The worker that asks comes by again and again, since it also carries a friend's game.
+namespace launcher
+
+priv const NEAR_MAX: u64 = 4_194_304
+priv const NEAR_PIECE: u64 = 65_536
+
+/// What counts as an answer.
+@derive(Copy, Eq) pub enum Wants { Accepts, Http, World }
+
+pub struct Question {
+    priv fd: i32
+    priv wants: Wants
+    priv connecting: bool
+    priv out: std.bytes.Bytes
+    priv at: u64 = 0
+    priv got: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv until: u64
+}
+
+/// How it stands with a question. `Said` holds what local control answered to one that it took.
+pub enum Heard { Later, Yes, Said(str), No }
+
+/// Asks `port` on this computer. None if there is nobody, as far as can be told at once.
+priv fn ask_near(port: u16, wants: Wants, move out: std.bytes.Bytes, until: u64) -> Option<Question> needs { std.sys.Net } {
+    if port == 0u16 { return .None }
+    match try std.sys.Net.connect_start(std.sys.SocketAddr.localhost(port)) {
+        .Ok(.Connected { fd }) => .Some(Question { fd: std.os.into_raw(move fd), wants, connecting: false, out: move out, until })
+        .Ok(.InProgress { fd }) => .Some(Question { fd: std.os.into_raw(move fd), wants, connecting: true, out: move out, until })
+        .Err(_) => .None
+    }
+}
+
+priv fn ask_accepts(port: u16, until: u64) -> Option<Question> needs { std.sys.Net } { ask_near(port, .Accepts, std.bytes.Bytes.new(), until) }
+
+/// Local control as `<game folder>/.marrow/control.json` names it. The token opens everything, so it
+/// goes nowhere but into the request.
+@derive(std.Json) pub struct Control { priv port: u64, priv token: str }
+
+priv fn control_path(dir: str) -> str { "${dir}/.marrow/control.json" }
+
+priv fn read_control(dir: str) -> Option<Control> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(control_path(dir), 65_536) ?? return .None
+    let c = std.json.decode_bytes<Control>(bytes.view_of()) ?? return .None
+    if c.port == 0 || c.port > 65_535 || c.token.is_empty() || c.token.len() > 512 { return .None }
+    for i in 0..c.token.len() { if c.token.byte(i) <= 32u8 || c.token.byte(i) > 126u8 { return .None } }
+    .Some(c)
+}
+
+priv fn ask_control(c: Control, method: str, path: str, body: str, until: u64) -> Option<Question> needs { std.sys.Net } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1:${c.port}\r\nAuthorization: Bearer ${c.token}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}")
+    ask_near(c.port.to_u16(), .Http, move out, until)
+}
+
+priv fn push_varint(mut out: std.bytes.Bytes, n: u32) {
+    let left = n
+    while left >= 128u32 {
+        out.push_byte(((left & 127u32) | 128u32).to_u8())
+        left = left >> 7u32
+    }
+    out.push_byte(left.to_u8())
+}
+
+/// Asks for what a server list shows, which a world answers before anybody has joined.
+priv fn ask_world(port: u16, until: u64) -> Option<Question> needs { std.sys.Net } {
+    let hello = std.bytes.Bytes.new()
+    push_varint(mut hello, 0u32)
+    push_varint(mut hello, 0u32)
+    let name = "127.0.0.1"
+    push_varint(mut hello, name.len().to_u32())
+    hello.push_str(name)
+    hello.push_u16_be(port)
+    push_varint(mut hello, 1u32)
+    let out = std.bytes.Bytes.new()
+    push_varint(mut out, hello.len().to_u32())
+    out.push_bytes(hello)
+    out.push_byte(1u8)
+    out.push_byte(0u8)
+    ask_near(port, .World, move out, until)
+}
+
+pub fn Question.close(q: Question) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(q.fd)) }
+
+/// Goes on with it as far as it goes now. Once it is anything but `Later` the question is to be closed.
+pub fn Question.turn(mut q: Question, now: u64) -> Heard needs { std.sys.Net } {
+    let fd = std.os.from_raw(q.fd)
+    defer { let _ = std.os.into_raw(move fd) }
+    if q.connecting {
+        if (try std.sys.Net.connect_finish(fd)) is .Err(e) { return if now < q.until && (e.kind is .WouldBlock || e.is_interrupted()) { .Later } else { .No } }
+        q.connecting = false
+        std.sys.Net.set_nonblocking(fd, true) ?? return .No
+    }
+    if q.wants is .Accepts { return .Yes }
+    while q.at < q.out.len() {
+        match try std.sys.Net.send_from(fd, q.out, q.at) {
+            .Ok(n) => q.at += n
+            .Err(e) => return if now < q.until && e.kind is .WouldBlock { .Later } else { .No }
+        }
+    }
+    let ended = false
+    loop {
+        match try std.sys.Net.recv_upto(fd, mut q.got, NEAR_PIECE) {
+            .Ok(0) => { ended = true; break }
+            .Ok(_) => if q.got.len() > NEAR_MAX { return .No }
+            .Err(e) => { if !(e.kind is .WouldBlock) { return .No }; break }
+        }
+    }
+    let done: Heard = if q.wants is .World { says_world(q.got) } else { says_http(q.got, ended) }
+    match move done { .Later => if ended || now >= q.until { .No } else { .Later }, other => other }
+}
+
+/// A length, the number 0 and a text that begins as the answer of a world does.
+priv fn says_world(got: [u8]) -> Heard {
+    let at: u64 = 0
+    for _ in 0..3 {
+        // The length of all, the kind, and the length of the text.
+        loop {
+            if at >= got.len() { return .Later }
+            at += 1
+            if got[at - 1] < 128u8 { break }
+        }
+    }
+    if at >= got.len() { .Later } else if got[at] == '{' { .Yes } else { .No }
+}
+
+priv fn says_http(got: [u8], ended: bool) -> Heard {
+    let text = std.bytes.to_str(got) ?? return if ended { .No } else { .Later }
+    let cut = text.find("\r\n\r\n") ?? return .Later
+    let head = std.text.ascii_lower_str(text[0..cut].clone())
+    if !head.starts_with("http/1.1 200") && !head.starts_with("http/1.0 200") { return .No }
+    let body = text[cut + 4..].clone()
+    if head.contains("transfer-encoding: chunked") { return match whole_chunks(body) { .Some(all) => .Said(all), .None => .Later } }
+    if (try head.find("content-length:")).ok() is .Some(at) {
+        let from = at + "content-length:".len()
+        let len = std.num.parse_u64(head[from..head.find_from("\r\n", from) ?? head.len()].trim()) ?? return .No
+        if body.len() < len { return .Later }
+        return .Said(body[0..body.floor_char_boundary(len)].clone())
+    }
+    if ended { .Said(body) } else { .Later }
+}
+
+priv fn whole_chunks(body: str) -> Option<str> {
+    let (out, at): (str, u64) = ("", 0)
+    loop {
+        let end = body.find_from("\r\n", at) ?? return .None
+        let size: u64 = 0
+        for i in at..end {
+            let b = body.byte(i)
+            if b == ';' { break }
+            let digit = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10u8 } else if b >= 'A' && b <= 'F' { b - 'A' + 10u8 } else { return .None }
+            size = size * 16 + digit.to_u64()
+            if size > NEAR_MAX { return .None }
+        }
+        if size == 0 { return .Some(out) }
+        let from = end + 2
+        if from + size + 2 > body.len() || !body.is_char_boundary(from + size) { return .None }
+        out.push(body[from..from + size])
+        at = from + size + 2
+    }
+}
+
+/// What the running game says of itself, as far as opening its world goes.
+@derive(std.Json) pub struct GameNow { priv server: Option<ServerNow> = .None, priv client: Option<ClientNow> = .None }
+@derive(std.Json) pub struct ServerNow { priv tick: u64 = 0, priv player_count: u64 = 0 }
+@derive(std.Json) pub struct ClientNow { priv ready: bool = false, priv screen_class: Option<str> = .None }
+
+/// Whether a world is there and somebody stands in it. Only then does a command reach it.
+pub fn GameNow.plays(g: GameNow) -> bool { g.server is .Some(s) && s.tick > 0 && s.player_count >= 1 && g.client is .Some(c) && c.ready }
+
+pub fn GameNow.is_paused(g: GameNow) -> bool { g.client is .Some(c) && c.screen_class is .Some(name) && name.ends_with("PauseScreen") }
+
+/// A port that nobody has now.
+priv fn free_port() -> u16 needs { std.sys.Net } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { reuse_addr: false }) ?? return 0u16
+    let port = std.sys.Net.local_port(fd) ?? 0u16
+    std.sys.Net.close_quiet(move fd)
+    port
+}

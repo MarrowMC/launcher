@@ -163,7 +163,7 @@ priv fn make_pack(mut s: State) -> u64 {
 }
 
 /// Puts a pack at the end of the rail, and in the list of packs where that is on the page.
-priv fn State.keep_new(mut s: State, move p: Pack) -> u64 {
+pub fn State.keep_new(mut s: State, move p: Pack) -> u64 {
     s.packs.push(move p)
     let ix = s.packs.len() - 1
     let art = s.packs[ix].art.clone()
@@ -457,6 +457,7 @@ priv fn delete_pack(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.runs(ix) { say(mut s, mut cmds, "${s.packs[ix].name} is running. Close the game first."); return }
     let gone = s.packs.remove(ix) ?? return
     s.unsaved = [id.clone() for id in s.unsaved if id != gone.id]
+    s.part_from(gone.id)
     s.deleted.push(gone.id.clone())
     s.buried.retain { p => p.id != gone.id }
     s.buried.push(gone.clone())
@@ -640,7 +641,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Home => {
             s.trail.clear()
-            s.enter(.Home)
+            // What is being played stands there, also when it is somebody else's.
+            s.enter(if s.visit is .Some(t) && !(t.step is .Offered) { Page.Join } else { Page.Home })
         }
         .Packs => {
             s.trail.clear()
@@ -703,6 +705,54 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.touch(ix)
         }
         .Rested => s.just = ""
+        .Invite => if s.at is .Some(ix) {
+            // It is said once the link is there, and only then.
+            s.invite(ix)
+        }
+        .Uninvite => if s.at is .Some(ix) && s.party(s.packs[ix].id) is .Some(i) {
+            let _ = s.parties.remove(i) ?? return
+            s.ask(.Uninvite(s.packs[ix].id.clone()))
+            say(mut s, mut cmds, "The link no longer works. Nobody else can join.")
+        }
+        .Relink => if s.at is .Some(ix) && s.party(s.packs[ix].id) is .Some(_) { s.ask(.Relink(s.packs[ix].id.clone())) }
+        .HideAddress(on) => if s.at is .Some(ix) && s.party(s.packs[ix].id) is .Some(i) {
+            s.parties[i].hidden = on
+            s.ask(.Hide { pack: s.packs[ix].id.clone(), on })
+        }
+        .LetIn(yes) => s.answer(yes)
+        .ForgetFriend(at) => if s.at is .Some(ix) { s.forget_friend(ix, at) }
+        .Friends => if s.at is .Some(_) {
+            update(mut s, .EditPack, mut cmds)
+            update(mut s, .Show(.Friends), mut cmds)
+        }
+        .PlayTogether => if s.at is .Some(ix) && s.runs(ix) && s.party(s.packs[ix].id) is .Some(i) {
+            // Friends hear at once that the world comes back, and what changed once it has.
+            s.parties[i].owed = ""
+            s.ask(.Again(s.packs[ix].id.clone()))
+            s.restart(.Menu)
+        }
+        .Join => { s.join(); s.be_steady(mut cmds) }
+        .JoinPack(ix) => if ix < s.packs.len() && s.bond(s.packs[ix].id) is .Some(i) {
+            if s.visit is .Some(t) && !(t.step is .Offered) && !(t.bond == s.packs[ix].id && t.step is .Lost | .Refused | .Ended | .Full) { s.go(.Join); return }
+            s.visit = .Some(Visit { host: s.bonds[i].host.clone(), others: s.bonds[i].others.clone(), pack: Shared { mods: s.packs[ix].theirs(), shaders: [], ..s.packs[ix].shared() }, bond: s.packs[ix].id.clone() })
+            s.go(.Join)
+            s.join()
+            s.be_steady(mut cmds)
+        }
+        .Leave => {
+            // The second half of a double click on Join lands here.
+            if s.hasty && s.visit is .Some(t) && !(t.step is .Offered) { return }
+            // The world is left by closing the game that is in it.
+            if s.visit is .Some(t) && s.playing is .Some(p) && p.id == t.bond && !p.stopping {
+                s.again = ""
+                s.stop_game = true
+                s.playing = .Some(Playing { id: p.id.clone(), at: p.at, got: p.got, since: p.since, stopping: true })
+            }
+            s.visit = .None
+            s.ask(.Leave)
+            if s.page is .Join { s.back() }
+        }
+        .Rejoin => { s.rejoin(); s.be_steady(mut cmds) }
         .Nothing => {}
         .CallOff(n) => s.halt(n, mut cmds)
         .LetGo(id) => if is_packed(id) {

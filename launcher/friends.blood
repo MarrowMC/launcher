@@ -1,0 +1,270 @@
+/// Playing with friends: who may come into the worlds of a pack, and the way into somebody else's.
+/// Here is what the player is told about it. The road between two computers is a worker's work, which
+/// takes what is in `calls`.
+namespace launcher
+
+/// Somebody to play with. The key tells two of the same name apart, and their face is kept by it.
+pub struct Friend {
+    pub key: str
+    pub name: str
+    /// Since when they are in the world, or 0 while they are not.
+    pub since: u64 = 0
+    /// When they were last in it, or 0 if they never were.
+    pub seen: u64 = 0
+}
+
+/// A pack that friends are invited to. It stays so until the player stops it.
+pub struct Party {
+    pub pack: str
+    /// Who was let in, whether they are here or not.
+    pub friends: Vec<Friend> = []
+    /// Who waits for a yes, the one who asked first at the front.
+    pub asking: Vec<Friend> = []
+    /// Whether the world that is being played is open to them.
+    pub open: bool = false
+    /// What changed in the pack since the game started, which friends get when it starts again.
+    pub owed: str = ""
+    /// Whether everything goes over the relay, so that nobody sees the player's address.
+    pub hidden: bool = false
+    /// What keeps friends out now, in place of the line that says who is there.
+    pub needs: str = ""
+    /// What friends know this pack's world by, once there is an invite.
+    pub key: str = ""
+}
+
+/// A pack that is a friend's. It is played in their world.
+pub struct Bond {
+    pub pack: str
+    pub host: Friend
+    /// Who else is there.
+    pub others: Vec<Friend> = []
+    /// Whether the friend is in the world now.
+    pub open: bool = false
+    /// Nobody has asked them, so nothing is known of it.
+    pub unsure: bool = false
+}
+
+/// How far the way into a friend's world has got.
+@derive(Copy, Eq, Show) pub enum Step { Offered, Asking, Waiting, Starting, There, Closed, Refused, Ended, Lost, Full, Out }
+
+/// Somebody else's world, from the link on.
+pub struct Visit {
+    pub host: Friend
+    pub pack: Shared
+    pub step: Step = .Offered
+    /// Whether the host said yes, which can be before all has arrived.
+    pub let_in: bool = false
+    /// How many of its mods are not here, and how much of them has come.
+    pub lacks: u64 = 0
+    pub done: u64 = 0
+    pub total: u64 = 0
+    /// Who else is there.
+    pub others: Vec<Friend> = []
+    /// What the host changed since, and how much of it is to be fetched.
+    pub change: str = ""
+    pub change_size: u64 = 0
+    /// The link that leads there, or nothing for a friend's pack that is here already. Whoever has it
+    /// can ask to come in, so it is never shown.
+    priv link: str = ""
+    /// The player's pack that this world is played with, once there is one.
+    pub bond: str = ""
+    /// Whether it is known how much of it is here.
+    pub known: bool = true
+    /// The pack as its owner signed it last, and the mods that were on show when the player said yes.
+    priv hash: str = ""
+    priv shown: Vec<SharedMod> = []
+    /// What the player has to allow before, as Play asks it, and what they allowed on this page.
+    pub wary: Vec<str> = []
+    pub could: Map<str, Vec<str>> = Map.new()
+    pub gains: Vec<store.Gain> = []
+    priv trusts: Vec<str> = []
+    priv caps: Vec<str> = []
+    /// Mods the player added themselves that can come along.
+    priv stay: Vec<str> = []
+    /// Why nobody can join from this computer now.
+    pub stuck: str = ""
+    /// Numbers of the look and of the download that are out for it.
+    priv looks: u64 = 0
+    priv gets: u64 = 0
+}
+
+/// What the player asked of the worker, and what it has to know.
+pub enum Call {
+    /// Who plays, or nothing when nobody is signed in.
+    Me(str)
+    /// The pack that is on its way or being played, or nothing. `up` once the game itself runs, and
+    /// `own` when it has a mod that is only on this computer. `listens` when it was started so that the
+    /// launcher can open its worlds.
+    Game { pack: str, up: bool, own: bool, listens: bool }
+    /// Opens a pack to friends if it is not yet, and copies its link.
+    Invite(str)
+    Uninvite(str)
+    /// The old link stops working.
+    Relink(str)
+    Hide { pack: str, on: bool }
+    Answer { pack: str, who: str, yes: bool }
+    Forget { pack: str, who: str }
+    /// Starts the game again with what changed, for everyone in it.
+    Again(str)
+    Join
+    Leave
+    /// Takes what the host changed, and goes back in.
+    Rejoin
+    /// Every file of the friend's pack with this hash is here, and the player wants to go in with it.
+    Have(str)
+    /// The way into the world on show is kept under this pack.
+    Bound(str)
+    /// The pack is no longer the friend's.
+    Unbind(str)
+    /// The game is being started into the world.
+    Going
+}
+
+/// A call on its way, with what the worker needs to know for it. `n` counts all calls, and answers
+/// carry it, so that one from before the last press is known to be old.
+pub struct Called {
+    pub n: u64
+    pub host: u64 = 0
+    pub call: Call
+    pub shared: Option<Shared> = .None
+    /// The way into the world on show, what its friend is called, and the player's pack for it.
+    priv link: str = ""
+    pub name: str = ""
+    pub bond: str = ""
+    /// Mods of that pack that did not come from the friend.
+    pub extras: Vec<(str, str)> = []
+}
+
+pub fn State.bond(s: State, pack: str) -> Option<u64> { s.bonds.find_index({ b => b.pack == pack }) }
+
+/// Everyone in that world, whose it is first.
+pub fn Bond.here(b: Bond) -> Vec<Friend> {
+    if !b.open { return [] }
+    let all: Vec<Friend> = [b.host.clone()]
+    for f in b.others { all.push(f.clone()) }
+    move all
+}
+
+/// Whether the friend whose world it is can be joined now.
+pub fn Bond.line(b: Bond) -> str {
+    let n = b.others.len()
+    if !b.open && b.unsure { "Join to play in ${b.host.name}'s world." } else if !b.open { "${b.host.name} is not playing right now." } else { "${company(b.here())} ${if n == 0 { "is" } else { "are" }} playing now." }
+}
+
+pub fn State.party(s: State, pack: str) -> Option<u64> { s.parties.find_index({ p => p.pack == pack }) }
+
+/// The first who waits for a yes, and to which pack they want to come.
+pub fn State.asker(s: State) -> Option<(u64, Friend)> {
+    for i in 0..s.parties.len() { if s.parties[i].asking.len() > 0 { return .Some((i, s.parties[i].asking[0].clone())) } }
+    .None
+}
+
+pub fn Party.here(p: Party) -> Vec<Friend> { [f.clone() for f in p.friends if f.since > 0] }
+
+priv fn company(all: Vec<Friend>) -> str { together([f.name.clone() for f in all]) }
+
+/// The line under the name of a pack that is being played, when friends can come.
+pub fn Party.line(p: Party) -> str {
+    if !p.needs.is_empty() { return p.needs.clone() }
+    let here = p.here()
+    if !here.is_empty() { return "Playing with ${company(here)}." }
+    if p.open { "Your world is open. Nobody has joined yet." } else { "Friends can join once you are in a world." }
+}
+
+/// The name of the page, which is the world's.
+pub fn Visit.title(v: Visit) -> str { "${v.host.name}'s world" }
+
+pub fn Visit.share(v: Visit) -> f32 { if v.total == 0 { 1.0 } else { ui.clamp01(v.done.to_f32() / v.total.to_f32()) } }
+
+pub fn Visit.fetches(v: Visit) -> bool { v.step is .Asking && v.done < v.total }
+
+/// What stands under it.
+pub fn Visit.line(v: Visit) -> str {
+    let who = v.host.name
+    if v.step is .Offered && !v.stuck.is_empty() { return "You cannot join ${who} for now." }
+    if v.step is .Offered | .Closed && !v.change.is_empty() { return "${who} ${v.change}." }
+    match v.step {
+        .Offered => if v.pack.mods.is_empty() && !v.known { "${v.pack.name}." } else { "${v.pack.name}, with ${mods_and_shaders(v.pack.mods.len(), v.pack.shaders.len())}." }
+        .Asking => if v.let_in { "${who} let you in." } else { "Asking ${who} to let you in." }
+        .Waiting => "${who} is not playing right now."
+        .Starting => "${who} let you in."
+        .There => {
+            let all: Vec<Friend> = [v.host.clone()]
+            for f in v.others { all.push(f.clone()) }
+            "Playing with ${company(all)}."
+        }
+        .Closed => "${who} closed the world."
+        .Refused => "${who} did not let you in."
+        .Ended => "This link no longer works."
+        .Lost => "Could not reach ${who}."
+        .Full => "There is no room in ${v.title()} right now."
+        .Out => "You are no longer in ${v.title()}."
+    }
+}
+
+/// The smaller line below that: what comes next, or what the player can do.
+pub fn Visit.more(v: Visit) -> str {
+    if v.step is .Offered && !v.stuck.is_empty() { return "Minecraft ${v.pack.game}" }
+    if v.step is .Offered && !v.known { return if v.pack.mods.is_empty() { "You see its mods once ${v.host.name} lets you in." } else { "Minecraft ${v.pack.game}" } }
+    if v.step is .Closed && !v.change.is_empty() { return "Restart the game to go back in with it." }
+    match v.step {
+        .Offered => if v.lacks == 0 { "Minecraft ${v.pack.game} · You have all of it" } else { "Minecraft ${v.pack.game} · ${size_small(v.total)} to download" }
+        .Asking => if v.fetches() { size_small(v.total) } else { "One moment." }
+        .Waiting => "You go in as soon as they are."
+        .Starting => "Starting Minecraft."
+        .There => "Minecraft ${v.pack.game}"
+        .Closed => "You go back in as soon as they open one."
+        .Refused => "You can ask again."
+        .Ended => "Ask ${v.host.name} for a new one."
+        .Lost => "Check your connection, and try again."
+        .Full => "Eight can play at once. Try again later."
+        .Out => "The world is still there. You can go back in."
+    }
+}
+
+/// Whether anything is under way that Stop would end.
+pub fn Visit.is_going(v: Visit) -> bool { v.step is .Asking | .Waiting | .Starting | .Closed }
+
+/// When a friend was here, for the end of their line.
+pub fn Friend.when(f: Friend, now: u64) -> str {
+    if f.since > 0 { return "Joined ${ago(now, f.since)}" }
+    if f.seen > 0 { "Here ${ago(now, f.seen)}" } else { "Has not joined yet" }
+}
+
+/// Asks for the faces of all of them.
+pub fn State.want_friends(mut s: State) {
+    let keys: Vec<str> = []
+    for p in s.parties {
+        for f in p.friends { keys.push(f.key.clone()) }
+        for f in p.asking { keys.push(f.key.clone()) }
+    }
+    if s.visit is .Some(v) {
+        keys.push(v.host.key.clone())
+        for f in v.others { keys.push(f.key.clone()) }
+    }
+    for b in s.bonds { for f in b.here() { keys.push(f.key.clone()) } }
+    for k in keys { s.want("${k}@face") }
+}
+
+/// The player's yes or no to the first who waits.
+pub fn State.answer(mut s: State, yes: bool) {
+    let .Some((i, f)) = s.asker() else { return }
+    let _ = s.parties[i].asking.remove(0) ?? return
+    if yes && !s.parties[i].friends.any({ o => o.key == f.key }) { s.parties[i].friends.push(Friend { key: f.key.clone(), name: f.name.clone() }) }
+    s.ask(.Answer { pack: s.parties[i].pack.clone(), who: f.key.clone(), yes })
+}
+
+/// Has a friend ask again the next time.
+pub fn State.forget_friend(mut s: State, ix: u64, at: u64) {
+    let .Some(i) = s.party(s.packs[ix].id) else { return }
+    if at >= s.parties[i].friends.len() { return }
+    let f = s.parties[i].friends.remove(at) ?? return
+    s.ask(.Forget { pack: s.packs[ix].id.clone(), who: f.key.clone() })
+}
+
+pub fn State.invite(mut s: State, ix: u64) {
+    let id = s.packs[ix].id.clone()
+    if s.party(id) is .None { s.parties.push(Party { pack: id.clone() }) }
+    s.owe(ix)
+    s.ask(.Invite(id))
+}

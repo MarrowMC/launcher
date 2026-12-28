@@ -1,0 +1,130 @@
+/// The host's half against the real game: Marrow opens its world to a friend, who finds Minecraft at
+/// the end of the way. The friend's own game is stood in for by a look such as a server list takes.
+namespace launcher
+
+/// What the real game wrote down of itself, and the end of it.
+priv fn wrote(home: str, pack: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${pack_dir(home, pack)}/logs/latest.log") ?? "" }
+priv fn wrote_last(home: str, pack: str) -> str needs { std.sys.Fs } {
+    let all = wrote(home, pack).lines()
+    std.text.join(all.slice(all.len().saturating_sub(12), all.len()), "\n")
+}
+
+/// Needs `MARROW_BENCH_LIVE`, as `bench_live_tests.blood` describes it. Without it there is nothing to play.
+/// `MARROW_RELAY` names a relay to meet through, as `HOST:PORT`, instead of one inside the test.
+test "the real game opens its world to a friend, says who waits, and closes it again" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.SystemStdio, std.tasks.PoolTasks, Bell, game.Machine.Live, game.Kernel, store.Host, Pocket, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live } {
+        let home = std.sys.Env.var_non_empty("MARROW_BENCH_LIVE") ?? return
+        let scratch = std.r#test.TempDir.with_prefix("marrow-meeting-live")?
+        defer std.r#test.TempDir.close_quiet(move scratch)
+        let away = "${scratch.path().replace("\\", "/")}/friend"
+        copy_tree("${home}/registry", "${away}/registry")?
+        let id = "meeting-live-${std.os.current_pid()}"
+        stage_live_pack(home, id)?
+        defer { std.sys.Fs.remove_tree(pack_dir(home, id)) ?? () }
+        let between = Between.open()?
+        let at = std.sys.Env.var_non_empty("MARROW_RELAY") ?? between.at()
+        let host = seat(home, "Alex", [Pack { id: id.clone(), name: "Quiet Survival", game: GAME_LATEST, items: [] }], at)
+        let friend = seat(away, "Mara", [], at)
+        let t = Table { between: move between, host: move host, friend: move friend, game: Sham.open("${scratch.path().replace("\\", "/")}/none")? }
+        let words = std.sync.Channel.new<Word>(1_000)
+        defer words.release()
+        let tell = words.sink()
+        defer tell.release()
+        let orders = std.sync.Channel.new<game.Order>(4)
+        defer orders.release()
+        let ask = orders.sink()
+        defer ask.release()
+        let s = Start { host: 0, id: id.clone(), game: GAME_LATEST.clone(), marrow: live_marrow(), uuid: "00000000000000000000000000000001", memory_mb: 3_072, mods: [], into: .World("flat"), headless: true, friends: true }
+        let last: Result<Word, game.Error> = scope {
+            let player = fork {
+                let pass = Pass { name: "Alex", key: std.crypto.Secret.new(std.bytes.of_str("not-a-real-token")) }
+                play_as(home, s, [], Pick { have: live_marrow(), want: "" }, store.Plan { game: GAME_LATEST.clone(), mods: [], lost: [], left: 0, offline: false }, move pass, orders, tell)?
+            }
+            let good = through_the_real_game(mut t, words, home, id)
+            std.sys.Stdio.eprintln("  all of it: ${good}")
+            let _ = ask.try_send(.Stop)
+            let end = player.join()
+            t.close()
+            assert good
+            move end
+        }
+        assert last is .Ok(.Closed)
+    }
+}
+
+priv fn through_the_real_game(mut t: Table, words: std.sync.Channel<Word>, home: str, id: str) -> bool
+    needs { account.Secrets, store.Direct, net.Net, std.tasks.Tasks, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let from = std.sys.Clock.now()
+    tell_it(mut t.host.s, .Invite)
+    t.host.s.start_at(0)
+    t.host.s.starts.clear()
+    while !(t.host.s.parties.any({ p => p.open })) {
+        while words.try_recv() is .Ok(w) { t.host.s.hear(w) }
+        t.between.turn()
+        t.host.turn()
+        if std.sys.Clock.now() > from + 150 * SEC_NS {
+            std.sys.Stdio.eprintln("the world never opened.\n${wrote_last(home, id)}")
+            for p in t.host.s.parties { std.sys.Stdio.eprintln("host: open ${p.open} needs '${p.needs}' owed '${p.owed}'") }
+            return false
+        }
+    }
+    std.sys.Stdio.eprintln("  open after ${(std.sys.Clock.now() - from) / MS_NS} ms")
+    assert t.host.copied.len() == 1 && wrote(home, id).contains("Published LAN server on port")
+    t.friend.s.follow(t.host.copied[0])
+    tell_it(mut t.friend.s, .Join)
+    tell_it(mut t.friend.s, .Steady(t.friend.s.hurried))
+    t.until("the question") { t => t.host.s.asker() is .Some(_) }
+    let asked = std.sys.Clock.now()
+    while !wrote(home, id).contains("[CHAT] Mara wants to join. Go to Marrow to let them in.") {
+        t.between.turn()
+        t.host.turn()
+        if std.sys.Clock.now() > asked + 10 * SEC_NS { std.sys.Stdio.eprintln("the line never came. In the menu: ${t.host.m.rooms[0].paused}. Said: ${t.host.m.rooms[0].spoken is .Some(_)}.\n${wrote_last(home, id)}"); return false }
+    }
+    std.sys.Stdio.eprintln("  the game says who waits")
+    tell_it(mut t.host.s, .LetIn(true))
+    t.until("the way in") { t => !where_to(t.friend).is_empty() }
+    let to = where_to(t.friend)
+    let port = std.num.parse_u64(to[(to.find(":") ?? return false) + 1..]) ?? return false
+    let .Some(q) = ask_world(port.to_u16(), std.sys.Clock.now() + 10 * SEC_NS) else { return false }
+    let said: Heard = .Later
+    while said is .Later {
+        t.between.turn()
+        t.host.turn()
+        t.friend.turn()
+        said = q.turn(std.sys.Clock.now())
+    }
+    let text = std.sys.decode_utf8_lossy(q.got.view_of().to_vec())
+    let met = said is .Yes && text.contains(GAME_LATEST)
+    q.close()
+    if !met { std.sys.Stdio.eprintln("no Minecraft at the friend's end"); return false }
+    std.sys.Stdio.eprintln("  Minecraft ${GAME_LATEST} answers at the friend's end")
+    let own = t.host.m.rooms[0].port
+    tell_it(mut t.host.s, .Uninvite)
+    t.until("the end") { t => t.host.m.rooms.is_empty() }
+    let shut = std.sys.Clock.now()
+    loop {
+        let .Some(k) = ask_accepts(own, std.sys.Clock.now() + SEC_NS) else { break }
+        let there: Heard = .Later
+        while there is .Later { there = k.turn(std.sys.Clock.now()) }
+        k.close()
+        if !(there is .Yes) { break }
+        if std.sys.Clock.now() > shut + 10 * SEC_NS { std.sys.Stdio.eprintln("the world is still open"); return false }
+        std.tasks.sleep(std.time.millis(50)) ?? break
+    }
+    std.sys.Stdio.eprintln("  closed again")
+    true
+}
+
+/// Needs a relay that runs, and its address in `MARROW_RELAY` as `HOST:PORT`.
+test "two launchers play through a relay that is a program of its own" {
+    provide { std.sys.MemFs, std.sys.Env.Snapshot, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let at = std.sys.Env.var_non_empty("MARROW_RELAY") ?? return
+        assert is_relay(at)
+        set_out(["ember"])?
+        let t = table(at)?
+        let g = t.together()?
+        std.sys.Stdio.eprintln("  they play through ${at}")
+        shut_fd(g.fd)
+        t.close()
+    }
+}
