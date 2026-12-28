@@ -1,16 +1,29 @@
-/// The side: the places the launcher has, each by its mark and its name. The vessel stands beside
-/// the one that is open.
+/// The side: the places the launcher has, each by its mark and its name. The one that is open
+/// stands lit on its own ground.
 namespace launcher
+
+/// Ground and keyboard ring for a place, inset from the rail's edges so the tile has the
+/// launcher's corners and the ring is never cut off.
+priv fn place_ground(mut v: ui.View<Msg>, id: ui.Id, on: bool, k: Kit) {
+    let st = focal(mut v, id, ui.Style {
+        radius: R_KEY
+        bg: if on { .Some(k.look.row_on) } else { .None }
+        hover_bg: .Some(if on { k.look.row_on } else { k.look.row_hover })
+        pressed_bg: .Some(k.look.row_on)
+        inherit_hover: true
+    })
+    v.col("ring", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        v.rect("room", ui.Box { h: .Fill, style: st })
+    }
+}
 
 priv fn place(mut v: ui.View<Msg>, key: str, m: Mark, words: str, on: bool, k: Kit, move msg: Msg, news: bool = false) {
     let ink = if on { k.look.bone } else { k.look.faint }
     let st = v.style(ui.Style { hover_color: .Some(k.look.bone), inherit_hover: true, ..type_st(FACE_STRONG, PT_SMALL, ink) })
-    let ground = v.style(ui.Style { hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on) })
     let id = v.scope_id().child(key)
-    v.stack(key, ui.Box { h: .Fixed(68.0), style: ground }) { mut v =>
+    v.stack(key, ui.Box { h: .Fixed(68.0) }) { mut v =>
         v.on_click(move msg)
-        ringed(mut v, id)
-        if on { v.row("open", ui.Box { h: .Fill, align: .Center }) { mut v => vessel(mut v, "vessel", k, 28.0) } }
+        place_ground(mut v, id, on, k)
         v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
             mark(mut v, "mark", m, ink)
             v.text("name", words, st)
@@ -19,14 +32,6 @@ priv fn place(mut v: ui.View<Msg>, key: str, m: Mark, words: str, on: bool, k: K
         if news { v.row("news", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: 30.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { radius: 3.0, bg: .Some(k.look.marrow_mark) }) }) } }
     }
     heed(mut v, k.focus, v.scope_id().child(key))
-}
-
-/// Room for the ring of the keyboard. A place reaches from edge to edge, and a ring around all of it
-/// would be cut off at both sides.
-priv fn ringed(mut v: ui.View<Msg>, id: ui.Id) {
-    v.col("ring", ui.Box { h: .Fill, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
-        v.rect("room", ui.Box { h: .Fill, style: focal(mut v, id, ui.Style { radius: R_KEY }) })
-    }
 }
 
 /// An account's own face, or the mark for one until that is here.
@@ -47,13 +52,11 @@ priv fn person(mut v: ui.View<Msg>, s: State, on: bool, k: Kit) {
     let a = s.book.accounts[i]
     let ink = if on { k.look.bone } else { k.look.faint }
     let st = v.style(ui.Style { hover_color: .Some(k.look.bone), inherit_hover: true, ..type_st(FACE_STRONG, PT_SMALL, ink) })
-    let ground = v.style(ui.Style { hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on), clip_children: true })
     let id = v.scope_id().child("account")
-    v.stack("account", ui.Box { h: .Fixed(68.0), style: ground }) { mut v =>
+    v.stack("account", ui.Box { h: .Fixed(68.0), style: k.clip }) { mut v =>
         v.on_click(.Account)
-        ringed(mut v, id)
-        if on { v.row("open", ui.Box { h: .Fill, align: .Center }) { mut v => vessel(mut v, "vessel", k, 28.0) } }
-        // Cut by how wide it is, not by how many letters it has, and clear of the vessel and the edge.
+        place_ground(mut v, id, on, k)
+        // Cut by how wide it is, not by how many letters it has, and clear of the edge.
         v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 7.0, pad: ui.Insets.xy(NAME_AIR, 0.0) }) { mut v =>
             player(mut v, "block", s, a.uuid, 24.0, ink)
             v.text_box("name", a.name, .Hug, .Fixed(18.0), st)
