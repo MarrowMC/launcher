@@ -15,6 +15,7 @@ static HHOOK birth;
 static float zoom = 1.0f;
 static float strip_pt;
 static float key_pt;
+static float extra_pt;
 static BOOL seen;
 static BOOL on_key;
 
@@ -54,12 +55,13 @@ static LRESULT part_at(HWND w, LPARAM at) {
     RECT c;
     if (!ScreenToClient(w, &p) || !GetClientRect(w, &c)) return HTCLIENT;
     float s = scale_of(w);
-    int strip = (int)(strip_pt * s + 0.5f), key = (int)(key_pt * s + 0.5f), edge = edge_of(w);
+    int strip = (int)(strip_pt * s + 0.5f), key = (int)(key_pt * s + 0.5f), extra = (int)(extra_pt * s + 0.5f), edge = edge_of(w);
     if (p.y < 0 || p.y >= strip) return HTCLIENT;
     if (!IsZoomed(w) && p.y < edge / 2) return p.x < edge ? HTTOPLEFT : p.x >= c.right - edge ? HTTOPRIGHT : HTTOP;
     if (p.x >= c.right - key || (p.x >= c.right - 3 * key && p.x < c.right - 2 * key)) return HTCLIENT;
     // Windows 11 shows its layouts over what says that it is this key.
     if (p.x >= c.right - 2 * key) return HTMAXBUTTON;
+    if (extra > 0 && p.x >= c.right - 3 * key - extra) return HTCLIENT;
     return HTCAPTION;
 }
 
@@ -195,6 +197,9 @@ uint32_t marrow_frame_done(void) {
 }
 
 void marrow_frame_zoom(float by) { if (by > 0.0f) zoom = by; }
+
+// Extra width in points, left of the three keys, that belongs to the page rather than the drag strip.
+void marrow_frame_reserve(float extra) { extra_pt = extra > 0.0f ? extra : 0.0f; }
 
 uint32_t marrow_frame_is_full(void) { return held && IsZoomed(held); }
 

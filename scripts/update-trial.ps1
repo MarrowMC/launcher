@@ -1,5 +1,5 @@
-# Proves an update with real programs, in a folder of its own: goes in when the window closes, goes in
-# with a restart, and is put back when the new one is broken. Windows only.
+# Proves an update with real programs, in a folder of its own: stays staged on a normal close, goes
+# in when the player presses Update, and is put back when the new one is broken. Windows only.
 #
 # It builds launchers from a copy of the source, with a key and an address that exist only for this
 # run, and lets that copy speak plain http to 127.0.0.1. Nothing here touches the real source, the
@@ -11,7 +11,7 @@ $tool = "$PSScriptRoot\update-trial.mjs"
 if (-not $KeepBuilds) { Remove-Item $In -Recurse -Force -EA SilentlyContinue }
 New-Item "$In\made" -ItemType Directory -Force | Out-Null
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-Add-Type 'using System;using System.Runtime.InteropServices;public class T{[DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr h,IntPtr a,int x,int y,int w,int t,uint f);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);}' -EA SilentlyContinue
+Add-Type 'using System;using System.Runtime.InteropServices;[StructLayout(LayoutKind.Sequential)]public struct TRect{public int L,T,R,B;}[StructLayout(LayoutKind.Sequential)]public struct TPt{public int X,Y;}public class T{[DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr h,IntPtr a,int x,int y,int w,int t,uint f);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);[DllImport("user32.dll")]public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,IntPtr l);[DllImport("user32.dll")]public static extern bool GetClientRect(IntPtr h,out TRect r);[DllImport("user32.dll")]public static extern bool ClientToScreen(IntPtr h,ref TPt p);[DllImport("user32.dll")]public static extern uint GetDpiForWindow(IntPtr h);}' -EA SilentlyContinue
 
 function swap($file, $a, $b) {
     $t = [IO.File]::ReadAllText($file); if (-not $t.Contains($a)) { throw "$file has changed: $a" }
@@ -57,6 +57,28 @@ function mine { Get-Process Marrow, keeper -EA SilentlyContinue | ? { $_.Path -a
 function aside { foreach ($p in mine) { if ($p.MainWindowHandle -ne 0) { [void][T]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, -3000, 0, 1280, 800, 0x14) } } }
 function open { $p = Start-Process "$app\Marrow.exe" -PassThru; until 'a window opens' { aside; $p.Refresh(); $p.MainWindowHandle -ne 0 }; $p }
 function shut { foreach ($p in mine) { if ($p.MainWindowHandle -ne 0) { [void][T]::PostMessage($p.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) } }; until 'everything has ended' { -not (mine) } }
+# Presses the top bar's Update pill (22pt circle, 12pt left of the three 46pt window keys, centered in 36pt).
+function pressUpdate($p) {
+    $p.Refresh(); $h = $p.MainWindowHandle
+    if ($h -eq 0) { throw 'FAILED: no window to press Update in' }
+    $r = New-Object TRect; [void][T]::GetClientRect($h, [ref]$r)
+    $dpi = [T]::GetDpiForWindow($h); if ($dpi -lt 48) { $dpi = 96 }
+    $s = $dpi / 96.0
+    $x = [int]($r.R - (3 * 46 + 12 + 11) * $s)
+    $y = [int](18 * $s)
+    $pt = New-Object TPt; $pt.X = $x; $pt.Y = $y
+    if (-not [T]::ClientToScreen($h, [ref]$pt)) { throw 'FAILED: ClientToScreen for Update pill' }
+    $slp = [IntPtr]([int64]((($pt.Y -band 0xffff) -shl 16) -bor ($pt.X -band 0xffff)))
+    # WM_NCHITTEST (0x0084) must report HTCLIENT (1), not HTCAPTION (2), over the pill.
+    $hit = [T]::SendMessage($h, 0x0084, [IntPtr]::Zero, $slp).ToInt64()
+    if ($hit -ne 1) { throw "FAILED: Update pill WM_NCHITTEST returned $hit (expected 1 / HTCLIENT)" }
+    $lp = [IntPtr]((($y -band 0xffff) -shl 16) -bor ($x -band 0xffff))
+    [void][T]::PostMessage($h, 0x0200, [IntPtr]::Zero, $lp)
+    Start-Sleep -Milliseconds 120
+    [void][T]::PostMessage($h, 0x0201, [IntPtr]1, $lp)
+    Start-Sleep -Milliseconds 40
+    [void][T]::PostMessage($h, 0x0202, [IntPtr]::Zero, $lp)
+}
 function is($name) { (Get-FileHash "$app\Marrow.exe").Hash -eq (Get-FileHash "$In\made\$name\Marrow.exe").Hash }
 function whole($name) {
     foreach ($f in Get-ChildItem "$In\made\$name" -Recurse -File) {
@@ -102,7 +124,7 @@ function fresh($name, $channel = 'stable') {
 $ready = "$app\.update\ready.json"; $note = "$app\.update\swap.json"
 $service = Start-Process node -ArgumentList "`"$tool`" serve `"$In\service`" $Port --redirect" -PassThru -WindowStyle Hidden
 try {
-    'A stable 0.1.0 -> 0.2.0 update that goes in when the window closes (via 302)'
+    'A stable 0.1.0 -> 0.2.0 update stays staged on close and goes in on Update click (via 302)'
     fresh 'one'; offer 'stable' '0.2.0' 2 "$In\made\two.zip"
     # The player had an `art` folder of their own where the launcher was unpacked.
     New-Item "$app\art\trip" -ItemType Directory -Force | Out-Null
@@ -119,10 +141,18 @@ try {
 
     [void](open); until 'the new one lies ready' { aside; Test-Path $ready }
     if (-not (is 'one')) { throw 'FAILED: the installed one was touched' }
-    shut; if (-not (whole 'two')) { throw 'FAILED: not all of it went in' }
+    if ((Get-Content $ready -Raw) -notmatch '"proved"\s*:\s*true') { throw 'FAILED: staged build was not proved in background' }
+    # Closing without pressing Update must leave 0.1.0 installed and 0.2.0 staged.
+    shut
+    if (-not (whole 'one') -or -not (Test-Path $ready) -or (Test-Path $note)) { throw 'FAILED: closing without clicking swapped the update' }
+    'ok   closing without clicking left 0.1.0 in place and 0.2.0 staged'
+
+    # Reopen and press the Update pill to install and relaunch.
+    $p = open; Start-Sleep -Milliseconds 600; aside
+    pressUpdate $p
+    until 'the new one is open and has drawn' { aside; (is 'two') -and -not (Test-Path $note) -and (Get-Process Marrow -EA SilentlyContinue | ? { $_.Path -eq "$app\Marrow.exe" -and $_.MainWindowHandle -ne 0 }) }
+    if (-not (whole 'two')) { throw 'FAILED: not all of it went in' }
     'ok   every file is the new one''s'
-    if (-not (Test-Path "$app\.update\old\Marrow.exe")) { throw 'FAILED: the old one was not kept' }
-    [void](open); until 'the old one goes once the new one has drawn' { aside; -not (Test-Path $note) }
     shut; if ((Get-Content "$env:MARROW_HOME\launcher.json" -Raw) -notmatch '4096') { throw 'FAILED: settings were lost' }
     # What an update set aside is cleared a little after the next start, so look once more after that.
     [void](open); until 'what the update set aside is cleared' { aside; -not (Test-Path "$app\.update\old") }; shut
@@ -133,34 +163,27 @@ try {
     if ($log -notmatch 'GET /release/marrow/files/.* status=302' -or $log -notmatch 'GET /cdn/.* status=200') { throw 'FAILED: 302 redirect was not followed' }
     'ok   User-Agent and 302 redirect verified'
 
-    'An update that goes in with a restart'
-    fresh 'one'; [void](open); until 'the new one lies ready' { aside; Test-Path $ready }
-    Copy-Item "$app\Marrow.exe" "$app\.update\keeper.exe" -Force
-    Start-Process "$app\.update\keeper.exe" -ArgumentList '--swap', "`"$app\Marrow.exe`"", '0.1.0', '--open' | Out-Null
-    foreach ($p in Get-Process Marrow -EA SilentlyContinue | ? { $_.Path -eq "$app\Marrow.exe" }) { [void][T]::PostMessage($p.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
-    until 'the new one is open and has drawn' { aside; (is 'two') -and -not (Test-Path $note) -and (Get-Process Marrow -EA SilentlyContinue | ? { $_.Path -eq "$app\Marrow.exe" -and $_.MainWindowHandle -ne 0 }) }
-    shut; if (-not (whole 'two')) { throw 'FAILED: not all of it went in' }
-
     'A restart into something that ends at once'
     fresh 'one'; offer 'stable' '0.3.0' 4 "$In\made\odd.zip"
-    [void](open); until 'it lies ready' { aside; Test-Path $ready }
-    Copy-Item "$app\Marrow.exe" "$app\.update\keeper.exe" -Force
-    Start-Process "$app\.update\keeper.exe" -ArgumentList '--swap', "`"$app\Marrow.exe`"", '0.1.0', '--open' | Out-Null
-    foreach ($p in Get-Process Marrow -EA SilentlyContinue | ? { $_.Path -eq "$app\Marrow.exe" }) { [void][T]::PostMessage($p.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
+    $p = open; until 'it lies ready' { aside; Test-Path $ready }
+    Start-Sleep -Milliseconds 300; aside; pressUpdate $p
     until 'the old one is back and open' { aside; (Test-Path "$app\.update\spoiled.json") -and (Test-Path "$app\Marrow.exe") -and (is 'one') -and (Get-Process Marrow -EA SilentlyContinue | ? { $_.Path -eq "$app\Marrow.exe" -and $_.MainWindowHandle -ne 0 }) }
     Start-Sleep 17; aside; if (Test-Path $ready) { throw 'FAILED: it was fetched again' }
     'ok   it is not fetched again'
     shut; if (-not (whole 'one')) { throw 'FAILED: not all of the old one is back' }
 
-    'Something that cannot prove itself never goes in'
+    'Something that cannot prove itself is spoiled during staging and never becomes ready'
     fresh 'one'; offer 'stable' '0.3.1' 5 "$In\made\dead.zip"
-    [void](open); until 'it lies ready' { aside; Test-Path $ready }; shut
-    if (-not (whole 'one') -or -not (Test-Path "$app\.update\spoiled.json")) { throw 'FAILED: it was not turned away' }
-    'ok   nothing was moved'
+    [void](open); until 'it is spoiled' { aside; Test-Path "$app\.update\spoiled.json" }; shut
+    if (-not (whole 'one') -or (Test-Path $ready)) { throw 'FAILED: it was not turned away' }
+    'ok   nothing was moved and ready.json was never written'
 
-    'A launcher that goes in at closing and then never draws'
+    'A launcher that goes in without reopening and then never draws'
     fresh 'one'; offer 'stable' '0.2.1' 3 "$In\made\bad.zip"
     [void](open); until 'it lies ready' { aside; Test-Path $ready }; shut
+    Copy-Item "$app\Marrow.exe" "$app\.update\keeper.exe" -Force
+    $k = Start-Process "$app\.update\keeper.exe" -ArgumentList '--swap', "`"$app\Marrow.exe`"", '0.1.0', '""' -PassThru
+    until 'the keeper finishes' { $k.HasExited }
     if (-not (is 'bad')) { throw 'FAILED: it did not go in' }
     foreach ($n in 1, 2) { $p = Start-Process "$app\Marrow.exe" -PassThru; until "start $n comes to nothing" { $p.HasExited } }
     [void](Start-Process "$app\Marrow.exe" -PassThru)
@@ -171,11 +194,15 @@ try {
     fresh 'one'; offer 'stable' '0.2.0' 2 "$In\made\two.zip"
     $a = open; until 'the new one lies ready' { aside; Test-Path $ready }
     $env:MARROW_HOME = "$In\home2"; New-Item $env:MARROW_HOME -ItemType Directory -Force | Out-Null; $b = open; $env:MARROW_HOME = "$In\home"
-    [void][T]::PostMessage($a.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300; aside; pressUpdate $a
     until 'the keeper gives up' { $a.HasExited -and -not (Get-Process keeper -EA SilentlyContinue | ? { $_.Path -like "$app*" }) }
     if (-not (whole 'one') -or -not (Test-Path $ready)) { throw 'FAILED: something was moved' }
     'ok   nothing was moved, and it still lies ready'
-    shut; until 'it goes in when the last one closes' { whole 'two' }
+    shut
+    if (-not (whole 'one') -or -not (Test-Path $ready)) { throw 'FAILED: closing the second window swapped without a click' }
+    $c = open; Start-Sleep -Milliseconds 600; aside; pressUpdate $c
+    until 'it goes in when the sole window presses Update' { aside; (is 'two') -and -not (Test-Path $note) -and (Get-Process Marrow -EA SilentlyContinue | ? { $_.Path -eq "$app\Marrow.exe" -and $_.MainWindowHandle -ne 0 }) }
+    shut; if (-not (whole 'two')) { throw 'FAILED: not all of it went in' }
     'ALL OK'
 } finally {
     foreach ($p in mine) { Stop-Process $p -Force -EA SilentlyContinue }

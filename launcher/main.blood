@@ -267,7 +267,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
     let turned = opened
     let rolled = opened
     let was_front = true
-    if a.shot.is_empty() && a.card.is_empty() && !a.proof && !a.time { frame_begin() }
+    if a.shot.is_empty() && a.card.is_empty() && !a.proof && !a.time { frame_begin(); frame_reserve(s.sill_reserve()) }
     defer { let _ = frame_done() }
     // When each notice was first seen, and the latest active double-click guard.
     let noticed: Vec<(u64, u64)> = []
@@ -467,11 +467,18 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             }
         }
         if a.shot.is_empty() {
+            // Sync after draining `words` so a newly shown update pill is clickable before `r.next` blocks.
+            frame_reserve(s.sill_reserve())
             s.ask_again(s.now, front, returned)
             r.set_idle_wait_ms(if lands || hasty { LANDS_LOOK_MS } else if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }
         if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 && s.out_getting == 0 { still += 1 }
         if still == SETTLED / 2 && a.over is .Some((x, y)) { let _ = r.with_window(.Main) { w => let _ = w.post_event(ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } }
+        // A headless capture has no display link, so tick hover springs until they settle.
+        if still > SETTLED / 2 && still < SETTLED && a.over is .Some(_) {
+            std.tasks.sleep(std.time.millis(16)) ?? {}
+            let _ = r.with_window(.Main) { w => let _ = w.post_event(ui.engine.EV_TICK, 0u32, 0, 0) }
+        }
         if still >= SETTLED {
             let ok = false
             let _ = r.with_window(.Main) { mut w => ok = w.screenshot(a.shot) }
@@ -700,8 +707,8 @@ pub fn main() -> u8 {
         let _ = std.sync.Channel.into_vec(move ready)
         let _ = std.sync.Channel.into_vec(move jobs)
         let _ = std.sync.Channel.into_vec(move failed)
-        // The window is closed. What lies ready goes in now, unless a game is still running.
-        if live && s.renewal.can is .Yes && s.playing is .None { let _ = renew.hand_off(here, myself(), s.renewal.left) }
+        // The window is closed. A ready update only goes in when the player pressed Update.
+        if live && s.renewal.can is .Yes && s.renewal.left && s.playing is .None { let _ = renew.hand_off(here, myself(), true) }
         // A game that goes on without the launcher still needs its sounds.
         if live && s.playing is .Some(p) {
             if !p.stopping && s.packs.find_index({ q => q.id == p.id }) is .Some(i) { get_rest_after(root, p.id, s.packs[i].game) }

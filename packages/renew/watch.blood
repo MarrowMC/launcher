@@ -79,6 +79,8 @@ pub struct Watch {
     pub channel: Channel
     /// Tests do not wait ten seconds.
     pub first_ns: u64 = FIRST_NS
+    /// Whether to run `--proof` on a newly unpacked build before marking it ready.
+    pub prove: bool = true
 }
 
 /// What a look came to, and what the player asked for in the middle of it.
@@ -100,8 +102,8 @@ priv fn clear_others(p: Place, keep: str) needs { std.sys.Fs } {
 }
 
 /// Brings an offer all the way to lying ready.
-priv fn bring(p: Place, me: Me, o: Offer, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
-    -> Look needs { net.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn bring(p: Place, me: Me, o: Offer, prove: bool, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
+    -> Look needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let zip = "${p.work()}/${o.sha256}.zip"
     clear_others(p, o.sha256)
     let order: Option<Order> = .None
@@ -139,17 +141,21 @@ priv fn bring(p: Place, me: Me, o: Offer, orders: std.sync.Channel<Order>, tell:
         refuse(p, me, o.build)
         return Look { status: .Silent, failed: true }
     }
-    if !write_note(p.staged_note(), std.json.encode(Staged { version: o.version.clone(), build: o.build, by: me.version.clone(), by_build: me.build })) {
+    if prove && !proves_itself(p) {
+        unstage(p)
+        spoil(p, o.build)
+        return Look { status: .Silent, failed: true }
+    }
+    if !write_note(p.staged_note(), std.json.encode(Staged { version: o.version.clone(), build: o.build, by: me.version.clone(), by_build: me.build, proved: prove })) {
         unstage(p)
         return Look { status: .NoRoom, failed: true }
     }
     Look { status: .Ready { version: o.version.clone() } }
 }
 
-/// One look, and whatever follows from it. A `quick` one only makes sure that what lies ready may
-/// still go in. The build `skip` is not fetched.
-priv fn look(w: Watch, c: Channel, mut cached: Option<Cached>, back: bool, quick: bool, skip: u64, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
-    -> Look needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+/// One look, and whatever follows from it. The build `skip` is not fetched.
+priv fn look(w: Watch, c: Channel, mut cached: Option<Cached>, back: bool, skip: u64, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
+    -> Look needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let p = w.place
     if staged(p) is .None { tell(.Now(.Looking)) }
     let hit = ask_cached(w.trust, c, cached, w.me.target) catch { _ => return Look { status: if staged(p) is .Some(s) { .Ready { version: s.version.clone() } } else { .Silent }, failed: true } }
@@ -163,7 +169,7 @@ priv fn look(w: Watch, c: Channel, mut cached: Option<Cached>, back: bool, quick
         let _ = write_note(seen_path(p), std.json.encode(seen))
     }
     if staged(p) is .Some(s) {
-        if o.revoked.contains(s.version) { unstage(p) } else if quick || s.build >= o.build { return Look { status: resting(p) } }
+        if o.revoked.contains(s.version) { unstage(p) } else if s.build >= o.build { return Look { status: resting(p) } }
     }
     if spoiled(p).contains(o.build) { return Look { status: resting(p) } }
     if o.build == skip || refused_by(p, w.me).contains(o.build) {
@@ -171,9 +177,9 @@ priv fn look(w: Watch, c: Channel, mut cached: Option<Cached>, back: bool, quick
         return Look { status: if rest is .Newest { .Silent } else { rest } }
     }
     match choose(w.me, o, c, floor, seen.bucket) {
-        .Take => bring(p, w.me, o, orders, tell)
+        .Take => bring(p, w.me, o, w.prove, orders, tell)
         .Older { can } => {
-            if back && can { bring(p, w.me, o, orders, tell) } else { Look { status: .Older { version: o.version.clone(), can } } }
+            if back && can { bring(p, w.me, o, w.prove, orders, tell) } else { Look { status: .Older { version: o.version.clone(), can } } }
         }
         .Stay => Look { status: resting(p) }
     }
@@ -239,7 +245,7 @@ priv fn watch_locked(w: Watch, orders: std.sync.Channel<Order>, tell: Said -> ()
 
 /// Runs until `orders` is closed. `tell` hears everything the window may show.
 pub fn watch(w: Watch, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
-    needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let p = w.place
     drew(p, w.me)
     if !w.trust.is_live() || w.me.build == 0 { return }
@@ -265,9 +271,16 @@ pub fn watch(w: Watch, orders: std.sync.Channel<Order>, tell: Said -> () from { 
     }
 }
 
+/// Whether the staged update may go in right now, without waiting on the network.
+priv fn can_install_now(p: Place, me: Me, cached: Option<Cached>) -> bool needs { std.sys.Fs } {
+    let .Some(s) = staged_by(p, me) else { return false }
+    let revoked = match cached { .Some(hit) => hit.offer.revoked.contains(s.version), .None => false }
+    !revoked && !spoiled(p).contains(s.build)
+}
+
 /// The same, with the lock held.
 priv fn tend(w: Watch, following: Channel, move first: Turn, orders: std.sync.Channel<Order>, tell: Said -> () from { tell })
-    needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let p = w.place
     let c = following
     let turn = move first
@@ -277,17 +290,27 @@ priv fn tend(w: Watch, following: Channel, move first: Turn, orders: std.sync.Ch
     // asks, or the next start.
     let (wrong, skip) = (0u64, 0u64)
     loop {
-        let found = look(w, c, mut cached, turn is .Asked(.GoBack), turn is .Asked(.Install), if turn is .Due { skip } else { 0 }, orders, tell)
-        if found.wrong > 0 {
-            if found.wrong == wrong { skip = wrong }
-            wrong = found.wrong
+        let queued: Option<Order> = .None
+        if turn is .Asked(.Install) {
+            // A staged release was already signed and verified; do not hold the restart on the network.
+            if can_install_now(p, w.me, cached) {
+                tell(.Go)
+            } else {
+                unstage(p)
+                tell(.Now(.Newest))
+            }
+        } else {
+            let found = look(w, c, mut cached, turn is .Asked(.GoBack), if turn is .Due { skip } else { 0 }, orders, tell)
+            if found.wrong > 0 {
+                if found.wrong == wrong { skip = wrong }
+                wrong = found.wrong
+            }
+            failed = if found.failed { failed + 1 } else { 0 }
+            if found.order is .None { tell(.Now(found.status.clone())) }
+            queued = found.order
         }
-        failed = if found.failed { failed + 1 } else { 0 }
         let next = std.sys.Clock.now() + pause_ns(c, failed) + jitter_ns(POLL_JITTER_NS)
-        // The last look may have found that what lies ready was taken back.
-        if turn is .Asked(.Install) && staged(p) is .Some(_) { tell(.Go) }
-        else if found.order is .None { tell(.Now(found.status.clone())) }
-        turn = match found.order { .Some(more) => .Asked(more.clone()), .None => wait_for(orders, next) }
+        turn = match queued { .Some(more) => .Asked(more.clone()), .None => wait_for(orders, next) }
         if turn is .Over { return }
         if turn is .Asked(.Follow(to)) && to != c {
             c = to
