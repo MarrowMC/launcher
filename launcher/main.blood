@@ -178,7 +178,7 @@ priv fn take_pictures(mut r: ui.app.Runner<Win, Msg>, mut s: State, ready: std.s
     loop {
         let .Ok(p) = ready.try_recv() else { break }
         took = true
-        if s.waiting.find_index({ key => key == p.key }) is .Some(i) { let _ = try s.waiting.swap_remove(i) }
+        if s.waiting.find_index({ key => key == p.key }) is .Some(i) { let _ = s.waiting.swap_remove(i) ?? "" }
         let id = ui.ImageId.none()
         if p.w > 0 { let _ = r.with_window(.Main) { mut w => id = w.upload_image(p.rgba.view_of(), p.w, p.h) } }
         if p.key.ends_with("@print") || p.key.ends_with("@live") { s.printing = false }
@@ -502,7 +502,7 @@ pub fn main() -> u8 {
         // A process that only draws a card has no business with the player's packs.
         let none: Vec<Pack> = []
         let (packs, bad) = if a.card.is_empty() && !a.proof { read_packs(root) } else { (move none, 0u64) }
-        let s = State.at_home(known(art_dir(), root), move packs, now)
+        let s = State.open(known(art_dir(), root), move packs, now, true)
         s.unread = bad
         s.settings = read_settings(root)
         s.way = way_in()

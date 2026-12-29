@@ -791,14 +791,8 @@ priv fn rows_for(count: u64, row: f32, view: f32, over: f32 = ENTRY_H) -> ui.VLi
     ui.VList.from(count, 0, heights, [false for _ in 0..count], view, over)
 }
 
-pub fn State.open(move catalogue: Catalogue, move packs: Vec<Pack>, now: u64) -> State {
-    let s = State.at_home(move catalogue, move packs, now)
-    s.refind()
-    move s
-}
-
-/// Prepares the home page before the window size and downloaded files are known.
-pub fn State.at_home(move catalogue: Catalogue, move packs: Vec<Pack>, now: u64) -> State {
+/// The host defers the first search until it knows the window size and downloaded files.
+pub fn State.open(move catalogue: Catalogue, move packs: Vec<Pack>, now: u64, defer_search: bool = false) -> State {
     let found: Vec<u64> = []
     let win = ui.WindowInfo { w: WINDOW_W, h: WINDOW_H }
     let s = State { look: look(), win, now, packs, catalogue, found, list: rows_for(0, ENTRY_H, list_height(win)), mods: rows_for(0, LINE_H, list_height(win)), racks: rows_for(0, ENTRY_H, list_height(win)), piles: rows_for(0, LINE_H, list_height(win)), menu: rows_for(0, ENTRY_H, list_height(win)) }
@@ -807,6 +801,7 @@ pub fn State.at_home(move catalogue: Catalogue, move packs: Vec<Pack>, now: u64)
     s.want(SMALL_BONE.clone())
     for i in 0..s.packs.len() { s.packs[i].forget_gone() }
     if !s.packs.is_empty() { s.play_pack(s.last_played()) }
+    if !defer_search { s.refind() }
     move s
 }
 
