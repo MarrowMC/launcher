@@ -17,6 +17,9 @@ pub const HOME_POINTER: str = ".marrow-home"
 /// Stands in the new folder for as long as files are being copied there, and says where from.
 priv const MOVING: str = ".marrow-moving"
 
+/// How many copied files are flushed to the disk side by side.
+priv const FLUSHERS: u64 = 8
+
 priv const POINTER_MAX: u64 = 4_096
 priv const STORAGE_DEPTH_MAX: u64 = 32
 priv const STORAGE_FILES_MAX: u64 = 500_000
@@ -302,13 +305,14 @@ priv fn measure_entry(path: str, depth: u64, mut files: u64, mut bytes: u64) nee
 
 /// Copies a regular file or directory tree from `src` to `dst`, verifying exact byte size on every
 /// copied regular file so cross-drive transfers never silently truncate. Files keep their mode, so
-/// that Java and Marrow still run and private files stay private. Links stay links.
+/// that Java and Marrow still run and private files stay private. Links stay links. On Windows the
+/// mode is only whether a file may be written, and one that may not be cannot be flushed.
 priv fn copy_and_verify(src: str, dst: str, depth: u64, mut files: u64, mut bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     if depth > STORAGE_DEPTH_MAX { fail std.sys.IoError { kind: .Invalid, path: src.clone() } }
     let st = std.sys.Fs.lstat(src)?
     if st.kind is .File {
         if entry_stat(dst)? is .Some(_) { fail std.sys.IoError { kind: .Exists, path: dst.clone() } }
-        let _ = std.sys.Fs.copy_file_with(src, dst, std.sys.CopyOptions { mode: .Preserve })?
+        let _ = std.sys.Fs.copy_file_with(src, dst, std.sys.CopyOptions { mode: if std.os.target() is .Windows { .Default } else { .Preserve } })?
         let out_st = std.sys.Fs.lstat(dst)?
         if !(out_st.kind is .File) || out_st.len != st.len {
             fail std.sys.IoError { kind: .Invalid, path: dst.clone() }
@@ -486,6 +490,69 @@ priv fn drop_entry(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+/// The files at and below `path`, and the folders, each after what is in it.
+priv fn gather(path: str, mut files: Vec<str>, mut dirs: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kind = std.sys.Fs.lstat(path)?.kind
+    if kind is .File { files.push(path.clone()) }
+    if !(kind is .Dir) { return }
+    for e in std.sys.Fs.list(path)? {
+        if e.name.is_empty() || e.name == "." || e.name == ".." { continue }
+        gather("${path}/${e.name}", mut files, mut dirs)?
+    }
+    dirs.push(path.clone())
+}
+
+/// Waits until a copied file is on the disk itself. Until then it may only be in memory, where it
+/// looks whole already.
+priv fn flush_file(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Windows takes a flush only from someone who may write.
+    let fd = std.sys.Fs.open(path, if std.os.target() is .Windows { .ReadWrite } else { .Read })?
+    defer std.sys.Fs.close_quiet(move fd)
+    // On macOS a full flush empties the whole drive's memory. Once for each folder is enough.
+    std.sys.Fs.sync(fd, if std.os.target() is .MacOs { .Ordered } else { .Stable })?
+}
+
+/// Waits until the whole new folder would outlast a power cut, and the names of the folders above
+/// it. Of those some may be new, and some belong to others and cannot be asked.
+priv fn is_on_disk(to: str) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    let files: Vec<str> = []
+    let dirs: Vec<str> = []
+    let found = try { gather(to, mut files, mut dirs)?; true } catch { std.sys.IoError { .. } => false }
+    if !found { return false }
+    // Most of the time goes into opening them, as Windows looks through every new file.
+    let failed = std.sync.Atomic.new(false)
+    std.tasks.for_n_unordered(files.len(), FLUSHERS) { i =>
+        if !failed.load(.Relaxed) {
+            let ok = try { flush_file(files[i])?; true } catch { std.sys.IoError { .. } => false }
+            if !ok { failed.store(true, .Relaxed) }
+        }
+    }
+    if failed.load(.Relaxed) { return false }
+    // Their names, and the links among them.
+    for d in dirs {
+        let ok = try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(d))?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { return false }
+    }
+    let above = std.path.parent(to) ?? ""
+    while above.len() > 1 {
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(above)) ?? ()
+        let next = std.path.parent(above) ?? ""
+        if next.len() >= above.len() { break }
+        above = next.clone()
+    }
+    true
+}
+/// Renames back what had been renamed, and says where the files are when some of it stays.
+priv fn take_back(src: str, to: str, renamed: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
+    let stuck = false
+    for name in renamed {
+        let back = try { std.sys.Fs.rename("${to}/${name}", "${src}/${name}")?; true } catch { std.sys.IoError { .. } => false }
+        if !back { stuck = true }
+    }
+    if stuck { return .Err("Some of your files are in ${to} now and could not be moved back. Close what uses them, and move them to ${src}.") }
+    .Ok(())
+}
+
 /// Takes back a copy that failed. What marks it stays when any of it does.
 priv fn undo_copy(to: str, copied: Vec<str>) needs { std.sys.Fs } {
     let gone = true
@@ -497,7 +564,7 @@ priv fn undo_copy(to: str, copied: Vec<str>) needs { std.sys.Fs } {
 /// Copies and verifies every file across drives before saving the new location and cleaning up
 /// the old files. On failure before commit, removes any partial copy in the destination and keeps
 /// `from` completely intact.
-pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, user: str, windows: bool, avail_bytes: Option<u64>) -> Result<StorageChange, str> needs { std.sys.Fs } {
+pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, user: str, windows: bool, avail_bytes: Option<u64>) -> Result<StorageChange, str> needs { std.sys.Fs, std.tasks.Tasks } {
     let (to, plan) = check_storage_target(raw_to, from, app_dir, user, windows)?
     let src_clean = plain_dir_on(from, windows)
     let existed = (try { entry_stat(to)? } catch { std.sys.IoError { .. } => return .Err("Could not read that folder.") }) is .Some(_)
@@ -577,13 +644,8 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
         if all_renamed {
             used_rename = true
         } else {
-            let stuck = false
-            for name in renamed {
-                let back = try { std.sys.Fs.rename("${to}/${name}", "${src_clean}/${name}")?; true } catch { std.sys.IoError { .. } => false }
-                if !back { stuck = true }
-            }
-            // What could not go back is only in the new folder now, which must not be marked as a copy.
-            if stuck { return .Err("Some of your files are in ${to} now and could not be moved back. Close what uses them, and move them to ${src_clean}.") }
+            // What cannot go back is only in the new folder now, which must not be marked as a copy.
+            take_back(src_clean, to, renamed)?
             renamed.clear()
         }
     }
@@ -598,7 +660,7 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
         }
         // Without it, a copy that is cut short would pass for a whole folder the next time.
         let marked = try { std.sys.Fs.write_durable(moving, std.bytes.of_str(src_clean), .Stable)?; true } catch { std.sys.IoError { .. } => false }
-        if !marked || !copy_entries_verified(src_clean, to, names, expected_files, expected_bytes, mut copied) {
+        if !marked || !copy_entries_verified(src_clean, to, names, expected_files, expected_bytes, mut copied) || !is_on_disk(to) {
             undo_copy(to, copied)
             if !existed { remove_if_empty(to) }
             return .Err("Could not copy all files to ${to}. Your files are still in ${src_clean}.")
@@ -607,7 +669,7 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
 
     if !commit_pointer(to, def_home, app_dir, windows) {
         if used_rename {
-            for name in renamed { std.sys.Fs.rename("${to}/${name}", "${src_clean}/${name}") ?? () }
+            take_back(src_clean, to, renamed)?
         } else {
             undo_copy(to, copied)
         }
@@ -640,7 +702,7 @@ priv fn free_bytes_for(path: str) -> Option<u64> needs { Front } {
 }
 
 /// Runs a full storage relocation from an errand worker, refusing if any game is running.
-pub fn change_storage_home(cur_home: str, raw_to: str) -> Result<StorageChange, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, game.Machine, Front } {
+pub fn change_storage_home(cur_home: str, raw_to: str) -> Result<StorageChange, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, game.Machine, Front } {
     if is_home_from_env() {
         return .Err("Your folder is set by MARROW_HOME.")
     }
