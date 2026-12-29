@@ -88,10 +88,24 @@ test "a connection that breaks is tried again from the start" {
     assert r.asked == 3
 }
 
-test "three tries are all it gets" {
+test "whoever is offline to begin with hears so after three tries" {
     let r = run([Act { url: URL, fault: .Some(.Offline) } for _ in 0..4], hello(.Sha1(HELLO1)))
     assert r.said == "Fault.Offline"
     assert r.asked == 3
+    assert r.ms == 2_500
+}
+
+test "a connection that was there is waited for, for half a minute" {
+    let cut = Act { url: URL, body: "hel", broken: true }
+    let gone = Act { url: URL, fault: .Some(.Offline) }
+    let back = run([cut.clone(), gone.clone(), gone.clone(), gone.clone(), gone.clone(), gone.clone(), Act { url: URL, body: "hello" }], hello(.Sha1(HELLO1)))
+    assert back.said == "ok" && back.there == "hello"
+    assert back.ms == 22_500
+    let acts: Vec<Act> = [cut.clone()]
+    for _ in 0..20 { acts.push(gone.clone()) }
+    let never = run(acts, hello(.Sha1(HELLO1)))
+    assert never.said == "Fault.Offline" && !never.part
+    assert never.ms == 32_500
 }
 
 test "a busy server is tried again and a missing file is not" {

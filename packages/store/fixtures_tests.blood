@@ -10,6 +10,8 @@ priv struct Page {
     /// How many answers break off, and after how many bytes.
     priv cuts: u64 = 0
     priv cut_at: u64 = 0
+    /// Breaks off this many bytes after wherever it began instead, when there is more.
+    priv cut_after: u64 = 0
     /// Says nothing more after `cut_at`, until somebody hangs up.
     priv stuck: bool = false
     /// Whether it can start in the middle.
@@ -47,7 +49,8 @@ priv fn answer(mut s: Site, req: net.Request) -> net.Reply fails { net.Fault } {
         if h.name == "Range" && page.ranges { from = number_after(h.value, "bytes=") }
     }
     let end = page.body.len()
-    if page.cuts > 0 || page.stuck { end = std.num.max(page.cut_at, from) }
+    if page.cut_after > 0 { end = std.num.min(from + page.cut_after, end) }
+    else if page.cuts > 0 || page.stuck { end = std.num.max(page.cut_at, from) }
     if page.cuts > 0 {
         let less = page.clone()
         less.cuts -= 1

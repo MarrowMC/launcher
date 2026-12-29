@@ -228,10 +228,44 @@ test "a connection that never comes back is given up on, and what arrived is kep
     provide { Stage, std.sys.MemFs } {
         let l = offer("a", code("one", 1_000))
         Script.put(home_of("a"), Page { body: code("one", 1_000), cuts: 99, cut_at: 300 })
+        let began = std.sys.Clock.now()
         assert fetched("m", plan_for([l.clone()])).0 == .Some(.Net(.Broken))
-        assert Script.asked().len() == 3 && parts() == 1
+        // Some of it came, so half a minute is given to the rest.
+        let took = (std.sys.Clock.now() - began) / 1_000_000
+        assert Script.asked().len() == 9 && took >= 30_000 && took < 40_000 && parts() == 1
         Script.put(home_of("a"), Page { status: 503 })
         assert fetched("m", plan_for([l.clone()])).0 == .Some(.Net(.Broken)) && parts() == 1
+    }
+}
+
+test "a connection that is away for a while in the middle does not end the download" {
+    provide { Stage, std.sys.MemFs } {
+        let bytes = code("one", 1_000)
+        let l = layer_of("a", bytes)
+        Script.put(home_of("a"), Page { body: bytes.clone(), cuts: 6, cut_at: 300 })
+        assert fetched("m", plan_for([l.clone()])).0 is .None
+        assert std.sys.Fs.read(l.path("m"))? == bytes && parts() == 0
+    }
+}
+
+test "whoever is offline to begin with hears so at once" {
+    provide { Stage, std.sys.MemFs } {
+        let l = offer("a", code("one", 1_000))
+        let p = plan_for([l.clone()])
+        Script.offline(true)
+        assert fetched("m", p).0 == .Some(.Net(.Offline)) && Script.asked().len() == 3
+    }
+}
+
+test "a large file arrives however often it is cut off, as long as it gets further" {
+    provide { Stage, std.sys.MemFs } {
+        let bytes = code("one", 1_000_000)
+        let l = layer_of("a", bytes)
+        Script.put(home_of("a"), Page { body: bytes.clone(), cut_after: 70_000 })
+        let began = std.sys.Clock.now()
+        assert fetched("m", plan_for([l.clone()])).0 is .None
+        assert Script.asked().len() == 15 && (std.sys.Clock.now() - began) / 1_000_000 < 10_000
+        assert std.sys.Fs.read(l.path("m"))? == bytes
     }
 }
 
