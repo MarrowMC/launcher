@@ -42,6 +42,23 @@ test "a mistake in one of several mods names the folder it is in" {
     }
 }
 
+test "a mistake that names the mod's own folder is read like one that names the copies" {
+    provide { std.sys.MemFs } {
+        // Marrow after 0.3.23 says where the file really is.
+        let deep = Made { dir: "C:/My mods/coords", ..coords() }
+        for m in [coords(), deep] {
+            let said = REAL.replace("mods/coords/", "${m.dir}/")
+            let x = read_mistake(said, m)
+            assert x == Mistake { message: "expected `u64`, found `str`", file: "lib.blood", line: 6, whole: said }
+            let word = read_mistake("blood build x failed (exit 1): [load] rejected unbound_name: treu (${m.dir}/gui/a.blood) at ${m.dir}/gui/a.blood:7:5\n --> ${m.dir}/gui/a.blood:7:5", m)
+            assert word.message == "there is nothing called `treu`" && word.file == "gui/a.blood" && word.line == 7
+        }
+        save("w/mods/fast-chunks/lib.blood", "x", 1)?
+        let one = read_mistake("blood build x failed (exit 1): [check] rejected a: b at w/mods/fast-chunks/lib.blood:2:1", vessel())
+        assert one.file == "mods/fast-chunks/lib.blood" && one.line == 2 && one.message == "a: b"
+    }
+}
+
 test "a mistake in a manifest names it" {
     provide { std.sys.MemFs } {
         let x = read_mistake("C:\\work\\coords/marrow.blood: unknown Mod field 'nme' at line 3 (valid: id, name)", coords())
