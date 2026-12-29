@@ -256,13 +256,22 @@ priv fn data_protected_lists() -> (Vec<str>, Vec<str>) needs { Native, std.sys.E
     (exact, trees)
 }
 
-priv fn read_existing_home(dir: str) -> str needs { Native, std.sys.Fs } {
-    let path = win_join(dir, HOME_FILE)
-    if is_reparse(path) { return "" }
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path.replace("\\", "/"), HOME_MAX) ?? return ""
+/// The folder that the installed Marrow's `.marrow-home` names, or `""` when there is no such file or
+/// nothing in it that the launcher would use either. One that is there and cannot be read right now
+/// is an error: the update replaces it, and nobody would know where the files are.
+priv fn read_existing_home(dir: str) -> Result<str, str> needs { std.sys.Fs } {
+    let path = win_join(dir, HOME_FILE).replace("\\", "/")
+    let bytes = try {
+        let about = std.sys.Fs.lstat(path)?
+        if !(about.kind is .File) || about.len > HOME_MAX { return .Ok("") }
+        std.sys.Fs.read_regular_bounded_nofollow(path, HOME_MAX)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Ok("")
+        std.sys.IoError { .. } => return .Err("Could not read ${win_join(dir, HOME_FILE)}, which says where your game files are. Nothing was changed. Close other programs and try again.")
+    }
     let text = (bytes.to_str() ?? "").trim().clone()
     let norm = normalize_win_path(text)
-    if is_valid_local_win_dir(norm) && !is_drive_root(norm) { norm } else { "" }
+    .Ok(if is_valid_local_win_dir(norm) && !is_drive_root(norm) { norm } else { "" })
 }
 
 priv fn join_lines(items: Vec<str>) -> str {
@@ -460,7 +469,10 @@ priv fn resolve_data_target(opts: Options, dir: str, def_data: str) -> Result<st
     let raw_data = if !opts.data_dir.is_empty() {
         opts.data_dir.clone()
     } else if is_existing_install(dir) {
-        existing_data_dir(read_existing_home(dir), def_data)
+        match read_existing_home(dir) {
+            .Ok(pointer) => existing_data_dir(pointer, def_data)
+            .Err(why) => return .Err(why)
+        }
     } else {
         default_data_dir(dir, def_data)
     }
