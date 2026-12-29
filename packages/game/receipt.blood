@@ -18,7 +18,7 @@ pub struct Receipt {
 priv const MARK: u32 = 0x3152_574du32
 priv const RECEIPT_MAX: u64 = 67_108_864
 
-priv fn put_text(mut w: std.bytes.Writer, text: str) {
+priv fn put_text(mut w: Vec<u8>, text: str) {
     w.push_u16_le(text.len().to_u16())
     w.push_bytes(text)
 }
@@ -32,7 +32,7 @@ priv fn take_text(mut r: std.bytes.Reader) -> Option<str> {
 
 /// As it is written to disk, with a checksum at the end.
 pub fn Receipt.encode(r: Receipt) -> Vec<u8> {
-    let w = std.bytes.Writer.new()
+    let w = Vec.new<u8>()
     w.push_u32_le(MARK)
     put_text(mut w, r.java)
     w.push_u32_le(r.folders.len().to_u32())
@@ -48,7 +48,7 @@ pub fn Receipt.encode(r: Receipt) -> Vec<u8> {
     }
     let sum = std.hash.crc32(w.view_of())
     w.push_u32_le(sum)
-    std.bytes.Writer.into_vec(move w)
+    move w
 }
 
 /// Reads what `encode` wrote. Nothing if it is damaged or of another format.
