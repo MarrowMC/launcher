@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds the launcher as players on macOS (Apple Silicon) get it: Marrow.app inside the output
-# folder, plus two archives beside it:
+# folder, plus three files beside it:
+#   <to>.dmg      disk image with Marrow.app and an Applications symlink
 #   <to>.app.zip  rooted at Marrow.app/ for direct download and install
 #   <to>.zip      rooted at Contents/ for in-place self-update
 set -euo pipefail
@@ -124,9 +125,15 @@ fi
 codesign --force --deep -s - "$app"
 codesign --verify --deep --strict "$app"
 
-rm -f -- "$to.app.zip" "$to.zip"
+rm -f -- "$to.app.zip" "$to.zip" "$to.dmg"
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$to.app.zip"
 (cd "$app" && zip -q -r -9 -X "$to.zip" Contents)
 
+dmg_stage="$icon_tmp/dmg"
+mkdir -p "$dmg_stage"
+ditto --norsrc --noextattr --noqtn "$app" "$dmg_stage/Marrow.app"
+ln -s /Applications "$dmg_stage/Applications"
+hdiutil create -volname "Marrow Launcher" -srcfolder "$dmg_stage" -ov -format UDZO -imagekey zlib-level=9 "$to.dmg" >/dev/null
+
 echo "$(du -sh -- "$app" | cut -f1) in $(find "$app" -type f | wc -l | tr -d ' ') files at $app"
-echo "archives: $to.app.zip and $to.zip"
+echo "archives: $to.dmg, $to.app.zip and $to.zip"
