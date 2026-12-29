@@ -137,7 +137,7 @@ priv fn pack_id(s: State) -> str {
 
 /// Has the system's own window ask for a folder or a file. There is one such window at a time.
 priv fn State.choose_by(mut s: State, move how: Errand) {
-    if s.choosing || s.errands.any({ e => e is .Choose | .ChoosePack | .ChoosePicture }) { return }
+    if s.choosing || s.errands.any({ e => e is .Choose | .ChoosePack | .ChoosePicture | .ChooseStorage }) { return }
     s.choosing = true
     s.errands.push(move how)
 }
@@ -795,6 +795,18 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             say(mut s, mut cmds, "Making the server.")
         }
         .OpenFolder => s.errands.push(.Reveal(s.folder.clone()))
+        .ChangeFolder => {
+            if s.home_from_env {
+                say(mut s, mut cmds, "Your files folder is set by MARROW_HOME.")
+            } else if s.playing is .Some(_) {
+                say(mut s, mut cmds, "Close Minecraft before changing where Marrow keeps your files.")
+            } else if !s.coming.is_empty() || s.ahead is .Some(_) {
+                say(mut s, mut cmds, "Wait for downloads to finish before changing where Marrow keeps your files.")
+            } else if !s.moving_folder && !s.choosing {
+                s.moving_folder = true
+                s.choose_by(.ChooseStorage)
+            }
+        }
         .Feedback(kind) => {
             if s.too_soon() { return }
             s.be_steady(mut cmds)

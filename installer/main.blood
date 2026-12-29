@@ -24,6 +24,7 @@ priv const FINISH_CLOSE_MS: u32 = 5_000
 priv const WAIT_PARENT_MS: u32 = 30_000
 priv const NAP_NS: u64 = 100_000_000
 priv const MARKER_MAX: u64 = 256
+priv const HOME_MAX: u64 = 1024
 
 /// The Win32 side in `native/setup_win.c`. Every call is gated on `std.os.target() is .Windows`.
 pub shareable extern service Native {
@@ -45,6 +46,7 @@ pub shareable extern service Native {
     priv fn launch(exe: [u8], cwd: [u8]) -> u32 = "marrow_setup_launch"
     priv fn spawn_uninstall_finish(dir: [u8]) -> u32 = "marrow_setup_spawn_uninstall_finish"
     priv fn sweep_temp_helpers() = "marrow_setup_sweep_temp_helpers"
+    priv fn welcome(ver: [u8], init_dir: [u8], def_install: [u8], def_data: [u8], explicit_data: [u8], exact_nl: [u8], trees_nl: [u8], desktop_default: u32, mut out_dir: [u8], mut out_desktop: u32) -> u64 = "marrow_setup_welcome"
     priv fn wizard_start(ver: [u8], dir: [u8], is_update: u32, desktop_default: u32, mut out_desktop: u32) -> u32 = "marrow_setup_wizard_start"
     priv fn wizard_finish(ok: u32, err: [u8]) -> u32 = "marrow_setup_wizard_finish"
     priv fn confirm_uninstall(dir: [u8]) -> u32 = "marrow_setup_confirm_uninstall"
@@ -213,6 +215,82 @@ priv fn default_install_dir() -> Option<str> needs { Native } {
     .Some(win_join(base, "Marrow"))
 }
 
+priv fn default_data_folder() -> str needs { Native, std.sys.Env } {
+    let local = get_known_folder(KF_LOCAL_APPDATA)
+    let base = if !local.is_empty() { local } else { std.sys.Env.var_non_empty("LOCALAPPDATA") ?? "" }
+    if base.is_empty() { return "" }
+    normalize_win_path(win_join(base, "marrow"))
+}
+
+priv fn data_protected_lists() -> (Vec<str>, Vec<str>) needs { Native, std.sys.Env } {
+    let exact: Vec<str> = []
+    let trees: Vec<str> = []
+    let local = get_known_folder(KF_LOCAL_APPDATA)
+    let profile = get_known_folder(KF_PROFILE)
+    let user_progs = get_known_folder(KF_USER_PROGRAMS)
+    let win_dir = get_known_folder(KF_WINDOWS)
+
+    for k in [KF_USER_PROGRAMS, KF_LOCAL_APPDATA, KF_ROAMING_APPDATA, KF_PROFILE, KF_DESKTOP, KF_DOCUMENTS, KF_DOWNLOADS, KF_PROGRAM_FILES, KF_PROGRAM_FILES_X86, KF_TEMP] {
+        push_protected(mut exact, get_known_folder(k))
+    }
+    push_protected(mut exact, user_progs)
+    if !local.is_empty() {
+        push_protected(mut exact, win_join(local, "Programs"))
+    }
+    if !profile.is_empty() {
+        push_protected(mut exact, win_join(profile, "Desktop"))
+        push_protected(mut exact, win_join(profile, "Documents"))
+        push_protected(mut exact, win_join(profile, "Downloads"))
+        if win_parent(profile) is .Some(users_dir) { push_protected(mut exact, users_dir) }
+    }
+    push_protected(mut trees, win_dir)
+
+    for name in ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "TEMP", "TMP"] {
+        if std.sys.Env.var_non_empty(name) is .Some(v) {
+            push_protected(mut exact, v)
+        }
+    }
+    if std.sys.Env.var_non_empty("SystemRoot") is .Some(v) {
+        push_protected(mut trees, v)
+    }
+    (exact, trees)
+}
+
+priv fn read_existing_home(dir: str) -> str needs { Native, std.sys.Fs } {
+    let path = win_join(dir, HOME_FILE)
+    if is_reparse(path) { return "" }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path.replace("\\", "/"), HOME_MAX) ?? return ""
+    let text = (bytes.to_str() ?? "").trim().clone()
+    let norm = normalize_win_path(text)
+    if is_valid_local_win_dir(norm) && !is_drive_root(norm) { norm } else { "" }
+}
+
+priv fn join_lines(items: Vec<str>) -> str {
+    let out = ""
+    for item in items {
+        if item.trim().is_empty() { continue }
+        if !out.is_empty() { out.push("\n") }
+        out.push(item)
+    }
+    move out
+}
+
+/// Updates `<def_data>/storage.json` only if it already exists, so an earlier Settings override
+/// does not silently shadow the data folder chosen for this install.
+priv fn sync_existing_storage_pointer(def_data: str, data_dir: str) needs { Native, std.sys.Fs } {
+    if def_data.is_empty() { return }
+    let ptr = win_join(def_data, "storage.json")
+    if is_reparse(ptr) || !path_exists(ptr) { return }
+    let unix_ptr = ptr.replace("\\", "/")
+    if !needs_home_pointer(data_dir, def_data) {
+        std.sys.Fs.remove(unix_ptr) ?? ()
+        return
+    }
+    let clean = data_dir.replace("\\", "/")
+    let body = "{\"dir\":${std.json.encode(clean)}}\n"
+    let _ = try { std.sys.Fs.write_durable(unix_ptr, std.bytes.of_str(body), .Stable)?; true } catch { std.sys.IoError { .. } => false }
+}
+
 priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists(path) ?? false
 }
@@ -248,7 +326,7 @@ priv fn flaw_text(f: renew.Flaw) -> str {
     }
 }
 
-priv fn install_into(dir: str, version: str, desktop_shortcut: bool) -> Result<(), str> needs { Native, std.sys.Fs, std.sys.Clock } {
+priv fn install_into(dir: str, data_dir: str, def_data: str, version: str, desktop_shortcut: bool, register_app: bool) -> Result<(), str> needs { Native, std.sys.Fs, std.sys.Clock } {
     if !(std.os.target() is .Windows) { return .Err("Windows only.") }
     if Native.has_resource(RES_ZIP) == 0 || Native.has_resource(RES_UNINSTALL) == 0 {
         return .Err("This installer does not contain the Marrow Launcher payload.")
@@ -260,6 +338,10 @@ priv fn install_into(dir: str, version: str, desktop_shortcut: bool) -> Result<(
     // Check before `path_exists` so dangling symlinks and junctions are rejected too.
     if is_reparse(dir) {
         return .Err("Refusing to install into a symbolic link or junction.")
+    }
+    let write_home = needs_home_pointer(data_dir, def_data)
+    if write_home && is_reparse(data_dir) {
+        return .Err("Refusing to store game files in a symbolic link or junction.")
     }
     let existed = path_exists(dir)
     if existed {
@@ -277,6 +359,12 @@ priv fn install_into(dir: str, version: str, desktop_shortcut: bool) -> Result<(
     }
     std.sys.Fs.make_dir_all(parent) catch {
         std.sys.IoError { .. } => return .Err("Could not create the parent folder ${parent}.")
+    }
+
+    if write_home {
+        std.sys.Fs.make_dir_all(data_dir.replace("\\", "/")) catch {
+            std.sys.IoError { .. } => return .Err("Could not create the game files folder ${data_dir}.")
+        }
     }
 
     let pid = Native.pid()
@@ -323,6 +411,18 @@ priv fn install_into(dir: str, version: str, desktop_shortcut: bool) -> Result<(
         return .Err("Could not write the install marker file.")
     }
 
+    if write_home {
+        let home_dst = win_join(stage, HOME_FILE)
+        let pointed = try {
+            std.sys.Fs.write_durable(home_dst.replace("\\", "/"), std.bytes.of_str("${data_dir}\n"), .Stable)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !pointed {
+            let _ = remove_tree_now(stage)
+            return .Err("Could not write the game files location pointer.")
+        }
+    }
+
     let kb64 = Native.dir_size_kb(stage)
     let size_kb: u32 = if kb64 > 0xffff_ffffu64 { 0xffff_ffffu32 } else { kb64.to_u32() }
 
@@ -344,20 +444,60 @@ priv fn install_into(dir: str, version: str, desktop_shortcut: bool) -> Result<(
         }
     }
 
-    if Native.register(dir, version, size_kb, if desktop_shortcut { 1u32 } else { 0u32 }) == 0 {
-        return .Err("Files were installed, but Windows shortcuts or uninstall registration failed.")
+    if register_app {
+        sync_existing_storage_pointer(def_data, data_dir)
+        if Native.register(dir, version, size_kb, if desktop_shortcut { 1u32 } else { 0u32 }) == 0 {
+            return .Err("Files were installed, but Windows shortcuts or uninstall registration failed.")
+        }
     }
     Native.sweep_temp_helpers()
     .Ok(())
 }
 
-priv fn run_install(opts: Options, exact: Vec<str>, trees: Vec<str>) -> u8 needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    if !(std.os.target() is .Windows) { return 1 }
-    let requested = if opts.dir.is_empty() {
-        default_install_dir() ?? ""
+priv fn resolve_data_target(opts: Options, dir: str, def_data: str) -> Result<str, str> needs { Native, std.sys.Fs, std.sys.Env } {
+    let raw_data = if !opts.data_dir.is_empty() {
+        opts.data_dir.clone()
     } else {
-        opts.dir.clone()
+        let existing = if is_existing_install(dir) { read_existing_home(dir) } else { "" }
+        if !existing.is_empty() { existing } else { default_data_dir(dir, def_data) }
     }
+    if raw_data.is_empty() { return .Ok("") }
+    if is_reparse(raw_data) {
+        return .Err("Refusing to store game files in a symbolic link or junction: ${raw_data}")
+    }
+    let canon = normalize_win_path(get_full_path(raw_data))
+    let (data_exact, data_trees) = data_protected_lists()
+    if canon.is_empty() || !is_valid_data_dir(canon, dir, data_exact, data_trees) || is_protected_os(canon, data_exact, data_trees) {
+        return .Err("Refusing to store game files in a protected or invalid folder: ${raw_data}")
+    }
+    if is_inside_os(canon, dir) || is_inside_os(dir, canon) {
+        return .Err("The game files folder cannot overlap the install folder.")
+    }
+    .Ok(canon)
+}
+
+priv fn run_install(opts: Options, exact: Vec<str>, trees: Vec<str>) -> u8 needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    if !(std.os.target() is .Windows) { return 1 }
+    let def_install = default_install_dir() ?? ""
+    let def_data = default_data_folder()
+    let initial = if opts.dir.is_empty() { def_install.clone() } else { opts.dir.clone() }
+    let version = get_version()
+    let shown_ver = if version.is_empty() { "0.0.0" } else { version }
+
+    let requested = initial.clone()
+    let desktop_chosen = opts.desktop_shortcut
+
+    if !opts.silent {
+        let out_dir = make_buf(2048)
+        let desktop_flag: u32 = 1u32
+        let exact_nl = join_lines(exact)
+        let trees_nl = join_lines(trees)
+        let n = Native.welcome(shown_ver, initial, def_install, def_data, opts.data_dir, exact_nl, trees_nl, 1u32, mut out_dir, mut desktop_flag)
+        if n == 0 { return 2 }
+        requested = decode_buf(out_dir, n)
+        desktop_chosen = desktop_flag != 0 || opts.desktop_shortcut
+    }
+
     if !requested.is_empty() && is_reparse(requested) {
         report_error(opts.silent, "Couldn't install Marrow Launcher", "Refusing to install into a symbolic link or junction: ${requested}")
         return 1
@@ -368,12 +508,17 @@ priv fn run_install(opts: Options, exact: Vec<str>, trees: Vec<str>) -> u8 needs
         report_error(opts.silent, "Couldn't install Marrow Launcher", "Refusing to install into a protected or invalid folder: ${shown}")
         return 1
     }
-    let version = get_version()
-    let shown_ver = if version.is_empty() { "0.0.0" } else { version }
+    let data_dir = match resolve_data_target(opts, dir, def_data) {
+        .Ok(d) => d
+        .Err(msg) => {
+            report_error(opts.silent, "Couldn't install Marrow Launcher", msg)
+            return 1
+        }
+    }
     let is_update = is_existing_install(dir)
 
     if opts.silent {
-        match install_into(dir, shown_ver, opts.desktop_shortcut) {
+        match install_into(dir, data_dir, def_data, shown_ver, desktop_chosen, !opts.no_register) {
             .Ok(_) => {
                 if opts.launch {
                     let _ = Native.launch(win_join(dir, "Marrow.exe"), dir)
@@ -386,10 +531,10 @@ priv fn run_install(opts: Options, exact: Vec<str>, trees: Vec<str>) -> u8 needs
             }
         }
     } else {
-        let desktop: u32 = 1u32
-        let go = Native.wizard_start(shown_ver, dir, if is_update { 1u32 } else { 0u32 }, 1u32, mut desktop)
+        let desktop_out: u32 = if desktop_chosen { 1u32 } else { 0u32 }
+        let go = Native.wizard_start(shown_ver, dir, if is_update { 1u32 } else { 0u32 }, desktop_out, mut desktop_out)
         if go == 0 { return 2 }
-        let outcome = install_into(dir, shown_ver, desktop != 0 || opts.desktop_shortcut)
+        let outcome = install_into(dir, data_dir, def_data, shown_ver, desktop_chosen, !opts.no_register)
         let after = match outcome {
             .Ok(_) => Native.wizard_finish(1u32, "")
             .Err(msg) => Native.wizard_finish(0u32, msg)

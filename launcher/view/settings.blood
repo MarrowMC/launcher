@@ -49,7 +49,11 @@ priv fn settings_page(mut v: ui.View<Msg>, s: State, k: Kit) {
             // Its line is always there, so nothing below it moves when it is pressed.
             let unused = s.idle_bytes()
             setting(mut v, "spare", "Unused cache", s.unused_words(), k) { mut v => if unused > 0 { press(mut v, "tidy", "Clear", .Hug, KEY_H, k.quiet, .Tidy) } }
-            setting(mut v, "folder", "Your files", own_folder(s), k, { mut v => press(mut v, "open", "Open folder", .Hug, KEY_H, k.quiet, .OpenFolder) }, true)
+            let folder_how = if s.moving_folder { "Moving your files..." } else { own_folder(s) }
+            setting(mut v, "folder", "Your files", folder_how, k, { mut v =>
+                if !s.home_from_env && !s.moving_folder { press(mut v, "change", "Change folder", .Hug, KEY_H, k.quiet, .ChangeFolder) }
+                press(mut v, "open", "Open folder", .Hug, KEY_H, k.quiet, .OpenFolder)
+            }, !s.moving_folder)
             renewal_rows(mut v, s, k)
             setting(mut v, "feedback", "Feedback", "Opens a form on GitHub with your version and system filled in.", k) { mut v =>
                 press(mut v, "bug", "Report a bug", .Hug, KEY_H, k.quiet, .Feedback(.Bug))

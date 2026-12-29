@@ -47,15 +47,15 @@ priv const IN_PROCESS: u32 = 1u32
 priv const CANCELLED: i32 = -2_147_023_673i32
 priv const FOLDER_LEN_MAX: u64 = 4_096
 
-/// What to choose: the folder a mod is in, a shader pack, or the picture of a shared pack.
-@derive(Copy, Eq, Show) pub enum Sought { Folder, ShaderPack, Picture }
+/// What to choose: a mod folder, Marrow's storage folder, a shader pack, or a shared pack picture.
+@derive(Copy, Eq, Show) pub enum Sought { Folder, Storage, ShaderPack, Picture }
 
-priv fn Sought.title(w: Sought) -> str { match w { .Folder => "Choose the folder your mod is in", .ShaderPack => "Import a shader pack", .Picture => "Choose the picture of a pack" } }
-priv fn Sought.key(w: Sought) -> str { match w { .Folder => "Add folder", .ShaderPack => "Import", .Picture => "Open picture" } }
+priv fn Sought.title(w: Sought) -> str { match w { .Folder => "Choose the folder your mod is in", .Storage => "Choose where Marrow keeps your files", .ShaderPack => "Import a shader pack", .Picture => "Choose the picture of a pack" } }
+priv fn Sought.key(w: Sought) -> str { match w { .Folder => "Add folder", .Storage => "Select folder", .ShaderPack => "Import", .Picture => "Open picture" } }
 /// The only files the window shows, in words.
-pub fn Sought.kind(w: Sought) -> str { match w { .Folder => "", .ShaderPack => "Shader packs (*.zip)", .Picture => "Pictures (*.png)" } }
+pub fn Sought.kind(w: Sought) -> str { match w { .Folder | .Storage => "", .ShaderPack => "Shader packs (*.zip)", .Picture => "Pictures (*.png)" } }
 /// The same as a pattern.
-pub fn Sought.files(w: Sought) -> str { match w { .Folder => "", .ShaderPack => "*.zip", .Picture => "*.png" } }
+pub fn Sought.files(w: Sought) -> str { match w { .Folder | .Storage => "", .ShaderPack => "*.zip", .Picture => "*.png" } }
 
 /// The most folders of a player's own that are kept in `launcher.json`.
 pub const FOLDERS_KEPT: u64 = 64
@@ -140,8 +140,9 @@ priv fn choose_here(what: Sought) -> Chosen needs { Chooser } {
     defer release_com(box)
     let (f_how, f_title, f_key, f_show, f_result) = (slot(box, AT_SET_HOW), slot(box, AT_SET_TITLE), slot(box, AT_SET_KEY), slot(box, AT_SHOW), slot(box, AT_RESULT))
     if f_how == 0 || f_title == 0 || f_key == 0 || f_show == 0 || f_result == 0 { return .NoWindow }
-    if Chooser.set_how(f_how, box, if what is .Folder { FOLDERS_ONLY } else { ONE_FILE }) != 0i32 { return .NoWindow }
-    if !(what is .Folder) { kinds = only_files(box, what) }
+    let is_folder = what is .Folder | .Storage
+    if Chooser.set_how(f_how, box, if is_folder { FOLDERS_ONLY } else { ONE_FILE }) != 0i32 { return .NoWindow }
+    if !is_folder { kinds = only_files(box, what) }
     let title = wide_words(what.title())
     let ok = wide_words(what.key())
     let _ = Chooser.set_words(f_title, box, title.view_of())
@@ -194,10 +195,10 @@ pub fn choose(what: Sought) -> Chosen needs { Chooser, std.sys.Process } {
     let mac = std.os.target() is .MacOs
     let title = what.title()
     let ways: Vec<Vec<str>> = match (what, mac) {
-        (.Folder, true) => [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose folder with prompt (item 1 of argv))", "-e", "end run", "--", title]]
+        (.Folder | .Storage, true) => [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose folder with prompt (item 1 of argv))", "-e", "end run", "--", title]]
         (.ShaderPack, true) => [mac_file("{\"public.zip-archive\", \"zip\"}", title)]
         (.Picture, true) => [mac_file("{\"public.png\", \"png\"}", title)]
-        (.Folder, false) => [["zenity", "--file-selection", "--directory", "--title=${title}"], ["kdialog", "--title", title, "--getexistingdirectory"]]
+        (.Folder | .Storage, false) => [["zenity", "--file-selection", "--directory", "--title=${title}"], ["kdialog", "--title", title, "--getexistingdirectory"]]
         (_, false) => [["zenity", "--file-selection", "--file-filter=${what.kind()} | ${what.files()}", "--title=${title}"], ["kdialog", "--title", title, "--getopenfilename", ".", what.files()]]
     }
     for way in ways {
