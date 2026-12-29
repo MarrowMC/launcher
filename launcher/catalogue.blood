@@ -283,6 +283,31 @@ priv fn rank(line: str, terms: Vec<str>) -> Option<u64> {
     .Some(best)
 }
 
+/// Match every word's initial, ignoring a trailing version number such as the 2 in Refined Storage 2.
+priv fn initials(line: str, term: str) -> bool {
+    if term.len() < 2 || line.is_empty() || term.byte(0) != line.byte(0) { return false }
+    let at: u64 = 0
+    let start = true
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b == '\n' { break }
+        if b == ' ' || b == '-' { start = true; continue }
+        if !start { continue }
+        start = false
+        if at == term.len() {
+            for j in i..line.len() {
+                let digit = line.byte(j)
+                if digit == '\n' { break }
+                if digit < '0' || digit > '9' { return false }
+            }
+            return true
+        }
+        if b < 'a' || b > 'z' || term.byte(at) != b { return false }
+        at += 1
+    }
+    at == term.len()
+}
+
 /// Fills `out` with matching entry indices, best first. Ties keep the catalogue's order.
 pub fn Catalogue.search(c: Catalogue, query: str, mut out: Vec<u64>) {
     out.clear()
@@ -292,12 +317,15 @@ pub fn Catalogue.search(c: Catalogue, query: str, mut out: Vec<u64>) {
         for i in 0..c.entries.len() { out.push(i) }
         return
     }
-    let later: [Vec<u64>; 3] = [[], [], []]
+    let later: [Vec<u64>; 4] = [[], [], [], []]
     for i in 0..c.lines.len() {
         match rank(c.lines[i], terms) {
             .Some(0) => out.push(i)
-            .Some(r) => later[r - 1].push(i)
-            .None => {}
+            .Some(r) if r < 3 => later[r - 1].push(i)
+            other => {
+                if terms.len() == 1 && initials(c.lines[i], terms[0]) { later[2].push(i) }
+                else if other is .Some(_) { later[3].push(i) }
+            }
         }
     }
     for bucket in later { for i in bucket { out.push(i) } }

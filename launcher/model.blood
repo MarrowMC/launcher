@@ -108,6 +108,7 @@ pub enum Msg {
     /// Wheel travel over the page's list, in points.
     Scroll(f32)
     Step(i64)
+    PageBy(i64)
     AddPointed
     /// Adds by catalogue index, from anywhere.
     AddEntry(u64)
@@ -922,7 +923,7 @@ pub fn State.enter(mut s: State, to: Page) {
             s.seek_made()
             s.repile(true)
             // A pack may have been made or deleted since.
-            if s.found_for != s.game() { s.refind() } else if s.only_here { s.refind_there(); s.show_found() } else { s.show_found() }
+            if s.found_for != s.game() { s.refind() } else if s.only_here { s.refind_there() } else { s.show_found() }
         }
         .Home => if s.at is .Some(ix) { s.play_pack(ix) }
         .Packs => {
@@ -971,7 +972,12 @@ pub fn State.renew(mut s: State, fresh: Vec<Entry>) {
     s.turns = move kept_turns
     let keep_turn = s.turn
     s.page = moved_page(was, s.catalogue, s.page) ?? .Browse
-    s.refind_there()
+    let selected: Option<u64> = .None
+    if s.moved && s.cursor < s.found.len() {
+        let e = was.entries[s.found[s.cursor]]
+        selected = s.catalogue.find(e.id, e.pack)
+    }
+    s.restore_results(selected)
     if (s.page is .Pack || s.page is .Home) && s.at is .Some(ix) { s.look_over(ix); s.remod(true) }
     if s.page is .Packs { s.reshelve(true) }
     let page = s.page
@@ -1220,7 +1226,39 @@ pub fn State.results_seen(s: State) -> (u64, u64) {
 
 /// The Browse result Enter will open.
 pub fn State.to_open(s: State) -> Option<u64> {
-    if s.moved && !s.added_now { s.found.get_cloned(s.cursor) } else { .None }
+    if s.moved && !s.added_now && !s.into && s.in_view() { s.found.get_cloned(s.cursor) } else { .None }
+}
+
+priv fn State.in_view(s: State) -> bool {
+    if s.cursor >= s.found.len() { return false }
+    let row = s.lead() + s.cursor / s.across()
+    let top = s.list.rows.top(row)
+    top < s.list.offset() + s.list.view && top + s.list.rows.height(row) > s.list.offset()
+}
+
+/// Arrow keys re-enter at a visible row. The list's overscan includes hidden rows.
+pub fn State.step_result(mut s: State, by: i64, page: bool) {
+    if s.found.is_empty() { return }
+    let n = s.across()
+    let last = s.found.len() - 1
+    let height = ui.engine.units(if s.sort is .Shaders { card_row_h(s.win) } else { ENTRY_H })
+    let rows = std.num.max(1i64, s.list.view / height)
+    let start = s.list.offset() - s.list.rows.top(s.lead())
+    let first = (std.num.max(0i64, start + height - 1) / height).to_u64()
+    let bottom = (std.num.max(0i64, start + s.list.view - height) / height).to_u64()
+    let visible = s.in_view()
+    if page {
+        let base = if visible { s.cursor } else { first * n }
+        s.cursor = std.num.clamp(base.to_i64() + by * rows * n.to_i64(), 0, last.to_i64()).to_u64()
+    } else if !visible && by != 0 {
+        let row = if by > 0 { first } else { bottom }
+        s.cursor = std.num.min(last, row * n + s.cursor % n)
+    } else if s.moved {
+        s.cursor = std.num.clamp(s.cursor.to_i64() + by, 0, last.to_i64()).to_u64()
+    }
+    s.moved = true
+    s.reveal()
+    s.show_found()
 }
 
 /// Asks for the pictures on screen.
@@ -1238,12 +1276,22 @@ pub fn State.show_sort(mut s: State, sort: Sort) {
 
 /// Runs the search again under somebody who looks at what it found, so it stays where it is.
 pub fn State.refind_there(mut s: State) {
+    let selected: Option<u64> = if s.moved { s.found.get_cloned(s.cursor) } else { .None }
+    s.restore_results(selected)
+}
+
+priv fn State.restore_results(mut s: State, selected: Option<u64>) {
     let at = s.list.offset()
-    let (cursor, chosen) = (s.cursor, s.moved)
-    s.refind()
+    let follow = s.moved && s.in_view()
+    s.find_results()
     let _ = s.list.scroll_to(at)
-    s.cursor = std.num.min(cursor, if s.found.is_empty() { 0 } else { s.found.len() - 1 })
-    s.moved = chosen
+    s.moved = false
+    if selected is .Some(entry) && s.found.find_index({ i => i == entry }) is .Some(i) {
+        s.cursor = i
+        s.moved = true
+        if follow { s.reveal() }
+    }
+    s.show_found()
 }
 
 /// Looks again for what the player types, among all there is, and returns to the first of each.
@@ -1403,6 +1451,11 @@ pub fn State.remod(mut s: State, keep: bool) {
 /// Runs the search again and returns to its first result. Mods that do not run on the pack's
 /// Minecraft go last, and without a search so does what nobody can have yet.
 pub fn State.refind(mut s: State) {
+    s.find_results()
+    s.show_found()
+}
+
+priv fn State.find_results(mut s: State) {
     s.laid += 1
     s.catalogue.search(s.search.value, mut s.found)
     s.kinds = [0, 0, 0, 0, 0, 0, 0, 0]
@@ -1446,7 +1499,6 @@ pub fn State.refind(mut s: State) {
     s.list = s.result_rows()
     s.cursor = 0
     s.moved = !s.search.value.is_empty()
-    s.show_found()
 }
 
 /// What was found, in the order of the names people read. The registry goes by ids, which can start

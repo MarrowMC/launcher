@@ -122,6 +122,7 @@ priv fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, a
         if wide(s.win) && !e.version().is_empty() { v.text("version", e.version(), k.small) }
         row_key(mut v, s, entry, k)
     }
+    v.describe(if on { ui.SELECTED } else { 0u8 }, e.name)
     heed(mut v, k.focus, v.scope_id().child("entry"))
 }
 
@@ -180,6 +181,7 @@ priv fn pick(mut v: ui.View<Msg>, key: str, words: str, n: Option<u64>, on: bool
         v.space()
         if n is .Some(count) && !none { v.text("n", "${count}", k.small) }
     }
+    v.describe(if on { ui.SELECTED } else { 0u8 }, words)
     heed(mut v, k.focus, v.scope_id().child(key))
 }
 
@@ -287,15 +289,26 @@ priv fn here_key(mut v: ui.View<Msg>, s: State, k: Kit) {
         mark(mut v, "mark", if on { .Check } else { .Get }, ink)
         v.text("words", "Downloaded", words)
     }
+    v.describe(if on { ui.CHECKED } else { 0u8 }, "Downloaded")
     heed(mut v, k.focus, v.scope_id().child("here"))
+}
+
+priv fn search_keys(s: State) -> str {
+    if s.focus != search_id() { return "" }
+    let entry = s.to_open() ?? return ""
+    let open = if std.os.macos() { "Return to open" } else { "Enter to open" }
+    let position = "${s.cursor + 1} of ${s.found.len()}"
+    if !wide(s.win) || !(s.standing(entry) is .Add) || s.catalogue.entries[entry].pack { return "${position}    ${open}" }
+    let add = if std.os.macos() { "Cmd+Return" } else { "Ctrl+Enter" }
+    "${position}    ${open}    ${add} to add"
 }
 
 priv fn browse(mut v: ui.View<Msg>, s: State, k: Kit) {
     let row = s.across().to_i64()
     v.key(.Down, ui.Mods {}, .Step(row))
     v.key(.Up, ui.Mods {}, .Step(-row))
-    v.key(.PageDown, ui.Mods {}, .Step(6 * row))
-    v.key(.PageUp, ui.Mods {}, .Step(-6 * row))
+    v.key(.PageDown, ui.Mods {}, .PageBy(1))
+    v.key(.PageUp, ui.Mods {}, .PageBy(-1))
     // Once there are words, these two move about in them.
     if row > 1 && s.search.value.is_empty() {
         v.key(.Right, ui.Mods {}, .Step(1))
@@ -311,8 +324,7 @@ priv fn browse(mut v: ui.View<Msg>, s: State, k: Kit) {
         // All of the player's own is here anyway.
         let tail: f32 = if s.sort is .Local { 0.0 } else { HERE_W }
         v.stack("line", ui.Box { h: .Fixed(PLAY_H) }) { mut v =>
-            let opens = s.focus == search_id() && s.to_open().is_some()
-            let shortcut = if !opens { "" } else if std.os.macos() { "Return to open" } else { "Enter to open" }
+            let shortcut = search_keys(s)
             finder(mut v, "find", "search", match s.sort { .Mods => "Search mods", .Packs => "Search packs", .Shaders => "Search shaders", .Local => "Search local mods" }, .Search, s.search, .Fill, PLAY_H, k, { move c => .Search(move c) }, if s.hushed { .Some(.Search) } else { .None }, tail, row, shortcut)
             if tail > 0.0 { v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: LIP, right: 8.0, bottom: 0.0 } }) { mut v => here_key(mut v, s, k) } }
         }
