@@ -21,6 +21,7 @@ test "the one crimson reads on Play, at rest and under the pointer, and its mark
     assert l.marrow == ui.Color.from_rgb(0xb81d34, 1.0) && l.marrow_hover == ui.Color.from_rgb(0xcf253e, 1.0)
     assert measures(l.bone_hover, l.marrow, 5.78) && measures(l.bone_hover, l.marrow_hover, 4.73)
     assert contrast(l.bone_hover, l.marrow_press) > contrast(l.bone_hover, l.marrow)
+    assert contrast(l.soft, l.marrow_side) >= WORDS
     for ground in [l.canvas, l.rail, l.floor, l.row_hover, l.row_on, l.key, l.key_hover] { assert contrast(l.marrow_mark, ground) >= MARKS }
     assert measures(l.marrow_mark, l.key, 3.64)
 }
@@ -218,7 +219,7 @@ test "the history of a pack counts what is on, and ends its lines at a word" {
 /// The face the words of `id` are set in.
 priv fn face_of(w: ui.Scene<Msg>, id: ui.Id) -> u8 { match w.slab.v.decl.find(id) { .Some(n) => w.slab.v.decl.font[n.to_u64()].face, .None => 0u8 } }
 
-test "a code, a folder and what the compiler says are set in Geist Mono, and an update needs that face too" {
+test "a code, a folder and what the compiler says are set in Geist Mono" {
     let s = State.open(sample(), [], 1_000_000)
     s.page = .Account
     s.entering = .Some(Entering { way: .Code, step: .Some(.Code { code: "FJC4VQ2B", url: "https://www.microsoft.com/link" }) })
@@ -230,7 +231,6 @@ test "a code, a folder and what the compiler says are set in Geist Mono, and an 
     let x = plain_scene(s)
     let all = page_id().child("settings").child("all")
     assert face_of(x, all.child("folder").child("words").child("how")) == FACE_CODE && face_of(x, all.child("memory").child("words").child("how")) == FACE_TEXT
-    assert PARTS.any({ p => p == "fonts/GeistMono-Regular.ttf" })
     provide { std.sys.MemFs } {
         let data: Vec<u8> = [1u8]
         let wrote = try { std.sys.Fs.make_dir_all("/f")?; std.sys.Fs.write_atomic("/f/Geist-Regular.ttf", data.view_of())?; true } catch { std.sys.IoError { .. } => false }

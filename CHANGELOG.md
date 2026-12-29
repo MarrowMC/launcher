@@ -2,7 +2,7 @@
 
 What changed in the Marrow Launcher, newest first.
 
-## 2026-12-25 v0.0.1
+## 2026-12-29 v0.0.1
 
 The first version of the Marrow Launcher, to try out. It gets Minecraft `26.4.1`, Java and Marrow, keeps your packs, and starts the game.
 
@@ -17,7 +17,7 @@ The first version of the Marrow Launcher, to try out. It gets Minecraft `26.4.1`
 - **Worlds** of every pack are in one place, and you can copy in worlds from other launchers. Those are never changed.
 - **Sharing** a pack takes a link or a picture. Before you add one, you see every mod in it.
 - **Links** from marrowmc.com open in the launcher. You can turn that off in Settings.
-- **Updates** are looked for while the launcher is open, and go in when you close it.
+- **Updates** download in the background while the launcher is open. Press the red Update button in the top bar or in Settings to install and restart.
 - **Bugs and ideas** go to a form on GitHub, from Settings or right where a start failed. Your version and system are filled in, and after a crash the end of the log. Nobody else can read it until you submit the form.
 
 You need a Microsoft account that owns Minecraft: Java Edition.

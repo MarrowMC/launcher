@@ -30,7 +30,7 @@ enum { LEFT = 1, RIGHT = 2, TOP = 4, BOTTOM = 8 };
 typedef enum { ON_PAGE, ON_STRIP, ON_EDGE } Zone;
 
 static atomic_bool armed;
-static float strip_pt, key_pt;
+static float strip_pt, key_pt, extra_pt;
 static float page_w, page_h, zoom = 1.0f, dots = 1.0f;
 static bool is_max, is_full, is_tiled;
 static int32_t free_w, free_h; // as large as the window was when it last stood free, on Wayland
@@ -61,7 +61,7 @@ static Zone zone_at(double x, double y, bool x11, int *on) {
     double w = page_w * by, h = page_h * by, one = by / (zoom > 0.0f ? zoom : 1.0f);
     *on = 0;
     if (w <= 0.0 || h <= 0.0 || is_full || !marrow_frame_done()) return ON_PAGE;
-    double strip = strip_pt * by, keys = w - 3.0 * key_pt * by, edge = 5.0 * one, corner = 14.0 * one;
+    double strip = strip_pt * by, keys = w - (3.0 * key_pt + extra_pt) * by, edge = 5.0 * one, corner = 14.0 * one;
     if (!is_max && !is_tiled) {
         // Over the keys and the strip the edge is thinner, or they would be hard to hit.
         double top = 3.0 * one;
@@ -491,6 +491,9 @@ void marrow_frame_page(float w, float h, float by, float per) {
     if (by > 0.0f) zoom = by;
     if (per > 0.0f) dots = per;
 }
+
+// Extra width in points, left of the three keys, that belongs to the page rather than the drag strip.
+void marrow_frame_reserve(float extra) { extra_pt = extra > 0.0f ? extra : 0.0f; }
 
 // 1 for as large as the screen, 2 for a window that shares its edges with others or fills the screen.
 uint32_t marrow_frame_is_full(void) { return (is_max ? 1u : 0u) | (is_max || is_full || is_tiled ? 2u : 0u); }

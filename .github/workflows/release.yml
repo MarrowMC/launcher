@@ -264,6 +264,16 @@ jobs:
           .\scripts\pack.ps1 -To "out\$env:NAME"
           # Marrow.exe is at the top and every name has forward slashes, as an update will want it.
           [IO.Compression.ZipFile]::CreateFromDirectory("$PWD\out\$env:NAME", "$PWD\out\$env:NAME.zip")
+          $z = [IO.Compression.ZipFile]::OpenRead("$PWD\out\$env:NAME.zip")
+          try {
+              $names = @($z.Entries | ForEach-Object FullName)
+              if ($names -cnotcontains 'Marrow.exe') { throw 'missing Marrow.exe at archive root' }
+              foreach ($n in $names) {
+                  if ($n.Contains('\') -or $n.StartsWith('/') -or $n.StartsWith('./') -or $n.Contains('..')) {
+                      throw "unsafe zip entry: $n"
+                  }
+              }
+          } finally { $z.Dispose() }
 
       - name: Pack
         if: runner.os == 'Linux'

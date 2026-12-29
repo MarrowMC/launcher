@@ -1,12 +1,99 @@
-/// The top of the window, where the system draws no title: a strip to move it by, and the three keys
-/// every window has. macOS puts its own three buttons over the rail.
+/// The top of the window, where the system draws no title: a strip to move it by, the update pill
+/// when a newer launcher waits, and the three keys every window has. macOS puts its own three
+/// buttons over the rail.
 namespace launcher
 
+/// Height of the top drag strip, in points.
 pub const SILL_H: f32 = 36.0
 priv const SILL_KEY_W: f32 = 46.0
 priv const GLYPH: f32 = 10.0
 
+/// The update pill's diameter at rest, in points.
+pub const PILL_H: f32 = 22.0
+/// The update pill's width when expanded, in points.
+pub const PILL_OPEN_W: f32 = 69.0
+/// Gap between the update pill and the window keys (or right edge), in points.
+pub const PILL_GAP: f32 = 12.0
+priv const PILL_ICON: f32 = 14.0
+priv const PILL_PT: f32 = 12.0
+priv const PILL_LABEL_W: f32 = 48.0
+priv const PILL_MARGIN: f32 = 4.0
+priv const PILL_MOTION: motion.Token = motion.Token {
+    enter: motion.Spring { duration: 0.3, bounce: 0.12 }
+    exit: motion.Spring { duration: 0.22, bounce: 0.0 }
+}
+
+/// The node id of one of the three window keys (`away`, `full`, `shut`).
 pub fn sill_id(key: str) -> ui.Id { ui.key("root").child("sill").child("keys").child("three").child(key) }
+
+/// The node id of the top bar's update pill, whether or not the window draws its own title.
+pub fn update_pill_id() -> ui.Id { ui.key("root").child("sill").child("keys").child("renew").child("pill") }
+
+/// Points left of the three window keys reserved for the update pill's full open hitbox.
+pub fn State.sill_reserve(s: State) -> f32 {
+    if s.update_pill() is .Some(_) { PILL_GAP + PILL_OPEN_W + PILL_MARGIN } else { 0.0 }
+}
+
+priv fn update_pill(mut v: ui.View<Msg>, p: UpdatePill, k: Kit) {
+    let id = v.scope_id().child("pill")
+    let busy = p.kind is .Busy
+    let open = v.is_hovered(id) || (!k.focus.is_none() && k.focus == id)
+    let t = v.spring("open", if open { 1.0 } else { 0.0 }, PILL_MOTION)
+    let w = PILL_H + (PILL_OPEN_W - PILL_H) * std.num.max(t, 0.0)
+    let pad_r = (PILL_H - PILL_ICON) / 2.0
+    let extra = std.num.max(w - PILL_ICON - pad_r, 0.0)
+    let bg = if busy { k.look.marrow_side } else { k.look.marrow }
+    let ink = if busy { k.look.soft } else { k.look.bone_hover }
+    let st = focal(mut v, id, ui.Style {
+        radius: PILL_H / 2.0
+        bg: .Some(bg)
+        hover_bg: if busy { .Some(bg) } else { .Some(k.look.marrow_hover) }
+        pressed_bg: if busy { .Some(bg) } else { .Some(k.look.marrow_press) }
+        shadow_blur: 6.0
+        shadow_dy: 1.0
+        shadow_alpha: 0.35
+        clip_children: true
+    })
+    v.row("pill", ui.Box { w: .Fixed(w), h: .Fixed(PILL_H), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: pad_r, bottom: 0.0 }, style: st }) { mut v =>
+        match p.kind {
+            .Ready => v.on_click(.Renew)
+            .Download => v.on_click(.Visit(DOWNLOAD_URL.clone()))
+            .Busy => {}
+        }
+        v.describe(if busy { ui.DISABLED } else { 0u8 }, p.title)
+        if t > 0.05 {
+            let alpha = std.num.clamp((t - 0.15) / 0.65, 0.0, 1.0)
+            let clip = v.style(ui.Style { clip_children: true, opacity: alpha })
+            let words = v.style(type_st(FACE_STRONG, PILL_PT, ink))
+            v.row("label", ui.Box { w: .Fixed(extra), h: .Fill, align: .Center, justify: .End, style: clip }) { mut v =>
+                v.row("hold", ui.Box { w: .Fixed(PILL_LABEL_W), h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v =>
+                    v.text("words", "Update", words)
+                }
+            }
+        }
+        v.canvas_static(if busy { "arrow-off" } else { "arrow" }, ui.Size { w: PILL_ICON, h: PILL_ICON }) { mut c =>
+            let line = ui.canvas.StrokeStyle { width: 1.5, ink }
+            c.line(at(7.0, 11.0), at(7.0, 3.0), line)
+            c.line(at(3.5, 7.63128), at(7.0, 11.0), line)
+            c.line(at(7.0, 11.0), at(10.5, 7.63128), line)
+        }
+        v.decorative()
+    }
+    if !busy { heed(mut v, k.focus, id) }
+}
+
+/// The update pill alone at the top right, for desktops that draw their own title bar.
+priv fn loose_pill(mut v: ui.View<Msg>, s: State, k: Kit) {
+    let .Some(p) = s.update_pill() else { return }
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("sill", ui.Box { h: .Fill, style: over }) { mut v =>
+        v.row("keys", ui.Box { h: .Fixed(SILL_H), align: .Center, justify: .End }) { mut v =>
+            v.row("renew", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: PILL_GAP, bottom: 0.0 } }) { mut v =>
+                update_pill(mut v, p, k)
+            }
+        }
+    }
+}
 
 priv fn sill_key(mut v: ui.View<Msg>, key: str, what: Sill, full: bool, k: Kit) {
     let shuts = what is .Shut
@@ -49,6 +136,12 @@ priv fn sill(mut v: ui.View<Msg>, s: State, k: Kit) {
         v.row("keys", ui.Box { h: .Fixed(SILL_H) }) { mut v =>
             v.spacer("rail", .Fixed(RAIL_W), .Fixed(1.0))
             v.row("strip", ui.Box { h: .Fill, style: strip }) { mut v => v.space() }
+            if s.update_pill() is .Some(p) {
+                let slot = v.style(ui.Style { bg: if bare { .None } else { .Some(k.look.canvas) } })
+                v.row("renew", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: PILL_GAP, bottom: 0.0 }, style: slot }) { mut v =>
+                    update_pill(mut v, p, k)
+                }
+            }
             if !s.lights {
                 v.row("three", ui.Box { w: .Hug, h: .Fill, style: ground }) { mut v =>
                     sill_key(mut v, "away", .Away, false, k)

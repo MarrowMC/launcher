@@ -93,20 +93,81 @@ test "the choice of channel is kept, and an unreadable one is stable" {
 }
 
 test "a copy is found by its program, and in a Mac app two folders up" {
-    let p = place_of("C:\\Games\\Marrow\\Marrow.exe")
-    assert p.root == "C:/Games/Marrow" && p.program == "Marrow.exe" && p.needs.contains("catalogue.json")
-    assert p.needs.contains("lib/libwgpu_native.so") == (std.os.target() is .Linux)
-    // Whatever the player calls it, it has its own name in a release.
     let shipped = if std.os.windows() { "Marrow.exe" } else { "marrow" }
+    let p = place_of("C:\\Games\\Marrow\\Marrow.exe")
+    assert p.root == "C:/Games/Marrow" && p.program == "Marrow.exe" && p.needs == [shipped.clone()]
+    // Whatever the player calls it, it has its own name in a release.
     for name in ["Marrow.exe", "marrow", "Marrow Launcher.exe"] {
         let q = place_of("C:/Games/${name}")
-        assert q.program == name && q.needs.contains(shipped) && q.needs.contains(name) == (name == shipped)
+        assert q.program == name && q.ships_as == shipped && q.needs == [shipped.clone()]
     }
     let m = place_of("/Applications/Marrow.app/Contents/MacOS/Marrow")
     assert m.root == "/Applications/Marrow.app" && m.program == "Contents/MacOS/Marrow" && m.work() == "/Applications/.Marrow.app.update"
-    for want in ["Contents/MacOS/Marrow", "Contents/Info.plist", "Contents/Resources/Marrow.icns", "Contents/Resources/LICENSE", "Contents/Resources/THIRD_PARTY_NOTICES.md", "Contents/Resources/catalogue.json", "Contents/Resources/art/marrow.ico", "Contents/Resources/fonts/Geist-Regular.ttf"] {
-        assert m.needs.contains(want)
+    assert m.needs == ["Contents/MacOS/Marrow", "Contents/Info.plist"]
+}
+
+test "the update pill stays hidden until ready, expands leftward on hover or focus, and acts in one press" {
+    let sh = ui.FakeShell {}
+    let ms: u64 = 1_000_000
+    for hidden in [renew.Status.Idle, .Looking, .Newest, .Fetching { version: "0.2.0", done: 5, total: 10 }, .Older { version: "0.1.0", can: true }, .Locked { newer: .None }, .Elsewhere, .NoRoom, .Silent] {
+        let s = at_rest(hidden)
+        s.framed = true
+        assert s.update_pill() is .None && s.sill_reserve() == 0.0
+        assert plain_scene(s).rect_of(update_pill_id()) is .None
     }
+    let s = at_rest(.Ready { version: "0.2.0" })
+    assert s.renewal_words() == "0.2.0 is ready. Press Update to restart." && s.renewal_key() == "Update"
+    s.framed = true
+    assert s.sill_reserve() >= PILL_GAP + PILL_OPEN_W
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let rest = w.rect_of(update_pill_id()) ?? assert false
+    let away = w.rect_of(sill_id("away")) ?? assert false
+    assert rest.w == PILL_H && rest.h == PILL_H && rest.x + rest.w == away.x - PILL_GAP
+    assert std.f32.abs(rest.y - (SILL_H - PILL_H) / 2.0) < 0.5
+    assert w.a11y.speak(update_pill_id()).contains("Update to 0.2.0 and restart")
+    // Hovering expands leftward while keeping the right edge pinned and caption keys untouched.
+    w.input_with(mut s, .Move { x: rest.x + rest.w / 2.0, y: rest.y + rest.h / 2.0 }, paint, react)
+    for i in 1..60 {
+        w.input_with(mut s, .Tick { now_ns: i * 16 * ms }, paint, react)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    }
+    let open = w.rect_of(update_pill_id()) ?? assert false
+    assert std.f32.abs(open.w - PILL_OPEN_W) < 1.0 && std.f32.abs(open.x + open.w - (rest.x + rest.w)) < 0.5
+    assert w.rect_of(sill_id("away")) == .Some(away)
+    // A single click requests install and puts the pill into its busy, disabled state.
+    w.input_with(mut s, .Activate { id: update_pill_id() }, paint, react)
+    assert s.renewal.leaving && s.renewal.wishes.len() == 1 && s.renewal.wishes[0] is .Install
+    assert s.update_pill() is .Some(p) && p.kind is .Busy && s.is_still(update_pill_id())
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    w.input_with(mut s, .Activate { id: update_pill_id() }, paint, react)
+    assert s.renewal.wishes.len() == 1
+    // While playing, the pill stays visible, muted, and does not restart mid-game.
+    let playing = at_rest(.Ready { version: "0.2.0" })
+    playing.framed = true
+    playing.playing = .Some(Playing { id: "p1" })
+    assert playing.renewal_words() == "0.2.0 is ready. Update after you finish playing."
+    assert playing.update_pill() is .Some(p) && p.kind is .Busy
+    let pw = plain_scene(playing)
+    pw.input_with(mut playing, .Activate { id: update_pill_id() }, paint, react)
+    assert playing.renewal.wishes.is_empty() && !playing.renewal.leaving
+    // On macOS (lights) and unframed Linux SSD, the pill sits 12pt from the right edge.
+    for (framed, lights) in [(true, true), (false, false)] {
+        let m = at_rest(.Ready { version: "0.2.0" })
+        m.framed = framed
+        m.lights = lights
+        let mw = plain_scene(m)
+        let r = mw.rect_of(update_pill_id()) ?? assert false
+        assert r.x + r.w == WINDOW_W - PILL_GAP && r.w == PILL_H
+        assert mw.rect_of(sill_id("shut")) is .None
+    }
+    // A locked install with a newer version opens the download page.
+    let locked = at_rest(.Locked { newer: .Some("0.2.0") })
+    locked.framed = true
+    let lw = plain_scene(locked)
+    lw.input_with(mut locked, .Activate { id: update_pill_id() }, paint, react)
+    assert locked.errands.len() == 1 && locked.errands[0] is .Visit(u) && u == DOWNLOAD_URL
 }
 
 test "a locked folder shows a newer version and does not stick on Looking when toggling channel" {

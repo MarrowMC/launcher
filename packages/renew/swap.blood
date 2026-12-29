@@ -1,7 +1,8 @@
 /// Changing places. A program cannot replace itself while it runs, so a copy of the installed one,
 /// the keeper, does it once the window is closed:
 ///
-/// 1. the new one is started where it lies, and has to draw a frame nobody sees;
+/// 1. the new one is started where it lies, and has to draw a frame nobody sees (unless it already
+///    passed `--proof` while being staged);
 /// 2. everything beside the program is moved, and then the program itself, in one step. In a folder
 ///    both have, only what the new one brings is moved: the rest may be the player's own;
 /// 3. the old ones stay in `old` until the new one has drawn its window, and are put back when it
@@ -19,6 +20,8 @@ namespace renew
     /// The launcher that made it ready.
     pub by: str = ""
     pub by_build: u64 = 0
+    /// Whether the staged program already passed `--proof` before being marked ready.
+    pub proved: bool = false
 }
 
 @derive(std.Json) priv struct Swap {
@@ -237,6 +240,20 @@ priv fn move_in(p: Place, from: str, s: Staged) -> bool needs { std.sys.Fs, std.
     } catch { std.sys.IoError { .. } => false }
 }
 
+/// Whether a saved program name is a single safe entry inside `old` or `new`. Unlike archive
+/// entries in `is_safe`, a player-renamed binary may contain non-ASCII UTF-8 characters.
+priv fn is_safe_core(name: str) -> bool {
+    if name.is_empty() || name.len() > NAME_MAX || name == "." || name == ".." { return false }
+    if name.ends_with(".") || name.ends_with(" ") || is_device(name) { return false }
+    if std.text.ascii_lower_str(name) == WORK { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < ' ' || c == 0x7fu8 { return false }
+        for bad in std.bytes.of_str("/\\:*?\"<>|") { if c == bad { return false } }
+    }
+    true
+}
+
 /// Puts the old one back from wherever the change stopped. Flat installs are idempotent; for a Mac
 /// app bundle (`core != p.program`), `core_swapped` must say whether `place_core` already exchanged
 /// `old` and `now`, and must not be passed as `true` again after `Contents` has been swapped back.
@@ -254,7 +271,7 @@ priv fn put_back(p: Place, w: Swap, core_swapped: bool) -> bool needs { std.sys.
             if was && exists(old) { shift_into(old, now)? }
         }
         // The player may have given the program another name since.
-        let was = if w.core.is_empty() || w.core.contains("/") || w.core.contains("\\") || w.core == ".." { core.clone() } else { w.core.clone() }
+        let was = if !is_safe_core(w.core) { core.clone() } else { w.core.clone() }
         let (now, new, old) = ("${p.root}/${core}", "${p.fresh()}/${was}", "${p.kept()}/${was}")
         if core != p.program {
             if core_swapped && exists(old) { std.sys.Fs.exchange(old, now)? }
@@ -303,7 +320,7 @@ pub fn change(p: Place, me: Me, from: str) -> bool needs { std.sys.Fs, std.sys.C
     defer std.sys.Fs.close_quiet(move fd)
     if exists(p.swap_note()) { return false }
     let .Some(s) = staged_by(p, me) else { unstage(p); return false }
-    if !proves_itself(p) {
+    if !s.proved && !proves_itself(p) {
         spoil(p, s.build)
         unstage(p)
         return false

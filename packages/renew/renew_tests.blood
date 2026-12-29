@@ -392,7 +392,7 @@ test "hostile archives leave nothing behind, and executable bits are kept withou
 
 /// Follows a copy of the launcher for as long as it takes to say `until`, giving `first` on the way.
 priv fn follow(w: Watch, first: Option<Order>, until: Status -> bool from { until }) -> Vec<Status>
-    needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let orders = std.sync.Channel.new<Order>(4)
     if first is .Some(o) { let _ = orders.try_send(o) }
     let all: Vec<Status> = []
@@ -412,11 +412,11 @@ priv fn installed(name: str) -> Place needs { std.sys.Fs, std.sys.Env, std.sys.P
     move place
 }
 
-priv fn watch_of(origin: str, place: Place) -> Watch { Watch { trust: trust(origin), me: me(), place: place.clone(), channel: .Stable, first_ns: 0 } }
+priv fn watch_of(origin: str, place: Place) -> Watch { Watch { trust: trust(origin), me: me(), place: place.clone(), channel: .Stable, first_ns: 0, prove: false } }
 
 /// What it came to rest on, and whether anything lies ready then.
 priv fn rest_of(w: Watch, first: Option<Order>) -> (Status, bool)
-    needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { net.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     let all = follow(w, first, rests)
     (all[all.len() - 1].clone(), staged(w.place) is .Some(_))
 }
@@ -560,7 +560,7 @@ test "wrong bytes are not fetched again by themselves, only when asked for" {
             let orders = std.sync.Channel.new<Order>(1)
             let cached: Option<Cached> = .None
             for skip in [0u64, 9u64, 0u64] {
-                let l = look(watch_of(origin, place), .Stable, mut cached, false, false, skip, orders) { _ => () }
+                let l = look(watch_of(origin, place), .Stable, mut cached, false, skip, orders) { _ => () }
                 said.push((l.status.clone(), l.wrong))
             }
             let _ = std.sync.Channel.into_vec(move orders)
@@ -990,5 +990,81 @@ test "a locked folder clears stale newer on channel switch and ignores paused or
             assert got == [Status.Locked { newer: .None }, Status.Locked { newer: .None }]
         }
         assert !exists(managed.work())
+    }
+}
+
+test "installing a staged release emits Go immediately without touching the network" {
+    provide { Bench } {
+        let zip = pack_up([("p", "new"), ("art/b", "y")])
+        let place = installed("instant-go")?
+        let _ = with_desk({ at => release(at, "stable", "0.2.0", 9, zip) }) { origin =>
+            let _ = rest_of(watch_of(origin, place), .None)
+        }?
+        assert staged_by(place, me()) is .Some(_)
+        let went = false
+        let asked = with_desk({ _ => [] }) { origin =>
+            let orders = std.sync.Channel.new<Order>(4)
+            let _ = orders.try_send(.Install)
+            watch(Watch { first_ns: FIRST_NS, ..watch_of(origin, place) }, orders) { said =>
+                if said is .Go { went = true; orders.close() }
+            }
+            let _ = std.sync.Channel.into_vec(move orders)
+        }?
+        assert went && asked.is_empty()
+        // A spoiled staged build is refused and unstaged without a network call.
+        spoil(place, 9)
+        let after: Vec<Status> = []
+        let went_bad = false
+        let asked_bad = with_desk({ _ => [] }) { origin =>
+            let orders = std.sync.Channel.new<Order>(4)
+            let _ = orders.try_send(.Install)
+            watch(Watch { first_ns: FIRST_NS, ..watch_of(origin, place) }, orders) { said =>
+                match said {
+                    .Go => { went_bad = true; orders.close() }
+                    .Now(st) => {
+                        after.push(st.clone())
+                        if st is .Newest { orders.close() }
+                    }
+                }
+            }
+            let _ = std.sync.Channel.into_vec(move orders)
+        }?
+        assert !went_bad && asked_bad.is_empty() && after[after.len() - 1] is .Newest && staged(place) is .None
+        // A version already marked revoked in the cached feed is refused without a network call.
+        put(place.fresh(), "p", "new")?
+        assert write_note(place.staged_note(), std.json.encode(Staged { version: "0.2.0", build: 10, by: OLD, by_build: 5 }))
+        let rev = Cached { etag: "", offer: Offer { revoked: ["0.2.0"], ..offer("0.2.0", 10) } }
+        assert !can_install_now(place, me(), .Some(rev))
+        assert can_install_now(place, me(), .None)
+    }
+}
+
+test "background proof spoils an unrunnable build before ready.json, and change skips re-proving" {
+    provide { Bench } {
+        let zip = pack_up([("p", "not-an-executable"), ("art/b", "y")])
+        let place = installed("prove-stage")?
+        let came: (Status, bool) = (.Idle, false)
+        let _ = with_desk({ at => release(at, "stable", "0.2.0", 9, zip) }) { origin =>
+            came = rest_of(Watch { prove: true, ..watch_of(origin, place) }, .None)
+        }?
+        assert came == (.Silent, false) && spoiled(place).contains(9) && !exists(place.staged_note()) && !exists(place.fresh())
+        // A staged build without `proved` still runs `--proof` during `change` and fails closed.
+        put(place.fresh(), "p", "not-an-executable")?
+        assert write_note(place.staged_note(), "{\"version\":\"0.2.1\",\"build\":10,\"by\":\"0.1.0\",\"by_build\":5}")
+        assert !change(place, me(), OLD) && spoiled(place).contains(10) && read_note(place.exe()) == "old"
+        // A staged build with `proved: true` skips re-running `--proof` during `change`.
+        put(place.fresh(), "p", "already-proved")?
+        put(place.fresh(), "art/b", "y")?
+        assert write_note(place.staged_note(), std.json.encode(Staged { version: "0.2.2", build: 11, by: OLD, by_build: 5, proved: true }))
+        assert change(place, me(), OLD) && read_note(place.exe()) == "already-proved" && !spoiled(place).contains(11)
+    }
+}
+
+test "put_back rejects unsafe saved core names while keeping valid renamed binaries" {
+    for bad in ["", ".", "..", "a/b", "/a", "a\\b", "C:", "a:b", "con", "NUL.exe", "com1", "a.", "a ", ".update", ".UPDATE", "a\nb", "a*"] {
+        assert !is_safe_core(bad)
+    }
+    for good in ["Marrow.exe", "marrow", "Marrow Launcher.exe", "Contents", "Mein Märrow"] {
+        assert is_safe_core(good)
     }
 }
