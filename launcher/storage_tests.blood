@@ -264,3 +264,43 @@ test "moving_folder blocks Play, downloads, and Tidy, and clearing blocks Change
     assert !s.moving_folder
     assert !s.errands.any({ e => e is .ChooseStorage })
 }
+
+test "a move keeps links, and files that run keep running" {
+    // Windows has neither.
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let t = std.r#test.TempDir.with_prefix("marrow-move-links")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (def, java) = ("${t.path()}/def", "games/java/21")
+        std.sys.Fs.make_dir_all("${def}/${java}/bin")?
+        std.sys.Fs.make_dir_all("${def}/${java}/legal/base")?
+        std.sys.Fs.make_dir_all("${def}/${java}/legal/xml")?
+        for (name, mode) in [("${java}/bin/java", 0o755u32), ("accounts.json", 0o600u32)] {
+            std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${def}/${name}"), .CreateNew, mode)?)?
+        }
+        put_file("${def}/${java}/legal/base/LICENSE", "terms")?
+        std.sys.Fs.symlink("../base/LICENSE", "${def}/${java}/legal/xml/LICENSE")?
+
+        let to = "${t.path()}/other/new"
+        assert relocate_storage(def, to, def, "", "", false, .None) == .Ok(StorageChange { dir: to.clone(), switched: false, leftover: false })
+        assert std.sys.Fs.read_link("${to}/${java}/legal/xml/LICENSE")? == "../base/LICENSE"
+        assert std.sys.Fs.read_text("${to}/${java}/legal/xml/LICENSE")? == "terms"
+        assert std.sys.Fs.lstat("${to}/${java}/bin/java")?.mode & 0o777u16 == 0o755u16
+        assert std.sys.Fs.lstat("${to}/accounts.json")?.mode & 0o777u16 == 0o600u16
+        assert entry_stat("${def}/games")?.is_none()
+    }
+}
+
+test "a link that leads out of Marrow's folder stops the move before it begins" {
+    if std.os.target() is .Windows { return }
+    for bad in ["/etc/hosts", "../../secret", "x/../../../secret"] {
+        provide { std.sys.MemFs } {
+            put_file("/data/marrow/launcher.json", "{}")?
+            std.sys.Fs.make_dir_all("/data/marrow/instances")?
+            std.sys.Fs.symlink(bad, "/data/marrow/instances/link")?
+            assert relocate_storage("/data/marrow", "/big/new", "/data/marrow", "", "/nobody", false, .None) is .Err(_)
+            assert entry_stat("/big/new")?.is_none()
+            assert std.sys.Fs.read_link("/data/marrow/instances/link")? == bad
+        }
+    }
+}
