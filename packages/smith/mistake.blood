@@ -102,6 +102,14 @@ priv fn place_first(text: str, top: str) -> Option<(str, u64, u64)> {
     .Some((path[top.len() + 1..].clone(), line, to + 2))
 }
 
+/// Up to 0.3.23 Marrow names what the compiler found by the copies it builds from, and later by the
+/// mod's own folder. This is always the former, for those who read it.
+priv fn as_copies(said: str, m: Made) -> str {
+    let from = "${source_of(m)}/"
+    if !said.contains(" at ${from}") { return said.clone() }
+    said.replace(from, if m.kind == .Several { "mods/" } else { "mods/${m.id}/" })
+}
+
 /// The mistake in what `marrow` said. `folder_of` finds the folder of a package, for a file in one
 /// of several mods.
 priv fn read_mistake(said: str, m: Made) -> Mistake needs { std.sys.Fs } {
@@ -111,9 +119,10 @@ priv fn read_mistake(said: str, m: Made) -> Mistake needs { std.sys.Fs } {
         let message = in_a_line(said[from..]).replace("${m.dir}/", "").replace("${m.dir}\\", "")
         return Mistake { message, file, line, whole }
     }
-    if place_in(said) is .Some((package, file, line)) {
+    let copies = as_copies(said, m)
+    if place_in(copies) is .Some((package, file, line)) {
         let path = if m.kind == .Several { "mods/${folder_named(source_of(m), package)}/${file}" } else { file.clone() }
-        return Mistake { message: in_a_line(said), file: path, line, whole }
+        return Mistake { message: in_a_line(copies), file: path, line, whole }
     }
     // A manifest is named by its own path: `C:\work\coords/marrow.blood: unknown field at line 3`.
     for name in [MANIFEST, "package.blood"] {
