@@ -61,7 +61,7 @@ test "check_storage_target validates local paths, rejects unsafe/overlapping/unr
 }
 
 test "relocate_storage copies, verifies, commits pointer, and cleans up across drives" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let def = "C:/Users/user/AppData/Local/marrow"
         let app = "C:/Users/user/AppData/Local/Programs/Marrow"
         let user = "C:/Users/user"
@@ -140,7 +140,7 @@ test "Settings shows Change folder cleanly and blocks changing while playing or 
 }
 
 test "relocate_storage copies, verifies, and cleans up on a real filesystem" {
-    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("marrow-storage-reloc")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = plain_dir(dir.path())
@@ -186,7 +186,7 @@ test "check_storage_target rejects generic folders and only switches on Marrow m
 }
 
 test "failed pointer commit keeps source intact and never allows stale pointer shadowing" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let def = "C:/Users/user/AppData/Local/marrow"
         let app = "D:/Marrow"
         let user = "C:/Users/user"
@@ -268,7 +268,7 @@ test "moving_folder blocks Play, downloads, and Tidy, and clearing blocks Change
 test "a move keeps links, and files that run keep running" {
     // Windows has neither.
     if std.os.target() is .Windows { return }
-    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("marrow-move-links")?
         defer std.r#test.TempDir.close_quiet(move t)
         let (def, java) = ("${t.path()}/def", "games/java/21")
@@ -294,7 +294,7 @@ test "a move keeps links, and files that run keep running" {
 test "a link that leads out of Marrow's folder stops the move before it begins" {
     if std.os.target() is .Windows { return }
     for bad in ["/etc/hosts", "../../secret", "x/../../../secret"] {
-        provide { std.sys.MemFs } {
+        provide { std.sys.MemFs, std.tasks.PoolTasks } {
             put_file("/data/marrow/launcher.json", "{}")?
             std.sys.Fs.make_dir_all("/data/marrow/instances")?
             std.sys.Fs.symlink(bad, "/data/marrow/instances/link")?
@@ -307,7 +307,7 @@ test "a link that leads out of Marrow's folder stops the move before it begins" 
 
 test "a move that was cut short starts over, and is never taken for a whole folder" {
     let (def, to) = ("C:/data/marrow", "D:/MarrowData")
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         put_file("${def}/accounts.json", "{\"me\":1}")?
         put_file("${def}/instances/p1/saves/w/level.dat", "all of the world")?
         put_file("${def}/launcher.json", "{}")?
@@ -336,7 +336,7 @@ test "a move that was cut short starts over, and is never taken for a whole fold
 
 test "what a cut short move left counts as free space when it starts over" {
     let (def, to) = ("C:/data/marrow", "D:/MarrowData")
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         put_file("${def}/launcher.json", "0123456789")?
         put_file("${to}/${MOVING}", def)?
         put_file("${to}/launcher.json", "01234567")?
@@ -372,9 +372,9 @@ priv layer PowerCut(move left: std.sync.Shared<std.sync.Mutex<u64>>, held: str):
 }
 
 /// A try at moving that has the power for `steps` changes, and whether that was enough.
-priv fn cut_move(from: str, to: str, def: str, steps: u64, held: str) -> bool needs { std.sys.Fs } {
+priv fn cut_move(from: str, to: str, def: str, steps: u64, held: str) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
     let left = std.sync.Shared.new_mutex(steps)
-    let _ = provide { PowerCut(left.share(), held) } { relocate_storage(from, to, def, "", "", true, .None) }
+    let _ = provide { PowerCut(left.share(), held) } { relocate_storage(from, to, def, "", "", !def.starts_with("/"), .None) }
     let spare = std.sync.Shared.with_mutex(left) { mut n => n }
     std.sync.Shared.release_mutex(move left)
     spare > 0
@@ -395,7 +395,7 @@ test "wherever the power goes, twice over, the only copy of a world is never cle
             let second: u64 = 0
             loop {
                 let done = false
-                provide { std.sys.MemFs } {
+                provide { std.sys.MemFs, std.tasks.PoolTasks } {
                     let def = "C:/data/marrow"
                     put_file("${def}/accounts.json", "{}")?
                     put_file("${def}/instances/p1/level.dat", "the world")?
@@ -419,7 +419,7 @@ test "wherever the power goes, twice over, the only copy of a world is never cle
 }
 
 test "a half copy that was used since is never cleared" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let (def, to) = ("C:/data/marrow", "D:/MarrowData")
         put_file("${def}/launcher.json", "{}")?
         put_file("${def}/instances/p1/level.dat", "old")?
@@ -444,7 +444,7 @@ priv layer OneWay: std.sys.Fs needs { std.sys.Fs } {
 }
 
 test "files that could not be moved back are named, and never marked as a copy" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let def = "C:/data/marrow"
         put_file("${def}/instances/p1/level.dat", "the world")?
         put_file("${def}/launcher.json", "{}")?
@@ -452,5 +452,92 @@ test "files that could not be moved back are named, and never marked as a copy" 
         assert got is .Err(why) && why.contains("could not be moved back") && why.contains("C:/new")
         assert std.sys.Fs.read_text("C:/new/instances/p1/level.dat")? == "the world"
         assert entry_stat("C:/new/${MOVING}")?.is_none()
+    }
+}
+
+/// Copies as the real disk does: written beside it, closed and renamed, and not flushed. The
+/// simulated one would flush.
+priv layer LazyCopy: std.sys.Fs needs { std.sys.Fs } {
+    fn copy_file_with(from: str, to: str, _opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
+        let bytes = std.sys.Fs.read(from)?
+        let fd = std.sys.Fs.open("${to}.part", .CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+        std.sys.Fs.rename("${to}.part", to)?
+        bytes.len()
+    }
+    ..
+}
+
+/// Moves a folder that is safely on the disk, with the power for `steps` changes, and says whether
+/// that was enough.
+priv fn move_in_a_storm(def: str, steps: u64) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    put_file("${def}/accounts.json", "{}")?
+    put_file("${def}/instances/p1/saves/w/level.dat", "all of the world")?
+    put_file("${def}/launcher.json", "{}")?
+    assert is_on_disk(def)
+    provide { LazyCopy } { cut_move(def, "/big/new/marrow", def, steps, "") }
+}
+
+/// The world in the folder that the launcher would open now.
+priv fn world_now(def: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text("${resolve_home_on("", def, "", "", false)}/instances/p1/saves/w/level.dat") ?? "nothing"
+}
+test "a power cut during a move, or right after it, leaves the launcher a whole world" {
+    for seed in 0..12 {
+        let steps: u64 = 0
+        loop {
+            let done = false
+            provide { std.sim.SimDisk, std.tasks.PoolTasks } {
+                done = provide { std.sys.SimFs } { move_in_a_storm("/data/marrow", steps)? }
+                std.sim.Disk.crash(seed)
+                assert provide { std.sys.SimFs } { world_now("/data/marrow") } == "all of the world"
+            }
+            if done { break }
+            steps += 1
+        }
+        assert steps > 10
+    }
+}
+
+/// A disk that takes the files and then cannot keep them.
+priv layer NoFlush: std.sys.Fs needs { std.sys.Fs } {
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        if dir.display_safe().contains("instances") { fail std.sys.io(.Other { code: 5 }, "") }
+        std.sys.Fs.sync_dir_os(dir)?
+    }
+    ..
+}
+
+test "files that do not reach the disk are a move that failed" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let (def, to) = ("C:/data/marrow", "D:/MarrowData")
+        put_file("${def}/instances/p1/level.dat", "the world")?
+        put_file("${def}/launcher.json", "{}")?
+        let got = provide { NoFlush } { relocate_storage(def, to, def, "", "", true, .None) }
+        assert got is .Err(why) && why.contains("Your files are still in ${def}")
+        assert entry_stat(to)?.is_none() && resolve_home_on("", def, "", "", true) == def
+        assert std.sys.Fs.read_text("${def}/instances/p1/level.dat")? == "the world"
+    }
+}
+
+/// Renames all of it, keeps no word of where, and lets nothing back.
+priv layer NoWayBack: std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if from.starts_with("C:/new/") { fail std.sys.io(.Other { code: 13 }, from) }
+        std.sys.Fs.rename(from, to)?
+    }
+    ..
+}
+
+test "a new folder that cannot be saved says where files are that could not be moved back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let def = "C:/data/marrow"
+        put_file("${def}/launcher.json", "{}")?
+        // A folder in the place of the file that says where Marrow keeps its files.
+        std.sys.Fs.make_dir_all("${def}/${STORAGE_FILE}/blocker")?
+        let got = provide { NoWayBack } { relocate_storage(def, "C:/new", def, "", "", true, .None) }
+        assert got is .Err(why) && why.contains("could not be moved back") && why.contains("C:/new")
+        assert std.sys.Fs.read_text("C:/new/launcher.json")? == "{}"
     }
 }
