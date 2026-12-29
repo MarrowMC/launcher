@@ -305,7 +305,7 @@ pub fn Catalogue.search(c: Catalogue, query: str, mut out: Vec<u64>) {
 }
 
 /// Bounds on typo matching so a huge pasted query cannot stall the UI thread.
-priv const NEAR_TERM_MAX: u64 = 64
+priv const NEAR_ROW: [u64; 65] = [0; 65]
 priv const NEAR_TERMS_MAX: u64 = 8
 
 /// How many letters may be wrong in a word this long.
@@ -323,31 +323,28 @@ priv fn scalars(s: str, limit: u64) -> Vec<std.text.Char> {
 
 /// Whether `word` begins like `term` with at most `most` letters missing, too many or wrong. Two
 /// that changed places count as one.
+@budget(max_heap_allocs: 0)
 priv fn is_near(term: [std.text.Char], word: str, most: u64) -> bool {
     let n = term.len()
-    if n > NEAR_TERM_MAX { return false }
-    let w = scalars(word, n + most)
-    let m = w.len()
-    if m + most < n { return false }
-    if most == 0 {
-        for i in 0..n { if term[i] != w[i] { return false } }
-        return true
-    }
-    // One row of the table for each letter of the term, and the one before the last.
-    let before: Vec<u64> = []
-    let last: Vec<u64> = [j for j in 0..m + 1]
-    for i in 1..n + 1 {
-        let row: Vec<u64> = [i]
-        for j in 1..m + 1 {
-            let same: u64 = if term[i - 1] == w[j - 1] { 0 } else { 1 }
-            let best = std.num.min(std.num.min(last[j] + 1, row[j - 1] + 1), last[j - 1] + same)
-            if i > 1 && j > 1 && term[i - 1] == w[j - 2] && term[i - 2] == w[j - 1] { best = std.num.min(best, before[j - 2] + 1) }
-            row.push(best)
+    let rows = [NEAR_ROW; 3]
+    for j in 0..n + 1 { rows[0][j] = j }
+    let previous: std.text.Char = 0
+    let i: u64 = 0
+    for ch in word.chars() {
+        i += 1
+        let row = i % 3
+        let last = (i - 1) % 3
+        rows[row][0] = i
+        for j in 1..n + 1 {
+            let same: u64 = if term[j - 1] == ch { 0 } else { 1 }
+            let best = std.num.min(std.num.min(rows[last][j] + 1, rows[row][j - 1] + 1), rows[last][j - 1] + same)
+            if i > 1 && j > 1 && term[j - 1] == previous && term[j - 2] == ch { best = std.num.min(best, rows[(i - 2) % 3][j - 2] + 1) }
+            rows[row][j] = best
         }
-        before = move last
-        last = move row
+        if rows[row][n] <= most { return true }
+        if i == n + most { break }
+        previous = ch
     }
-    for d in last { if d <= most { return true } }
     false
 }
 
@@ -356,8 +353,8 @@ priv fn Catalogue.search_near(c: Catalogue, terms: Vec<str>, mut out: Vec<u64>) 
     if terms.len() > NEAR_TERMS_MAX { return }
     let wanted: Vec<Vec<std.text.Char>> = []
     for t in terms {
-        let cs = scalars(t, NEAR_TERM_MAX + 1)
-        if cs.len() > NEAR_TERM_MAX { return }
+        let cs = scalars(t, NEAR_ROW.len())
+        if cs.len() == NEAR_ROW.len() { return }
         wanted.push(move cs)
     }
     for i in 0..c.lines.len() {
