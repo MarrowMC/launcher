@@ -1,0 +1,232 @@
+/// Local Ed25519-signed release server for update trials, replacing `scripts/update-trial.mjs`.
+/// Listens strictly on `127.0.0.1` and uses ephemeral keys only.
+namespace tools
+
+priv const UPDATE_DOMAIN: str = "marrow-update-v1\0"
+/// RFC 8410 Ed25519 PKCS#8 DER prefix before the 32-byte seed.
+priv const PKCS8_PREFIX: [u8; 16] = [0x30u8, 0x2eu8, 0x02u8, 0x01u8, 0x00u8, 0x30u8, 0x05u8, 0x06u8, 0x03u8, 0x2bu8, 0x65u8, 0x70u8, 0x04u8, 0x22u8, 0x04u8, 0x20u8]
+priv const TRIAL_ARCHIVE_MAX: u64 = 268_435_456
+
+@derive(cli.Command)
+pub enum TrialCmd {
+    /// Generates an ephemeral Ed25519 key in <dir>/key.pem and prints the 64-hex public key.
+    Key {
+        @cli.Command(positional: true) dir: str
+    }
+    /// Stages an archive and signs desktop/<channel>.json into <dir>/www.
+    Offer {
+        @cli.Command(positional: true) dir: str
+        @cli.Command(positional: true) port: u16
+        @cli.Command(positional: true) channel: str
+        @cli.Command(positional: true) version: str
+        @cli.Command(positional: true) build: u64
+        @cli.Command(positional: true) archive: str
+        @cli.Command(positional: true, default: "windows-x86_64") target: str = "windows-x86_64"
+    }
+    /// Serves <dir>/www on 127.0.0.1:<port> with ETag/304, Range/206/416, and optional 302 redirect.
+    Serve {
+        @cli.Command(positional: true) dir: str
+        @cli.Command(positional: true) port: u16
+        @cli.Command(long: "redirect") redirect: bool = false
+    }
+}
+
+priv fn sha256_hex(data: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(data)) }
+
+/// Generates an ephemeral Ed25519 keypair, writes PKCS#8 PEM to `<dir>/key.pem`, and returns the
+/// 64-hex public key.
+pub fn trial_keygen(dir: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    std.sys.Fs.make_dir_all(dir)?
+    let seed = std.crypto.ed25519_keygen()?
+    let der: Vec<u8> = []
+    der.push_bytes(PKCS8_PREFIX)
+    der.push_bytes(seed)
+    let b64 = std.enc.base64_str(der.view_of(), .Standard)
+    let pem = "-----BEGIN PRIVATE KEY-----\n${b64}\n-----END PRIVATE KEY-----\n"
+    std.sys.Fs.write("${dir}/key.pem", std.bytes.of_str(pem))?
+    let pub_key = std.crypto.ed25519_public(seed)
+    std.enc.hex_32(pub_key)
+}
+
+priv fn load_trial_seed(dir: str) -> [u8; 32] needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ToolError } {
+    let raw = std.sys.Fs.read_text("${dir}/key.pem")?
+    let body = ""
+    for line in raw.replace("\r\n", "\n").split("\n") {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("-----") { continue }
+        body.push(t)
+    }
+    let der = std.enc.base64_decode_vec(std.bytes.of_str(body).view_of(), .Standard) ?? fail ToolError { msg: "invalid PEM key" }
+    if der.len() != 48 || !std.bytes.eq(der[0..16], PKCS8_PREFIX) { fail ToolError { msg: "not an Ed25519 PKCS#8 key" } }
+    let seed: [u8; 32] = [0u8; 32]
+    for i in 0..32 { seed[i] = der[16 + i] }
+    seed
+}
+
+/// Stages `archive` and signs `<dir>/www/release/marrow/desktop/<channel>.json`.
+pub fn trial_offer(dir: str, port: u16, channel: str, version: str, build: u64, archive: str, target: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ToolError } {
+    let seed = load_trial_seed(dir)?
+    let bytes = std.sys.Fs.read_regular_bounded(archive, TRIAL_ARCHIVE_MAX)?
+    let digest = sha256_hex(bytes.view_of())
+    let name = "marrow-launcher-${version}-${target}.zip"
+    let rel_dir = "/release/marrow/files/${digest}"
+    std.sys.Fs.make_dir_all("${dir}/www${rel_dir}")?
+    std.sys.Fs.write("${dir}/www${rel_dir}/${name}", std.bytes.Bytes.into_vec(bytes.clone()))?
+    let origin = "http://127.0.0.1:${port}"
+    let url = "${origin}${rel_dir}/${name}"
+    let says_text = "{\"app\":\"marrow\",\"artifact\":\"desktop\",\"channel\":\"${channel}\",\"version\":\"${version}\",\"build\":${build},\"files\":1,\"targets\":{\"${target}\":{\"sha256\":\"${digest}\",\"size\":${bytes.len()}}}}\n"
+    let says_bytes = std.bytes.of_str(says_text)
+    let to_sign: Vec<u8> = []
+    to_sign.push_bytes(std.bytes.of_str(UPDATE_DOMAIN).view_of())
+    to_sign.push_bytes(says_bytes.view_of())
+    let sig = std.crypto.ed25519_sign_bytes(seed, to_sign.view_of())
+    let sig_hex = std.enc.hex_str(sig)
+    let stmt_b64 = std.enc.base64_str(says_bytes.view_of(), .UrlNoPad)
+    let feed = "{\n  \"schema\": 1,\n  \"app\": \"marrow\",\n  \"artifact\": \"desktop\",\n  \"channel\": \"${channel}\",\n  \"sequence\": ${build},\n  \"published_at\": \"2026-01-01T00:00:00Z\",\n  \"release\": {\n    \"version\": \"${version}\",\n    \"rollout_percent\": 100,\n    \"revoked_versions\": [],\n    \"statement\": \"${stmt_b64}\",\n    \"signature\": \"${sig_hex}\",\n    \"targets\": {\n      \"${target}\": { \"url\": \"${url}\", \"size\": ${bytes.len()}, \"sha256\": \"${digest}\" }\n    },\n    \"downloads\": {\n      \"${target}\": { \"name\": \"${name}\", \"size\": ${bytes.len()}, \"sha256\": \"${digest}\" }\n    }\n  }\n}\n"
+    std.sys.Fs.make_dir_all("${dir}/www/release/marrow/desktop")?
+    std.sys.Fs.write("${dir}/www/release/marrow/desktop/${channel}.json", std.bytes.of_str(feed))?
+}
+
+priv fn matches_etag(header: str, etag: str) -> bool {
+    if header.is_empty() { return false }
+    for part in header.split(",") {
+        let item = part.trim()
+        if item == "*" { return true }
+        let stripped = if item.starts_with("W/") { item[2..].clone() } else { item }
+        if stripped == etag { return true }
+    }
+    false
+}
+
+priv fn parse_range_from(header: str) -> Option<u64> {
+    if !header.starts_with("bytes=") || !header.ends_with("-") { return .None }
+    let raw = header[6..header.len() - 1].clone()
+    if raw.is_empty() { return .None }
+    try std.num.parse_u64(raw)
+}
+
+priv fn safe_rel_path(rel: str) -> Option<str> {
+    if !rel.starts_with("/") || rel.contains("..") || rel.contains("\\") { return .None }
+    for i in 0..rel.len() { if rel.byte(i) < 0x20u8 { return .None } }
+    .Some(rel.clone())
+}
+
+priv fn read_http_head(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } {
+    std.sys.Net.set_nonblocking(fd, true) ?? return ""
+    let buf = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now().saturating_add(5_000_000_000)
+    while std.sys.Clock.now() < until && buf.len() < 32_768 {
+        let got = try { std.sys.Net.recv_upto(fd, mut buf, 4_096)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(2)); continue }
+            _ => break
+        }
+        if got == 0 { break }
+        let cur = buf.to_str() ?? ""
+        if cur.contains("\r\n\r\n") { break }
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn append_log(dir: str, line: str) needs { std.sys.Fs } {
+    let path = "${dir}/asked.log"
+    let prev = std.sys.Fs.read_text(path) ?? ""
+    let next = "${prev}${line}\n"
+    std.sys.Fs.write(path, std.bytes.of_str(next)) ?? ()
+}
+
+priv fn handle_trial_conn(dir: str, www: str, port: u16, redirect: bool, fd: std.os.Fd) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    let raw = read_http_head(fd)
+    if raw.is_empty() { return }
+    let lines = raw.split("\r\n")
+    if lines.is_empty() { return }
+    let req_parts = lines[0].split(" ")
+    if req_parts.len() < 2 { return }
+    let method = req_parts[0].clone()
+    let target = req_parts[1].clone()
+    let pathname = target[0..target.find("?") ?? target.len()].clone()
+    let range_hdr = ""
+    let inm_hdr = ""
+    let ua_hdr = ""
+    for i in 1..lines.len() {
+        if lines[i].is_empty() { break }
+        let cut = lines[i].find(":") ?? continue
+        let k = std.text.ascii_lower_str(lines[i][0..cut].clone()).trim()
+        let v = lines[i][cut + 1..].trim()
+        if k == "range" { range_hdr = v }
+        else if k == "if-none-match" { inm_hdr = v }
+        else if k == "user-agent" { ua_hdr = v }
+    }
+    if redirect && pathname.starts_with("/release/marrow/files/") {
+        let rest = pathname[22..].clone()
+        append_log(dir, "${method} ${target} status=302 range=${range_hdr} inm=${inm_hdr} ua=${ua_hdr}")
+        let resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${port}/cdn/${rest}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str(resp))
+        return
+    }
+    let rel = if pathname.starts_with("/cdn/") { "/release/marrow/files/${pathname[5..]}" } else { pathname.clone() }
+    let .Some(clean) = safe_rel_path(rel) else {
+        append_log(dir, "${method} ${target} status=404 range=${range_hdr} inm=${inm_hdr} ua=${ua_hdr}")
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+        return
+    }
+    let full = "${www}${clean}"
+    let all = std.sys.Fs.read_regular_bounded(full, TRIAL_ARCHIVE_MAX) ?? {
+        append_log(dir, "${method} ${target} status=404 range=${range_hdr} inm=${inm_hdr} ua=${ua_hdr}")
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+        return
+    }
+    if pathname.starts_with("/release/marrow/desktop/") && pathname.ends_with(".json") {
+        let etag = "\"${sha256_hex(all.view_of())}\""
+        let cc = "private, no-cache, max-age=0, must-revalidate"
+        if matches_etag(inm_hdr, etag) {
+            append_log(dir, "${method} ${target} status=304 range=${range_hdr} inm=${inm_hdr} ua=${ua_hdr}")
+            let resp = "HTTP/1.1 304 Not Modified\r\nETag: ${etag}\r\nCache-Control: ${cc}\r\nConnection: close\r\n\r\n"
+            let _ = try std.sys.Net.send(fd, std.bytes.of_str(resp))
+            return
+        }
+        append_log(dir, "${method} ${target} status=200 range=${range_hdr} inm=${inm_hdr} ua=${ua_hdr}")
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${all.len()}\r\nETag: ${etag}\r\nCache-Control: ${cc}\r\nConnection: close\r\n\r\n"
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str(head))
+        if method != "HEAD" { let _ = try std.sys.Net.send(fd, all.view_of()) }
+        return
+    }
+    let range_opt = parse_range_from(range_hdr)
+    let from: u64 = range_opt ?? 0
+    if range_opt is .Some(_) && from >= all.len() {
+        append_log(dir, "${method} ${target} status=416 range=${range_hdr} inm=${inm_hdr} ua=${ua_hdr}")
+        let resp = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */${all.len()}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str(resp))
+        return
+    }
+    let status = if from > 0 { 206u64 } else { 200u64 }
+    let status_text = if from > 0 { "206 Partial Content" } else { "200 OK" }
+    append_log(dir, "${method} ${target} status=${status} range=${range_hdr} inm=${inm_hdr} ua=${ua_hdr}")
+    let cr = if from > 0 { "Content-Range: bytes ${from}-${all.len() - 1}/${all.len()}\r\n" } else { "" }
+    let head = "HTTP/1.1 ${status_text}\r\nContent-Length: ${all.len() - from}\r\n${cr}Connection: close\r\n\r\n"
+    let _ = try std.sys.Net.send(fd, std.bytes.of_str(head))
+    if method != "HEAD" {
+        let slice_vec: Vec<u8> = []
+        slice_vec.push_bytes(all.view_range(from, all.len()))
+        let _ = try std.sys.Net.send(fd, slice_vec)
+    }
+}
+
+/// Runs a `TrialCmd` subcommand.
+pub fn run_trial(cmd: TrialCmd) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.os.Errno, ToolError } {
+    match cmd {
+        .Key { dir } => write_line(trial_keygen(dir)?)
+        .Offer { dir, port, channel, version, build, archive, target } => trial_offer(dir, port, channel, version, build, archive, target)?
+        .Serve { dir, port, redirect } => {
+            let www = "${dir}/www"
+            std.sys.Fs.make_dir_all(www)?
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { reuse_addr: true })?
+            defer std.sys.Net.close_quiet(move listener)
+            loop {
+                let fd = std.sys.Net.accept(listener) ?? break
+                handle_trial_conn(dir, www, port, redirect, fd)
+                std.sys.Net.close_quiet(move fd)
+            }
+        }
+    }
+}

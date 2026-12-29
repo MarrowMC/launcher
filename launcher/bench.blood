@@ -145,7 +145,7 @@ priv fn pass_said(said: std.sync.Channel<smith.Said>, dir: str, host: u64, tell:
 
 /// Brings every save of one mod into the running game, until the game is gone.
 priv fn follow_one(home: str, s: Start, t: smith.Tools, one: Tried, pid: u32, tell: std.sync.Sink<Word>)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
     let said = std.sync.Channel.new<smith.Said>(STEPS_KEPT)
     let into = said.sink()
     let orders = std.sync.Channel.new<smith.Order>(1)
@@ -165,7 +165,7 @@ priv fn follow_one(home: str, s: Start, t: smith.Tools, one: Tried, pid: u32, te
 
 /// Follows all of them once the game says who it is.
 priv fn follow_own(home: str, s: Start, b: Bench, pids: std.sync.Channel<u32>, tell: std.sync.Sink<Word>)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
     let .Some(t) = b.tools else { return }
     if b.tried.is_empty() { return }
     let pid = try { pids.recv()? } catch { std.sync.ChannelClosed {} => return }
@@ -174,7 +174,7 @@ priv fn follow_own(home: str, s: Start, b: Bench, pids: std.sync.Channel<u32>, t
 
 /// Follows those from `i` on, all at once.
 priv fn follow_from(home: str, s: Start, t: smith.Tools, all: Vec<Tried>, i: u64, pid: u32, tell: std.sync.Sink<Word>)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
     if i == all.len() { return }
     scope {
         let one = fork { follow_one(home, s, t, all[i], pid, tell) }

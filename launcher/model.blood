@@ -711,7 +711,7 @@ pub struct State {
     pub to_copy: Option<str> = .None
     pub to_paste: bool = false
     /// Pictures the window holds, those to ask for, and how many have yet to arrive.
-    pub held: Vec<Held> = []
+    pub held: HeldCache = HeldCache.new()
     pub wanted: Vec<str> = []
     /// Entries asked about in full since the launcher opened, and whether the registry answered.
     pub asked: Vec<str> = []
@@ -1123,31 +1123,15 @@ pub fn State.open_entry(mut s: State, id: str, pack: bool) {
     s.go(.Mod(at))
 }
 
-/// Asks for a picture once. A large one that is wanted again goes to the back of the line of those
-/// to let go.
+/// Asks for a picture once. A large one that is wanted again is promoted to most recently used.
 pub fn State.want(mut s: State, move key: str) {
-    for i in 0..s.held.len() {
-        if s.held[i].key != key { continue }
-        if key.ends_with("@stage") {
-            let h = Held { key: s.held[i].key.clone(), id: s.held[i].id }
-            s.held.retain { o => o.key != key }
-            s.held.push(h)
-        }
-        return
-    }
+    if s.held.touch(key) { return }
     if !s.wanted.contains(key) { s.wanted.push(move key) }
 }
 
-/// Keeps a picture that is ready, and hands back the one it takes the place of.
+/// Keeps a picture that is ready, and hands back any replaced or LRU-evicted one to release.
 pub fn State.hold(mut s: State, move key: str, id: ui.ImageId) -> ui.ImageId {
-    for i in 0..s.held.len() {
-        if s.held[i].key != key { continue }
-        let was = s.held[i].id
-        s.held[i].id = id
-        return was
-    }
-    s.held.push(Held { key, id })
-    ui.ImageId.none()
+    s.held.put(move key, id)
 }
 
 /// Pixels to a point.
@@ -1170,27 +1154,22 @@ priv fn State.print_key(s: State) -> Option<str> {
 pub fn State.want_print(mut s: State) {
     if s.printing { return }
     let .Some(key) = s.print_key() else { return }
-    for h in s.held { if h.key == key { return } }
+    if s.held.peek(key) is .Some(_) { return }
     s.printing = true
     s.want(move key)
 }
 
 /// The print of `art` to show: the one asked for, or the newest there is while that one is made.
 pub fn State.printed(s: State, art: str) -> ui.ImageId {
-    let id = ui.ImageId.none()
     let key = s.print_key() ?? ""
-    for h in s.held {
-        if h.key == key { return h.id }
-        if (h.key.ends_with("@print") || h.key.ends_with("@live")) && h.key.starts_with("${art}:") { id = h.id }
+    if !key.is_empty() {
+        if s.held.peek(key) is .Some(id) { return id }
     }
-    id
+    s.held.latest_print_for(art)
 }
 
 pub fn State.image(s: State, art: str, use_as: str) -> ui.ImageId {
-    for h in s.held {
-        if h.key.len() == art.len() + use_as.len() && h.key.starts_with(art) && h.key.ends_with(use_as) { return h.id }
-    }
-    ui.ImageId.none()
+    s.held.peek("${art}${use_as}") ?? ui.ImageId.none()
 }
 
 /// How many results stand beside each other.

@@ -22,17 +22,8 @@ priv fn shelf(home: str) -> Lock needs { std.sys.Fs } fails { Error } {
     move lock ?? Lock { mods: [] }
 }
 
-/// Numeric parts of a version before any `-` or `+` suffix.
-priv fn version_core(v: str) -> (Vec<u64>, bool) {
-    let cut = std.num.min(v.find("-") ?? v.len(), v.find("+") ?? v.len())
-    let pre = cut < v.len() && v.byte(cut) == '-'
-    let core = v[0..cut].clone()
-    let nums = [std.num.parse_u64(part) ?? 0 for part in core.split(".")]
-    (nums, pre)
-}
-
-/// Whether `a` is strictly older than `b`, by the registry's publish order when both are known and
-/// otherwise by their numeric parts.
+/// Whether `a` is strictly older than `b`, by the registry's publish order when both are known,
+/// then SemVer when both parse, and dot-numeric fallback otherwise.
 priv fn is_older_version(home: str, id: str, a: str, b: str) -> bool needs { std.sys.Fs } {
     if a == b { return false }
     if last_told(home, id) is .Some(e) {
@@ -40,13 +31,20 @@ priv fn is_older_version(home: str, id: str, a: str, b: str) -> bool needs { std
             return ia < ib
         }
     }
-    let (x, x_pre) = version_core(a)
-    let (y, y_pre) = version_core(b)
+    if (try semver.Version.parse(a)) is .Ok(va) && (try semver.Version.parse(b)) is .Ok(vb) {
+        return va < vb
+    }
+    let cut_a = std.num.min(a.find("-") ?? a.len(), a.find("+") ?? a.len())
+    let cut_b = std.num.min(b.find("-") ?? b.len(), b.find("+") ?? b.len())
+    let core_a = a[0..cut_a].clone()
+    let core_b = b[0..cut_b].clone()
+    let x = [std.num.parse_u64(part) ?? 0 for part in core_a.split(".")]
+    let y = [std.num.parse_u64(part) ?? 0 for part in core_b.split(".")]
     for i in 0..std.num.max(x.len(), y.len()) {
         let (l, r) = (x.get(i) ?? 0, y.get(i) ?? 0)
         if l != r { return l < r }
     }
-    x_pre && !y_pre
+    (cut_a < a.len() && a.byte(cut_a) == '-') && !(cut_b < b.len() && b.byte(cut_b) == '-')
 }
 
 /// Puts the mods of `plan` on the shelf, without downgrading a newer version whose files are still

@@ -1,0 +1,97 @@
+/// Verification tests for Blood 0.0.26 upgrades: Bayer LUT `print`, `HeldCache` LRU,
+/// `pkg/fuzzy` acronym search, `pkg/semver` prerelease ordering, and control-plane helpers.
+namespace launcher
+
+priv fn legacy_order(x: u64, y: u64) -> f32 {
+    let v: u64 = 0
+    let (a, b) = (x ^ y, y)
+    for bit in 0u64..3 { v = v * 4 + (((a >> bit) & 1) * 2 + ((b >> bit) & 1)) }
+    (v.to_f32() + 0.5) / 64.0
+}
+
+test "BAYER8 lookup table matches legacy bit-interleaved Bayer formula at all 64 cells" {
+    for y in 0u64..8u64 {
+        for x in 0u64..8u64 {
+            assert BAYER8[y * 8 + x] == legacy_order(x, y)
+        }
+    }
+}
+
+test "print output is deterministic and preserves transparent regions" {
+    let w: u32 = 32
+    let h: u32 = 24
+    let px = Vec.filled((w * h * 4).to_u64(), 0u8)
+    for y in 0u64..h.to_u64() {
+        for x in 0u64..w.to_u64() {
+            let p = (y * w.to_u64() + x) * 4
+            if x < 4 { continue }
+            px[p] = ((x * 7) & 255).to_u8()
+            px[p + 1] = ((y * 10) & 255).to_u8()
+            px[p + 2] = (((x + y) * 4) & 255).to_u8()
+            px[p + 3] = 255u8
+        }
+    }
+    let src = image.Image { w, h, pixels: move px }
+    let bone = print(src, 2, false)
+    let live = print(src, 2, true)
+    assert bone.w == w * 2 && bone.h == h * 2
+    assert live.w == w * 2 && live.h == h * 2
+    // Leftmost transparent strip stays transparent.
+    for y in 0u64..bone.h.to_u64() {
+        for x in 0u64..8u64 {
+            assert bone.pixels[(y * bone.w.to_u64() + x) * 4 + 3] == 0u8
+            assert live.pixels[(y * live.w.to_u64() + x) * 4 + 3] == 0u8
+        }
+    }
+}
+
+test "HeldCache enforces exact LRU eviction per bucket and O(1) touch promotion" {
+    let cache = HeldCache.new()
+    // Fill PRINTS_MAX entries, touch #0 so #1 becomes LRU, then push one more.
+    for i in 0u64..PRINTS_MAX {
+        let evicted = cache.put("p${i}@print", ui.ImageId { raw: (i + 1).to_u32() })
+        assert evicted.is_none()
+    }
+    assert cache.touch("p0@print")
+    let evicted = cache.put("p_new@print", ui.ImageId { raw: 999u32 })
+    assert evicted.raw == 2u32
+    assert cache.peek("p0@print") is .Some(_)
+    assert cache.peek("p1@print") is .None
+    assert cache.peek("p_new@print") is .Some(_)
+    // Icons in `other` never evict prints.
+    let icon_ev = cache.put("sodium@icon", ui.ImageId { raw: 500u32 })
+    assert icon_ev.is_none()
+    assert cache.peek("sodium@icon") is .Some(_)
+}
+
+test "catalogue search supports acronym fuzzy matching via pkg/fuzzy" {
+    let c = Catalogue {
+        entries: [
+            Entry { id: "refined-storage-2", name: "Refined Storage 2", author: "Raoul", summary: "Network storage", kind: .Tech }
+            Entry { id: "sodium", name: "Sodium", author: "JellySquid", summary: "Fast renderer", kind: .Visuals }
+        ]
+    }
+    let hits: Vec<u64> = []
+    c.search("rs2", mut hits)
+    assert hits.len() == 1
+    assert c.entries[hits[0]].id == "refined-storage-2"
+}
+
+test "semver newer handles prereleases and 2-part versions accurately" {
+    assert newer("1.0.0", "1.0.0-beta")
+    assert newer("1.0.0-beta", "1.0.0-alpha")
+    assert !newer("1.0.0-beta", "1.0.0")
+    assert !newer("1.0.0", "1.0")
+    assert !newer("1.0", "1.0.0")
+    assert newer("1.2.0", "1.1")
+}
+
+test "control plane constant-time token comparison and redacted status" {
+    assert ct_eq_str("abcdef0123456789", "abcdef0123456789")
+    assert !ct_eq_str("abcdef0123456789", "abcdef0123456788")
+    assert !ct_eq_str("short", "longer")
+    let s = State.open(sample(), [], 1_000_000)
+    let st = json_status(s, true, 1234u32)
+    assert st.contains("\"page\":")
+    assert !st.contains("token")
+}

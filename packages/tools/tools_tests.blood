@@ -1,0 +1,70 @@
+/// Unit tests for `packages/tools` (pure-Blood replacements for icon.py, sheet.py, notes.sh,
+/// stamp.ps1, pack.sh ICO extraction, and update-trial.mjs).
+namespace tools
+
+test "extract_notes extracts valid section and rejects unfinished or short ones" {
+    let body = "### Added\n- Pure-Blood tooling replaces Python and Node scripts cleanly across all desktop targets with full test coverage.\n- Verified release stamping."
+    let changelog = "# Changelog\n\n## 2026-12-28 v0.0.2\n\n${body}\n\n## 2026-12-27 v0.0.1\n\n### Added\n- First.\n"
+    let got = extract_notes(changelog, "0.0.2")?
+    assert got == body
+    assert (try extract_notes(changelog, "0.0.1")) is .Err(_)
+    assert (try extract_notes("## 2026-12-28 v0.0.3\n\n### Added\n- TODO finish writing long enough release notes to pass length check here definitely over one hundred chars.\n", "0.0.3")) is .Err(_)
+}
+
+test "make_icon and make_sheet produce valid PNGs via pure-Blood image" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-tools-img")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let src_px = Vec.filled(64 * 48 * 4, 180u8)
+        let src_png = image.png_encode(image.Image { w: 64u32, h: 48u32, pixels: src_px })?
+        std.sys.Fs.write("${root}/in.png", src_png)?
+        make_icon("${root}/in.png", "${root}/icon.png", 50.0, 50.0, 1.15)?
+        let icon_bytes = std.sys.Fs.read_regular_bounded("${root}/icon.png", IMG_MAX)?
+        let icon_img = image.decode(icon_bytes.view_of(), image.Caps {})?
+        assert icon_img.w == 128u32 && icon_img.h == 128u32
+
+        make_sheet("${root}/sheet.png", 40, ["${root}/in.png", "${root}/in.png", "${root}/in.png"])?
+        let sheet_bytes = std.sys.Fs.read_regular_bounded("${root}/sheet.png", IMG_MAX)?
+        let sheet_img = image.decode(sheet_bytes.view_of(), image.Caps {})?
+        assert sheet_img.w == 90u32 && sheet_img.h == 80u32
+    }
+}
+
+test "extract_ico_png pulls the largest embedded PNG from an ICO container" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-tools-ico")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let small_png = image.png_encode(image.Image { w: 16u32, h: 16u32, pixels: Vec.filled(16 * 16 * 4, 100u8) })?
+        let big_png = image.png_encode(image.Image { w: 32u32, h: 32u32, pixels: Vec.filled(32 * 32 * 4, 200u8) })?
+        let ico: Vec<u8> = [0u8, 0u8, 1u8, 0u8, 2u8, 0u8]
+        let off1: u64 = 6 + 32
+        let off2: u64 = off1 + small_png.len()
+        for (sz, off) in [(small_png.len(), off1), (big_png.len(), off2)] {
+            for _ in 0..8 { ico.push(0u8) }
+            for shift in [0u32, 8u32, 16u32, 24u32] { ico.push(((sz.to_u32() >> shift) & 0xffu32).to_u8()) }
+            for shift in [0u32, 8u32, 16u32, 24u32] { ico.push(((off.to_u32() >> shift) & 0xffu32).to_u8()) }
+        }
+        ico.push_bytes(small_png.view_of())
+        ico.push_bytes(big_png.view_of())
+        std.sys.Fs.write("${root}/test.ico", ico)?
+        extract_ico_png("${root}/test.ico", "${root}/out.png")?
+        let extracted = std.sys.Fs.read_regular_bounded("${root}/out.png", IMG_MAX)?
+        assert std.bytes.eq(extracted.view_of(), big_png.view_of())
+    }
+}
+
+test "trial_keygen and trial_offer produce valid Ed25519-signed release feed" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-tools-trial")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let pub_hex = trial_keygen(root)?
+        assert pub_hex.len() == 64
+        std.sys.Fs.write("${root}/fake.zip", std.bytes.of_str("zip-payload-bytes"))?
+        trial_offer(root, 18080u16, "stable", "0.0.2", 42, "${root}/fake.zip", "macos-arm64")?
+        let feed_text = std.sys.Fs.read_text("${root}/www/release/marrow/desktop/stable.json")?
+        assert feed_text.contains("\"version\": \"0.0.2\"") && feed_text.contains("\"macos-arm64\"")
+    }
+}

@@ -1,0 +1,212 @@
+/// Pure-Blood MCP server (`pkg/mcp` + `pkg/mcp.stdio`) exposing 26 typed tools and 5 live
+/// resources to drive every action in Marrow Launcher.
+namespace ctl
+
+priv const SERVER_NAME: str = "marrow-launcher"
+priv const SERVER_VERSION: str = "0.0.2"
+priv const SERVER_INSTRUCTIONS: str = "Control and inspect Marrow Launcher. All actions drive the live launcher (headless or visible). Keychain secrets and OAuth tokens are never exposed. Use launcher_status, launcher_state, launcher_ui_tree, or launcher_screenshot to inspect, and any domain tool or launcher_dispatch_msg to act."
+
+priv fn schema(raw: str) -> mcp.Schema fails { mcp.Error } { mcp.Schema.parse(raw)? }
+
+priv fn ro_ann(title: str) -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations { title: .Some(title.clone()), read_only_hint: .Some(true), destructive_hint: .Some(false), idempotent_hint: .Some(true), open_world_hint: .Some(false) }
+}
+
+priv fn mut_ann(title: str, destructive: bool = false) -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations { title: .Some(title.clone()), read_only_hint: .Some(false), destructive_hint: .Some(destructive), idempotent_hint: .Some(false), open_world_hint: .Some(false) }
+}
+
+/// Builds the complete MCP catalog (26 tools + 5 live resources).
+pub fn build_catalog() -> mcp.Catalog fails { mcp.Error } {
+    let tools: Vec<mcp.Tool> = [
+        mcp.Tool.new("launcher_status", "Get compact live launcher status (page, tab, active pack, window size, playing state, busy counters, notices).", schema("{\"type\":\"object\",\"properties\":{}}")?).with_annotations(ro_ann("Launcher Status"))
+        mcp.Tool.new("launcher_state", "Read full redacted launcher state or a specific section (all, packs, browse, mod, worlds, downloads, local, settings, account, share, trouble, notices).", schema("{\"type\":\"object\",\"properties\":{\"section\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"offset\":{\"type\":\"integer\"}}}")?).with_annotations(ro_ann("Launcher State"))
+        mcp.Tool.new("launcher_ui_tree", "Read live accessibility/semantic UI tree with bounding rects and optional layout-lint diagnostics.", schema("{\"type\":\"object\",\"properties\":{\"include_rects\":{\"type\":\"boolean\"},\"run_layout_lint\":{\"type\":\"boolean\"}}}")?).with_annotations(ro_ann("UI Accessibility Tree"))
+        mcp.Tool.new("launcher_screenshot", "Capture a PNG screenshot of the launcher window (waits for idle/frames by default) and optionally return the image inline.", schema("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"wait_idle\":{\"type\":\"boolean\"},\"timeout_ms\":{\"type\":\"integer\"},\"return_image\":{\"type\":\"boolean\"}}}")?).with_annotations(ro_ann("Launcher Screenshot"))
+        mcp.Tool.new("launcher_wait_idle", "Wait until pending image renders, errands, and optionally downloads settle.", schema("{\"type\":\"object\",\"properties\":{\"timeout_ms\":{\"type\":\"integer\"},\"include_downloads\":{\"type\":\"boolean\"},\"settle_frames\":{\"type\":\"integer\"}}}")?).with_annotations(ro_ann("Wait For Idle"))
+        mcp.Tool.new("launcher_window", "Resize, scale, minimize/maximize/close (sill), focus, or gracefully quit the launcher.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"resize\",\"scale\",\"sill\",\"focus\",\"quit\"]},\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"},\"scale\":{\"type\":\"number\"},\"sill\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Window Control"))
+        mcp.Tool.new("launcher_input", "Send raw pointer/scroll input or directly set/clear/focus text fields and paste text.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"set_field\",\"clear_field\",\"focus_field\",\"paste_text\",\"move\",\"down\",\"up\",\"click\",\"scroll\",\"glide\",\"find\"]},\"field\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"button\":{\"type\":\"integer\"},\"dy\":{\"type\":\"number\"}}}")?).with_annotations(mut_ann("UI Input"))
+        mcp.Tool.new("launcher_session", "Follow a marrow:// or site install link, apply a test pose, refresh the registry catalogue, or rescan local mods.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"follow_link\",\"pose\",\"refresh\",\"seek_local\"]},\"link\":{\"type\":\"string\"},\"pose\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Session Action"))
+        mcp.Tool.new("launcher_navigate", "Navigate to any page or tab (home, browse, packs, all_packs, pack, open_pack, mod, maker, share, open, account, settings, trouble, back, escape, news).", schema("{\"type\":\"object\",\"required\":[\"to\"],\"properties\":{\"to\":{\"type\":\"string\"},\"pack_id\":{\"type\":\"string\"},\"pack_index\":{\"type\":\"integer\"},\"entry_id\":{\"type\":\"string\"},\"entry_index\":{\"type\":\"integer\"},\"index\":{\"type\":\"integer\"},\"tab\":{\"type\":\"string\"},\"sort\":{\"type\":\"string\"},\"mod_tab\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Navigate"))
+        mcp.Tool.new("launcher_browse", "Search, filter, sort, step through, or add from the Browse catalogue.", schema("{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"sort\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"order\":{\"type\":\"string\"},\"only_here\":{\"type\":\"boolean\"},\"step\":{\"type\":\"integer\"},\"add_pointed\":{\"type\":\"boolean\"},\"into_new\":{\"type\":\"boolean\"},\"pack_id\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"offset\":{\"type\":\"integer\"}}}")?).with_annotations(mut_ann("Browse Catalogue"))
+        mcp.Tool.new("launcher_mod_view", "Control mod/shader page gallery, before/after comparison slider, permissions list, release picker, or visit source URL.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"shot\",\"turn_shot\",\"strip\",\"large\",\"open_shot\",\"split\",\"list_powers\",\"use_release\",\"visit\"]},\"index\":{\"type\":\"integer\"},\"by\":{\"type\":\"integer\"},\"entry_id\":{\"type\":\"string\"},\"entry\":{\"type\":\"integer\"},\"shot\":{\"type\":\"integer\"},\"at\":{\"type\":\"number\"},\"i\":{\"type\":\"integer\"},\"url\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Mod View"))
+        mcp.Tool.new("launcher_notice", "Undo, answer (undo/retry/raise/suit/dismiss), or expire a footer notice.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"undo\",\"answer\",\"expire\"]},\"serial\":{\"type\":\"integer\"},\"key\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Notice Control"))
+        mcp.Tool.new("launcher_pack_manage", "Create, rename, copy, delete, set art/memory/Marrow version, open files, or build server zip for a pack.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"new\",\"rename\",\"copy\",\"delete\",\"picture\",\"memory\",\"marrow\",\"open_files\",\"make_server\"]},\"pack_id\":{\"type\":\"string\"},\"pack_index\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"},\"art\":{\"type\":\"string\"},\"memory_dir\":{\"type\":\"string\"},\"marrow_version\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Manage Pack", true))
+        mcp.Tool.new("launcher_pack_items", "Add, leave out, remove, toggle, update, grow, or manage suggested shaders in a pack.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"add\",\"leave_out\",\"remove\",\"toggle\",\"add_look\",\"suggest\",\"with_look\",\"update\",\"update_one\",\"grow\",\"open_item\"]},\"pack_id\":{\"type\":\"string\"},\"entry_id\":{\"type\":\"string\"},\"entry_index\":{\"type\":\"integer\"},\"item_id\":{\"type\":\"string\"},\"item_index\":{\"type\":\"integer\"},\"with_look\":{\"type\":\"boolean\"}}}")?).with_annotations(mut_ann("Pack Items"))
+        mcp.Tool.new("launcher_pack_versions", "Save, restore, or copy a pack version snapshot.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"save\",\"restore\",\"copy\"]},\"pack_id\":{\"type\":\"string\"},\"note\":{\"type\":\"string\"},\"version\":{\"type\":\"integer\"}}}")?).with_annotations(mut_ann("Pack Versions"))
+        mcp.Tool.new("launcher_downloads", "Start or cancel downloads for a pack or single entry.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"get_pack\",\"get_one\",\"cancel\"]},\"pack_id\":{\"type\":\"string\"},\"entry_id\":{\"type\":\"string\"},\"ticket\":{\"type\":\"integer\"}}}")?).with_annotations(mut_ann("Downloads"))
+        mcp.Tool.new("launcher_local_mods", "Add/drop local mod folders (headless-safe via add_folder_path), hide/unhide, add/drop local mods from a pack, or rescan.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"add_folder\",\"add_folder_path\",\"drop_folder\",\"hide\",\"hide_in\",\"unfold\",\"unhide\",\"open\",\"add\",\"drop\",\"rescan\"]},\"path\":{\"type\":\"string\"},\"index\":{\"type\":\"integer\"},\"folder\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Local Mods"))
+        mcp.Tool.new("launcher_shader_packs", "Import (headless-safe via bring_path), add, drop, or delete user shader packs.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"bring\",\"bring_path\",\"add\",\"drop\",\"delete\"]},\"path\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Shader Packs"))
+        mcp.Tool.new("launcher_play", "Play, enter a world/server, restart, or stop Minecraft (supports headless=true for silent test runs).", schema("{\"type\":\"object\",\"properties\":{\"pack_id\":{\"type\":\"string\"},\"pack_index\":{\"type\":\"integer\"},\"ready_entry\":{\"type\":\"string\"},\"world\":{\"type\":\"string\"},\"world_index\":{\"type\":\"integer\"},\"headless\":{\"type\":\"boolean\"},\"restart\":{\"type\":\"boolean\"},\"stop\":{\"type\":\"boolean\"}}}")?).with_annotations(mut_ann("Play Game"))
+        mcp.Tool.new("launcher_worlds", "List, copy from another launcher/pack, or enter a world.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"copy\",\"enter\"]},\"index\":{\"type\":\"integer\"},\"folder\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Worlds"))
+        mcp.Tool.new("launcher_trouble", "Resolve play troubles, approve/deny mod capabilities, grant/revoke permissions, or read the redacted failure log.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"mend\",\"allow_once\",\"play_without\",\"toggle_mod\",\"play_anyway\",\"grant\",\"read_log\",\"copy_log\",\"get_redacted_log\",\"report\"]},\"index\":{\"type\":\"integer\"}}}")?).with_annotations(mut_ann("Trouble & Permissions"))
+        mcp.Tool.new("launcher_share", "Share or import packs via code, link, or PNG card (headless-safe via open_card_path).", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"save_card\",\"copy_card\",\"copy_link\",\"open_code\",\"open_picture\",\"open_card_path\",\"try_code\",\"take\",\"take_and_play\",\"renew\",\"take_found\"]},\"code\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"index\":{\"type\":\"integer\"}}}")?).with_annotations(mut_ann("Share & Import"))
+        mcp.Tool.new("launcher_account", "Manage Microsoft account sign-in/sign-out/selection (never exposes tokens or OAuth URLs).", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"sign_in\",\"cancel\",\"sign_out\",\"pick\",\"more\",\"take_key\"]},\"way\":{\"type\":\"string\"},\"index\":{\"type\":\"integer\"},\"uuid\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Account"))
+        mcp.Tool.new("launcher_settings", "Configure global memory, marrow:// link handling, open data folder, tidy unused files, or open feedback.", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"memory\",\"links\",\"open_folder\",\"tidy\",\"feedback\"]},\"memory_dir\":{\"type\":\"string\"},\"links\":{\"type\":\"boolean\"},\"feedback\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Settings"))
+        mcp.Tool.new("launcher_renewal", "Check/apply launcher self-updates or switch release channel (stable/nightly).", schema("{\"type\":\"object\",\"required\":[\"action\"],\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"renew\",\"channel\"]},\"channel\":{\"type\":\"string\"}}}")?).with_annotations(mut_ann("Launcher Updates"))
+        mcp.Tool.new("launcher_dispatch_msg", "Directly dispatch any of the 144 launcher Msg variants by exact variant name and JSON args.", schema("{\"type\":\"object\",\"required\":[\"variant\"],\"properties\":{\"variant\":{\"type\":\"string\"},\"args\":{\"type\":\"object\"},\"clear_double_click_guard\":{\"type\":\"boolean\"}}}")?).with_annotations(mut_ann("Dispatch Raw Msg"))
+    ]
+    let resources: Vec<mcp.Resource> = [
+        mcp.Resource { uri: "marrow://state/summary", name: "Launcher Summary", description: .Some("Compact live launcher status and busy flags."), mime_type: .Some("application/json") }
+        mcp.Resource { uri: "marrow://state/packs", name: "Launcher Packs", description: .Some("All configured packs and items."), mime_type: .Some("application/json") }
+        mcp.Resource { uri: "marrow://state/catalogue", name: "Browse Catalogue", description: .Some("Current browse query and matching catalogue entries."), mime_type: .Some("application/json") }
+        mcp.Resource { uri: "marrow://state/ui-tree", name: "UI Accessibility Tree", description: .Some("Live semantic UI tree with rects."), mime_type: .Some("application/json") }
+        mcp.Resource { uri: "marrow://state/trouble-log", name: "Redacted Trouble Log", description: .Some("Redacted failure log for the current trouble, if any."), mime_type: .Some("text/plain") }
+    ]
+    mcp.Catalog.new(mcp.Catalog.Spec { tools, resources: .Static { items: resources } })?
+}
+
+priv fn tool_to_method(name: str) -> Option<str> {
+    match name {
+        "launcher_status" => .Some("status")
+        "launcher_state" => .Some("state")
+        "launcher_ui_tree" => .Some("ui_tree")
+        "launcher_screenshot" => .Some("screenshot")
+        "launcher_wait_idle" => .Some("wait_idle")
+        "launcher_window" => .Some("window")
+        "launcher_input" => .Some("input")
+        "launcher_session" => .Some("session")
+        "launcher_navigate" => .Some("navigate")
+        "launcher_browse" => .Some("browse")
+        "launcher_mod_view" => .Some("mod_view")
+        "launcher_notice" => .Some("notice")
+        "launcher_pack_manage" => .Some("pack_manage")
+        "launcher_pack_items" => .Some("pack_items")
+        "launcher_pack_versions" => .Some("pack_versions")
+        "launcher_downloads" => .Some("downloads")
+        "launcher_local_mods" => .Some("local_mods")
+        "launcher_shader_packs" => .Some("shader_packs")
+        "launcher_play" => .Some("play")
+        "launcher_worlds" => .Some("worlds")
+        "launcher_trouble" => .Some("trouble")
+        "launcher_share" => .Some("share")
+        "launcher_account" => .Some("account")
+        "launcher_settings" => .Some("settings")
+        "launcher_renewal" => .Some("renewal")
+        "launcher_dispatch_msg" => .Some("dispatch_msg")
+        _ => .None
+    }
+}
+
+priv fn extract_str_field(json_str: str, key: str) -> Option<str> {
+    let val = std.json.decode<std.json.Value>(json_str) ?? return .None
+    match val {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys.get(i) == key && values.get(i) is .Str { value } { return .Some(value.clone()) }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn extract_bool_field(json_str: str, key: str, def: bool) -> bool {
+    let val = std.json.decode<std.json.Value>(json_str) ?? return def
+    match val {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys.get(i) == key && values.get(i) is .Bool { value } { return value }
+            }
+            def
+        }
+        _ => def
+    }
+}
+
+priv fn handle_mcp_tool(mut client: Client, call: mcp.Tool.Call) -> mcp.Tool.Result
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    let .Some(method) = tool_to_method(call.name) else {
+        return mcp.Tool.Result.error("unknown tool: ${call.name}")
+    }
+    let raw_args = if call.arguments_raw.trim().is_empty() { "{}" } else { call.arguments_raw.clone() }
+    let res = match (try client.call(method, raw_args.clone())) {
+        .Ok(r) => r
+        .Err(CtlError { msg }) => return mcp.Tool.Result.error(msg)
+    }
+    if call.name == "launcher_screenshot" && extract_bool_field(raw_args, "return_image", true) {
+        if extract_str_field(res, "path") is .Some(path) {
+            if (try read_png_base64(path)) is .Ok(b64) {
+                let structured: Option<mcp.JsonObject> = try mcp.JsonObject.parse(res)
+                return mcp.Tool.Result {
+                    content: [
+                        .Text { text: res }
+                        .Image { data_base64: b64, mime_type: "image/png" }
+                    ]
+                    structured
+                }
+            }
+        }
+    }
+    let structured: Option<mcp.JsonObject> = try mcp.JsonObject.parse(res)
+    mcp.Tool.Result {
+        content: [.Text { text: res }]
+        structured
+    }
+}
+
+priv fn handle_mcp_resource(mut client: Client, uri: str) -> Result<Vec<mcp.Resource.Contents>, jsonrpc.RpcError>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    let (method, params, mime) = match uri {
+        "marrow://state/summary" => ("status", "{}", "application/json")
+        "marrow://state/packs" => ("state", "{\"section\":\"packs\"}", "application/json")
+        "marrow://state/catalogue" => ("state", "{\"section\":\"browse\",\"limit\":100}", "application/json")
+        "marrow://state/ui-tree" => ("ui_tree", "{\"include_rects\":true}", "application/json")
+        "marrow://state/trouble-log" => ("trouble", "{\"action\":\"get_redacted_log\"}", "text/plain")
+        _ => return .Err(mcp.resource_not_found(uri))
+    }
+    let res = match (try client.call(method, params)) {
+        .Ok(r) => r
+        .Err(CtlError { msg }) => return .Err(jsonrpc.RpcError.internal_error(move msg))
+    }
+    let text = if uri == "marrow://state/trouble-log" { extract_str_field(res, "log") ?? "" } else { res }
+    .Ok([.Text { uri: uri.clone(), mime_type: .Some(mime.clone()), text }])
+}
+
+/// Runs the MCP server over stdio until EOF or broken pipe.
+pub fn serve_mcp(move target: Target, keep_alive: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let catalog = build_catalog() catch {
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln("mcp catalog error: ${message}"); return 1u8 }
+    }
+    let cfg = mcp.Session.Config {
+        server: mcp.Implementation { name: SERVER_NAME.clone(), version: SERVER_VERSION.clone(), title: .Some("Marrow Launcher Control") }
+        instructions: .Some(SERVER_INSTRUCTIONS.clone())
+    }
+    let session = mcp.Session.new(move cfg, move catalog) catch {
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln("mcp session error: ${message}"); return 1u8 }
+    }
+    let runner = mcp.stdio.Runner.new()
+    let client = Client { target }
+    let code: u8 = 0u8
+    loop {
+        let ev = match (try runner.next(mut session)) {
+            .Ok(.Some(e)) => e
+            .Ok(.None) => break
+            .Err(mcp.stdio.Error { message, .. }) => {
+                std.sys.Stdio.eprintln("mcp stdio error: ${message}")
+                code = 1u8
+                break
+            }
+        }
+        match move ev {
+            .CallTool { call } => {
+                let id = call.id
+                let result = handle_mcp_tool(mut client, call)
+                let _ = session.reply_tool(id, move result)
+            }
+            .ReadResource { request } => {
+                match handle_mcp_resource(mut client, request.uri) {
+                    .Ok(items) => { let _ = session.reply_resource_contents(request.id, move items) }
+                    .Err(err) => { let _ = session.reply_error(request.id, move err) }
+                }
+            }
+            _ => {}
+        }
+        if (try runner.flush(mut session)) is .Err(_) { break }
+    }
+    if client.spawned && !keep_alive {
+        let _ = try client.call("window", "{\"action\":\"quit\"}")
+    }
+    code
+}

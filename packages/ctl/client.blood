@@ -1,0 +1,226 @@
+/// Loopback client for Marrow Launcher's authenticated control plane (`<home>/control.json`),
+/// with optional auto-spawn of `launcher --control [--headless]`.
+namespace ctl
+
+priv const CONN_TIMEOUT_NS: i64 = 1_000_000_000
+priv const READ_TIMEOUT_NS: u64 = 32_000_000_000
+priv const RESP_MAX_BYTES: u64 = 4_194_304
+priv const SHOT_MAX_BYTES: u64 = 33_554_432
+priv const SPAWN_WAIT_MS: u64 = 12_000
+
+/// Error raised by the launcher control client.
+@derive(Eq, Show)
+pub struct CtlError { pub msg: str }
+
+@derive(std.Json)
+priv struct ControlInfo {
+    priv version: u64 = 1
+    priv pid: u32 = 0
+    priv port: u16 = 0
+    priv token: str = ""
+    priv headless: bool = false
+}
+
+/// Configuration for connecting to or spawning a Marrow Launcher instance.
+pub struct Target {
+    pub home: str = ""
+    pub control_file: str = ""
+    pub launcher_bin: str = ""
+    pub headless: bool = true
+    pub no_spawn: bool = false
+    pub width: u32 = 0
+    pub height: u32 = 0
+}
+
+/// Live client handle tracking target settings and whether we spawned the launcher ourselves.
+pub struct Client {
+    pub target: Target
+    pub spawned: bool = false
+}
+
+/// Resolves the target Marrow home directory (`--home` > `MARROW_HOME` > OS default).
+pub fn resolve_home(override_home: str) -> str needs { std.sys.Env } {
+    if !override_home.is_empty() { return override_home.clone() }
+    let env_h = std.sys.Env.var_non_empty("MARROW_HOME") ?? ""
+    if !env_h.is_empty() { return env_h }
+    if std.os.windows() {
+        let local = std.sys.Env.var_non_empty("LOCALAPPDATA") ?? "."
+        return "${local.replace("\\", "/")}/Marrow"
+    }
+    let home = std.sys.Env.var_non_empty("HOME") ?? "."
+    let xdg = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
+    if !xdg.is_empty() { "${xdg}/marrow" } else { "${home}/.local/share/marrow" }
+}
+
+/// Resolves the `control.json` discovery file path.
+pub fn resolve_control_file(t: Target) -> str needs { std.sys.Env } {
+    if !t.control_file.is_empty() { return t.control_file.clone() }
+    "${resolve_home(t.home)}/control.json"
+}
+
+priv fn read_control_info(path: str) -> Option<ControlInfo> needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) ?? return .None
+    if !(st.kind is .File) { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 8_192) ?? return .None
+    let text = bytes.to_str() ?? return .None
+    let info: Option<ControlInfo> = try std.json.decode<ControlInfo>(text)
+    match info {
+        .Some(c) if c.port > 0u16 && !c.token.is_empty() => .Some(c)
+        _ => .None
+    }
+}
+
+priv fn read_line_resp(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } fails { CtlError } {
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => fail CtlError { msg: "failed to set nonblocking socket" } }
+    let buf = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now().saturating_add(READ_TIMEOUT_NS)
+    while std.sys.Clock.now() < until && buf.len() <= RESP_MAX_BYTES {
+        let got = try { std.sys.Net.recv_upto(fd, mut buf, 16_384)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(2))
+                continue
+            }
+            _ => break
+        }
+        if got == 0 { break }
+        let v = buf.view_of()
+        let done = false
+        for i in 0..v.len() { if v[i] == '\n' { done = true; break } }
+        if done { break }
+    }
+    let raw = buf.to_str() ?? fail CtlError { msg: "control response was not valid UTF-8" }
+    let end = raw.find("\n") ?? raw.len()
+    let line = raw[0..end].clone()
+    if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { move line }
+}
+
+priv fn raw_rpc(info: ControlInfo, method: str, params_json: str) -> str
+    needs { std.sys.Net, std.sys.Clock } fails { CtlError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(info.port), .Some(std.os.Timespec { sec: 0, nsec: CONN_TIMEOUT_NS })) catch {
+        _ => fail CtlError { msg: "could not connect to launcher control port ${info.port}" }
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    let body = if params_json.trim().is_empty() { "{}" } else { params_json.clone() }
+    let wire = "{\"token\":${std.json.encode(info.token)},\"method\":${std.json.encode(method)},\"params\":${body}}\n"
+    std.sys.Net.send(fd, std.bytes.of_str(wire)) catch { _ => fail CtlError { msg: "failed sending control request" } }
+    let _ = try std.sys.Net.shutdown_write(fd)
+    read_line_resp(fd)?
+}
+
+priv fn find_launcher_bin(t: Target) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { CtlError } {
+    if !t.launcher_bin.is_empty() { return t.launcher_bin.clone() }
+    let env_bin = std.sys.Env.var_non_empty("MARROW_LAUNCHER_BIN") ?? ""
+    if !env_bin.is_empty() { return env_bin }
+    if (try std.sys.Process.self_path()) is .Ok(me) {
+        if (try std.path.parent(me)) is .Ok(dir) {
+            let names: Vec<str> = if std.os.windows() { ["marrow.exe", "launcher.exe"] } else { ["marrow", "launcher"] }
+            for n in names {
+                let cand = "${dir}/${n}"
+                if (std.sys.Fs.exists(cand) ?? false) { return cand }
+            }
+        }
+    }
+    fail CtlError { msg: "launcher binary not found; pass --launcher <path> or set MARROW_LAUNCHER_BIN" }
+}
+
+priv fn child_env_with_home(home: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let k = match (try entry.key.to_str()) { .Ok(s) => s, .Err(_) => continue }
+        let v = match (try entry.value.to_str()) { .Ok(s) => s, .Err(_) => continue }
+        if k == "MARROW_HOME" || k == "MARROW_CONTROL" { continue }
+        out.push("${k}=${v}")
+    }
+    out.push("MARROW_HOME=${home}")
+    move out
+}
+
+/// Ensures a live launcher with control plane enabled is reachable, auto-spawning if permitted.
+pub fn Client.ensure(mut c: Client) -> ControlInfo
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } fails { CtlError } {
+    let ctrl_path = resolve_control_file(c.target)
+    if read_control_info(ctrl_path) is .Some(info) {
+        if (try raw_rpc(info, "ping", "{}")) is .Ok(resp) && resp.contains("\"ok\":true") {
+            return info
+        }
+    }
+    if c.target.no_spawn {
+        fail CtlError { msg: "no running Marrow Launcher found at ${ctrl_path}; start launcher with --control or omit --no-spawn" }
+    }
+    let home = resolve_home(c.target.home)
+    std.sys.Fs.make_dir_all(home) catch { _ => fail CtlError { msg: "could not create home dir ${home}" } }
+    let bin = find_launcher_bin(c.target)?
+    let argv: Vec<str> = [bin, "--control", "--control-file", ctrl_path.clone()]
+    if c.target.headless { argv.push("--headless") }
+    if c.target.width > 0u32 { argv.push("--width"); argv.push("${c.target.width}") }
+    if c.target.height > 0u32 { argv.push("--height"); argv.push("${c.target.height}") }
+    let cmd = std.sys.argv_command(argv)
+    if !c.target.home.is_empty() { cmd.env = .Some(child_env_with_home(home)) }
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch {
+        _ => fail CtlError { msg: "failed to spawn launcher binary" }
+    }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(std.sys.IoDetachError { child: ch, .. }) => {
+            let _ = std.sys.IoChild.abort(move ch)
+            fail CtlError { msg: "failed to detach spawned launcher" }
+        }
+    }
+    c.spawned = true
+    let deadline = std.sys.Clock.now().saturating_add(SPAWN_WAIT_MS * 1_000_000)
+    while std.sys.Clock.now() < deadline {
+        if read_control_info(ctrl_path) is .Some(info) {
+            if (try raw_rpc(info, "ping", "{}")) is .Ok(resp) && resp.contains("\"ok\":true") {
+                return info
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail CtlError { msg: "timed out waiting for spawned launcher control plane at ${ctrl_path}" }
+}
+
+/// Sends a control RPC and extracts the `"result"` JSON payload, failing with the server's error
+/// message when `"ok": false`. Never echoes or exposes the control token.
+pub fn Client.call(mut c: Client, method: str, params_json: str = "{}") -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } fails { CtlError } {
+    let info = c.ensure()?
+    let raw = raw_rpc(info, method, params_json)?
+    let parsed = std.json.decode<std.json.Value>(raw) catch {
+        _ => fail CtlError { msg: "invalid JSON response from launcher" }
+    }
+    let ok = false
+    let err_msg = ""
+    let res_json = "null"
+    match parsed {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let k = keys.get(i)
+                let v = values.get(i)
+                if k == "ok" && v is .Bool { value } { ok = value }
+                else if k == "error" && v is .Str { value } { err_msg = value.clone() }
+                else if k == "result" { res_json = v.encode() }
+            }
+        }
+        _ => fail CtlError { msg: "unexpected non-object response from launcher" }
+    }
+    if !ok { fail CtlError { msg: if err_msg.is_empty() { "launcher action failed" } else { err_msg } } }
+    move res_json
+}
+
+/// Reads a screenshot PNG from `path` and encodes it as standard single-line base64 for MCP `Image`.
+pub fn read_png_base64(path: str) -> str needs { std.sys.Fs } fails { CtlError } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, SHOT_MAX_BYTES) catch {
+        _ => fail CtlError { msg: "could not read screenshot at ${path}" }
+    }
+    std.enc.base64_str(bytes.view_of(), .Standard)
+}

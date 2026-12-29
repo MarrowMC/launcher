@@ -20,8 +20,84 @@ pub fn ring(host: u64) needs { Bell } {
     if host != 0 { let _ = Bell.ring(host, ui.engine.EV_TICK.to_u64(), 0, 0, 0) }
 }
 
-/// A picture the window holds, ready to draw.
-pub struct Held { pub key: str, pub id: ui.ImageId }
+/// Bounded O(1) texture cache: small icons stay in `other`, while large prints, cards and stage
+/// captures live in exact LRU caches so eviction never scans or clones the held list.
+pub struct HeldCache {
+    priv other: Map<str, ui.ImageId>
+    priv prints: cache.Lru<str, ui.ImageId>
+    priv lives: cache.Lru<str, ui.ImageId>
+    priv cards: cache.Lru<str, ui.ImageId>
+    priv stages: cache.Lru<str, ui.ImageId>
+}
+
+priv fn new_lru(max_entries: u64) -> cache.Lru<str, ui.ImageId> {
+    cache.Lru.new<str, ui.ImageId>(max_entries) catch { _ => assert false }
+}
+
+/// An empty texture cache sized to `PRINTS_MAX`, `LARGE_MAX` and `STAGES_MAX`.
+pub fn HeldCache.new() -> HeldCache {
+    HeldCache {
+        other: Map.new()
+        prints: new_lru(PRINTS_MAX)
+        lives: new_lru(PRINTS_MAX)
+        cards: new_lru(LARGE_MAX)
+        stages: new_lru(STAGES_MAX)
+    }
+}
+
+/// Total number of cached texture entries across all buckets.
+pub fn HeldCache.len(c: HeldCache) -> u64 {
+    c.other.len() + c.prints.len() + c.lives.len() + c.cards.len() + c.stages.len()
+}
+
+/// Looks up `key` in O(1) without changing recency order.
+pub fn HeldCache.peek(c: HeldCache, key: str) -> Option<ui.ImageId> {
+    if key.ends_with("@print") { return c.prints.peek(key) }
+    if key.ends_with("@live") { return c.lives.peek(key) }
+    if key.ends_with("@card") { return c.cards.peek(key) }
+    if key.ends_with("@stage") { return c.stages.peek(key) }
+    c.other.lookup(key)
+}
+
+/// Returns whether `key` is already cached, promoting large captures to MRU on hit.
+pub fn HeldCache.touch(mut c: HeldCache, key: str) -> bool {
+    if key.ends_with("@print") { return c.prints.promote(key) }
+    if key.ends_with("@live") { return c.lives.promote(key) }
+    if key.ends_with("@card") { return c.cards.promote(key) }
+    if key.ends_with("@stage") { return c.stages.promote(key) }
+    c.other.lookup(key) is .Some(_)
+}
+
+/// Stores `(key, id)` in O(1), returning any replaced or LRU-evicted texture id to release.
+pub fn HeldCache.put(mut c: HeldCache, move key: str, id: ui.ImageId) -> ui.ImageId {
+    if key.ends_with("@print") {
+        return match c.prints.push(move key, id) { .Some((_, old)) => old, .None => ui.ImageId.none() }
+    }
+    if key.ends_with("@live") {
+        return match c.lives.push(move key, id) { .Some((_, old)) => old, .None => ui.ImageId.none() }
+    }
+    if key.ends_with("@card") {
+        return match c.cards.push(move key, id) { .Some((_, old)) => old, .None => ui.ImageId.none() }
+    }
+    if key.ends_with("@stage") {
+        return match c.stages.push(move key, id) { .Some((_, old)) => old, .None => ui.ImageId.none() }
+    }
+    let was = c.other.lookup(key) ?? ui.ImageId.none()
+    c.other.insert(move key, id)
+    was
+}
+
+/// Most recently used cached print or live texture for `art`, while a newly resized print is built.
+pub fn HeldCache.latest_print_for(c: HeldCache, art: str) -> ui.ImageId {
+    let prefix = "${art}:"
+    for k in c.lives.keys_mru() {
+        if k.starts_with(prefix) { return c.lives.peek(k) ?? ui.ImageId.none() }
+    }
+    for k in c.prints.keys_mru() {
+        if k.starts_with(prefix) { return c.prints.peek(k) ?? ui.ImageId.none() }
+    }
+    ui.ImageId.none()
+}
 
 /// Pixels across one printed dot at a scale.
 pub fn dots(scale: f32) -> u64 { std.num.max((DOT * scale + 0.5).to_u64(), 1) }
@@ -105,17 +181,9 @@ priv fn load(path: str, nofollow: bool = false) -> image.Image needs { std.sys.F
 
 /// Prints each texel as a square of `dot`, so dots stay whole pixels on every screen.
 priv fn enlarge(src: image.Image, dot: u64) -> image.Image {
-    let (w, h) = (src.w.to_u64(), src.h.to_u64())
-    let across = w * dot
-    let out = [0u8 for _ in 0..across * h * dot * 4]
-    for y in 0..h * dot {
-        for x in 0..across {
-            let from = ((y / dot) * w + x / dot) * 4
-            let at = (y * across + x) * 4
-            for c in 0..4 { out[at + c] = src.pixels[from + c] }
-        }
-    }
-    image.Image { w: across.to_u32(), h: (h * dot).to_u32(), pixels: out }
+    if dot <= 1 { return src.clone() }
+    let (w, h) = ((src.w.to_u64() * dot).to_u32(), (src.h.to_u64() * dot).to_u32())
+    image.resample(src, w, h, .Nearest) ?? src.clone()
 }
 
 /// The same picture with `air` empty texels on its left.

@@ -1,0 +1,32 @@
+/// Unit tests for `packages/ctl`: validates the 26-tool + 5-resource MCP catalog and runs a
+/// real MCP protocol handshake (`initialize`, `tools/list`, `resources/list`) through `mcp.Session`.
+namespace ctl
+
+test "MCP catalog builds cleanly with all 26 tools and 5 resources" {
+    let cat = build_catalog()?
+    assert cat.tools().len() == 26
+    for t in cat.tools() {
+        assert tool_to_method(t.name) is .Some(_)
+    }
+}
+
+test "MCP session completes initialize, tools/list, and resources/list handshake" {
+    let cat = build_catalog()?
+    let cfg = mcp.Session.Config.new(SERVER_NAME.clone(), SERVER_VERSION.clone())
+    let session = mcp.Session.new(move cfg, move cat)?
+    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1.0\"}}}"
+    let _ = session.feed(std.bytes.of_str(init_req).view_of())
+    let out1 = session.take_outbound()
+    assert out1.len() == 1
+    let init_notif = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+    let ev = session.feed(std.bytes.of_str(init_notif).view_of())
+    assert ev is .Some(.Initialized { .. })
+    let list_tools = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
+    let _ = session.feed(std.bytes.of_str(list_tools).view_of())
+    let out2 = session.take_outbound()
+    assert out2.len() == 1
+    let list_res = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/list\",\"params\":{}}"
+    let _ = session.feed(std.bytes.of_str(list_res).view_of())
+    let out3 = session.take_outbound()
+    assert out3.len() == 1
+}

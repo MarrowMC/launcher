@@ -203,14 +203,7 @@ pub struct Catalogue {
 }
 
 /// Lower-cases ASCII and keeps every other byte, which is all matching needs.
-pub fn fold(text: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(text.len())
-    for i in 0..text.len() {
-        let b = text.byte(i)
-        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
-    }
-    out.to_str() ?? ""
-}
+pub fn fold(text: str) -> str { std.text.ascii_lower_str(text.clone()) }
 
 /// Packs and mods share one list, so a pack's id is kept apart from a mod's.
 priv fn id_of(id: str, pack: bool) -> str { if pack { "pack/${id}" } else { id.clone() } }
@@ -302,11 +295,38 @@ pub fn Catalogue.search(c: Catalogue, query: str, mut out: Vec<u64>) {
     }
     for bucket in later { for i in bucket { out.push(i) } }
     if out.is_empty() { c.search_near(terms, mut out) }
+    if out.is_empty() { c.search_fuzzy(terms, mut out) }
 }
 
-/// Bounds on typo matching so a huge pasted query cannot stall the UI thread.
+/// Bounds on fuzzy and typo matching so a huge pasted query cannot stall the UI thread.
 priv const NEAR_TERM_MAX: u64 = 64
 priv const NEAR_TERMS_MAX: u64 = 8
+priv const NEAR_BUF: u64 = 67
+
+/// Fuzzy subsequence match on entry names (for acronyms like `rs2` -> `Refined Storage 2` or
+/// `eio` -> `Ender IO`). Only runs when exact substring matching finds nothing.
+priv fn Catalogue.search_fuzzy(c: Catalogue, terms: Vec<str>, mut out: Vec<u64>) {
+    if terms.len() > NEAR_TERMS_MAX { return }
+    for t in terms { if t.len() > NEAR_TERM_MAX { return } }
+    let matcher = fuzzy.Matcher.new(.Insensitive)
+    let scored: Vec<(u64, i64)> = []
+    for i in 0..c.entries.len() {
+        let name = c.entries[i].name
+        let total: i64 = 0
+        let ok = for t in terms {
+            match matcher.score_only(t, name) {
+                .Some(sc) => total += sc
+                .None => break false
+            }
+        } else { true }
+        if ok { scored.push((i, total)) }
+    }
+    scored.sort_by { (a: (u64, i64), b: (u64, i64)) -> Ordering =>
+        let by_score = b.1.cmp(a.1)
+        if by_score is .Equal { a.0.cmp(b.0) } else { by_score }
+    }
+    for pair in scored { out.push(pair.0) }
+}
 
 /// How many letters may be wrong in a word this long.
 priv fn slips(len: u64) -> u64 { if len < 4 { 0 } else if len < 8 { 1 } else { 2 } }
@@ -322,32 +342,41 @@ priv fn scalars(s: str, limit: u64) -> Vec<std.text.Char> {
 }
 
 /// Whether `word` begins like `term` with at most `most` letters missing, too many or wrong. Two
-/// that changed places count as one.
+/// that changed places count as one. Uses fixed stack buffers with zero heap allocations.
 priv fn is_near(term: [std.text.Char], word: str, most: u64) -> bool {
     let n = term.len()
     if n > NEAR_TERM_MAX { return false }
-    let w = scalars(word, n + most)
-    let m = w.len()
+    let w: [std.text.Char; 66] = ['\0'; 66]
+    let m: u64 = 0
+    let limit = n + most
+    for ch in word.chars() {
+        if m >= limit || m >= 66 { break }
+        w[m] = ch
+        m += 1
+    }
     if m + most < n { return false }
     if most == 0 {
         for i in 0..n { if term[i] != w[i] { return false } }
         return true
     }
-    // One row of the table for each letter of the term, and the one before the last.
-    let before: Vec<u64> = []
-    let last: Vec<u64> = [j for j in 0..m + 1]
+    let before: [u64; 67] = [0; 67]
+    let last: [u64; 67] = [0; 67]
+    let row: [u64; 67] = [0; 67]
+    for j in 0..m + 1 { last[j] = j }
     for i in 1..n + 1 {
-        let row: Vec<u64> = [i]
+        row[0] = i
         for j in 1..m + 1 {
             let same: u64 = if term[i - 1] == w[j - 1] { 0 } else { 1 }
             let best = std.num.min(std.num.min(last[j] + 1, row[j - 1] + 1), last[j - 1] + same)
             if i > 1 && j > 1 && term[i - 1] == w[j - 2] && term[i - 2] == w[j - 1] { best = std.num.min(best, before[j - 2] + 1) }
-            row.push(best)
+            row[j] = best
         }
-        before = move last
-        last = move row
+        for j in 0..m + 1 {
+            before[j] = last[j]
+            last[j] = row[j]
+        }
     }
-    for d in last { if d <= most { return true } }
+    for j in 0..m + 1 { if last[j] <= most { return true } }
     false
 }
 

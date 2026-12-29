@@ -27,6 +27,12 @@ priv struct Args {
     priv time: bool = false
     /// Draw one frame that nobody sees and exit, to show that this launcher works here.
     priv proof: bool = false
+    /// Enable authenticated local control plane for `ctl` CLI and MCP server.
+    priv control: bool = false
+    /// Run offscreen without opening a visible desktop window (used with `--control`).
+    priv headless: bool = false
+    /// Override path for `control.json` (defaults to `<home>/control.json`).
+    priv control_file: str = ""
 }
 
 /// Turns a capture waits after its last picture, so the frame that shows it has been drawn.
@@ -65,7 +71,11 @@ priv fn scale_for(w: f32, h: f32) -> u64 {
     (std.num.clamp(fits, 1.0, SCALE_MAX) * 1_000.0).to_u64()
 }
 
-priv fn read_args() -> Args needs { std.sys.Env } { parse_args(std.os.args()) }
+priv fn read_args() -> Args needs { std.sys.Env } {
+    let a = parse_args(std.os.args())
+    if !a.control && (std.sys.Env.var_non_empty("MARROW_CONTROL") ?? "") == "1" { a.control = true }
+    move a
+}
 
 priv fn parse_args(args: Vec<str>) -> Args {
     let a = Args {}
@@ -92,6 +102,9 @@ priv fn parse_args(args: Vec<str>) -> Args {
             "--get" => { a.get = move value; 2 }
             "--time" => { a.time = true; 1 }
             "--proof" => { a.proof = true; 1 }
+            "--control" => { a.control = true; 1 }
+            "--headless" => { a.headless = true; 1 }
+            "--control-file" => { a.control_file = move value; 2 }
             // URL-scheme handlers pass `--` before the URI so an unencoded quote cannot inject flags.
             "--" => {
                 if args.len() == i + 2 && (value.starts_with(HANDLED) || value.starts_with(SITE)) { a.link = move value }
@@ -191,7 +204,6 @@ priv fn take_pictures(mut r: ui.app.Runner<Win, Msg>, mut s: State, ready: std.s
     }
     s.want_print()
     if !took { return }
-    for (kind, most) in [("@print", PRINTS_MAX), ("@live", PRINTS_MAX), ("@card", LARGE_MAX), ("@stage", STAGES_MAX)] { thin(mut r, mut s, kind, most) }
     r.invalidate(.Main)
 }
 
@@ -222,20 +234,6 @@ priv fn point(mut r: ui.app.Runner<Win, Msg>, s: State) needs { ui.WindowHost } 
     let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(if s.is_still(on) { .Default } else { pointer_for(on, s.turn, s.card_lines()) }) } }
 }
 
-/// Lets the oldest pictures of a kind go until at most `most` are left.
-priv fn thin(mut r: ui.app.Runner<Win, Msg>, mut s: State, kind: str, most: u64) needs { ui.WindowHost } {
-    let n: u64 = 0
-    for h in s.held { if h.key.ends_with(kind) { n += 1 } }
-    let kept: Vec<Held> = []
-    for h in s.held {
-        if n > most && h.key.ends_with(kind) {
-            let _ = r.with_window(.Main) { mut w => w.release_image(h.id) }
-            n -= 1
-        } else { kept.push(Held { key: h.key.clone(), id: h.id }) }
-    }
-    s.held = kept
-}
-
 /// The ways to the two long workers.
 priv struct Long {
     priv knocks: std.sync.Sink<Knocked>
@@ -250,33 +248,38 @@ priv struct Long {
     priv ungets: std.sync.Sink<u64>
     /// What an errand that clears leaves alone after all, by the number it has.
     priv spares: std.sync.Sink<(u64, str)>
+    /// Window handle sink for the authenticated control plane.
+    priv ctrl_hosts: std.sync.Sink<u64>
 }
 
-priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: std.sync.Channel<str>, asks: std.sync.Sink<Ask>, ready: std.sync.Channel<Picture>, chores: std.sync.Sink<Sent>, news: std.sync.Channel<News>, long: Long, words: std.sync.Channel<Word>, began: u64) -> u8
+priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: std.sync.Channel<str>, asks: std.sync.Sink<Ask>, ready: std.sync.Channel<Picture>, chores: std.sync.Sink<Sent>, news: std.sync.Channel<News>, long: Long, words: std.sync.Channel<Word>, ctrl_rx: std.sync.Channel<ControlReq>, began: u64) -> u8
     needs { ui.WindowHost, Front, Frame, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let opening = std.sys.Clock.now()
-    let r = if a.shot.is_empty() && !a.proof { ui.app.Runner.open<Win, Msg>() } else { ui.app.Runner.open_headless<Win, Msg>() }
+    let r = if a.shot.is_empty() && !a.proof && !a.headless { ui.app.Runner.open<Win, Msg>() } else { ui.app.Runner.open_headless<Win, Msg>() }
     defer r.close()
     r.set_fonts(fonts())
     let opened = std.sys.Clock.now()
     // A hidden window hears nothing from the desktop, so it would sit out a whole wait first.
-    if !a.shot.is_empty() || a.time || a.proof { r.set_idle_wait_ms(CAPTURE_WAIT_MS) }
+    if !a.shot.is_empty() || a.time || a.proof || a.headless { r.set_idle_wait_ms(CAPTURE_WAIT_MS) }
     let turns: u64 = 0
     let still: u64 = 0
     let rushed: u64 = 0
     let turned = opened
     let rolled = opened
     let was_front = true
-    if a.shot.is_empty() && a.card.is_empty() && !a.proof && !a.time { frame_begin(); frame_reserve(s.sill_reserve()) }
+    if a.shot.is_empty() && a.card.is_empty() && !a.proof && !a.time && !a.headless { frame_begin(); frame_reserve(s.sill_reserve()) }
     defer { let _ = frame_done() }
     // When each notice was first seen, and the latest active double-click guard.
     let noticed: Vec<(u64, u64)> = []
     let hurried: Option<(u64, u64)> = .None
+    let pending_ctrl: Vec<PendingControl> = []
+    defer { for p in move pending_ctrl { let PendingControl { reply, .. } = move p; reply.release() } }
+    let my_pid = std.sys.Process.pid()
     while r.next(mut s, shell, draw, update) {
         turns += 1
         let at = std.sys.Clock.now()
         rushed = if at - turned < RUSHED_NS { rushed + 1 } else { 0 }
-        if rushed >= RUSHED && a.shot.is_empty() { std.tasks.sleep(std.time.millis(REST_MS)) ?? {} }
+        if rushed >= RUSHED && a.shot.is_empty() && !a.headless { std.tasks.sleep(std.time.millis(REST_MS)) ?? {} }
         turned = std.sys.Clock.now()
         if turns == 1 {
             if r.has_open_error(.Main) {
@@ -301,9 +304,10 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             r.invalidate(.Main)
             let _ = long.hosts.try_send(host)
             let _ = long.drawn.try_send(host)
-            if a.shot.is_empty() { dress("${art_dir()}/marrow.ico") }
+            let _ = long.ctrl_hosts.try_send(host)
+            if a.shot.is_empty() && !a.headless { dress("${art_dir()}/marrow.ico") }
         }
-        if a.shot.is_empty() {
+        if a.shot.is_empty() && !a.headless {
             let framed = frame_done()
             let (full, free) = frame_state()
             if framed != s.framed || full != s.full || (framed && free) != s.free {
@@ -317,7 +321,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         }
         if std.mem.replace(mut s.forward, false) { come_forward() }
         // Somebody who was away from their own mods may have been making something.
-        let front = if a.shot.is_empty() { is_in_front() } else { true }
+        let front = if a.shot.is_empty() { s.win.focused } else { true }
         let returned = front && !was_front
         if returned && s.page is .Browse { s.seek_made() }
         was_front = front
@@ -442,6 +446,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         for get in std.mem.take(mut s.gets) { if (a.shot.is_empty() || a.live) && long.gets.send(Get { host, ..get.clone() }) is .Ok(_) { s.out_getting += 1 } }
         for wish in std.mem.take(mut s.renewal.wishes) { let _ = long.wishes.send(wish.clone()) }
         while words.try_recv() is .Ok(w) { s.hear(w); r.invalidate(.Main) }
+        while ctrl_rx.try_recv() is .Ok(req) { handle_control_req(mut r, mut s, move req, mut pending_ctrl, a.headless, my_pid) }
+        step_pending_control(mut r, s, mut pending_ctrl, a.headless, my_pid)
         if s.renewal.left { return 0 }
         if std.mem.take(mut s.to_copy) is .Some(text) { let _ = r.with_window(.Main) { mut w => let _ = w.clipboard_write(text) } }
         if s.to_paste {
@@ -466,11 +472,11 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 .Some(i) => if std.sys.Clock.now() - noticed[i].1 > NOTICE_NS { s.unsay { n => n.serial == serial }; r.invalidate(.Main) }
             }
         }
-        if a.shot.is_empty() {
+        if a.shot.is_empty() && !a.headless {
             // Sync after draining `words` so a newly shown update pill is clickable before `r.next` blocks.
             frame_reserve(s.sill_reserve())
             s.ask_again(s.now, front, returned)
-            r.set_idle_wait_ms(if lands || hasty { LANDS_LOOK_MS } else if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+            r.set_idle_wait_ms(if !pending_ctrl.is_empty() { CAPTURE_WAIT_MS } else if lands || hasty { LANDS_LOOK_MS } else if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }
         if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 && s.out_getting == 0 { still += 1 }
         if still == SETTLED / 2 && a.over is .Some((x, y)) { let _ = r.with_window(.Main) { w => let _ = w.post_event(ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } }
@@ -490,7 +496,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
 
 pub fn main() -> u8 {
     // The system's own environment is for one thread. This copy of it is for them all.
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, Bell, Front, Frame, Clip, account.Secrets.Live, account.Keychain, account.Turns.Live, game.Machine.Live, game.Kernel, store.Host } {
+    provide { std.Unsafe } {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, Bell, Front, Frame, Clip, account.Secrets.Live, account.Keychain, account.Turns.Live, game.Machine.Live, game.Kernel, store.Host } {
         if kept_house() { return 0 }
         let _ = net.set_agent(user_agent())
         let began = std.sys.Clock.now()
@@ -610,9 +617,13 @@ pub fn main() -> u8 {
         let gets = std.sync.Channel.new<Get>(0)
         let ungets = std.sync.Channel.new<u64>(0)
         let spares = std.sync.Channel.new<(u64, str)>(0)
-        let long = Long { knocks: knocks.sink(), stops: stops.sink(), starts: starts.sink(), orders: orders.sink(), hosts: hosts.sink(), drawn: drawn.sink(), wishes: wishes.sink(), gets: gets.sink(), ungets: ungets.sink(), spares: spares.sink() }
+        let ctrl_hosts = std.sync.Channel.new<u64>(1)
+        let ctrl_reqs = std.sync.Channel.new<ControlReq>(16)
+        let ctrl_tx = ctrl_reqs.sink()
+        let ctrl_path = if a.control_file.is_empty() { default_control_path(root) } else { a.control_file.clone() }
+        let long = Long { knocks: knocks.sink(), stops: stops.sink(), starts: starts.sink(), orders: orders.sink(), hosts: hosts.sink(), drawn: drawn.sink(), wishes: wishes.sink(), gets: gets.sink(), ungets: ungets.sink(), spares: spares.sink(), ctrl_hosts: ctrl_hosts.sink() }
         let (can, follows) = (s.renewal.can, s.settings.follows())
-        let code: u8 = scope(max_concurrency = 18) {
+        let code: u8 = scope(max_concurrency = 20) {
             let door = fork { keep_door(root, knocks, stops, words_tx) }
             let games = fork { run_games(root, starts, orders, words_tx) }
             let scrubber = fork { if live { scrub_packs(root) } }
@@ -620,18 +631,20 @@ pub fn main() -> u8 {
             // A launcher that only takes a picture meets nobody.
             let fetch_pics = (a.shot.is_empty() || a.live) && a.card.is_empty() && !a.proof
             if !live { long.hosts.close(); long.drawn.close() }
+            if !a.control { long.ctrl_hosts.close() }
             if !fetch_pics { far_tx.close() }
             let one_only = fork { if live { keep_one(root, hosts, words_tx) } }
+            let controller = fork { if a.control { keep_control(ctrl_path, a.headless, ctrl_hosts, ctrl_tx) } }
             let renewer = fork { if live && !self_exe.is_empty() { run_renewal(here, can, follows, drawn, wishes, words_tx) } }
             // Only the errand workers hold `Chooser` (whose Windows COM vtable calls need `std.Unsafe` to wire).
-            let runner = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, spares, news_tx) } } }
-            let second = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, spares, news_tx) } } }
+            let runner = fork { provide { Chooser } { run_errands(root, saves, chores, spares, news_tx) } }
+            let second = fork { provide { Chooser } { run_errands(root, saves, chores, spares, news_tx) } }
             let fetcher = fork { if fetch_pics { paint_pictures(dirs, far, far_tx, true, ready_tx) } }
             let keeper = fork { keep_packs(root, jobs, failed_tx) }
             let one = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }
             let two = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }
             let three = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }
-            let result = window_loop(a, mut s, tx, failed, asks_tx, ready, chores_tx, news, long, words, began)
+            let result = window_loop(a, mut s, tx, failed, asks_tx, ready, chores_tx, news, long, words, ctrl_reqs, began)
             tx.close()
             chores_tx.close()
             let _ = long.stops.send(std.u64.MAX)
@@ -642,10 +655,13 @@ pub fn main() -> u8 {
             long.hosts.close()
             long.drawn.close()
             long.wishes.close()
+            long.ctrl_hosts.close()
             if live { let _ = hand_over(root, GOODBYE) }
+            if a.control { stop_control(ctrl_path) }
             // Once every pack is written and the port file is gone, another window may have the home.
             let _ = keeper.join()
             let _ = one_only.join()
+            let _ = controller.join()
             // It writes in the packs too.
             let _ = scrubber.join()
             leave_home(key)
@@ -670,7 +686,7 @@ pub fn main() -> u8 {
             let _ = fetcher.join()
             result
         }
-        let Long { knocks: a_tx, stops: b_tx, starts: c_tx, orders: d_tx, hosts: e_tx, drawn: f_tx, wishes: g_tx, gets: h_tx, ungets: i_tx, spares: j_tx } = move long
+        let Long { knocks: a_tx, stops: b_tx, starts: c_tx, orders: d_tx, hosts: e_tx, drawn: f_tx, wishes: g_tx, gets: h_tx, ungets: i_tx, spares: j_tx, ctrl_hosts: k_tx } = move long
         a_tx.release()
         b_tx.release()
         c_tx.release()
@@ -681,6 +697,14 @@ pub fn main() -> u8 {
         h_tx.release()
         i_tx.release()
         j_tx.release()
+        k_tx.release()
+        ctrl_tx.release()
+        let _ = std.sync.Channel.into_vec(move ctrl_hosts)
+        let leftover = std.sync.Channel.into_vec(move ctrl_reqs)
+        for req in move leftover {
+            let ControlReq { reply, .. } = move req
+            reply.release()
+        }
         let _ = std.sync.Channel.into_vec(move spares)
         let _ = std.sync.Channel.into_vec(move gets)
         let _ = std.sync.Channel.into_vec(move ungets)
@@ -714,5 +738,6 @@ pub fn main() -> u8 {
             if !p.stopping && s.packs.find_index({ q => q.id == p.id }) is .Some(i) { get_rest_after(root, p.id, s.packs[i].game) }
         }
         code
+    }
     }
 }

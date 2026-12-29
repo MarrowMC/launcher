@@ -1,0 +1,346 @@
+/// Pure-Blood developer and release tooling replacing `scripts/icon.py`, `scripts/sheet.py`,
+/// `scripts/notes.sh`, `scripts/stamp.ps1`, `scripts/update-trial.mjs`, and the inline Python
+/// ICO extractor in `scripts/pack.sh`. Zero Python, zero Pillow, zero Node.js, zero PowerShell.
+namespace tools
+
+priv const IMG_MAX: u64 = 67_108_864
+priv const TEXT_MAX: u64 = 1_048_576
+priv const EXPECTED_ORIGIN: str = "https://update.marrowmc.com"
+priv const MAX_SAFE_BUILD: u64 = 9_007_199_254_740_991
+
+@derive(cli.Command)
+@cli.Command(name: "marrow-tools", about: "Pure-Blood asset, release, and trial tools for Marrow Launcher")
+priv enum Cmd {
+    /// Cuts a 128x128 square icon from a capture (replaces scripts/icon.py).
+    Icon {
+        @cli.Command(positional: true) src: str
+        @cli.Command(positional: true) out: str
+        @cli.Command(positional: true) fx: f64
+        @cli.Command(positional: true) fy: f64
+        @cli.Command(positional: true) zoom: f64
+    }
+    /// Lays captures side by side, two to a row (replaces scripts/sheet.py).
+    Sheet {
+        @cli.Command(positional: true) out: str
+        @cli.Command(positional: true) width: u64
+        @cli.Command(positional: true) inputs: Vec<str>
+    }
+    /// Extracts the largest PNG frame from a Windows .ico file (replaces inline Python in pack.sh).
+    IcoPng {
+        @cli.Command(positional: true) ico: str
+        @cli.Command(positional: true) out: str
+    }
+    /// Extracts and validates release notes for a version from CHANGELOG.md (replaces scripts/notes.sh).
+    Notes {
+        @cli.Command(positional: true) version: str
+        @cli.Command(long: "changelog", default: "CHANGELOG.md") changelog: str = "CHANGELOG.md"
+    }
+    /// Stamps build number, channel, target, and client ID before packing (replaces scripts/stamp.ps1).
+    Stamp {
+        @cli.Command(long: "build") build: u64
+        @cli.Command(long: "target") target: str
+        @cli.Command(long: "client", default: "") client: str = ""
+        @cli.Command(long: "root", default: ".") root: str = "."
+    }
+    /// Local Ed25519-signed release server for update tests (replaces scripts/update-trial.mjs).
+    Trial(TrialCmd)
+}
+
+/// Crops a 128x128 square icon using Lanczos resampling, trimming the top 7.5% frame counter bar.
+pub fn make_icon(src_path: str, out_path: str, fx: f64, fy: f64, zoom: f64)
+    needs { std.sys.Fs } fails { std.sys.IoError, image.Error, ToolError } {
+    if zoom <= 0.0 { fail ToolError { msg: "zoom must be positive" } }
+    let bytes = std.sys.Fs.read_regular_bounded(src_path, IMG_MAX)?
+    let im = image.decode(bytes.view_of(), image.Caps {})?
+    let (iw, ih) = (im.w.to_f64(), im.h.to_f64())
+    let top = std.f64.floor(ih * 0.075)
+    let side = (ih - top) / zoom
+    let x = std.num.clamp(iw * fx / 100.0 - side / 2.0, 0.0, std.num.max(iw - side, 0.0))
+    let y = std.num.clamp(top + (ih - top) * fy / 100.0 - side / 2.0, top, std.num.max(ih - side, top))
+    let (cx, cy) = (x.to_u64(), y.to_u64())
+    let cw = std.num.max(std.num.min(side.to_u64(), im.w.to_u64().saturating_sub(cx)), 1)
+    let ch = std.num.max(std.num.min(side.to_u64(), im.h.to_u64().saturating_sub(cy)), 1)
+    let cut = Vec.filled(cw * ch * 4, 0u8)
+    let stride = im.w.to_u64()
+    for row in 0..ch {
+        cut.copy_from_slice(row * cw * 4, im.pixels.view_of(), ((cy + row) * stride + cx) * 4, cw * 4)
+    }
+    let resized = image.resample(image.Image { w: cw.to_u32(), h: ch.to_u32(), pixels: cut }, 128u32, 128u32, .Lanczos)?
+    std.sys.Fs.write(out_path, image.png_encode(resized)?)?
+}
+
+/// Composes captures two to a row onto a `#3c3c3c` canvas at target column `width`.
+pub fn make_sheet(out_path: str, width: u64, inputs: Vec<str>)
+    needs { std.sys.Fs } fails { std.sys.IoError, image.Error, ToolError } {
+    if width == 0 || inputs.is_empty() { fail ToolError { msg: "sheet requires positive width and at least one input" } }
+    let scaled: Vec<image.Image> = []
+    for p in inputs {
+        let bytes = std.sys.Fs.read_regular_bounded(p, IMG_MAX)?
+        let im = image.decode(bytes.view_of(), image.Caps {})?
+        let h = std.num.max((im.h.to_u64() * width) / std.num.max(im.w.to_u64(), 1), 1)
+        scaled.push(image.resample(im, width.to_u32(), h.to_u32(), .Lanczos)?)
+    }
+    let total_w = width * 2 + 10
+    let total_h: u64 = 0
+    let i: u64 = 0
+    while i < scaled.len() {
+        let rh = if i + 1 < scaled.len() { std.num.max(scaled[i].h.to_u64(), scaled[i + 1].h.to_u64()) } else { scaled[i].h.to_u64() }
+        total_h += rh + 10
+        i += 2
+    }
+    let pixels = Vec.filled(total_w * total_h * 4, 0u8)
+    let p: u64 = 0
+    while p < pixels.len() {
+        pixels[p] = 60u8
+        pixels[p + 1] = 60u8
+        pixels[p + 2] = 60u8
+        pixels[p + 3] = 255u8
+        p += 4
+    }
+    let y: u64 = 0
+    let idx: u64 = 0
+    while idx < scaled.len() {
+        let rh: u64 = 0
+        for col in 0u64..2 {
+            if idx + col >= scaled.len() { break }
+            let im = scaled[idx + col]
+            let (iw, ih) = (im.w.to_u64(), im.h.to_u64())
+            if ih > rh { rh = ih }
+            let ox = col * (width + 10)
+            for row in 0..ih {
+                pixels.copy_from_slice(((y + row) * total_w + ox) * 4, im.pixels.view_of(), row * iw * 4, iw * 4)
+            }
+        }
+        y += rh + 10
+        idx += 2
+    }
+    std.sys.Fs.write(out_path, image.png_encode(image.Image { w: total_w.to_u32(), h: total_h.to_u32(), pixels })?)?
+}
+
+/// Extracts the largest PNG-encoded image from a Windows `.ico` file.
+pub fn extract_ico_png(ico_path: str, out_path: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, ToolError } {
+    let data = std.sys.Fs.read_regular_bounded(ico_path, IMG_MAX)?
+    if data.len() < 6 { fail ToolError { msg: "truncated .ico header" } }
+    let count = std.bytes.load_u16_le(data.view_of(), 4).to_u64()
+    let best_off: u64 = 0
+    let best_len: u64 = 0
+    let png_magic: Vec<u8> = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8]
+    for i in 0..count {
+        let base = 6 + i * 16
+        if base + 16 > data.len() { break }
+        let size = std.bytes.load_u32_le(data.view_of(), base + 8).to_u64()
+        let off = std.bytes.load_u32_le(data.view_of(), base + 12).to_u64()
+        if size < 8 || off + size > data.len() { continue }
+        if std.bytes.eq(data.view_range(off, off + 8), png_magic.view_of()) && size > best_len {
+            best_off = off
+            best_len = size
+        }
+    }
+    if best_len == 0 { fail ToolError { msg: "no PNG entry found in .ico" } }
+    let out: Vec<u8> = []
+    out.push_bytes(data.view_range(best_off, best_off + best_len))
+    std.sys.Fs.write(out_path, out)?
+}
+
+priv fn join_lines(lines: Vec<str>) -> str {
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0 { out.push("\n") }
+        out.push(lines[i])
+    }
+    move out
+}
+
+priv fn is_date_yyyy_mm_dd(s: str) -> bool {
+    if s.len() != 10 { return false }
+    for i in 0..10 {
+        let b = s.byte(i)
+        if i == 4 || i == 7 { if b != '-' { return false } }
+        else if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+/// Extracts and validates the release notes section for `version` from `changelog_text`.
+pub fn extract_notes(changelog_text: str, version: str) -> str fails { ToolError } {
+    let want = "v${version}"
+    let lines = changelog_text.replace("\r\n", "\n").split("\n")
+    let out: Vec<str> = []
+    let on = false
+    for raw in lines {
+        let line = raw.clone()
+        if line.starts_with("## ") {
+            if on { break }
+            let rest = line[3..].clone()
+            let parts = [p.clone() for p in rest.split(" ") if !p.is_empty()]
+            on = parts.len() == 2 && is_date_yyyy_mm_dd(parts[0]) && parts[1] == want
+            continue
+        }
+        if on { out.push(line) }
+    }
+    let start: u64 = 0
+    while start < out.len() && out[start].trim().is_empty() { start += 1 }
+    let trimmed: Vec<str> = [out[i].clone() for i in start..out.len()]
+    while !trimmed.is_empty() && trimmed[trimmed.len() - 1].trim().is_empty() { trimmed.truncate(trimmed.len() - 1) }
+    let notes = join_lines(trimmed.clone())
+    if notes.len() < 100 { fail ToolError { msg: "CHANGELOG.md has no notes for ${want}" } }
+    let has_heading = trimmed.any({ l => l.starts_with("### ") })
+    let has_bullet = trimmed.any({ l => l.starts_with("- ") })
+    if !has_heading || !has_bullet { fail ToolError { msg: "CHANGELOG.md needs a heading and a list for ${want}" } }
+    if trimmed.any({ l => l.starts_with("# ") || l.contains("TODO") || l.contains("TBD") }) {
+        fail ToolError { msg: "CHANGELOG.md is not finished for ${want}" }
+    }
+    move notes
+}
+
+priv fn is_lower_hex(s: str, n: u64) -> bool {
+    if s.len() != n { return false }
+    for i in 0..n {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn is_nonzero_hex64(s: str) -> bool { is_lower_hex(s, 64) && s != std.text.repeat("0", 64) }
+
+priv fn is_guid(s: str) -> bool {
+    if s.len() != 36 || s == "00000000-0000-0000-0000-000000000000" { return false }
+    for i in 0..36 {
+        let b = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != '-' { return false }
+        } else if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn read_blood_str_const(text: str, name: str) -> str fails { ToolError } {
+    let prefix = "pub const ${name}: str = \""
+    for line in text.split("\n") {
+        if line.starts_with(prefix) && line.ends_with("\"") {
+            return line[prefix.len()..line.len() - 1].clone()
+        }
+    }
+    fail ToolError { msg: "missing ${name} in launcher/build.blood" }
+}
+
+priv fn replace_exact_line(text: str, prefix: str, replacement: str, label: str) -> str fails { ToolError } {
+    let lines = text.split("\n")
+    let hits: u64 = 0
+    let out: Vec<str> = []
+    for line in lines {
+        if line.starts_with(prefix) {
+            hits += 1
+            out.push(replacement.clone())
+        } else {
+            out.push(line.clone())
+        }
+    }
+    if hits != 1 { fail ToolError { msg: "${label} has changed: expected 1 line starting with ${prefix}, found ${hits}" } }
+    join_lines(out)
+}
+
+/// Stamps `launcher/build.blood` and `launcher/door.blood` for a release build.
+pub fn stamp_release(root: str, build: u64, target: str, client_raw: str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ToolError } {
+    if build == 0 || build > MAX_SAFE_BUILD { fail ToolError { msg: "build must be in 1..${MAX_SAFE_BUILD}" } }
+    if target != "windows-x86_64" && target != "linux-x86_64" && target != "macos-arm64" {
+        fail ToolError { msg: "unsupported target: ${target}" }
+    }
+    let client = client_raw.trim()
+    if !client.is_empty() && !is_guid(client) { fail ToolError { msg: "the client ID is not one that Microsoft gives out" } }
+    let build_path = "${root}/launcher/build.blood"
+    let raw_build = std.sys.Fs.read_text(build_path)?
+    let text = raw_build.replace("\r\n", "\n")
+    let version = read_blood_str_const(text, "VERSION")?
+    if version.len() > 64 { fail ToolError { msg: "invalid release version: ${version}" } }
+    let parsed = semver.Version.parse(version) catch { _ => fail ToolError { msg: "invalid release version: ${version}" } }
+    let origin = read_blood_str_const(text, "ORIGIN")?
+    if origin != EXPECTED_ORIGIN { fail ToolError { msg: "ORIGIN in launcher/build.blood must be ${EXPECTED_ORIGIN}" } }
+    let pub_key = read_blood_str_const(text, "PUBLIC_KEY")?
+    let backup_key = read_blood_str_const(text, "BACKUP_PUBLIC_KEY")?
+    if !is_nonzero_hex64(pub_key) { fail ToolError { msg: "PUBLIC_KEY must be 64 non-zero lowercase hex digits" } }
+    if !is_nonzero_hex64(backup_key) { fail ToolError { msg: "BACKUP_PUBLIC_KEY must be 64 non-zero lowercase hex digits" } }
+    if pub_key == backup_key { fail ToolError { msg: "PUBLIC_KEY and BACKUP_PUBLIC_KEY must be distinct" } }
+    let channel = if parsed.is_prerelease() { "nightly" } else { "stable" }
+    let stamped = replace_exact_line(text, "pub const BUILD: u64 = 0", "pub const BUILD: u64 = ${build}", "launcher/build.blood")?
+    stamped = replace_exact_line(stamped, "pub const RELEASE: str = \"\"", "pub const RELEASE: str = \"${channel}\"", "launcher/build.blood")?
+    stamped = replace_exact_line(stamped, "pub const TARGET: str = \"\"", "pub const TARGET: str = \"${target}\"", "launcher/build.blood")?
+    std.sys.Fs.write(build_path, std.bytes.of_str(stamped))?
+
+    let door_path = "${root}/launcher/door.blood"
+    let door = std.sys.Fs.read_text(door_path)?.replace("\r\n", "\n")
+    let has_own = false
+    for line in door.split("\n") {
+        if (try line.find("CLIENT: str = \"")) is .Ok(at) {
+            let rest = line[at + 15..].clone()
+            if (try rest.find("\"")) is .Ok(end) {
+                has_own = is_guid(rest[0..end].clone())
+            }
+        }
+    }
+    if !client.is_empty() || !has_own {
+        let lines = door.split("\n")
+        let out: Vec<str> = []
+        let hits: u64 = 0
+        for line in lines {
+            if (try line.find("CLIENT: str = ")) is .Ok(at) {
+                hits += 1
+                out.push("${line[0..at]}CLIENT: str = \"${client}\"")
+            } else {
+                out.push(line.clone())
+            }
+        }
+        if hits != 1 { fail ToolError { msg: "launcher/door.blood has changed: expected 1 CLIENT line" } }
+        std.sys.Fs.write(door_path, std.bytes.of_str(join_lines(out)))?
+    }
+    "build ${build}, ${channel}, ${target}"
+}
+
+/// Error raised by `tools` subcommands.
+@derive(Eq, Show)
+pub struct ToolError { pub msg: str }
+
+priv fn write_line(text: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("${text}\n")
+}
+
+priv fn run_cmd(cmd: Cmd) -> u8
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    try {
+        match cmd {
+            .Icon { src, out, fx, fy, zoom } => make_icon(src, out, fx, fy, zoom)?
+            .Sheet { out, width, inputs } => make_sheet(out, width, inputs)?
+            .IcoPng { ico, out } => extract_ico_png(ico, out)?
+            .Notes { version, changelog } => {
+                let raw = std.sys.Fs.read_regular_bounded(changelog, TEXT_MAX)?
+                let text = raw.to_str() ?? fail ToolError { msg: "CHANGELOG.md is not UTF-8" }
+                let notes = extract_notes(text, version)?
+                write_line(notes)
+            }
+            .Stamp { build, target, client, root } => {
+                let msg = stamp_release(root, build, target, client)?
+                write_line(msg)
+            }
+            .Trial(t) => run_trial(t)?
+        }
+        0u8
+    } catch {
+        ToolError { msg } => { std.sys.Stdio.eprintln("error: ${msg}"); 1u8 }
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("io error (${kind}): ${path}"); 1u8 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("malformed UTF-8"); 1u8 }
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { std.sys.Stdio.eprintln("image error"); 1u8 }
+        std.os.Errno { code } => { std.sys.Stdio.eprintln("os error: ${code}"); 1u8 }
+    }
+}
+
+/// Entry point for `marrow-tools`.
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Random.Live } {
+        cli.run<Cmd> { cmd => run_cmd(cmd) }
+    }
+}

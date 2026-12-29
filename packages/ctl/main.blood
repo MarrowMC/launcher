@@ -1,0 +1,397 @@
+/// `marrow-ctl`: pure-Blood CLI and MCP server to drive any action in Marrow Launcher.
+namespace ctl
+
+@derive(cli.Command)
+@cli.Command(name: "marrow-ctl", version: "0.0.2", about: "Drive and inspect Marrow Launcher via CLI or MCP stdio server")
+priv struct RootCli {
+    /// Override MARROW_HOME directory.
+    @cli.Command(long: "home", default: "") home: str = ""
+    /// Override control.json discovery file path.
+    @cli.Command(long: "control-file", default: "") control_file: str = ""
+    /// Path to the launcher binary for auto-spawn.
+    @cli.Command(long: "launcher", default: "") launcher: str = ""
+    /// Spawn a visible window instead of headless when auto-spawning.
+    @cli.Command(long: "visible") visible: bool = false
+    /// Refuse to auto-spawn a launcher if none is running.
+    @cli.Command(long: "no-spawn") no_spawn: bool = false
+    /// Keep an auto-spawned launcher alive after `mcp` exits.
+    @cli.Command(long: "keep-alive") keep_alive: bool = false
+    /// Subcommand to run.
+    cmd: SubCmd
+}
+
+@derive(cli.Command)
+priv enum SubCmd {
+    /// Run the MCP server over stdio (26 tools + 5 resources).
+    Mcp
+    /// Compact live launcher status.
+    Status
+    /// Full redacted state snapshot or specific section.
+    State {
+        @cli.Command(long: "section", default: "all") section: str = "all"
+        @cli.Command(long: "limit", default: "50") limit: u64 = 50
+        @cli.Command(long: "offset", default: "0") offset: u64 = 0
+    }
+    /// Inspect the live accessibility/semantic UI tree and optional layout lint.
+    UiTree {
+        @cli.Command(long: "lint") lint: bool = false
+        @cli.Command(long: "no-rects") no_rects: bool = false
+    }
+    /// Capture a PNG screenshot of the launcher window.
+    Screenshot {
+        @cli.Command(long: "out", default: "") out: str = ""
+        @cli.Command(long: "no-wait") no_wait: bool = false
+        @cli.Command(long: "timeout-ms", default: "10000") timeout_ms: u64 = 10_000
+    }
+    /// Wait for images, errands, and optionally downloads to settle.
+    WaitIdle {
+        @cli.Command(long: "timeout-ms", default: "10000") timeout_ms: u64 = 10_000
+        @cli.Command(long: "downloads") downloads: bool = false
+        @cli.Command(long: "frames", default: "2") frames: u64 = 2
+    }
+    /// Navigate to a page or tab.
+    Nav {
+        @cli.Command(positional: true) to: str
+        @cli.Command(long: "pack-id", default: "") pack_id: str = ""
+        @cli.Command(long: "entry-id", default: "") entry_id: str = ""
+        @cli.Command(long: "index") index: Option<u64> = .None
+        @cli.Command(long: "tab", default: "") tab: str = ""
+        @cli.Command(long: "sort", default: "") sort: str = ""
+        @cli.Command(long: "mod-tab", default: "") mod_tab: str = ""
+    }
+    /// Search, filter, sort, or add in Browse.
+    Browse {
+        @cli.Command(long: "query") query: Option<str> = .None
+        @cli.Command(long: "sort", default: "") sort: str = ""
+        @cli.Command(long: "kind", default: "") kind: str = ""
+        @cli.Command(long: "order", default: "") order: str = ""
+        @cli.Command(long: "only-here") only_here: Option<bool> = .None
+        @cli.Command(long: "step") step: Option<i64> = .None
+        @cli.Command(long: "add-pointed") add_pointed: bool = false
+        @cli.Command(long: "into-new") into_new: bool = false
+        @cli.Command(long: "limit", default: "50") limit: u64 = 50
+    }
+    /// Manage packs (new, rename, copy, delete, picture, memory, marrow, open_files, make_server).
+    Pack {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "pack-id", default: "") pack_id: str = ""
+        @cli.Command(long: "name", default: "") name: str = ""
+        @cli.Command(long: "art", default: "") art: str = ""
+        @cli.Command(long: "memory-dir", default: "") memory_dir: str = ""
+        @cli.Command(long: "marrow", default: "") marrow: str = ""
+    }
+    /// Manage items in a pack (add, leave_out, remove, toggle, add_look, suggest, update, update_one, grow).
+    PackItems {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "pack-id", default: "") pack_id: str = ""
+        @cli.Command(long: "entry-id", default: "") entry_id: str = ""
+        @cli.Command(long: "item-id", default: "") item_id: str = ""
+        @cli.Command(long: "index") index: Option<u64> = .None
+    }
+    /// Manage pack versions (save, restore, copy).
+    PackVersions {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "pack-id", default: "") pack_id: str = ""
+        @cli.Command(long: "note", default: "") note: str = ""
+        @cli.Command(long: "version") version: Option<u64> = .None
+    }
+    /// Manage downloads (get_pack, get_one, cancel).
+    Downloads {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "pack-id", default: "") pack_id: str = ""
+        @cli.Command(long: "entry-id", default: "") entry_id: str = ""
+        @cli.Command(long: "ticket") ticket: Option<u64> = .None
+    }
+    /// Manage local mods (add_folder_path, drop_folder, hide, hide_in, unfold, unhide, open, add, drop, rescan).
+    LocalMods {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "path", default: "") path: str = ""
+        @cli.Command(long: "index") index: Option<u64> = .None
+        @cli.Command(long: "folder", default: "") folder: str = ""
+    }
+    /// Manage user shader packs (bring_path, add, drop, delete).
+    ShaderPacks {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "path", default: "") path: str = ""
+        @cli.Command(long: "id", default: "") id: str = ""
+    }
+    /// Play, restart, or stop Minecraft.
+    Play {
+        @cli.Command(long: "pack-id", default: "") pack_id: str = ""
+        @cli.Command(long: "ready-entry", default: "") ready_entry: str = ""
+        @cli.Command(long: "world", default: "") world: str = ""
+        @cli.Command(long: "headless") headless: bool = false
+        @cli.Command(long: "restart") restart: bool = false
+        @cli.Command(long: "stop") stop: bool = false
+    }
+    /// List, copy, or enter worlds.
+    Worlds {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "index") index: Option<u64> = .None
+        @cli.Command(long: "folder", default: "") folder: str = ""
+    }
+    /// Resolve troubles or read redacted logs.
+    Trouble {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "index") index: Option<u64> = .None
+    }
+    /// Share or import packs.
+    Share {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "code", default: "") code: str = ""
+        @cli.Command(long: "path", default: "") path: str = ""
+        @cli.Command(long: "index") index: Option<u64> = .None
+    }
+    /// Account actions (sign_in, cancel, sign_out, pick, more, take_key).
+    Account {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "way", default: "browser") way: str = "browser"
+        @cli.Command(long: "index") index: Option<u64> = .None
+        @cli.Command(long: "uuid", default: "") uuid: str = ""
+    }
+    /// Global settings (memory, links, open_folder, tidy, feedback).
+    Settings {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "memory-dir", default: "") memory_dir: str = ""
+        @cli.Command(long: "links") links: Option<bool> = .None
+        @cli.Command(long: "feedback", default: "bug") feedback: str = "bug"
+    }
+    /// Launcher self-updates (renew, channel).
+    Renewal {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "channel", default: "stable") channel: str = "stable"
+    }
+    /// Footer notice actions (undo, answer, expire).
+    Notice {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "serial") serial: Option<u64> = .None
+        @cli.Command(long: "key", default: "") key: str = ""
+    }
+    /// Window control (resize, scale, sill, focus, quit).
+    Window {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "width") width: Option<u64> = .None
+        @cli.Command(long: "height") height: Option<u64> = .None
+        @cli.Command(long: "scale") scale: Option<f64> = .None
+        @cli.Command(long: "sill", default: "") sill: str = ""
+    }
+    /// Raw UI input or text field edit.
+    Input {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "field", default: "") field: str = ""
+        @cli.Command(long: "text", default: "") text: str = ""
+        @cli.Command(long: "x") x: Option<f64> = .None
+        @cli.Command(long: "y") y: Option<f64> = .None
+        @cli.Command(long: "dy") dy: Option<f64> = .None
+    }
+    /// Session helpers (follow_link, pose, refresh, seek_local).
+    Session {
+        @cli.Command(positional: true) action: str
+        @cli.Command(long: "link", default: "") link: str = ""
+        @cli.Command(long: "pose", default: "") pose: str = ""
+    }
+    /// Dispatch any of the 144 launcher Msg variants directly.
+    Msg {
+        @cli.Command(positional: true) variant: str
+        @cli.Command(long: "args", default: "{}") args: str = "{}"
+    }
+}
+
+priv fn push_str_opt(mut fields: Vec<str>, k: str, v: str) {
+    if !v.is_empty() { fields.push("\"${k}\":${std.json.encode(v)}") }
+}
+
+priv fn push_u64_opt(mut fields: Vec<str>, k: str, v: Option<u64>) {
+    if v is .Some(n) { fields.push("\"${k}\":${n}") }
+}
+
+priv fn obj_of(fields: Vec<str>) -> str {
+    let out = "{"
+    for i in 0..fields.len() {
+        if i > 0 { out.push(",") }
+        out.push(fields[i])
+    }
+    out.push("}")
+    move out
+}
+
+priv fn write_out_line(text: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("${text}\n")
+}
+
+priv fn run_cli(cli_args: RootCli) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let target = Target {
+        home: cli_args.home.clone()
+        control_file: cli_args.control_file.clone()
+        launcher_bin: cli_args.launcher.clone()
+        headless: !cli_args.visible
+        no_spawn: cli_args.no_spawn
+    }
+    if cli_args.cmd is .Mcp {
+        return serve_mcp(move target, cli_args.keep_alive)
+    }
+    let client = Client { target }
+    let (method, params) = match cli_args.cmd {
+        .Mcp => ("status", "{}")
+        .Status => ("status", "{}")
+        .State { section, limit, offset } => ("state", "{\"section\":${std.json.encode(section)},\"limit\":${limit},\"offset\":${offset}}")
+        .UiTree { lint, no_rects } => ("ui_tree", "{\"include_rects\":${if no_rects { "false" } else { "true" }},\"run_layout_lint\":${if lint { "true" } else { "false" }}}")
+        .Screenshot { out, no_wait, timeout_ms } => {
+            let fs: Vec<str> = ["\"wait_idle\":${if no_wait { "false" } else { "true" }}", "\"timeout_ms\":${timeout_ms}"]
+            push_str_opt(mut fs, "path", out)
+            ("screenshot", obj_of(fs))
+        }
+        .WaitIdle { timeout_ms, downloads, frames } => ("wait_idle", "{\"timeout_ms\":${timeout_ms},\"include_downloads\":${if downloads { "true" } else { "false" }},\"settle_frames\":${frames}}")
+        .Nav { to, pack_id, entry_id, index, tab, sort, mod_tab } => {
+            let fs: Vec<str> = ["\"to\":${std.json.encode(to)}"]
+            push_str_opt(mut fs, "pack_id", pack_id)
+            push_str_opt(mut fs, "entry_id", entry_id)
+            push_u64_opt(mut fs, "index", index)
+            push_str_opt(mut fs, "tab", tab)
+            push_str_opt(mut fs, "sort", sort)
+            push_str_opt(mut fs, "mod_tab", mod_tab)
+            ("navigate", obj_of(fs))
+        }
+        .Browse { query, sort, kind, order, only_here, step, add_pointed, into_new, limit } => {
+            let fs: Vec<str> = ["\"limit\":${limit}"]
+            if query is .Some(q) { fs.push("\"query\":${std.json.encode(q)}") }
+            push_str_opt(mut fs, "sort", sort)
+            push_str_opt(mut fs, "kind", kind)
+            push_str_opt(mut fs, "order", order)
+            if only_here is .Some(b) { fs.push("\"only_here\":${if b { "true" } else { "false" }}") }
+            if step is .Some(n) { fs.push("\"step\":${n}") }
+            if add_pointed { fs.push("\"add_pointed\":true") }
+            if into_new { fs.push("\"into_new\":true") }
+            ("browse", obj_of(fs))
+        }
+        .Pack { action, pack_id, name, art, memory_dir, marrow } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_str_opt(mut fs, "pack_id", pack_id)
+            push_str_opt(mut fs, "name", name)
+            push_str_opt(mut fs, "art", art)
+            push_str_opt(mut fs, "memory_dir", memory_dir)
+            push_str_opt(mut fs, "marrow_version", marrow)
+            ("pack_manage", obj_of(fs))
+        }
+        .PackItems { action, pack_id, entry_id, item_id, index } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_str_opt(mut fs, "pack_id", pack_id)
+            push_str_opt(mut fs, "entry_id", entry_id)
+            push_str_opt(mut fs, "item_id", item_id)
+            push_u64_opt(mut fs, "index", index)
+            ("pack_items", obj_of(fs))
+        }
+        .PackVersions { action, pack_id, note, version } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_str_opt(mut fs, "pack_id", pack_id)
+            push_str_opt(mut fs, "note", note)
+            push_u64_opt(mut fs, "version", version)
+            ("pack_versions", obj_of(fs))
+        }
+        .Downloads { action, pack_id, entry_id, ticket } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_str_opt(mut fs, "pack_id", pack_id)
+            push_str_opt(mut fs, "entry_id", entry_id)
+            push_u64_opt(mut fs, "ticket", ticket)
+            ("downloads", obj_of(fs))
+        }
+        .LocalMods { action, path, index, folder } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_str_opt(mut fs, "path", path)
+            push_u64_opt(mut fs, "index", index)
+            push_str_opt(mut fs, "folder", folder)
+            ("local_mods", obj_of(fs))
+        }
+        .ShaderPacks { action, path, id } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_str_opt(mut fs, "path", path)
+            push_str_opt(mut fs, "id", id)
+            ("shader_packs", obj_of(fs))
+        }
+        .Play { pack_id, ready_entry, world, headless, restart, stop } => {
+            let fs: Vec<str> = []
+            push_str_opt(mut fs, "pack_id", pack_id)
+            push_str_opt(mut fs, "ready_entry", ready_entry)
+            push_str_opt(mut fs, "world", world)
+            if headless { fs.push("\"headless\":true") }
+            if restart { fs.push("\"restart\":true") }
+            if stop { fs.push("\"stop\":true") }
+            ("play", obj_of(fs))
+        }
+        .Worlds { action, index, folder } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_u64_opt(mut fs, "index", index)
+            push_str_opt(mut fs, "folder", folder)
+            ("worlds", obj_of(fs))
+        }
+        .Trouble { action, index } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_u64_opt(mut fs, "index", index)
+            ("trouble", obj_of(fs))
+        }
+        .Share { action, code, path, index } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_str_opt(mut fs, "code", code)
+            push_str_opt(mut fs, "path", path)
+            push_u64_opt(mut fs, "index", index)
+            ("share", obj_of(fs))
+        }
+        .Account { action, way, index, uuid } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_str_opt(mut fs, "way", way)
+            push_u64_opt(mut fs, "index", index)
+            push_str_opt(mut fs, "uuid", uuid)
+            ("account", obj_of(fs))
+        }
+        .Settings { action, memory_dir, links, feedback } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_str_opt(mut fs, "memory_dir", memory_dir)
+            if links is .Some(b) { fs.push("\"links\":${if b { "true" } else { "false" }}") }
+            push_str_opt(mut fs, "feedback", feedback)
+            ("settings", obj_of(fs))
+        }
+        .Renewal { action, channel } => ("renewal", "{\"action\":${std.json.encode(action)},\"channel\":${std.json.encode(channel)}}")
+        .Notice { action, serial, key } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_u64_opt(mut fs, "serial", serial)
+            push_str_opt(mut fs, "key", key)
+            ("notice", obj_of(fs))
+        }
+        .Window { action, width, height, scale, sill } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_u64_opt(mut fs, "width", width)
+            push_u64_opt(mut fs, "height", height)
+            if scale is .Some(sc) { fs.push("\"scale\":${sc}") }
+            push_str_opt(mut fs, "sill", sill)
+            ("window", obj_of(fs))
+        }
+        .Input { action, field, text, x, y, dy } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_str_opt(mut fs, "field", field)
+            push_str_opt(mut fs, "text", text)
+            if x is .Some(v) { fs.push("\"x\":${v}") }
+            if y is .Some(v) { fs.push("\"y\":${v}") }
+            if dy is .Some(v) { fs.push("\"dy\":${v}") }
+            ("input", obj_of(fs))
+        }
+        .Session { action, link, pose } => {
+            let fs: Vec<str> = ["\"action\":${std.json.encode(action)}"]
+            push_str_opt(mut fs, "link", link)
+            push_str_opt(mut fs, "pose", pose)
+            ("session", obj_of(fs))
+        }
+        .Msg { variant, args } => ("dispatch_msg", "{\"variant\":${std.json.encode(variant)},\"args\":${args}}")
+    }
+    match (try client.call(method, params)) {
+        .Ok(res) => { write_out_line(res); 0u8 }
+        .Err(CtlError { msg }) => { std.sys.Stdio.eprintln("error: ${msg}"); 1u8 }
+    }
+}
+
+/// Entry point for `marrow-ctl`.
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Env.Snapshot, std.sys.SystemStdio } {
+        cli.run<RootCli> { args => run_cli(args) }
+    }
+}

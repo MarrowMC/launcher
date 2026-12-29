@@ -53,8 +53,30 @@ pub struct Response { pub status: u64, pub headers: Vec<Header>, pub body: Vec<u
 pub const SMALL_MAX: u64 = 8_388_608
 priv const CHUNK: u64 = 65_536
 
-/// Sends a request and reads the whole answer, up to `max` bytes.
+/// Decodes a Brotli-compressed response body via pure-Blood `brotli`, bounded by `max` bytes
+/// to guard against decompression bombs.
+pub fn decode_brotli(body: [u8], max: u64 = SMALL_MAX) -> Vec<u8> fails { Fault } {
+    brotli.decompress(body, max) catch {
+        brotli.Error.OutputTooLarge => fail .TooLarge
+        _ => fail .Broken
+    }
+}
+
+priv fn wants_encoding(headers: Vec<Header>, token: str) -> bool {
+    let raw = header(headers, "accept-encoding") ?? return false
+    for part in raw.split(",") {
+        let name = part[0..part.find(";") ?? part.len()].trim()
+        if name.eq_ignore_ascii_case(token) { return true }
+    }
+    false
+}
+
+/// Sends a request and reads the whole answer, up to `max` bytes. When the caller explicitly
+/// asks for `br` (or `gzip` alongside `br`, which puts the system client in verbatim mode),
+/// transparently decompresses `Content-Encoding: br` or `gzip` up to `max` bytes.
 pub fn send(req: Request, max: u64 = SMALL_MAX) -> Response needs { Net } fails { Fault } {
+    let asked_br = wants_encoding(req.headers, "br")
+    let asked_gzip = asked_br && wants_encoding(req.headers, "gzip")
     let head = Net.open(req)?
     defer Net.close(head.id)
     let body: Vec<u8> = []
@@ -64,5 +86,14 @@ pub fn send(req: Request, max: u64 = SMALL_MAX) -> Response needs { Net } fails 
         if body.len() + part.len() > max { fail .TooLarge }
         body.push_bytes(part.view_of())
     }
-    Response { status: head.status, headers: head.headers.clone(), body }
+    let headers = head.headers.clone()
+    let enc = std.text.ascii_lower_str((header(headers, "content-encoding") ?? "").trim())
+    let out = if asked_br && enc == "br" {
+        decode_brotli(body.view_of(), max)?
+    } else if asked_gzip && (enc == "gzip" || enc == "x-gzip") {
+        std.compress.gzip.decompress(body.view_of(), max) catch { _ => fail .Broken }
+    } else {
+        move body
+    }
+    Response { status: head.status, headers, body: move out }
 }

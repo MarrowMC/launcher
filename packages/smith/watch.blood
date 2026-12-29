@@ -353,7 +353,7 @@ priv fn take_lines(mut rest: std.bytes.Bytes) -> Vec<str> {
 /// News is dropped when there is no room for it, so give `tell` some. Belongs on a worker, and
 /// cancelling its task stops it too. Nothing it started is left when it returns.
 pub fn watch(home: str, t: Tools, m: Made, game: str, playing: Clot, game_dir: str, pid: u32, orders: std.sync.Channel<Order>, tell: std.sync.Sink<Said>, trusted: bool = false) -> Ended
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Error } {
     if !m.outside().is_empty() && !trusted { fail .Outside { name: m.name.clone(), caps: m.outside() } }
     let dir = made_dir(home, m)
     let lock = match try_hold(dir, "watched")? { .Some(fd) => move fd, .None => fail .Busy { name: m.name.clone() } }
@@ -381,7 +381,7 @@ pub fn watch(home: str, t: Tools, m: Made, game: str, playing: Clot, game_dir: s
 }
 
 priv fn follow(t: Tools, m: Made, game: str, trusted: bool, playing: Clot, game_dir: str, pid: u32, dir: str, orders: std.sync.Channel<Order>, tell: std.sync.Sink<Said>, asks: std.sync.Channel<bool>, found: std.sync.Channel<Option<Said>>, halt: std.sync.Atomic<bool>) -> Ended
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
+    needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
     let top = source_of(m)
     let files = sources(top)
     // Remembered across the session so deleting the last content builder still triggers a compare.
@@ -394,6 +394,23 @@ priv fn follow(t: Tools, m: Made, game: str, trusted: bool, playing: Clot, game_
     let recent = ""
     let closer = false
     let scan_at: i64 = 0
+    // Push-based OS watcher (FSEvents on macOS, inotify on Linux, IOCP on Windows) avoids
+    // 300ms full-tree Fs.stat polling when idle. Falls back cleanly to polling if unavailable.
+    let watcher: Option<watch.Watch> = match (try watch.Watch.open(watch.Config { ignore: ["build", "target", ".git", "node_modules"], coalesce_ms: 40, gitignore: false })) {
+        .Ok(w) => {
+            if w.attach(top) is .Some(_) { .Some(move w) }
+            else { watch.Watch.close(move w); .None }
+        }
+        .Err(_) => .None
+    }
+    defer {
+        match move watcher {
+            .Some(w) => watch.Watch.close(move w)
+            .None => ()
+        }
+    }
+    let watch_evs: Vec<watch.Event> = []
+    let watch_ovs: Vec<watch.Overflow> = []
     let end: Result<Ended, Error> = .Ok(.Stopped)
     loop {
         if std.tasks.scope_cancelled() || orders.try_recv() is .Ok(.Stop) { break }
@@ -407,7 +424,29 @@ priv fn follow(t: Tools, m: Made, game: str, trusted: bool, playing: Clot, game_
             break
         }
         let news: Vec<Said> = []
-        if rest.len() > size || now_ms() >= scan_at {
+        let fs_dirty = false
+        let has_watcher = false
+        match move watcher {
+            .Some(w) => {
+                has_watcher = true
+                watch_evs.clear()
+                watch_ovs.clear()
+                let got = try w.next_batch(mut watch_evs, 0)
+                if got is .Ok(n) {
+                    let ov = w.take_overflow(mut watch_ovs)
+                    if n > 0 || ov > 0 { fs_dirty = true }
+                    watcher = .Some(move w)
+                } else {
+                    // Watcher failed: close it, rescan immediately, and fall back to polling.
+                    watch.Watch.close(move w)
+                    watcher = .None
+                    fs_dirty = true
+                    has_watcher = false
+                }
+            }
+            .None => { watcher = .None }
+        }
+        if rest.len() > size || fs_dirty || (!has_watcher && now_ms() >= scan_at) {
             let began = now_ms()
             let fresh = sources(top)
             let c = changed(files, fresh)
@@ -415,7 +454,7 @@ priv fn follow(t: Tools, m: Made, game: str, trusted: bool, playing: Clot, game_
             if c.code { halt.store(true, .Relaxed) }
             saw(mut d, c, now_ms(), mut news)
             files = move fresh
-            // A big mod on a slow disk is not looked at all the time.
+            // A big mod on a slow disk is not looked at all the time when polling.
             scan_at = now_ms() + std.num.max(SCAN_MS, (now_ms() - began) * 5)
         }
         for l in take_lines(mut rest) {

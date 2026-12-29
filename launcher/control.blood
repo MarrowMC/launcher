@@ -1,0 +1,1398 @@
+/// Authenticated local control plane for driving any action in the running Marrow Launcher from
+/// the `ctl` CLI or MCP server.
+///
+/// Mirrors `one_window.blood`: listens strictly on `127.0.0.1:0` with a 32-byte random hex token
+/// stored in a `0600` control file (`<home>/control.json` by default). Never exposes keychain
+/// secrets, Microsoft/Xbox/Minecraft tokens, or OAuth redirect URLs.
+namespace launcher
+
+priv const CTRL_TOKEN_BYTES: u64 = 32
+priv const CTRL_LINE_MAX: u64 = 262_144
+priv const CTRL_READ_NS: u64 = 5_000_000_000
+priv const CTRL_REPLY_MS: i64 = 30_000
+priv const CTRL_GOODBYE: str = "__marrow_ctrl_shutdown__"
+
+/// One authenticated request sent from the loopback TCP listener to `window_loop`.
+pub struct ControlReq {
+    pub method: str
+    pub params: str
+    pub reply: std.sync.Sink<str>
+}
+
+/// Deferred control reply waiting on idle state or rendered frames (for `wait_idle` / `screenshot`).
+pub struct PendingControl {
+    pub kind: str
+    pub path: str
+    pub include_downloads: bool
+    pub settle_left: u64
+    pub deadline_ns: u64
+    pub reply: std.sync.Sink<str>
+}
+
+@derive(std.Json)
+priv struct ControlWire {
+    priv token: str = ""
+    priv method: str = ""
+    priv params: std.json.Value = .Null
+}
+
+@derive(std.Json)
+priv struct ControlFile {
+    priv version: u64
+    priv pid: u32
+    priv port: u16
+    priv token: str
+    priv headless: bool
+}
+
+/// Default discovery file path inside `home`.
+pub fn default_control_path(home: str) -> str { "${home}/control.json" }
+
+/// Constant-time comparison of two ASCII tokens so timing never leaks secret bytes.
+priv fn ct_eq_str(a: str, b: str) -> bool {
+    let ba = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    if ba.len() != bb.len() { return false }
+    let diff: u8 = 0u8
+    for i in 0..ba.len() { diff = diff | (ba[i] ^ bb[i]) }
+    diff == 0u8
+}
+
+priv fn reply_and_close(move tx: std.sync.Sink<str>, move msg: str) {
+    let _ = tx.send(move msg)
+    tx.release()
+}
+priv fn ctrl_ok(result_json: str) -> str { "{\"ok\":true,\"result\":${result_json}}" }
+priv fn ctrl_err(msg: str) -> str { "{\"ok\":false,\"error\":${std.json.encode(msg)}}" }
+
+priv fn write_control_file(path: str, info: ControlFile) -> bool needs { std.sys.Fs } {
+    if let_parent(path) is .Some(p) { std.sys.Fs.make_dir_all(p) ?? return false }
+    // Drop any pre-existing file first so `Fs.write` creates it with mode 0600 on POSIX.
+    let _ = try {
+        std.sys.Fs.remove(path)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => ()
+        _ => return false
+    }
+    try {
+        std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(info)))?
+        true
+    } catch { _ => false }
+}
+
+priv fn let_parent(path: str) -> Option<str> { try std.path.parent(path) }
+
+priv fn read_ctrl_line(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } {
+    std.sys.Net.set_nonblocking(fd, true) ?? return ""
+    let buf = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now().saturating_add(CTRL_READ_NS)
+    while std.sys.Clock.now() < until && buf.len() <= CTRL_LINE_MAX {
+        let got = try { std.sys.Net.recv_upto(fd, mut buf, 4_096)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(2))
+                continue
+            }
+            _ => break
+        }
+        if got == 0 { break }
+        let view_b = buf.view_of()
+        let has_nl = false
+        for i in 0..view_b.len() { if view_b[i] == '\n' { has_nl = true; break } }
+        if has_nl { break }
+    }
+    let raw = buf.to_str() ?? return ""
+    let end = raw.find("\n") ?? raw.len()
+    let line = raw[0..end].clone()
+    if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { move line }
+}
+
+/// Wakes and stops the control server listener when `window_loop` exits.
+pub fn stop_control(path: str) needs { std.sys.Net, std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(path) ?? return
+    let info = std.json.decode<ControlFile>(raw) ?? return
+    if info.port == 0 { return }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(info.port), .Some(std.os.Timespec { sec: 0, nsec: 200_000_000 })) ?? return
+    defer std.sys.Net.close_quiet(move fd)
+    let msg = "{\"token\":${std.json.encode(info.token)},\"method\":\"${CTRL_GOODBYE}\",\"params\":null}\n"
+    let _ = try std.sys.Net.send(fd, std.bytes.of_str(msg))
+}
+
+/// Loopback TCP server accepting authenticated JSON control requests and forwarding them to
+/// `window_loop`, waking `ui.app.Runner` via `ring(host)` so idle windows respond immediately.
+pub fn keep_control(path: str, headless: bool, hosts: std.sync.Channel<u64>, out: std.sync.Sink<ControlReq>)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, Bell } {
+    let raw_tok = std.sys.Random.bytes(CTRL_TOKEN_BYTES) ?? return
+    let token = std.enc.hex_str(raw_tok)
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { reuse_addr: false }) ?? return
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) ?? return
+    let host = try { hosts.recv()? } catch { std.sync.ChannelClosed {} => return }
+    let pid = std.sys.Process.pid()
+    if !write_control_file(path, ControlFile { version: 1, pid, port, token: token.clone(), headless }) { return }
+    defer std.sys.Fs.remove(path) ?? ()
+    loop {
+        let fd = std.sys.Net.accept(listener) ?? return
+        let line = read_ctrl_line(fd)
+        let resp = if line.is_empty() {
+            ctrl_err("empty request")
+        } else {
+            match (try std.json.decode<ControlWire>(line)) {
+                .Err(_) => ctrl_err("invalid json request")
+                .Ok(wire) => {
+                    if !ct_eq_str(wire.token, token) {
+                        ctrl_err("unauthorized")
+                    } else if wire.method == CTRL_GOODBYE {
+                        let _ = try std.sys.Net.send(fd, std.bytes.of_str("{\"ok\":true}\n"))
+                        std.sys.Net.close_quiet(move fd)
+                        return
+                    } else {
+                        let rep_ch = std.sync.Channel.new<str>(1)
+                        let rep_tx = rep_ch.sink()
+                        let ans = match out.send(ControlReq { method: wire.method.clone(), params: wire.params.encode(), reply: rep_tx }) {
+                            .Ok(_) => {
+                                ring(host)
+                                match rep_ch.recv_timeout(CTRL_REPLY_MS.to_u64() * 1_000_000) {
+                                    .Ok(s) => s
+                                    _ => ctrl_err("control timeout")
+                                }
+                            }
+                            .Err(unsent) => {
+                                match move unsent {
+                                    .Full(v) | .Closed(v) => {
+                                        let ControlReq { reply, .. } = move v
+                                        reply.release()
+                                    }
+                                }
+                                ctrl_err("launcher closing")
+                            }
+                        }
+                        rep_ch.release()
+                        ans
+                    }
+                }
+            }
+        }
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str("${resp}\n"))
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+// ---- JSON param helpers ----
+
+priv fn j_obj(raw: str) -> Map<str, std.json.Value> {
+    let out: Map<str, std.json.Value> = Map.new()
+    match (try std.json.decode<std.json.Value>(raw)) {
+        .Ok(.Object { keys, values }) => {
+            for i in 0..keys.len() { out.insert(keys.get(i).clone(), values.get(i).clone()) }
+        }
+        _ => {}
+    }
+    move out
+}
+
+priv fn j_str(m: Map<str, std.json.Value>, k: str, def: str = "") -> str {
+    match m.lookup(k) { .Some(.Str { value }) => value.clone(), _ => def.clone() }
+}
+
+priv fn j_opt_str(m: Map<str, std.json.Value>, k: str) -> Option<str> {
+    match m.lookup(k) { .Some(.Str { value }) => .Some(value.clone()), _ => .None }
+}
+
+priv fn j_bool(m: Map<str, std.json.Value>, k: str, def: bool = false) -> bool {
+    match m.lookup(k) { .Some(.Bool { value }) => value, _ => def }
+}
+
+priv fn j_opt_bool(m: Map<str, std.json.Value>, k: str) -> Option<bool> {
+    match m.lookup(k) { .Some(.Bool { value }) => .Some(value), _ => .None }
+}
+
+priv fn j_u64(m: Map<str, std.json.Value>, k: str) -> Option<u64> {
+    match m.lookup(k) {
+        .Some(.Number { value }) => {
+            let n: Option<u64> = try std.num.parse_u64(value.text)
+            if n is .Some(v) { return .Some(v) }
+            let f: Option<f64> = try std.num.parse_f64(value.text)
+            if f is .Some(v) && v >= 0.0 { return .Some(v.to_u64()) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn j_i64(m: Map<str, std.json.Value>, k: str) -> Option<i64> {
+    match m.lookup(k) {
+        .Some(.Number { value }) => {
+            let n: Option<i64> = try std.num.parse_i64(value.text)
+            if n is .Some(v) { return .Some(v) }
+            let f: Option<f64> = try std.num.parse_f64(value.text)
+            if f is .Some(v) { return .Some(v.to_i64()) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn j_f32(m: Map<str, std.json.Value>, k: str) -> Option<f32> {
+    match m.lookup(k) {
+        .Some(.Number { value }) => {
+            let f: Option<f64> = try std.num.parse_f64(value.text)
+            if f is .Some(v) { return .Some(v.to_f32()) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn parse_field(name: str) -> Option<Field> {
+    match std.text.ascii_lower_str(name) {
+        "search" => .Some(.Search)
+        "within" => .Some(.Within)
+        "sought" => .Some(.Sought)
+        "name" => .Some(.Name)
+        "note" => .Some(.Note)
+        "code" => .Some(.Code)
+        _ => .None
+    }
+}
+
+priv fn parse_sort(name: str) -> Option<Sort> {
+    match std.text.ascii_lower_str(name) {
+        "mods" => .Some(.Mods)
+        "packs" => .Some(.Packs)
+        "shaders" => .Some(.Shaders)
+        "local" | "yours" => .Some(.Local)
+        _ => .None
+    }
+}
+
+priv fn parse_tab(name: str) -> Option<Tab> {
+    match std.text.ascii_lower_str(name) {
+        "mods" => .Some(.Mods)
+        "worlds" => .Some(.Worlds)
+        "versions" => .Some(.Versions)
+        "setup" => .Some(.Setup)
+        _ => .None
+    }
+}
+
+priv fn parse_mod_tab(name: str) -> Option<ModTab> {
+    match std.text.ascii_lower_str(name) {
+        "description" => .Some(.Description)
+        "gallery" => .Some(.Gallery)
+        "versions" => .Some(.Versions)
+        "relations" => .Some(.Relations)
+        _ => .None
+    }
+}
+
+priv fn parse_kind(name: str) -> Option<Kind> {
+    match std.text.ascii_lower_str(name) {
+        "tech" => .Some(.Tech)
+        "visuals" => .Some(.Visuals)
+        "utility" => .Some(.Utility)
+        "social" => .Some(.Social)
+        "world" => .Some(.World)
+        "gameplay" => .Some(.Gameplay)
+        "decoration" => .Some(.Decoration)
+        "library" => .Some(.Library)
+        _ => .None
+    }
+}
+
+priv fn parse_order(name: str) -> Option<Order> {
+    match std.text.ascii_lower_str(name) {
+        "name" => .Some(.Name)
+        "updated" => .Some(.Updated)
+        _ => .None
+    }
+}
+
+priv fn parse_notice_key(name: str) -> Option<NoticeKey> {
+    match std.text.ascii_lower_str(name) {
+        "undo" => .Some(.Undo)
+        "retry" => .Some(.Retry)
+        "raise" => .Some(.Raise)
+        "suit" => .Some(.Suit)
+        "dismiss" => .Some(.Dismiss)
+        _ => .None
+    }
+}
+
+priv fn parse_sill(name: str) -> Option<Sill> {
+    match std.text.ascii_lower_str(name) {
+        "away" | "minimize" => .Some(.Away)
+        "full" | "maximize" => .Some(.Full)
+        "shut" | "close" => .Some(.Shut)
+        _ => .None
+    }
+}
+
+priv fn page_name(p: Page) -> str {
+    match p {
+        .Home => "home"
+        .Browse => "browse"
+        .Packs => "packs"
+        .Pack => "pack"
+        .Mod(i) => "mod:${i}"
+        .Maker(i) => "maker:${i}"
+        .Share => "share"
+        .Open => "open"
+        .Account => "account"
+        .Settings => "settings"
+    }
+}
+
+priv fn tab_name(t: Tab) -> str {
+    match t { .Mods => "mods", .Worlds => "worlds", .Versions => "versions", .Setup => "setup" }
+}
+
+priv fn sort_name(v: Sort) -> str {
+    match v { .Mods => "mods", .Packs => "packs", .Shaders => "shaders", .Local => "local" }
+}
+
+priv fn order_name(o: Order) -> str {
+    match o { .Name => "name", .Updated => "updated" }
+}
+
+priv fn kind_name(k: Kind) -> str {
+    match k {
+        .Tech => "tech", .Visuals => "visuals", .Utility => "utility", .Social => "social"
+        .World => "world", .Gameplay => "gameplay", .Decoration => "decoration", .Library => "library"
+    }
+}
+
+// ---- Redacted state snapshot serializers (ZERO secrets/tokens/OAuth URLs) ----
+
+priv fn json_item(it: Item) -> str {
+    "{\"id\":${std.json.encode(it.id)},\"name\":${std.json.encode(it.name)},\"version\":${std.json.encode(it.version)},\"on\":${if it.on { "true" } else { "false" }},\"local\":${if !it.dir.is_empty() { "true" } else { "false" }}}"
+}
+
+priv fn json_pack(p: Pack, ix: u64) -> str {
+    let items: Vec<str> = [json_item(i) for i in p.items]
+    "{\"index\":${ix},\"id\":${std.json.encode(p.id)},\"name\":${std.json.encode(p.name)},\"game\":${std.json.encode(p.game)},\"marrow\":${std.json.encode(p.marrow)},\"art\":${std.json.encode(p.art)},\"from\":${std.json.encode(p.from)},\"memory_mb\":${p.memory_mb},\"version_count\":${p.versions.len()},\"items\":[${join_commas(items)}]}"
+}
+
+priv fn join_commas(parts: Vec<str>) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(",") }
+        out.push(parts[i])
+    }
+    move out
+}
+
+priv fn json_entry(s: State, idx: u64) -> str {
+    let e = s.catalogue.entries[idx]
+    let standing = match s.standing(idx) {
+        .Add => "add"
+        .Held => "held"
+        .Off => "off"
+        .Made(i) => "made:${i}"
+        .Coming(p) => "coming:${p}"
+        .Waits => "waits"
+        .Wrong => "wrong"
+    }
+    "{\"index\":${idx},\"id\":${std.json.encode(e.id)},\"name\":${std.json.encode(e.name)},\"pack\":${if e.pack { "true" } else { "false" }},\"kind\":${std.json.encode(kind_name(e.kind))},\"author\":${std.json.encode(e.author)},\"summary\":${std.json.encode(e.summary)},\"latest\":${std.json.encode(e.version())},\"updated\":${std.json.encode(e.updated)},\"standing\":${std.json.encode(standing)}}"
+}
+
+priv fn json_notices(s: State) -> str {
+    let parts: Vec<str> = []
+    for n in s.on_show() {
+        parts.push("{\"serial\":${n.serial},\"text\":${std.json.encode(n.text)},\"wrong\":${if n.wrong { "true" } else { "false" }},\"sticky\":${if n.sticky { "true" } else { "false" }},\"undoes\":${if n.undoes() { "true" } else { "false" }}}")
+    }
+    "[${join_commas(parts)}]"
+}
+
+priv fn json_playing(s: State) -> str {
+    match s.playing {
+        .None => "null"
+        .Some(p) => {
+            let stage = match p.at {
+                .Checking => "checking"
+                .Locked => "locked"
+                .Bringing => "bringing"
+                .Tools => "tools"
+                .Building => "building"
+                .Getting => "getting"
+                .Starting => "starting"
+                .Running => "running"
+            }
+            "{\"id\":${std.json.encode(p.id)},\"stage\":${std.json.encode(stage)},\"stopping\":${if p.stopping { "true" } else { "false" }},\"latest\":${std.json.encode(s.latest)},\"latest_bad\":${if s.latest_bad { "true" } else { "false" }}}"
+        }
+    }
+}
+
+priv fn json_busy(s: State) -> str {
+    "{\"waiting\":${s.waiting},\"away\":${s.away},\"out_getting\":${s.out_getting},\"coming\":${s.coming.len()},\"seeking\":${if s.seeking { "true" } else { "false" }},\"clearing\":${if s.clearing { "true" } else { "false" }},\"choosing\":${if s.choosing { "true" } else { "false" }},\"making_server\":${if s.making_server { "true" } else { "false" }},\"printing\":${if s.printing { "true" } else { "false" }}}"
+}
+
+priv fn json_status(s: State, headless: bool, pid: u32) -> str {
+    let active_pack = match s.at {
+        .Some(ix) if ix < s.packs.len() => "{\"index\":${ix},\"id\":${std.json.encode(s.packs[ix].id)},\"name\":${std.json.encode(s.packs[ix].name)}}"
+        _ => "null"
+    }
+    "{\"pid\":${pid},\"headless\":${if headless { "true" } else { "false" }},\"version\":${std.json.encode(VERSION)},\"home\":${std.json.encode(s.folder)},\"page\":${std.json.encode(page_name(s.page))},\"tab\":${std.json.encode(tab_name(s.tab))},\"active_pack\":${active_pack},\"pack_count\":${s.packs.len()},\"catalogue_count\":${s.catalogue.entries.len()},\"win\":{\"w\":${s.win.w.to_u64()},\"h\":${s.win.h.to_u64()},\"scale\":${s.win.scale},\"zoom\":${s.zoom},\"focused\":${if s.win.focused { "true" } else { "false" }}},\"playing\":${json_playing(s)},\"busy\":${json_busy(s)},\"notices\":${json_notices(s)}}"
+}
+
+priv fn json_accounts(s: State) -> str {
+    // Public display metadata ONLY. Never include keychain secrets, tokens, or OAuth URLs.
+    let list: Vec<str> = []
+    for i in 0..s.book.accounts.len() {
+        let a = s.book.accounts[i]
+        list.push("{\"index\":${i},\"uuid\":${std.json.encode(a.uuid)},\"name\":${std.json.encode(a.name)},\"slim\":${if a.slim { "true" } else { "false" }}}")
+    }
+    let entering = match s.entering {
+        .None => "\"idle\""
+        .Some(_) => "\"in_progress\""
+    }
+    "{\"chosen\":${std.json.encode(s.book.chosen)},\"entering\":${entering},\"accounts\":[${join_commas(list)}]}"
+}
+
+priv fn json_state(s: State, section: str, limit: u64, offset: u64) -> str {
+    let all = section.is_empty() || section == "all"
+    let parts: Vec<str> = []
+    if all || section == "packs" {
+        let ps: Vec<str> = [json_pack(s.packs[i], i) for i in 0..s.packs.len()]
+        let active = match s.at { .Some(ix) => "${ix}", .None => "null" }
+        parts.push("\"packs\":{\"active\":${active},\"items\":[${join_commas(ps)}]}")
+    }
+    if all || section == "browse" {
+        let total = s.found.len()
+        let start = std.num.min(offset, total)
+        let end = std.num.min(start + std.num.min(limit, 200), total)
+        let rows: Vec<str> = [json_entry(s, s.found[i]) for i in start..end]
+        let kind_s = match s.kind { .Some(k) => std.json.encode(kind_name(k)), .None => "null" }
+        parts.push("\"browse\":{\"query\":${std.json.encode(s.search.value)},\"sort\":${std.json.encode(sort_name(s.sort))},\"kind\":${kind_s},\"order\":${std.json.encode(order_name(s.order))},\"only_here\":${if s.only_here { "true" } else { "false" }},\"cursor\":${s.cursor},\"total\":${total},\"offset\":${start},\"results\":[${join_commas(rows)}]}")
+    }
+    if all || section == "mod" {
+        let mod_j = match s.page {
+            .Mod(idx) if idx < s.catalogue.entries.len() => json_entry(s, idx)
+            _ => "null"
+        }
+        parts.push("\"mod\":${mod_j}")
+    }
+    if all || section == "downloads" {
+        let dl: Vec<str> = []
+        for c in s.coming {
+            dl.push("{\"ticket\":${c.n},\"name\":${std.json.encode(c.name)},\"pack\":${std.json.encode(c.pack)},\"seeks\":${if c.seeks { "true" } else { "false" }},\"mods\":${c.mods.len()}}")
+        }
+        parts.push("\"downloads\":{\"out_getting\":${s.out_getting},\"coming\":[${join_commas(dl)}]}")
+    }
+    if all || section == "local" {
+        let ms: Vec<str> = []
+        for i in 0..s.made.len() {
+            let m = s.made[i]
+            ms.push("{\"index\":${i},\"id\":${std.json.encode(m.id)},\"name\":${std.json.encode(m.name)},\"dir\":${std.json.encode(m.dir)}}")
+        }
+        let fs: Vec<str> = [std.json.encode(f) for f in s.settings.folders]
+        parts.push("\"local\":{\"made\":[${join_commas(ms)}],\"folders\":[${join_commas(fs)}]}")
+    }
+    if all || section == "worlds" {
+        let ws: Vec<str> = []
+        for i in 0..s.worlds.len() {
+            let w = s.worlds[i]
+            ws.push("{\"index\":${i},\"name\":${std.json.encode(w.name)},\"folder\":${std.json.encode(w.folder)},\"server\":${std.json.encode(w.server)}}")
+        }
+        parts.push("\"worlds\":[${join_commas(ws)}]")
+    }
+    if all || section == "settings" {
+        let ch = match s.settings.follows() { .Stable => "stable", .Nightly => "nightly" }
+        parts.push("\"settings\":{\"memory_mb\":${s.settings.memory_mb},\"links\":${std.json.encode(s.settings.links)},\"channel\":${std.json.encode(ch)},\"ram_mb\":${s.ram_mb},\"spare_files\":${s.spare.files},\"spare_bytes\":${s.spare.bytes}}")
+    }
+    if all || section == "account" {
+        parts.push("\"account\":${json_accounts(s)}")
+    }
+    if all || section == "share" {
+        let offer_j = match s.offered {
+            .Some(sh) => "{\"name\":${std.json.encode(sh.name)},\"game\":${std.json.encode(sh.game)},\"mod_count\":${sh.mods.len()}}"
+            .None => "null"
+        }
+        parts.push("\"share\":{\"code_len\":${s.code_len},\"has_code\":${if !s.code.is_empty() { "true" } else { "false" }},\"pasted\":${std.json.encode(s.pasted.value)},\"offered\":${offer_j},\"cards_count\":${s.cards.len()}}")
+    }
+    if all || section == "trouble" {
+        let tr = match s.trouble {
+            .None => "null"
+            .Some(t) => "{\"pack_id\":${std.json.encode(t.id)},\"said\":${std.json.encode(t.said)},\"todo\":${std.json.encode(t.todo)},\"has_log\":${if !t.log.is_empty() { "true" } else { "false" }},\"parts\":${t.parts.len()}}"
+        }
+        parts.push("\"trouble\":${tr}")
+    }
+    if all || section == "notices" {
+        parts.push("\"notices\":${json_notices(s)}")
+    }
+    if all {
+        parts.push("\"page\":${std.json.encode(page_name(s.page))}")
+        parts.push("\"tab\":${std.json.encode(tab_name(s.tab))}")
+        parts.push("\"playing\":${json_playing(s)}")
+        parts.push("\"busy\":${json_busy(s)}")
+    }
+    "{${join_commas(parts)}}"
+}
+
+priv fn a11y_slice(bytes: Vec<u8>, at: u32, len: u32) -> str {
+    let start = at.to_u64()
+    let end = start + len.to_u64()
+    if len == 0u32 || end > bytes.len() { return "" }
+    std.text.from_utf8_lossy(bytes[start..end])
+}
+
+priv fn a11y_role_name(raw: u8) -> str {
+    match raw {
+        0u8 => "group", 1u8 => "grid", 2u8 => "scroll_view", 3u8 => "list", 4u8 => "list_item"
+        5u8 => "heading", 6u8 => "label", 7u8 => "button", 8u8 => "text_field", 9u8 => "switch"
+        10u8 => "dialog", 11u8 => "embed", 12u8 => "radio_button", 13u8 => "image", _ => "unknown"
+    }
+}
+
+/// Captures the live accessibility tree and optional layout-lint findings from the rendered scene.
+priv fn json_ui_tree(mut r: ui.app.Runner<Win, Msg>, include_rects: bool, run_lint: bool) -> str {
+    let .Some(ix) = r.find_slot(.Main) else { return "{\"nodes\":[],\"focused\":0,\"lint\":[]}" }
+    let .Some(slot) = r.take_slot(ix) else { return "{\"nodes\":[],\"focused\":0,\"lint\":[]}" }
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let focused = slot.session.scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    let foc_bits: u64 = match focused { .Some(id) => id.bits, .None => 0 }
+    let out_nodes: Vec<str> = []
+    for n in nodes {
+        let label = a11y_slice(bytes, n.label_at, n.label_len)
+        let val = a11y_slice(bytes, n.value_at, n.value_len)
+        let rect_j = if include_rects {
+            match slot.session.scene.rect_of(ui.Id { bits: n.id }) {
+                .Some(rc) => ",\"rect\":{\"x\":${rc.x},\"y\":${rc.y},\"w\":${rc.w},\"h\":${rc.h}}"
+                .None => ",\"rect\":{\"x\":${n.x},\"y\":${n.y},\"w\":${n.w},\"h\":${n.h}}"
+            }
+        } else { "" }
+        out_nodes.push("{\"id\":${n.id},\"parent\":${n.parent},\"role\":${std.json.encode(a11y_role_name(n.role))},\"label\":${std.json.encode(label)},\"value\":${std.json.encode(val)},\"flags\":${n.flags}${rect_j}}")
+    }
+    let lint_parts: Vec<str> = []
+    if run_lint {
+        for f in ui.lint_layout(slot.session.scene, ui.LayoutLintConfig {}) {
+            lint_parts.push("{\"node\":${f.node},\"detail\":${std.json.encode(f.detail)},\"measured\":${f.measured},\"limit\":${f.limit}}")
+        }
+    }
+    r.restore_slot(ix, move slot)
+    "{\"focused\":${foc_bits},\"count\":${out_nodes.len()},\"nodes\":[${join_commas(out_nodes)}],\"lint\":[${join_commas(lint_parts)}]}"
+}
+
+// ---- Resolvers & field helpers ----
+
+priv fn resolve_pack_idx(s: State, p: Map<str, std.json.Value>) -> Option<u64> {
+    if j_u64(p, "pack_index") is .Some(i) && i < s.packs.len() { return .Some(i) }
+    if j_opt_str(p, "pack_id") is .Some(id) {
+        if s.packs.find_index({ q => q.id == id }) is .Some(i) { return .Some(i) }
+        if s.packs.find_index({ q => q.name.eq_ignore_ascii_case(id) }) is .Some(i) { return .Some(i) }
+    }
+    if j_u64(p, "index") is .Some(i) && i < s.packs.len() { return .Some(i) }
+    .None
+}
+
+priv fn resolve_entry_idx(s: State, p: Map<str, std.json.Value>) -> Option<u64> {
+    if j_u64(p, "entry_index") is .Some(i) && i < s.catalogue.entries.len() { return .Some(i) }
+    if j_opt_str(p, "entry_id") is .Some(id) {
+        let want_pack = j_bool(p, "pack", false)
+        if s.catalogue.find(id, want_pack) is .Some(i) { return .Some(i) }
+        if s.catalogue.find(id, !want_pack) is .Some(i) { return .Some(i) }
+    }
+    if j_u64(p, "index") is .Some(i) && i < s.catalogue.entries.len() { return .Some(i) }
+    .None
+}
+
+priv fn set_field_direct(mut s: State, f: Field, text: str) {
+    let was = match f {
+        .Search => s.search.value.clone()
+        .Within => s.within.value.clone()
+        .Sought => s.sought.value.clone()
+        .Name => s.name.value.clone()
+        .Note => s.note.value.clone()
+        .Code => s.pasted.value.clone()
+    }
+    match f {
+        .Search => s.search.set(text)
+        .Within => s.within.set(text)
+        .Sought => s.sought.set(text)
+        .Name => s.name.set(text)
+        .Note => s.note.set(text)
+        .Code => s.pasted.set(text)
+    }
+    s.typed(f, was)
+}
+
+priv fn send_msg(mut r: ui.app.Runner<Win, Msg>, mut s: State, move msg: Msg, clear_guard: bool = true) needs { ui.WindowHost } {
+    if clear_guard { s.steady(s.hurried) }
+    let _ = r.send(mut s, .Main, move msg, update)
+}
+
+/// Dispatches any of the 144 `Msg` variants by name + JSON params for 100% coverage.
+priv fn dispatch_raw_msg(mut r: ui.app.Runner<Win, Msg>, mut s: State, variant: str, p: Map<str, std.json.Value>) -> Result<(), str> needs { ui.WindowHost } {
+    let steady = j_bool(p, "clear_double_click_guard", true)
+    let m: Msg = match variant {
+        "Home" => .Home
+        "Browse" => .Browse
+        "Packs" => .Packs
+        "AllPacks" => .AllPacks
+        "Account" => .Account
+        "SignIn" => .SignIn(if j_str(p, "way") == "code" { .Code } else { .Browser })
+        "StayOut" => .StayOut
+        "SignOut" => .SignOut
+        "PickAccount" => .PickAccount(j_u64(p, "index") ?? 0)
+        "MoreAccounts" => .MoreAccounts
+        "TakeKey" => .TakeKey
+        "Settings" => .Settings
+        "Memory" => .Memory(j_bool(p, "more", true))
+        "MemoryUsual" => .MemoryUsual
+        "PackMemory" => .PackMemory(j_bool(p, "more", true))
+        "PackMemoryUsual" => .PackMemoryUsual
+        "MarrowTo" => .MarrowTo(j_str(p, "version"))
+        "PackSetup" => .PackSetup
+        "PackWorlds" => .PackWorlds
+        "Rested" => .Rested
+        "Nothing" => .Nothing
+        "Links" => .Links(j_bool(p, "on", true))
+        "OpenFolder" => .OpenFolder
+        "Feedback" => .Feedback(if j_str(p, "kind") == "feature" { .Feature } else { .Bug })
+        "OpenPack" => .OpenPack(j_u64(p, "index") ?? 0)
+        "PlayReady" => .PlayReady(j_u64(p, "index") ?? 0)
+        "WithLook" => .WithLook(j_bool(p, "on", true))
+        "EditPack" => .EditPack
+        "EditAt" => .EditAt(j_u64(p, "index") ?? 0)
+        "PlayAt" => .PlayAt(j_u64(p, "index") ?? 0)
+        "OpenMod" => .OpenMod(j_u64(p, "index") ?? 0)
+        "OpenPointed" => .OpenPointed
+        "OpenMaker" => .OpenMaker(j_u64(p, "index") ?? 0)
+        "Back" => .Back
+        "NewPack" => .NewPack
+        "Named" => .Named
+        "List" => .List(parse_sort(j_str(p, "sort")) ?? return .Err("invalid sort"))
+        "Begin" => .Begin(parse_field(j_str(p, "field")) ?? return .Err("invalid field"))
+        "Clear" => .Clear(parse_field(j_str(p, "field")) ?? return .Err("invalid field"))
+        "BrowseFor" => .BrowseFor(parse_sort(j_str(p, "sort")) ?? return .Err("invalid sort"))
+        "Filter" => .Filter(parse_kind(j_str(p, "kind")))
+        "SortBy" => .SortBy(parse_order(j_str(p, "order")) ?? return .Err("invalid order"))
+        "ShowPart" => .ShowPart(parse_mod_tab(j_str(p, "tab")) ?? return .Err("invalid mod tab"))
+        "OnlyHere" => .OnlyHere
+        "Into" => .Into
+        "AddTo" => .AddTo(j_u64(p, "index") ?? 0)
+        "IntoNew" => .IntoNew
+        "StepChoice" => .StepChoice(j_i64(p, "by") ?? 1)
+        "TakeChoice" => .TakeChoice
+        "Glide" => .Glide(j_f32(p, "by") ?? 0.0)
+        "FindMods" => .FindMods
+        "ShowNews" => .ShowNews
+        "Sill" => .Sill(parse_sill(j_str(p, "sill")) ?? return .Err("invalid sill"))
+        "Find" => .Find
+        "Escape" => .Escape
+        "Scroll" => .Scroll(j_f32(p, "by") ?? 0.0)
+        "Step" => .Step(j_i64(p, "by") ?? 1)
+        "AddPointed" => .AddPointed
+        "AddEntry" => .AddEntry(j_u64(p, "index") ?? 0)
+        "Suggest" => .Suggest(j_u64(p, "index") ?? 0)
+        "GetPack" => .GetPack(j_u64(p, "index") ?? 0)
+        "GetOne" => .GetOne(j_u64(p, "index") ?? 0)
+        "CallOff" => .CallOff(j_u64(p, "ticket") ?? 0)
+        "LetGo" => .LetGo(j_str(p, "id"))
+        "AddFolder" => .AddFolder
+        "HideMade" => .HideMade(j_u64(p, "index") ?? 0)
+        "HideIn" => .HideIn(j_str(p, "folder"))
+        "Unfold" => .Unfold
+        "Unhide" => .Unhide(j_u64(p, "index") ?? 0)
+        "DropFolder" => .DropFolder(j_u64(p, "index") ?? 0)
+        "BringPack" => .BringPack
+        "AddPacked" => .AddPacked(j_str(p, "id"))
+        "DropPacked" => .DropPacked(j_str(p, "id"))
+        "OpenMade" => .OpenMade(j_u64(p, "index") ?? 0)
+        "AddMade" => .AddMade(j_u64(p, "index") ?? 0)
+        "DropMade" => .DropMade(j_u64(p, "index") ?? 0)
+        "PlayAgain" => .PlayAgain
+        "OpenItem" => .OpenItem(j_u64(p, "index") ?? 0)
+        "LeaveOut" => .LeaveOut(j_u64(p, "index") ?? 0)
+        "Remove" => .Remove(j_u64(p, "index") ?? 0)
+        "Toggle" => .Toggle(j_u64(p, "index") ?? 0)
+        "Undo" => .Undo
+        "Trouble" => .Trouble
+        "Show" => .Show(parse_tab(j_str(p, "tab")) ?? return .Err("invalid tab"))
+        "Picture" => .Picture(j_str(p, "art"))
+        "DeletePack" => .DeletePack
+        "CopyPack" => .CopyPack
+        "SaveVersion" => .SaveVersion
+        "OpenFiles" => .OpenFiles
+        "MakeServer" => .MakeServer
+        "GoBack" => .GoBack(j_u64(p, "version") ?? 0)
+        "CopyVersion" => .CopyVersion(j_u64(p, "version") ?? 0)
+        "Share" => .Share
+        "SaveCard" => .SaveCard
+        "CopyCard" => .CopyCard
+        "CopyLink" => .CopyLink
+        "OpenShared" => .OpenShared
+        "PasteCode" => .PasteCode
+        "ChoosePicture" => .ChoosePicture
+        "TryCode" => .TryCode
+        "TakeCode" => .TakeCode
+        "TakeAndPlay" => .TakeAndPlay
+        "RenewCode" => .RenewCode
+        "TakeFound" => .TakeFound(j_u64(p, "index") ?? 0)
+        "Shot" => .Shot(j_u64(p, "index") ?? 0)
+        "TurnShot" => .TurnShot(j_i64(p, "by") ?? 1)
+        "Strip" => .Strip(j_i64(p, "by") ?? 1)
+        "Large" => .Large
+        "OpenShot" => .OpenShot(j_u64(p, "index") ?? 0)
+        "Split" => .Split { entry: j_u64(p, "entry") ?? 0, shot: j_u64(p, "shot") ?? 0, at: j_f32(p, "at") ?? 0.5 }
+        "ListPowers" => .ListPowers
+        "Visit" => .Visit(j_str(p, "url"))
+        "Expire" => .Expire(j_u64(p, "serial") ?? 0)
+        "Answer" => .Answer(j_u64(p, "serial") ?? 0, parse_notice_key(j_str(p, "key")) ?? return .Err("invalid notice key"))
+        "Play" => .Play
+        "Enter" => .Enter(j_u64(p, "index") ?? 0)
+        "EnterWorld" => .EnterWorld(j_str(p, "folder"))
+        "CopyWorld" => .CopyWorld(j_u64(p, "index") ?? 0)
+        "UseRelease" => .UseRelease { entry: j_u64(p, "entry") ?? 0, i: j_u64(p, "i") ?? 0 }
+        "Stop" => .Stop
+        "Steady" => .Steady(j_u64(p, "n") ?? s.hurried)
+        "ReadLog" => .ReadLog
+        "CopyLog" => .CopyLog
+        "ReportTrouble" => .ReportTrouble
+        "Mend" => .Mend
+        "AllowOnce" => .AllowOnce
+        "PlayWithout" => .PlayWithout
+        "LetMod" => .LetMod(j_u64(p, "index") ?? 0)
+        "PlayAnyway" => .PlayAnyway
+        "Grant" => .Grant(j_u64(p, "index") ?? 0)
+        "Update" => .Update
+        "UpdateOne" => .UpdateOne(j_u64(p, "index") ?? 0)
+        "AddLook" => .AddLook(j_u64(p, "index") ?? 0)
+        "Grow" => .Grow
+        "Tidy" => .Tidy
+        "Renew" => .Renew
+        "Channel" => .Channel(if j_str(p, "channel") == "nightly" { .Nightly } else { .Stable })
+        "Settled" => .Settled(j_u64(p, "n") ?? s.sizes)
+        "Rename" => { set_field_direct(mut s, .Name, j_str(p, "text")); r.invalidate(.Main); return .Ok(()) }
+        "Search" => { set_field_direct(mut s, .Search, j_str(p, "text")); r.invalidate(.Main); return .Ok(()) }
+        "Within" => { set_field_direct(mut s, .Within, j_str(p, "text")); r.invalidate(.Main); return .Ok(()) }
+        "Sought" => { set_field_direct(mut s, .Sought, j_str(p, "text")); r.invalidate(.Main); return .Ok(()) }
+        "Note" => { set_field_direct(mut s, .Note, j_str(p, "text")); r.invalidate(.Main); return .Ok(()) }
+        "Code" => { set_field_direct(mut s, .Code, j_str(p, "text")); r.invalidate(.Main); return .Ok(()) }
+        _ => return .Err("unknown Msg variant: ${variant}")
+    }
+    send_msg(mut r, mut s, move m, steady)
+    .Ok(())
+}
+
+/// Processes one incoming `ControlReq` on the UI thread inside `window_loop`.
+/// Synchronous requests reply immediately; async ones (`screenshot`, `wait_idle`) append to `pending`.
+pub fn handle_control_req(
+    mut r: ui.app.Runner<Win, Msg>,
+    mut s: State,
+    move req: ControlReq,
+    mut pending: Vec<PendingControl>,
+    headless: bool,
+    pid: u32,
+) needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
+    let ControlReq { method, params, reply } = move req
+    let p = j_obj(params)
+    if method == "screenshot" {
+        let raw_path = j_str(p, "path")
+        let out_path = if raw_path.is_empty() { "${s.folder}/control-shot.png" } else { raw_path }
+        if out_path.contains("..") {
+            reply_and_close(move reply, ctrl_err("path must not contain '..'"))
+        } else {
+            let wait_idle = j_bool(p, "wait_idle", true)
+            let timeout_ms = std.num.min(j_u64(p, "timeout_ms") ?? 10_000, 25_000)
+            let frames: u64 = if wait_idle { 2 } else { 1 }
+            pending.push(PendingControl {
+                kind: "screenshot"
+                path: out_path
+                include_downloads: false
+                settle_left: frames
+                deadline_ns: std.sys.Clock.now().saturating_add(timeout_ms * 1_000_000)
+                reply: move reply
+            })
+            r.invalidate(.Main)
+        }
+    } else if method == "wait_idle" {
+        let timeout_ms = std.num.min(j_u64(p, "timeout_ms") ?? 10_000, 25_000)
+        let inc_dl = j_bool(p, "include_downloads", false)
+        let frames = std.num.max(j_u64(p, "settle_frames") ?? 2, 1)
+        pending.push(PendingControl {
+            kind: "wait_idle"
+            path: ""
+            include_downloads: inc_dl
+            settle_left: frames
+            deadline_ns: std.sys.Clock.now().saturating_add(timeout_ms * 1_000_000)
+            reply: move reply
+        })
+        r.invalidate(.Main)
+    } else {
+        let response = handle_sync_control(mut r, mut s, method, p, headless, pid)
+        reply_and_close(move reply, move response)
+    }
+}
+
+priv fn handle_sync_control(
+    mut r: ui.app.Runner<Win, Msg>,
+    mut s: State,
+    method: str,
+    p: Map<str, std.json.Value>,
+    headless: bool,
+    pid: u32,
+) -> str needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
+    if method == "ping" {
+        return ctrl_ok("{\"pong\":true,\"pid\":${pid},\"headless\":${if headless { "true" } else { "false" }},\"version\":${std.json.encode(VERSION)}}")
+    }
+    if method == "status" { return ctrl_ok(json_status(s, headless, pid)) }
+    if method == "state" {
+        let sec = j_str(p, "section", "all")
+        let lim = j_u64(p, "limit") ?? 50
+        let off = j_u64(p, "offset") ?? 0
+        return ctrl_ok(json_state(s, sec, lim, off))
+    }
+    if method == "ui_tree" {
+        let rects = j_bool(p, "include_rects", true)
+        let lint = j_bool(p, "run_layout_lint", false)
+        return ctrl_ok(json_ui_tree(mut r, rects, lint))
+    }
+    if method == "window" {
+        let act = j_str(p, "action")
+        match act {
+            "resize" => {
+                let w = (j_u64(p, "width") ?? s.win.w.to_u64()).to_u32()
+                let h = (j_u64(p, "height") ?? s.win.h.to_u64()).to_u32()
+                let _ = r.with_window(.Main) { mut win =>
+                    win.set_logical_size(w, h)
+                    let _ = win.post_event(ui.engine.EV_RESIZE, 0, (w * 16).to_i32(), (h * 16).to_i32())
+                }
+                s.win.w = w.to_f32()
+                s.win.h = h.to_f32()
+                r.invalidate(.Main)
+            }
+            "scale" => {
+                let sc = j_f32(p, "scale") ?? 1.0
+                let milli = (std.num.clamp(sc, 0.5, 3.0) * 1_000.0).to_u64()
+                let _ = r.with_window(.Main) { mut win => { let _ = win.set_ui_scale(milli) } }
+                s.zoom = milli.to_f32() / 1_000.0
+                r.invalidate(.Main)
+            }
+            "sill" => {
+                let .Some(sl) = parse_sill(j_str(p, "sill")) else { return (ctrl_err("invalid sill")) }
+                send_msg(mut r, mut s, .Sill(sl))
+            }
+            "focus" => { s.forward = true; r.invalidate(.Main) }
+            "quit" => {
+                r.request_quit()
+                return ctrl_ok("{\"quitting\":true}")
+            }
+            _ => { return (ctrl_err("unknown window action: ${act}")) }
+        }
+        return (ctrl_ok(json_status(s, headless, pid)))
+    }
+    if method == "input" {
+        let act = j_str(p, "action")
+        match act {
+            "set_field" => {
+                let .Some(f) = parse_field(j_str(p, "field")) else { return (ctrl_err("invalid field")) }
+                set_field_direct(mut s, f, j_str(p, "text"))
+                r.invalidate(.Main)
+            }
+            "clear_field" => {
+                let .Some(f) = parse_field(j_str(p, "field")) else { return (ctrl_err("invalid field")) }
+                send_msg(mut r, mut s, .Clear(f))
+            }
+            "focus_field" => {
+                let .Some(f) = parse_field(j_str(p, "field")) else { return (ctrl_err("invalid field")) }
+                send_msg(mut r, mut s, .Begin(f))
+            }
+            "paste_text" => {
+                let on = held_by(mut r)
+                s.pasted_text(j_str(p, "text"), on)
+                r.invalidate(.Main)
+            }
+            "move" => {
+                let x = ((j_f32(p, "x") ?? 0.0) * 16.0).to_i32()
+                let y = ((j_f32(p, "y") ?? 0.0) * 16.0).to_i32()
+                let _ = r.with_window(.Main) { win => { let _ = win.post_event(ui.engine.EV_MOVE, 0u32, x, y) } }
+            }
+            "down" => {
+                let x = ((j_f32(p, "x") ?? 0.0) * 16.0).to_i32()
+                let y = ((j_f32(p, "y") ?? 0.0) * 16.0).to_i32()
+                let btn = (j_u64(p, "button") ?? 0).to_u32()
+                let _ = r.with_window(.Main) { win => { let _ = win.post_event(ui.engine.EV_DOWN, btn, x, y) } }
+            }
+            "up" => {
+                let x = ((j_f32(p, "x") ?? 0.0) * 16.0).to_i32()
+                let y = ((j_f32(p, "y") ?? 0.0) * 16.0).to_i32()
+                let btn = (j_u64(p, "button") ?? 0).to_u32()
+                let _ = r.with_window(.Main) { win => { let _ = win.post_event(ui.engine.EV_UP, btn, x, y) } }
+            }
+            "click" => {
+                let x = ((j_f32(p, "x") ?? 0.0) * 16.0).to_i32()
+                let y = ((j_f32(p, "y") ?? 0.0) * 16.0).to_i32()
+                let btn = (j_u64(p, "button") ?? 0).to_u32()
+                let _ = r.with_window(.Main) { win =>
+                    let _ = win.post_event(ui.engine.EV_MOVE, 0u32, x, y)
+                    let _ = win.post_event(ui.engine.EV_DOWN, btn, x, y)
+                    let _ = win.post_event(ui.engine.EV_UP, btn, x, y)
+                }
+            }
+            "scroll" => send_msg(mut r, mut s, .Scroll(j_f32(p, "dy") ?? 0.0))
+            "glide" => send_msg(mut r, mut s, .Glide(j_f32(p, "dy") ?? 0.0))
+            "find" => send_msg(mut r, mut s, .Find)
+            _ => { return (ctrl_err("unknown input action: ${act}")) }
+        }
+        return (ctrl_ok(json_status(s, headless, pid)))
+    }
+    if method == "session" {
+        let act = j_str(p, "action")
+        match act {
+            "follow_link" => { s.follow(j_str(p, "link")); r.invalidate(.Main) }
+            "pose" => { s.pose(j_str(p, "pose")); r.invalidate(.Main) }
+            "refresh" => { s.queue_refresh(); r.invalidate(.Main) }
+            "seek_local" => { s.seek_made(); r.invalidate(.Main) }
+            _ => { return (ctrl_err("unknown session action: ${act}")) }
+        }
+        return (ctrl_ok(json_status(s, headless, pid)))
+    }
+    if method == "navigate" {
+        let to = std.text.ascii_lower_str(j_str(p, "to"))
+        match to {
+            "home" => send_msg(mut r, mut s, .Home)
+            "browse" => {
+                if j_opt_str(p, "sort") is .Some(sv) {
+                    let .Some(so) = parse_sort(sv) else { return (ctrl_err("invalid sort")) }
+                    send_msg(mut r, mut s, .BrowseFor(so))
+                } else {
+                    send_msg(mut r, mut s, .Browse)
+                }
+            }
+            "packs" => send_msg(mut r, mut s, .Packs)
+            "all_packs" | "all-packs" => send_msg(mut r, mut s, .AllPacks)
+            "pack" => {
+                if resolve_pack_idx(s, p) is .Some(ix) {
+                    send_msg(mut r, mut s, .EditAt(ix))
+                } else {
+                    send_msg(mut r, mut s, .EditPack)
+                }
+                if j_opt_str(p, "tab") is .Some(tv) {
+                    let .Some(tb) = parse_tab(tv) else { return (ctrl_err("invalid tab")) }
+                    send_msg(mut r, mut s, .Show(tb))
+                }
+            }
+            "open_pack" | "open-pack" => {
+                let .Some(ix) = resolve_pack_idx(s, p) else { return (ctrl_err("pack not found")) }
+                send_msg(mut r, mut s, .OpenPack(ix))
+            }
+            "mod" => {
+                let .Some(ix) = resolve_entry_idx(s, p) else { return (ctrl_err("catalogue entry not found")) }
+                send_msg(mut r, mut s, .OpenMod(ix))
+                if j_opt_str(p, "mod_tab") is .Some(mt) {
+                    if parse_mod_tab(mt) is .Some(v) { send_msg(mut r, mut s, .ShowPart(v)) }
+                }
+            }
+            "maker" => {
+                let .Some(ix) = resolve_entry_idx(s, p) else { return (ctrl_err("catalogue entry not found")) }
+                send_msg(mut r, mut s, .OpenMaker(ix))
+            }
+            "share" => send_msg(mut r, mut s, .Share)
+            "open" | "open_shared" => send_msg(mut r, mut s, .OpenShared)
+            "account" => send_msg(mut r, mut s, .Account)
+            "settings" => send_msg(mut r, mut s, .Settings)
+            "trouble" => send_msg(mut r, mut s, .Trouble)
+            "back" => send_msg(mut r, mut s, .Back)
+            "escape" => send_msg(mut r, mut s, .Escape)
+            "news" => send_msg(mut r, mut s, .ShowNews)
+            _ => { return (ctrl_err("unknown navigation target: ${to}")) }
+        }
+        return (ctrl_ok(json_status(s, headless, pid)))
+    }
+    if method == "browse" {
+        if !(s.page is .Browse) { send_msg(mut r, mut s, .Browse) }
+        if j_opt_str(p, "sort") is .Some(sv) {
+            let .Some(so) = parse_sort(sv) else { return (ctrl_err("invalid sort")) }
+            send_msg(mut r, mut s, .List(so))
+        }
+        if j_opt_str(p, "query") is .Some(q) { set_field_direct(mut s, .Search, q) }
+        if j_opt_str(p, "kind") is .Some(kv) {
+            if kv.is_empty() || kv == "all" { send_msg(mut r, mut s, .Filter(.None)) }
+            else {
+                let .Some(k) = parse_kind(kv) else { return (ctrl_err("invalid kind")) }
+                send_msg(mut r, mut s, .Filter(.Some(k)))
+            }
+        }
+        if j_opt_str(p, "order") is .Some(ov) {
+            let .Some(o) = parse_order(ov) else { return (ctrl_err("invalid order")) }
+            send_msg(mut r, mut s, .SortBy(o))
+        }
+        if j_opt_bool(p, "only_here") is .Some(oh) && s.only_here != oh { send_msg(mut r, mut s, .OnlyHere) }
+        if j_i64(p, "step") is .Some(by) { send_msg(mut r, mut s, .Step(by)) }
+        if j_bool(p, "add_pointed", false) { send_msg(mut r, mut s, .AddPointed) }
+        if j_bool(p, "into_new", false) { send_msg(mut r, mut s, .IntoNew) }
+        if resolve_pack_idx(s, p) is .Some(ix) { send_msg(mut r, mut s, .AddTo(ix)) }
+        r.invalidate(.Main)
+        return (ctrl_ok(json_state(s, "browse", j_u64(p, "limit") ?? 50, j_u64(p, "offset") ?? 0)))
+    }
+    if method == "pack_manage" {
+        let act = j_str(p, "action")
+        if act != "new" {
+            if resolve_pack_idx(s, p) is .Some(ix) { s.show_pack(ix) }
+        }
+        match act {
+            "new" => {
+                send_msg(mut r, mut s, .NewPack)
+                if j_opt_str(p, "name") is .Some(nm) && !nm.trim().is_empty() {
+                    set_field_direct(mut s, .Name, nm)
+                    send_msg(mut r, mut s, .Named)
+                }
+            }
+            "rename" => {
+                set_field_direct(mut s, .Name, j_str(p, "name"))
+                send_msg(mut r, mut s, .Named)
+            }
+            "copy" => send_msg(mut r, mut s, .CopyPack)
+            "delete" => send_msg(mut r, mut s, .DeletePack)
+            "picture" => send_msg(mut r, mut s, .Picture(j_str(p, "art")))
+            "memory" => {
+                match j_str(p, "memory_dir") {
+                    "up" => send_msg(mut r, mut s, .PackMemory(true))
+                    "down" => send_msg(mut r, mut s, .PackMemory(false))
+                    "usual" => send_msg(mut r, mut s, .PackMemoryUsual)
+                    _ => { return (ctrl_err("memory_dir must be up, down, or usual")) }
+                }
+            }
+            "marrow" => send_msg(mut r, mut s, .MarrowTo(j_str(p, "marrow_version")))
+            "open_files" => send_msg(mut r, mut s, .OpenFiles)
+            "make_server" => send_msg(mut r, mut s, .MakeServer)
+            _ => { return (ctrl_err("unknown pack_manage action: ${act}")) }
+        }
+        return (ctrl_ok(json_state(s, "packs", 50, 0)))
+    }
+    if method == "pack_items" {
+        if resolve_pack_idx(s, p) is .Some(ix) { s.show_pack(ix) }
+        let act = j_str(p, "action")
+        match act {
+            "add" => {
+                let .Some(e) = resolve_entry_idx(s, p) else { return (ctrl_err("entry not found")) }
+                send_msg(mut r, mut s, .AddEntry(e))
+            }
+            "leave_out" => {
+                let .Some(e) = resolve_entry_idx(s, p) else { return (ctrl_err("entry not found")) }
+                send_msg(mut r, mut s, .LeaveOut(e))
+            }
+            "remove" => {
+                let idx = resolve_item_idx(s, p) ?? { return (ctrl_err("item not found")) }
+                send_msg(mut r, mut s, .Remove(idx))
+            }
+            "toggle" => {
+                let idx = resolve_item_idx(s, p) ?? { return (ctrl_err("item not found")) }
+                send_msg(mut r, mut s, .Toggle(idx))
+            }
+            "add_look" => {
+                let .Some(e) = resolve_entry_idx(s, p) else { return (ctrl_err("entry not found")) }
+                send_msg(mut r, mut s, .AddLook(e))
+            }
+            "suggest" => {
+                let .Some(e) = resolve_entry_idx(s, p) else { return (ctrl_err("entry not found")) }
+                send_msg(mut r, mut s, .Suggest(e))
+            }
+            "with_look" => send_msg(mut r, mut s, .WithLook(j_bool(p, "with_look", true)))
+            "update" => send_msg(mut r, mut s, .Update)
+            "update_one" => {
+                let .Some(e) = resolve_entry_idx(s, p) else { return (ctrl_err("entry not found")) }
+                send_msg(mut r, mut s, .UpdateOne(e))
+            }
+            "grow" => send_msg(mut r, mut s, .Grow)
+            "open_item" => {
+                let idx = resolve_item_idx(s, p) ?? { return (ctrl_err("item not found")) }
+                send_msg(mut r, mut s, .OpenItem(idx))
+            }
+            _ => { return (ctrl_err("unknown pack_items action: ${act}")) }
+        }
+        return (ctrl_ok(json_state(s, "packs", 50, 0)))
+    }
+    if method == "pack_versions" {
+        if resolve_pack_idx(s, p) is .Some(ix) { s.show_pack(ix) }
+        match j_str(p, "action") {
+            "save" => {
+                if j_opt_str(p, "note") is .Some(nt) { set_field_direct(mut s, .Note, nt) }
+                send_msg(mut r, mut s, .SaveVersion)
+            }
+            "restore" => send_msg(mut r, mut s, .GoBack(j_u64(p, "version") ?? 0))
+            "copy" => send_msg(mut r, mut s, .CopyVersion(j_u64(p, "version") ?? 0))
+            other => { return (ctrl_err("unknown pack_versions action: ${other}")) }
+        }
+        return (ctrl_ok(json_state(s, "packs", 50, 0)))
+    }
+    if method == "downloads" {
+        match j_str(p, "action") {
+            "get_pack" => {
+                let ix = resolve_pack_idx(s, p) ?? (s.at ?? { return (ctrl_err("no pack selected")) })
+                send_msg(mut r, mut s, .GetPack(ix))
+            }
+            "get_one" => {
+                let .Some(e) = resolve_entry_idx(s, p) else { return (ctrl_err("entry not found")) }
+                send_msg(mut r, mut s, .GetOne(e))
+            }
+            "cancel" => send_msg(mut r, mut s, .CallOff(j_u64(p, "ticket") ?? 0))
+            other => { return (ctrl_err("unknown downloads action: ${other}")) }
+        }
+        return (ctrl_ok(json_state(s, "downloads", 50, 0)))
+    }
+    if method == "local_mods" {
+        match j_str(p, "action") {
+            "add_folder" => send_msg(mut r, mut s, .AddFolder)
+            "add_folder_path" => {
+                let raw = j_str(p, "path")
+                let .Some(dir) = check_chosen_dir(raw, s.user) else { return (ctrl_err("unsafe or invalid folder path")) }
+                let found = smith.look(dir)
+                s.chose(dir, [m.name.clone() for m in found], [m.id.clone() for m in found])
+                r.invalidate(.Main)
+            }
+            "drop_folder" => send_msg(mut r, mut s, .DropFolder(j_u64(p, "index") ?? 0))
+            "hide" => send_msg(mut r, mut s, .HideMade(j_u64(p, "index") ?? 0))
+            "hide_in" => send_msg(mut r, mut s, .HideIn(j_str(p, "folder")))
+            "unfold" => send_msg(mut r, mut s, .Unfold)
+            "unhide" => send_msg(mut r, mut s, .Unhide(j_u64(p, "index") ?? 0))
+            "open" => send_msg(mut r, mut s, .OpenMade(j_u64(p, "index") ?? 0))
+            "add" => send_msg(mut r, mut s, .AddMade(j_u64(p, "index") ?? 0))
+            "drop" => send_msg(mut r, mut s, .DropMade(j_u64(p, "index") ?? 0))
+            "rescan" => { s.seek_made(); r.invalidate(.Main) }
+            other => { return (ctrl_err("unknown local_mods action: ${other}")) }
+        }
+        return (ctrl_ok(json_state(s, "local", 50, 0)))
+    }
+    if method == "shader_packs" {
+        match j_str(p, "action") {
+            "bring" => send_msg(mut r, mut s, .BringPack)
+            "bring_path" => {
+                let path = j_str(p, "path")
+                match keep_packed(s.folder, path) {
+                    .Ok(id) => { s.brought(id, whole_stock(s.folder), mut ui.Cmds.new<Msg>(), false); r.invalidate(.Main) }
+                    .Err(why) => { return (ctrl_err(why)) }
+                }
+            }
+            "add" => send_msg(mut r, mut s, .AddPacked(j_str(p, "id")))
+            "drop" => send_msg(mut r, mut s, .DropPacked(j_str(p, "id")))
+            "delete" => send_msg(mut r, mut s, .LetGo(j_str(p, "id")))
+            other => { return (ctrl_err("unknown shader_packs action: ${other}")) }
+        }
+        return (ctrl_ok(json_status(s, headless, pid)))
+    }
+    if method == "play" {
+        let want_headless = j_bool(p, "headless", false)
+        let before_starts = s.starts.len()
+        if j_bool(p, "stop", false) {
+            send_msg(mut r, mut s, .Stop)
+        } else if j_bool(p, "restart", false) {
+            send_msg(mut r, mut s, .PlayAgain)
+        } else if j_opt_str(p, "ready_entry") is .Some(rid) {
+            let .Some(e) = s.catalogue.find(rid, true) else { return (ctrl_err("published pack not found")) }
+            send_msg(mut r, mut s, .PlayReady(e))
+        } else if j_opt_str(p, "world") is .Some(wf) {
+            if resolve_pack_idx(s, p) is .Some(ix) { s.play_pack(ix) }
+            send_msg(mut r, mut s, .EnterWorld(wf))
+        } else if j_u64(p, "world_index") is .Some(wi) {
+            if resolve_pack_idx(s, p) is .Some(ix) { s.play_pack(ix) }
+            send_msg(mut r, mut s, .Enter(wi))
+        } else if resolve_pack_idx(s, p) is .Some(ix) {
+            send_msg(mut r, mut s, .PlayAt(ix))
+        } else {
+            send_msg(mut r, mut s, .Play)
+        }
+        if want_headless {
+            for i in before_starts..s.starts.len() { s.starts[i].headless = true }
+        }
+        return (ctrl_ok(json_status(s, headless, pid)))
+    }
+    if method == "worlds" {
+        match j_str(p, "action", "list") {
+            "list" => {}
+            "copy" => send_msg(mut r, mut s, .CopyWorld(j_u64(p, "index") ?? 0))
+            "enter" => {
+                if j_opt_str(p, "folder") is .Some(f) { send_msg(mut r, mut s, .EnterWorld(f)) }
+                else { send_msg(mut r, mut s, .Enter(j_u64(p, "index") ?? 0)) }
+            }
+            other => { return (ctrl_err("unknown worlds action: ${other}")) }
+        }
+        return (ctrl_ok(json_state(s, "worlds", 50, 0)))
+    }
+    if method == "trouble" {
+        match j_str(p, "action") {
+            "mend" => send_msg(mut r, mut s, .Mend)
+            "allow_once" => send_msg(mut r, mut s, .AllowOnce)
+            "play_without" => send_msg(mut r, mut s, .PlayWithout)
+            "toggle_mod" => send_msg(mut r, mut s, .LetMod(j_u64(p, "index") ?? 0))
+            "play_anyway" => send_msg(mut r, mut s, .PlayAnyway)
+            "grant" => send_msg(mut r, mut s, .Grant(j_u64(p, "index") ?? 0))
+            "read_log" => send_msg(mut r, mut s, .ReadLog)
+            "copy_log" => send_msg(mut r, mut s, .CopyLog)
+            "report" => send_msg(mut r, mut s, .ReportTrouble)
+            "get_redacted_log" => {
+                let text = match s.trouble {
+                    .Some(t) if !t.log.is_empty() => {
+                        match read_log(s.folder, t.log) {
+                            .Some(raw) => without_home(without_name(raw), s.user)
+                            .None => ""
+                        }
+                    }
+                    _ => ""
+                }
+                return ctrl_ok("{\"log\":${std.json.encode(text)}}")
+            }
+            other => { return (ctrl_err("unknown trouble action: ${other}")) }
+        }
+        return (ctrl_ok(json_state(s, "trouble", 50, 0)))
+    }
+    if method == "share" {
+        match j_str(p, "action") {
+            "save_card" => send_msg(mut r, mut s, .SaveCard)
+            "copy_card" => send_msg(mut r, mut s, .CopyCard)
+            "copy_link" => send_msg(mut r, mut s, .CopyLink)
+            "open_code" => {
+                send_msg(mut r, mut s, .OpenShared)
+                set_field_direct(mut s, .Code, j_str(p, "code"))
+                send_msg(mut r, mut s, .TryCode)
+            }
+            "open_picture" => send_msg(mut r, mut s, .ChoosePicture)
+            "open_card_path" => { s.errands.push(.Picture(j_str(p, "path"))); r.invalidate(.Main) }
+            "try_code" => send_msg(mut r, mut s, .TryCode)
+            "take" => send_msg(mut r, mut s, .TakeCode)
+            "take_and_play" => send_msg(mut r, mut s, .TakeAndPlay)
+            "renew" => send_msg(mut r, mut s, .RenewCode)
+            "take_found" => send_msg(mut r, mut s, .TakeFound(j_u64(p, "index") ?? 0))
+            other => { return (ctrl_err("unknown share action: ${other}")) }
+        }
+        return (ctrl_ok(json_state(s, "share", 50, 0)))
+    }
+    if method == "mod_view" {
+        match j_str(p, "action") {
+            "shot" => send_msg(mut r, mut s, .Shot(j_u64(p, "index") ?? 0))
+            "turn_shot" => send_msg(mut r, mut s, .TurnShot(j_i64(p, "by") ?? 1))
+            "strip" => send_msg(mut r, mut s, .Strip(j_i64(p, "by") ?? 1))
+            "large" => send_msg(mut r, mut s, .Large)
+            "open_shot" => send_msg(mut r, mut s, .OpenShot(j_u64(p, "index") ?? 0))
+            "split" => send_msg(mut r, mut s, .Split { entry: j_u64(p, "entry") ?? 0, shot: j_u64(p, "shot") ?? 0, at: j_f32(p, "at") ?? 0.5 })
+            "list_powers" => send_msg(mut r, mut s, .ListPowers)
+            "use_release" => {
+                let .Some(e) = resolve_entry_idx(s, p) else { return (ctrl_err("entry not found")) }
+                send_msg(mut r, mut s, .UseRelease { entry: e, i: j_u64(p, "i") ?? 0 })
+            }
+            "visit" => send_msg(mut r, mut s, .Visit(j_str(p, "url")))
+            other => { return (ctrl_err("unknown mod_view action: ${other}")) }
+        }
+        return (ctrl_ok(json_status(s, headless, pid)))
+    }
+    if method == "notice" {
+        match j_str(p, "action") {
+            "undo" => send_msg(mut r, mut s, .Undo)
+            "answer" => {
+                let serial = j_u64(p, "serial") ?? s.serial
+                let .Some(k) = parse_notice_key(j_str(p, "key")) else { return (ctrl_err("invalid notice key")) }
+                send_msg(mut r, mut s, .Answer(serial, k))
+            }
+            "expire" => send_msg(mut r, mut s, .Expire(j_u64(p, "serial") ?? s.serial))
+            other => { return (ctrl_err("unknown notice action: ${other}")) }
+        }
+        return (ctrl_ok(json_state(s, "notices", 50, 0)))
+    }
+    if method == "account" {
+        match j_str(p, "action") {
+            "sign_in" => send_msg(mut r, mut s, .SignIn(if j_str(p, "way") == "code" { .Code } else { .Browser }))
+            "cancel" => send_msg(mut r, mut s, .StayOut)
+            "sign_out" => send_msg(mut r, mut s, .SignOut)
+            "pick" => {
+                let idx = if j_opt_str(p, "uuid") is .Some(u) { s.book.index(u) ?? 0 } else { j_u64(p, "index") ?? 0 }
+                send_msg(mut r, mut s, .PickAccount(idx))
+            }
+            "more" => send_msg(mut r, mut s, .MoreAccounts)
+            "take_key" => send_msg(mut r, mut s, .TakeKey)
+            other => { return (ctrl_err("unknown account action: ${other}")) }
+        }
+        return (ctrl_ok(json_state(s, "account", 50, 0)))
+    }
+    if method == "settings" {
+        match j_str(p, "action") {
+            "memory" => {
+                match j_str(p, "memory_dir") {
+                    "up" => send_msg(mut r, mut s, .Memory(true))
+                    "down" => send_msg(mut r, mut s, .Memory(false))
+                    "usual" => send_msg(mut r, mut s, .MemoryUsual)
+                    _ => { return (ctrl_err("memory_dir must be up, down, or usual")) }
+                }
+            }
+            "links" => send_msg(mut r, mut s, .Links(j_bool(p, "links", true)))
+            "open_folder" => send_msg(mut r, mut s, .OpenFolder)
+            "tidy" => send_msg(mut r, mut s, .Tidy)
+            "feedback" => send_msg(mut r, mut s, .Feedback(if j_str(p, "feedback") == "feature" { .Feature } else { .Bug }))
+            other => { return (ctrl_err("unknown settings action: ${other}")) }
+        }
+        return (ctrl_ok(json_state(s, "settings", 50, 0)))
+    }
+    if method == "renewal" {
+        match j_str(p, "action") {
+            "renew" => send_msg(mut r, mut s, .Renew)
+            "channel" => send_msg(mut r, mut s, .Channel(if j_str(p, "channel") == "nightly" { .Nightly } else { .Stable }))
+            other => { return (ctrl_err("unknown renewal action: ${other}")) }
+        }
+        return (ctrl_ok(json_status(s, headless, pid)))
+    }
+    if method == "dispatch_msg" {
+        let variant = j_str(p, "variant")
+        let args_map: Map<str, std.json.Value> = match p.lookup("args") {
+            .Some(.Object { keys, values }) => {
+                let sub: Map<str, std.json.Value> = Map.new()
+                for i in 0..keys.len() { sub.insert(keys.get(i).clone(), values.get(i).clone()) }
+                move sub
+            }
+            _ => p
+        }
+        match dispatch_raw_msg(mut r, mut s, variant, args_map) {
+            .Ok(_) => return ctrl_ok(json_status(s, headless, pid))
+            .Err(msg) => return ctrl_err(msg)
+        }
+    }
+    ctrl_err("unknown control method: ${method}")
+}
+
+priv fn resolve_item_idx(s: State, p: Map<str, std.json.Value>) -> Option<u64> {
+    if j_u64(p, "item_index") is .Some(i) { return .Some(i) }
+    if j_opt_str(p, "item_id") is .Some(id) {
+        let .Some(ix) = s.at else { return .None }
+        if ix < s.packs.len() { return s.packs[ix].items.find_index({ it => it.id == id }) }
+    }
+    j_u64(p, "index")
+}
+
+/// Advances any pending `screenshot` or `wait_idle` control requests on each `window_loop` turn.
+pub fn step_pending_control(
+    mut r: ui.app.Runner<Win, Msg>,
+    s: State,
+    mut pending: Vec<PendingControl>,
+    headless: bool,
+    pid: u32,
+) needs { ui.WindowHost, std.sys.Clock } {
+    if pending.is_empty() { return }
+    let now = std.sys.Clock.now()
+    let kept: Vec<PendingControl> = []
+    let taken = std.mem.take(mut pending)
+    for req in move taken {
+        let busy = s.waiting > 0 || s.away > 0 || s.out_getting > 0 || (req.include_downloads && !s.coming.is_empty())
+        let expired = now >= req.deadline_ns
+        if !busy && req.settle_left > 0 { req.settle_left -= 1 }
+        if (!busy && req.settle_left == 0) || expired {
+            if req.kind == "screenshot" {
+                let ok = false
+                let _ = r.with_window(.Main) { mut w => ok = w.screenshot(req.path) }
+                let resp = if ok {
+                    ctrl_ok("{\"path\":${std.json.encode(req.path)},\"w\":${s.win.w.to_u64()},\"h\":${s.win.h.to_u64()}}")
+                } else {
+                    ctrl_err("screenshot capture failed")
+                }
+                let PendingControl { reply, .. } = move req
+                reply_and_close(move reply, resp)
+            } else {
+                let resp = ctrl_ok("{\"idle\":${if !busy { "true" } else { "false" }},\"timed_out\":${if expired && busy { "true" } else { "false" }},\"status\":${json_status(s, headless, pid)}}")
+                let PendingControl { reply, .. } = move req
+                reply_and_close(move reply, resp)
+            }
+        } else {
+            kept.push(move req)
+        }
+    }
+    for k in move kept { pending.push(move k) }
+}

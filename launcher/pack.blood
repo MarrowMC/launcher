@@ -62,8 +62,12 @@ pub struct Pack {
     pub worked: Vec<Item> = []
 }
 
-/// Whether version `a` comes after `b`. Whatever follows a number, such as `-beta`, is left out.
+/// Whether version `a` comes after `b`, using SemVer when both parse and dot-numeric fallback
+/// otherwise (so `1.0.0` is newer than `1.0.0-beta`, while `1.0` equals `1.0.0`).
 pub fn newer(a: str, b: str) -> bool {
+    if (try semver.Version.parse(a)) is .Ok(va) && (try semver.Version.parse(b)) is .Ok(vb) {
+        return va > vb
+    }
     let (x, y) = (numbers(a), numbers(b))
     for i in 0..std.num.max(x.len(), y.len()) {
         let (l, r) = (x.get(i) ?? 0, y.get(i) ?? 0)

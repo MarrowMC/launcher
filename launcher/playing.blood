@@ -168,7 +168,7 @@ priv fn pass_news(news: std.sync.Channel<game.News>, pids: std.sync.Sink<u32>, h
 }
 
 priv fn stay_with(home: str, s: Start, c: game.Command, b: Bench, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> game.End
-    needs { net.Net, game.Machine, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } fails { game.Error } {
+    needs { std.os.Libc, net.Net, game.Machine, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } fails { game.Error } {
     if is_closing(orders) { fail .Stopped }
     let news = std.sync.Channel.new<game.News>(STEPS_KEPT)
     let into = news.sink()
@@ -284,7 +284,7 @@ priv fn needs_wanted(has_mods: bool, want: str, have_schema: store.Schema, want_
 }
 
 priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Word
-    needs { store.Direct, account.Secrets, account.Turns, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell }
+    needs { std.os.Libc, store.Direct, account.Secrets, account.Turns, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell }
     fails { game.Error } {
     if already_runs(home, whole) is .Some(w) { return w.clone() }
     // Cheapest first, so nobody waits for a download that could never have been played.
@@ -371,7 +371,7 @@ priv fn marrow_home_for(home: str, s: Start) -> str {
 /// The rest of it, once it is known who plays: gets the game, builds the player's own mods, starts
 /// it all and stays until it is over.
 priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods: store.Plan, move pass: Pass, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>) -> Word
-    needs { store.Direct, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell }
+    needs { std.os.Libc, store.Direct, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell }
     fails { game.Error } {
     let Pass { name, key } = move pass
     defer std.crypto.Secret.wipe(move key)
@@ -520,7 +520,7 @@ priv fn scrub_packs(home: str, first: str = "") needs { std.sys.Fs } {
 }
 
 pub fn run_games(home: str, starts: std.sync.Channel<Start>, orders: std.sync.Channel<game.Order>, tell: std.sync.Sink<Word>)
-    needs { store.Direct, account.Secrets, account.Turns, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
+    needs { std.os.Libc, store.Direct, account.Secrets, account.Turns, net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Bell } {
     loop {
         let s = try { starts.recv()? } catch { std.sync.ChannelClosed {} => return }
         while orders.try_recv() is .Ok(_) {}

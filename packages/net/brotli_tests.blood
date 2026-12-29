@@ -1,0 +1,15 @@
+/// Tests for pure-Blood Brotli decoding in `packages/net`.
+namespace net
+
+test "decode_brotli round-trips compressed payloads and enforces max size" {
+    let plain = std.bytes.of_str("Marrow Launcher pure-Blood Brotli payload! ".repeat(64))
+    let packed = brotli.compress(plain.view_of())
+    assert packed.len() < plain.len()
+    let got = decode_brotli(packed.view_of(), 64 * 1024)?
+    assert got == plain
+    // Enforces output byte cap.
+    assert (try decode_brotli(packed.view_of(), 32)) is .Err(.TooLarge)
+    // Rejects corrupt Brotli stream cleanly as Broken.
+    let garbage: Vec<u8> = [0xffu8, 0x00u8, 0xfeu8, 0x01u8, 0x88u8]
+    assert (try decode_brotli(garbage.view_of(), 4096)) is .Err(.Broken)
+}
