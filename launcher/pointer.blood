@@ -24,8 +24,33 @@ priv fn is_compare(id: ui.Id, turn: u64) -> bool {
     id == stage.child("compare") || id == ui.key("root").child("large").child("place").child("show").child("compare")
 }
 
-/// The pairs of pictures among the shaders in sight.
+/// The pairs of pictures in sight across shader cards, a mod's gallery, and inline description blocks.
 pub fn State.card_lines(s: State) -> Vec<ui.Id> {
+    if s.page is .Mod(entry) && entry < s.catalogue.entries.len() {
+        let e = s.catalogue.entries[entry]
+        if is_shader(e.id) { return [] }
+        let story = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story")
+        let out: Vec<ui.Id> = []
+        match part_of(s, e) {
+            .Gallery => {
+                let cols = gallery_cols(s.win)
+                for i in 0..e.shots.len() {
+                    if e.shot_before(i) is .Some(_) {
+                        out.push(story.child("gallery").child("row").index(i / cols).child("item").index(i).child("compare"))
+                    }
+                }
+            }
+            .Description => {
+                for i in 0..e.about_blocks.len() {
+                    if e.about_blocks[i] is .Shot(id) && e.shot_at(id) is .Some(si) && e.shot_before(si) is .Some(_) {
+                        out.push(story.child("about").child("media").index(i).child("compare"))
+                    }
+                }
+            }
+            _ => {}
+        }
+        return move out
+    }
     if !(s.page is .Browse) || !(s.sort is .Shaders) { return [] }
     let n = s.across()
     let list = page_id().child("body").child("room").child("results").child("list")

@@ -47,6 +47,7 @@ pub struct Listed {
     pub mod_count: u64 = 0
     pub versions: Vec<ListedVersion> = []
     pub about: Vec<str> = []
+    pub about_blocks: Vec<std.json.Value> = []
     pub does: Vec<str> = []
     pub before: str = ""
     pub presses: Vec<Press> = []
@@ -139,7 +140,15 @@ priv fn art_of(url: str) -> str {
 
 /// The launcher's name for a picture on an entry's page: a capture of Marrow's by its name, or a
 /// maker's by its address on GitHub. Nothing for any other.
-priv fn page_art(art: str) -> str { if is_id(art) { art.clone() } else { far_art(art) } }
+@derive(std.Json)
+priv struct ShotRef { priv shot: str }
+
+priv fn shot_label(raw: str) -> str {
+    let trimmed = raw.trim().clone()
+    if tidy(trimmed, SHOT_LABEL_MAX) { trimmed } else { "" }
+}
+
+priv fn page_art(art: str) -> str { if is_id(art) { art.clone() } else { art_of(art) } }
 
 priv fn known_kind(category: str) -> Option<Kind> {
     match category {
@@ -222,13 +231,39 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
         releases.push(Release { version: line(v.version, 32), notes: line(v.notes, PART_MAX), at: line(v.released, 10), game: v.mc.clone(), mods: [m.clone() for m in v.mods if pack && is_id(m.id)], asks: r_asks, reaches_out: r_out, has_caps })
     }
     let shots: Vec<Shot> = []
+    let seen_shots: Set<str> = Set.new()
     for s in l.shots {
         if shots.len() == PAGE_SHOTS_MAX { break }
         let from = page_art(s.art)
-        if !from.is_empty() { shots.push(Shot { art: from, ..s.clone() }) }
+        if from.is_empty() { continue }
+        let sid = if is_shot_id(s.id) && seen_shots.insert(s.id.clone()) { s.id.clone() } else { "" }
+        shots.push(Shot {
+            art: from
+            title: line(s.title, SHOT_TITLE_MAX)
+            same_spot: s.same_spot
+            id: sid
+            before: page_art(s.before)
+            before_label: shot_label(s.before_label)
+            after_label: shot_label(s.after_label)
+        })
     }
     let before = page_art(l.before)
     if shots.is_empty() && !art.is_empty() { shots.push(Shot { art: art.clone(), title: "" }) }
+    let about_blocks: Vec<AboutBlock> = []
+    for raw_block in l.about_blocks {
+        if about_blocks.len() == PAGE_BLOCKS_MAX { break }
+        let encoded = raw_block.encode()
+        if (try std.json.decode<str>(encoded)) is .Ok(p) {
+            if p.trim() != l.summary.trim() {
+                let text = line(p, PART_MAX)
+                if !text.is_empty() { about_blocks.push(.Text(text)) }
+            }
+        } else if (try std.json.decode<ShotRef>(encoded)) is .Ok(r) {
+            if is_shot_id(r.shot) && seen_shots.contains(r.shot) {
+                about_blocks.push(.Shot(r.shot.clone()))
+            }
+        }
+    }
     // An entry's own page names no latest one. It is the newest that was not taken back.
     let named = l.latest ?? ""
     let latest = if picked is .Some(b) { line(l.versions[b].version, 32) } else if !named.is_empty() && !l.versions.any({ r => r.version == named && r.yanked }) {
@@ -248,7 +283,7 @@ pub fn Listed.entry(l: Listed, mc: str, pack: bool) -> Option<Entry> {
     }
     .Some(Entry {
         id: l.id.clone(), name: l.name.clone(), kind, also, has_kinds, author: line(if l.author.is_empty() { "Unknown" } else { l.author }, NAME_MAX), official: l.official
-        summary: line(l.summary, SUMMARY_MAX), about: [line(p, PART_MAX) for p in l.about if p.trim() != l.summary.trim()], releases, art, shots
+        summary: line(l.summary, SUMMARY_MAX), about: [line(p, PART_MAX) for p in l.about if p.trim() != l.summary.trim()], about_blocks, releases, art, shots
         before: if before.is_empty() { .None } else { .Some(before) }
         does: [line(d, POINT_MAX) for d in l.does], presses: [Press { key: line(p.key, KEY_MAX), does: line(p.does, POINT_MAX) } for p in l.presses]
         asks, reaches_out, told
@@ -343,10 +378,12 @@ pub fn Entry.over(e: Entry, was: Entry) -> Entry {
     if n.latest.is_empty() { n.latest = was.latest.clone() }
     if n.updated.is_empty() && n.version() == was.version() { n.updated = was.updated.clone() }
     if n.about.is_empty() { n.about = was.about.clone() }
+    if n.about_blocks.is_empty() { n.about_blocks = was.about_blocks.clone() }
     if n.does.is_empty() { n.does = was.does.clone() }
     if n.presses.is_empty() { n.presses = was.presses.clone() }
     if n.before is .None { n.before = was.before.clone() }
-    if n.shots.len() < was.shots.len() { n.shots = was.shots.clone() }
+    let plain_cover = n.shots.len() == 1 && was.shots.len() == 1 && n.shots[0].id.is_empty() && n.shots[0].before.is_empty() && n.shots[0].title.is_empty() && !n.shots[0].same_spot
+    if n.shots.len() < was.shots.len() || plain_cover { n.shots = was.shots.clone() }
     // What one version asks for says nothing about another.
     if n.asks.is_empty() && n.version() == was.version() {
         n.asks = was.asks.clone()

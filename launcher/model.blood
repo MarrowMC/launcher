@@ -196,7 +196,9 @@ pub enum Msg {
     /// Goes through the small captures under the large one, as many at a time as fit.
     Strip(i64)
     Large
-    Split { entry: u64, at: f32 }
+    /// Picks a capture on a mod's page and opens it over the whole window.
+    OpenShot(u64)
+    Split { entry: u64, shot: u64, at: f32 }
     /// Lists the permissions that stay inside the game, or folds them away again.
     ListPowers
     Visit(str)
@@ -737,6 +739,9 @@ priv const SPLIT: f32 = 0.38
 
 pub fn State.split(s: State, id: str) -> f32 { s.splits.lookup(id) ?? SPLIT }
 
+/// Where the comparison line was left for one shot of an entry, from 0 to 1.
+pub fn State.split_at(s: State, id: str, shot: u64) -> f32 { s.split(split_key(id, shot)) }
+
 pub fn page_w(win: ui.WindowInfo) -> f32 { win.w - RAIL_W }
 /// The dark on each side of a page's column. In a window wider than the column, that stands in the
 /// middle of the page and not at its left.
@@ -1031,13 +1036,37 @@ pub fn State.want_mod(mut s: State, entry: u64) {
     // Its page says whether the pack on hand could have a newer one.
     if s.at is .Some(ix) && s.packs[ix].has(e.id) { s.look_newer(ix) }
     if !e.art.is_empty() { s.want("${e.art}@icon") }
-    if s.shot < e.shots.len() { s.want("${e.shots[s.shot].art}@stage") }
-    if e.before is .Some(art) { s.want("${art}@stage") }
+    let stages: u64 = 0
+    if s.shot < e.shots.len() {
+        s.want("${e.shots[s.shot].art}@stage")
+        stages += 1
+        if e.shot_before(s.shot) is .Some(b) { s.want("${b}@stage"); stages += 1 }
+    }
+    if e.before is .Some(art) { s.want("${art}@stage"); stages += 1 }
+    for block in e.about_blocks {
+        if stages >= STAGES_MAX { break }
+        if block is .Shot(id) && e.shot_at(id) is .Some(si) {
+            s.want("${e.shots[si].art}@stage")
+            stages += 1
+            if stages < STAGES_MAX && e.shot_before(si) is .Some(b) { s.want("${b}@stage"); stages += 1 }
+        }
+    }
     if e.shots.len() > 1 { for shot in e.shots { s.want("${shot.art}@card") } }
+    if s.part is .Gallery { s.want_gallery(entry) }
     for id in e.needs { s.want_icon(id) }
     for m in e.mods { s.want_icon(m.id) }
     s.want_icon(e.suggests)
     if !e.pack { for at in s.catalogue.holding(e.id) { s.want("${s.catalogue.entries[at].art}@icon") } }
+}
+
+/// Asks for card-sized copies of every shot (and its comparison `before`) for the Gallery tab.
+pub fn State.want_gallery(mut s: State, entry: u64) {
+    if entry >= s.catalogue.entries.len() { return }
+    let e = s.catalogue.entries[entry].clone()
+    for i in 0..e.shots.len() {
+        s.want("${e.shots[i].art}@card")
+        if e.shot_before(i) is .Some(b) { s.want("${b}@card") }
+    }
 }
 
 /// Asks for everything a card shows. Its band is named by the code it carries.

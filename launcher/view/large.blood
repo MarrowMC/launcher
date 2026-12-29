@@ -35,7 +35,9 @@ pub fn State.show_shot(mut s: State, i: u64) {
     let (first, fit) = (s.strip_at(count), shot_strip(s.win, count).1)
     if i < first { s.strip = i } else if i >= first + fit { s.strip = i + 1 - fit }
     let art = s.catalogue.entries[entry].shots[i].art.clone()
+    let before = s.catalogue.entries[entry].shot_before(i)
     s.want("${art}@stage")
+    if before is .Some(b) { s.want("${b}@stage") }
 }
 
 /// Brings the captures before or after those in the strip into it. The one on show stays.
@@ -54,11 +56,11 @@ priv fn large_size(win: ui.WindowInfo) -> ui.Size {
 }
 
 /// Says that a picture can be had larger. On one that is dragged it is a key of its own.
-priv fn corner(mut v: ui.View<Msg>, pressed: bool, k: Kit) {
+priv fn corner(mut v: ui.View<Msg>, pressed: bool, k: Kit, open_at: Option<u64> = .None) {
     v.row("corner", ui.Box { justify: .End, pad: ui.Insets.all(12.0) }) { mut v =>
         let st = focal(mut v, v.scope_id().child("grow"), ui.Style { radius: R_KEY, bg: .Some(k.look.plate), hover_bg: .Some(k.look.canvas) })
         v.row("grow", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
-            if pressed { v.on_click(.Large) }
+            if pressed { v.on_click(match open_at { .Some(i) => .OpenShot(i), .None => .Large }) }
             mark(mut v, "mark", .Grow, k.look.text)
         }
         if pressed {
