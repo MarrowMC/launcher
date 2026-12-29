@@ -90,6 +90,31 @@ test "an update leaves the files of an install on another drive where they are" 
     assert default_data_dir("D:\\Marrow", def_data) == "D:\\Marrow Data"
 }
 
+/// Another program has the pointer open and lets nobody read it.
+priv layer TakenPointer: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path.ends_with(HOME_FILE) { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "an update stops when it cannot read where the files are" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("D:/Marrow")?
+        assert read_existing_home("D:\\Marrow") == .Ok("")
+        std.sys.write_text("D:/Marrow/${HOME_FILE}", "D:\\Marrow Data\n")?
+        assert read_existing_home("D:\\Marrow") == .Ok("D:\\Marrow Data")
+        let got = provide { TakenPointer } { read_existing_home("D:\\Marrow") }
+        assert got is .Err(why) && why.contains("D:\\Marrow\\${HOME_FILE}")
+        // What the launcher makes nothing of either.
+        for text in ["", "not a folder", "D:\\", "x".repeat(HOME_MAX + 1)] {
+            std.sys.write_text("D:/Marrow/${HOME_FILE}", text)?
+            assert read_existing_home("D:\\Marrow") == .Ok("")
+        }
+    }
+}
+
 test "protected folders and invalid paths are refused" {
     let exact = sample_exact()
     let trees = sample_trees()
