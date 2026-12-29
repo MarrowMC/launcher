@@ -212,13 +212,15 @@ test "failed pointer commit keeps source intact and never allows stale pointer s
         assert entry_stat("E:/NewData")?.is_none()
         assert std.sys.Fs.read_text("${app}/${HOME_POINTER}")? == "D:\\OldData\n"
 
-        // Moving back to default fails cleanly when .marrow-home cannot be removed, keeping storage.json.
+        // Moving back to the default folder works even when .marrow-home cannot be removed, as
+        // storage.json stays and goes before it.
         let def2 = "C:/Users/user/AppData/Local/marrow2"
         let app2 = "D:/Marrow2"
         put_file("${def2}/${STORAGE_FILE}", "{\"dir\":\"E:/Active\"}")?
         std.sys.Fs.make_dir_all("${app2}/${HOME_POINTER}/blocker")?
-        assert !commit_pointer(def2, def2, app2, true)
-        assert entry_stat("${def2}/${STORAGE_FILE}")?.is_some()
+        assert commit_pointer(def2, def2, app2, true)
+        assert read_storage_json("${def2}/${STORAGE_FILE}", "", true) == .Some(def2.clone())
+        assert resolve_home_on("", def2, app2, "", true) == def2
     }
 }
 
@@ -483,6 +485,7 @@ priv fn move_in_a_storm(def: str, steps: u64) -> bool needs { std.sys.Fs, std.ta
 priv fn world_now(def: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.read_text("${resolve_home_on("", def, "", "", false)}/instances/p1/saves/w/level.dat") ?? "nothing"
 }
+
 test "a power cut during a move, or right after it, leaves the launcher a whole world" {
     for seed in 0..12 {
         let steps: u64 = 0
@@ -539,5 +542,43 @@ test "a new folder that cannot be saved says where files are that could not be m
         let got = provide { NoWayBack } { relocate_storage(def, "C:/new", def, "", "", true, .None) }
         assert got is .Err(why) && why.contains("could not be moved back") && why.contains("C:/new")
         assert std.sys.Fs.read_text("C:/new/launcher.json")? == "{}"
+    }
+}
+
+/// Moves everything back to the default folder `def`, with the power for `steps` changes.
+priv fn move_back_in_a_storm(def: str, app: str, steps: u64) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let away = "/big/new/marrow"
+    put_file("${away}/instances/p1/saves/w/level.dat", "all of the world")?
+    put_file("${away}/launcher.json", "{}")?
+    if app.is_empty() { put_file("${def}/${STORAGE_FILE}", "{\"dir\":\"${away}\"}")? } else { put_file("${app}/${HOME_POINTER}", away)? }
+    assert is_on_disk(away) && is_on_disk(def) && (app.is_empty() || is_on_disk(app))
+    let left = std.sync.Shared.new_mutex(steps)
+    let _ = provide { PowerCut(left.share(), ""), LazyCopy } { relocate_storage(away, def, def, app, "", false, .None) }
+    let spare = std.sync.Shared.with_mutex(left) { mut n => n }
+    std.sync.Shared.release_mutex(move left)
+    spare > 0
+}
+
+test "a power cut during a move back to the default folder leaves the launcher a whole world" {
+    // What said where the files were is in the default folder, or beside the launcher.
+    for app in ["", "/opt/marrow"] {
+        for seed in 0..12 {
+            let steps: u64 = 0
+            loop {
+                let done = false
+                provide { std.sim.SimDisk, std.tasks.PoolTasks } {
+                    done = provide { std.sys.SimFs } {
+                        std.sys.Fs.make_dir_all("/data/marrow")?
+                        move_back_in_a_storm("/data/marrow", app, steps)?
+                    }
+                    std.sim.Disk.crash(seed)
+                    let world = provide { std.sys.SimFs } { std.sys.Fs.read_text("${resolve_home_on("", "/data/marrow", app, "", false)}/instances/p1/saves/w/level.dat") ?? "nothing" }
+                    assert world == "all of the world"
+                }
+                if done { break }
+                steps += 1
+            }
+            assert steps > 10
+        }
     }
 }
