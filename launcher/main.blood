@@ -267,7 +267,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
     let turned = opened
     let rolled = opened
     let was_front = true
-    if a.shot.is_empty() && a.card.is_empty() && !a.proof && !a.time { frame_begin() }
+    if a.shot.is_empty() && a.card.is_empty() && !a.proof && !a.time { frame_begin(); frame_reserve(s.sill_reserve()) }
     defer { let _ = frame_done() }
     // When each notice was first seen, and the latest active double-click guard.
     let noticed: Vec<(u64, u64)> = []
@@ -313,7 +313,6 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 r.invalidate(.Main)
             }
             frame_page(s.win, s.zoom)
-            frame_reserve(s.sill_reserve())
             for what in std.mem.take(mut s.sills) { frame_act(what) }
         }
         if std.mem.replace(mut s.forward, false) { come_forward() }
@@ -468,6 +467,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             }
         }
         if a.shot.is_empty() {
+            // Sync after draining `words` so a newly shown update pill is clickable before `r.next` blocks.
+            frame_reserve(s.sill_reserve())
             s.ask_again(s.now, front, returned)
             r.set_idle_wait_ms(if lands || hasty { LANDS_LOOK_MS } else if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }

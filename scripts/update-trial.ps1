@@ -11,7 +11,7 @@ $tool = "$PSScriptRoot\update-trial.mjs"
 if (-not $KeepBuilds) { Remove-Item $In -Recurse -Force -EA SilentlyContinue }
 New-Item "$In\made" -ItemType Directory -Force | Out-Null
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-Add-Type 'using System;using System.Runtime.InteropServices;[StructLayout(LayoutKind.Sequential)]public struct TRect{public int L,T,R,B;}public class T{[DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr h,IntPtr a,int x,int y,int w,int t,uint f);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);[DllImport("user32.dll")]public static extern bool GetClientRect(IntPtr h,out TRect r);[DllImport("user32.dll")]public static extern uint GetDpiForWindow(IntPtr h);}' -EA SilentlyContinue
+Add-Type 'using System;using System.Runtime.InteropServices;[StructLayout(LayoutKind.Sequential)]public struct TRect{public int L,T,R,B;}[StructLayout(LayoutKind.Sequential)]public struct TPt{public int X,Y;}public class T{[DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr h,IntPtr a,int x,int y,int w,int t,uint f);[DllImport("user32.dll")]public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);[DllImport("user32.dll")]public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,IntPtr l);[DllImport("user32.dll")]public static extern bool GetClientRect(IntPtr h,out TRect r);[DllImport("user32.dll")]public static extern bool ClientToScreen(IntPtr h,ref TPt p);[DllImport("user32.dll")]public static extern uint GetDpiForWindow(IntPtr h);}' -EA SilentlyContinue
 
 function swap($file, $a, $b) {
     $t = [IO.File]::ReadAllText($file); if (-not $t.Contains($a)) { throw "$file has changed: $a" }
@@ -66,7 +66,13 @@ function pressUpdate($p) {
     $s = $dpi / 96.0
     $x = [int]($r.R - (3 * 46 + 12 + 11) * $s)
     $y = [int](18 * $s)
-    $lp = [IntPtr](($y -shl 16) -bor ($x -band 0xffff))
+    $pt = New-Object TPt; $pt.X = $x; $pt.Y = $y
+    if (-not [T]::ClientToScreen($h, [ref]$pt)) { throw 'FAILED: ClientToScreen for Update pill' }
+    $slp = [IntPtr]([int64]((($pt.Y -band 0xffff) -shl 16) -bor ($pt.X -band 0xffff)))
+    # WM_NCHITTEST (0x0084) must report HTCLIENT (1), not HTCAPTION (2), over the pill.
+    $hit = [T]::SendMessage($h, 0x0084, [IntPtr]::Zero, $slp).ToInt64()
+    if ($hit -ne 1) { throw "FAILED: Update pill WM_NCHITTEST returned $hit (expected 1 / HTCLIENT)" }
+    $lp = [IntPtr]((($y -band 0xffff) -shl 16) -bor ($x -band 0xffff))
     [void][T]::PostMessage($h, 0x0200, [IntPtr]::Zero, $lp)
     Start-Sleep -Milliseconds 120
     [void][T]::PostMessage($h, 0x0201, [IntPtr]1, $lp)
