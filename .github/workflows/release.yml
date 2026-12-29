@@ -327,7 +327,8 @@ jobs:
               $inst = Join-Path $env:RUNNER_TEMP 'inst-try'
               $setup = Join-Path $PWD "out\$env:NAME-setup.exe"
               $uKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MarrowLauncher'
-              $sp = Start-Process $setup -ArgumentList '--silent', '--dir', "`"$inst`"" -PassThru -Wait
+              $sp = Start-Process $setup -ArgumentList '--silent', '--dir', "`"$inst`"" -PassThru
+              if (!$sp.WaitForExit(60000)) { $sp.Kill(); throw 'setup.exe --silent timed out' }
               if ($sp.ExitCode) { throw "setup.exe --silent ended with $($sp.ExitCode)" }
               foreach ($req in 'Marrow.exe', 'Uninstall.exe', '.marrow-installed') {
                   if (-not (Test-Path -LiteralPath (Join-Path $inst $req))) { throw "installer did not write $req" }
@@ -336,7 +337,8 @@ jobs:
               $ip = Start-Process (Join-Path $inst 'Marrow.exe') '--proof' -PassThru
               if (!$ip.WaitForExit(60000)) { $ip.Kill(); throw 'installed --proof timed out' }
               if ($ip.ExitCode) { throw "installed --proof ended with $($ip.ExitCode)" }
-              $up = Start-Process (Join-Path $inst 'Uninstall.exe') -ArgumentList '--uninstall', '--silent' -PassThru -Wait
+              $up = Start-Process (Join-Path $inst 'Uninstall.exe') -ArgumentList '--uninstall', '--silent' -PassThru
+              if (!$up.WaitForExit(60000)) { $up.Kill(); throw 'Uninstall.exe --silent timed out' }
               if ($up.ExitCode) { throw "Uninstall.exe --silent ended with $($up.ExitCode)" }
               $deadline = [DateTime]::UtcNow.AddSeconds(15)
               while ((Test-Path -LiteralPath $inst) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
@@ -367,11 +369,13 @@ jobs:
           hdiutil verify "out/$NAME.dmg"
           dmg_mnt="$RUNNER_TEMP/dmg-mnt"
           mkdir -p "$dmg_mnt"
-          hdiutil attach "out/$NAME.dmg" -readonly -nobrowse -mountpoint "$dmg_mnt"
-          test -d "$dmg_mnt/Marrow.app/Contents/MacOS"
-          test -L "$dmg_mnt/Applications"
-          test "$(readlink "$dmg_mnt/Applications")" = "/Applications"
-          hdiutil detach "$dmg_mnt"
+          (
+            trap 'hdiutil detach "$dmg_mnt" >/dev/null 2>&1 || true' EXIT
+            hdiutil attach "out/$NAME.dmg" -readonly -nobrowse -mountpoint "$dmg_mnt"
+            test -d "$dmg_mnt/Marrow.app/Contents/MacOS"
+            test -L "$dmg_mnt/Applications"
+            test "$(readlink "$dmg_mnt/Applications")" = "/Applications"
+          )
           to="$RUNNER_TEMP/try"
           export MARROW_HOME="$RUNNER_TEMP/home"
           export MARROW_DOWNLOADS="$RUNNER_TEMP/downloads"

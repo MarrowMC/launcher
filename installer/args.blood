@@ -127,18 +127,20 @@ pub fn is_inside_win(child: str, parent: str) -> bool {
 }
 
 /// Whether `dir` must be refused as an install or uninstall target.
-/// `exact` holds folders refused when matched directly (such as `TEMP` or `Downloads`).
-/// `trees` holds folders refused both directly and for any subfolder (such as `Windows` or `MARROW_HOME`).
+/// `exact` holds folders refused when matched directly or when `dir` is an ancestor of them
+/// (such as `TEMP`, `Downloads`, or `LOCALAPPDATA`, which also protects `AppData` and `OneDrive`).
+/// `trees` holds folders refused directly, for any subfolder, and for any ancestor
+/// (such as `Windows` or `MARROW_HOME`).
 pub fn is_protected_dir(dir: str, exact: Vec<str>, trees: Vec<str>) -> bool {
     if !is_valid_local_win_dir(dir) || is_drive_root(dir) { return true }
     let norm = std.text.ascii_lower_str(normalize_win_path(dir))
     for item in exact {
         if item.trim().is_empty() { continue }
-        if norm == std.text.ascii_lower_str(normalize_win_path(item)) { return true }
+        if is_inside_win(item, norm) { return true }
     }
     for root in trees {
         if root.trim().is_empty() { continue }
-        if is_inside_win(norm, root) { return true }
+        if is_inside_win(norm, root) || is_inside_win(root, norm) { return true }
     }
     false
 }
@@ -188,12 +190,9 @@ pub fn is_valid_marker(text: str) -> bool {
     text.trim() == "marrow-launcher"
 }
 
-/// Whether an existing folder with these top-level entry names may be replaced during install.
-pub fn can_replace_entries(names: Vec<str>) -> bool {
-    if names.is_empty() { return true }
-    for n in names {
-        let low = std.text.ascii_lower_str(n)
-        if low == "marrow.exe" || low == MARKER_FILE { return true }
-    }
-    false
+/// Whether an existing folder may be swapped out as a whole during install.
+/// Requires either an empty folder or a verified `.marrow-installed` marker so a folder where a
+/// user unpacked a `.zip` alongside unrelated files is never deleted.
+pub fn can_replace_dir(names: Vec<str>, has_marker: bool) -> bool {
+    names.is_empty() || has_marker
 }

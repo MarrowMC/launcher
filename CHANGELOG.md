@@ -12,6 +12,11 @@ Easier installs on Windows and macOS. You no longer have to unpack a `.zip` by h
 - **Clean Windows uninstall:** uninstalling removes the launcher, its shortcuts, and its registry entries while keeping your packs, worlds, and settings untouched.
 - **macOS disk image:** a `.dmg` lets you drag `Marrow.app` straight into `Applications`.
 
+### Fixes
+
+- **Local mod reload:** adding a new block, item, or keybind while the game runs now asks for a restart instead of staying on "Building".
+- **Clearer mod errors:** mistakes Marrow finds before building a local mod now name the file and line.
+
 ### Install
 
 - **Windows:** download and run `marrow-launcher-0.0.2-windows-x86_64-setup.exe`. No administrator rights are needed. Windows may warn about it because this version is not code-signed yet; choose "More info", then "Run anyway".

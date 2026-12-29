@@ -131,7 +131,7 @@ ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$to.app.zip"
 
 dmg_stage="$icon_tmp/dmg"
 mkdir -p "$dmg_stage"
-ditto "$app" "$dmg_stage/Marrow.app"
+ditto --norsrc --noextattr --noqtn "$app" "$dmg_stage/Marrow.app"
 ln -s /Applications "$dmg_stage/Applications"
 hdiutil create -volname "Marrow Launcher" -srcfolder "$dmg_stage" -ov -format UDZO -imagekey zlib-level=9 "$to.dmg" >/dev/null
 

@@ -32,6 +32,7 @@ pub shareable extern service Native {
     priv fn known_folder(kind: u32, mut out: [u8]) -> u64 = "marrow_setup_known_folder"
     priv fn full_path(path: [u8], mut out: [u8]) -> u64 = "marrow_setup_full_path"
     priv fn is_reparse(path: [u8]) -> u32 = "marrow_setup_is_reparse"
+    priv fn is_inside(child: [u8], parent: [u8]) -> u32 = "marrow_setup_is_inside"
     priv fn has_resource(id: u32) -> u32 = "marrow_setup_has_resource"
     priv fn read_resource(id: u32, mut out: [u8]) -> u64 = "marrow_setup_read_resource"
     priv fn dump_resource(id: u32, dst: [u8]) -> u32 = "marrow_setup_dump_resource"
@@ -109,6 +110,31 @@ priv fn is_reparse(path: str) -> bool needs { Native } {
     Native.is_reparse(path) != 0
 }
 
+priv fn is_inside_os(child: str, parent: str) -> bool needs { Native } {
+    if is_inside_win(child, parent) { return true }
+    if std.os.target() is .Windows {
+        return Native.is_inside(child, parent) != 0
+    }
+    false
+}
+
+/// Combines the pure path guard with Win32 `CompareStringOrdinal` case-folding so non-ASCII
+/// path components (for example accented user or folder names) cannot bypass protection.
+priv fn is_protected_os(dir: str, exact: Vec<str>, trees: Vec<str>) -> bool needs { Native } {
+    if is_protected_dir(dir, exact, trees) { return true }
+    if std.os.target() is .Windows {
+        for item in exact {
+            if item.trim().is_empty() { continue }
+            if Native.is_inside(item, dir) != 0 { return true }
+        }
+        for root in trees {
+            if root.trim().is_empty() { continue }
+            if Native.is_inside(dir, root) != 0 || Native.is_inside(root, dir) != 0 { return true }
+        }
+    }
+    false
+}
+
 priv fn remove_tree_now(path: str) -> bool needs { Native } {
     if !(std.os.target() is .Windows) { return false }
     Native.remove_tree(path) != 0
@@ -124,8 +150,20 @@ priv fn remove_tree_retry(path: str, tries: u64) -> bool needs { Native, std.sys
 
 priv fn report_error(silent: bool, heading: str, msg: str) needs { Native, std.sys.Stdio } {
     std.sys.Stdio.eprintln("${heading}: ${msg}")
-    if !silent && std.os.target() is .Windows {
-        Native.show_error(heading, msg)
+    if std.os.target() is .Windows {
+        if !silent { Native.show_error(heading, msg) }
+    }
+}
+
+priv fn push_protected(mut list: Vec<str>, raw: str) needs { Native } {
+    if raw.trim().is_empty() { return }
+    let norm = normalize_win_path(raw)
+    let canon = get_full_path(norm)
+    if !canon.is_empty() {
+        list.push(canon.clone())
+        if canon != norm { list.push(norm) }
+    } else {
+        list.push(norm)
     }
 }
 
@@ -138,33 +176,33 @@ priv fn protected_lists() -> (Vec<str>, Vec<str>) needs { Native, std.sys.Env } 
     let win_dir = get_known_folder(KF_WINDOWS)
 
     for k in [KF_USER_PROGRAMS, KF_LOCAL_APPDATA, KF_ROAMING_APPDATA, KF_PROFILE, KF_DESKTOP, KF_DOCUMENTS, KF_DOWNLOADS, KF_PROGRAM_FILES, KF_PROGRAM_FILES_X86, KF_TEMP] {
-        let p = get_known_folder(k)
-        if !p.is_empty() { exact.push(p) }
+        push_protected(mut exact, get_known_folder(k))
     }
-    if !user_progs.is_empty() { exact.push(user_progs) }
+    push_protected(mut exact, user_progs)
     if !local.is_empty() {
-        exact.push(win_join(local, "Programs"))
-        trees.push(win_join(local, "marrow"))
+        push_protected(mut exact, win_join(local, "Programs"))
+        push_protected(mut trees, win_join(local, "marrow"))
     }
     if !profile.is_empty() {
-        trees.push(win_join(profile, ".marrow"))
-        if win_parent(profile) is .Some(users_dir) { exact.push(users_dir) }
+        // Also guard the unredirected profile folders in case FOLDERID_* points into OneDrive.
+        push_protected(mut exact, win_join(profile, "Desktop"))
+        push_protected(mut exact, win_join(profile, "Documents"))
+        push_protected(mut exact, win_join(profile, "Downloads"))
+        push_protected(mut trees, win_join(profile, ".marrow"))
+        if win_parent(profile) is .Some(users_dir) { push_protected(mut exact, users_dir) }
     }
-    if !win_dir.is_empty() { trees.push(win_dir) }
+    push_protected(mut trees, win_dir)
 
     for name in ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "TEMP", "TMP"] {
         if std.sys.Env.var_non_empty(name) is .Some(v) {
-            let full = get_full_path(v)
-            exact.push(if full.is_empty() { v } else { full })
+            push_protected(mut exact, v)
         }
     }
     if std.sys.Env.var_non_empty("SystemRoot") is .Some(v) {
-        let full = get_full_path(v)
-        trees.push(if full.is_empty() { v } else { full })
+        push_protected(mut trees, v)
     }
     if std.sys.Env.var_non_empty("MARROW_HOME") is .Some(v) {
-        let full = get_full_path(v)
-        trees.push(if full.is_empty() { v } else { full })
+        push_protected(mut trees, v)
     }
     (exact, trees)
 }
@@ -188,8 +226,8 @@ priv fn has_valid_marker(dir: str) -> bool needs { Native, std.sys.Fs } {
 }
 
 priv fn is_existing_install(dir: str) -> bool needs { Native, std.sys.Fs } {
-    if !path_exists(dir) || is_reparse(dir) { return false }
-    has_valid_marker(dir) || path_exists(win_join(dir, "Marrow.exe"))
+    if is_reparse(dir) || !path_exists(dir) { return false }
+    has_valid_marker(dir)
 }
 
 priv fn shift(from: str, to: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
@@ -219,16 +257,17 @@ priv fn install_into(dir: str, version: str, desktop_shortcut: bool) -> Result<(
         return .Err("Marrow Launcher is still running in this folder. Close it and try again.")
     }
 
+    // Check before `path_exists` so dangling symlinks and junctions are rejected too.
+    if is_reparse(dir) {
+        return .Err("Refusing to install into a symbolic link or junction.")
+    }
     let existed = path_exists(dir)
     if existed {
-        if is_reparse(dir) {
-            return .Err("Refusing to install into a symbolic link or junction.")
-        }
         let entries = std.sys.Fs.list(dir) catch {
             std.sys.IoError { .. } => return .Err("The install path already exists and is not a readable folder.")
         }
         let names: Vec<str> = [e.name.clone() for e in entries]
-        if !can_replace_entries(names) {
+        if !can_replace_dir(names, has_valid_marker(dir)) {
             return .Err("That folder already contains other files. Choose an empty folder or an existing Marrow Launcher install.")
         }
     }
@@ -314,14 +353,18 @@ priv fn install_into(dir: str, version: str, desktop_shortcut: bool) -> Result<(
 
 priv fn run_install(opts: Options, exact: Vec<str>, trees: Vec<str>) -> u8 needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if !(std.os.target() is .Windows) { return 1 }
-    let raw_dir = if opts.dir.is_empty() {
+    let requested = if opts.dir.is_empty() {
         default_install_dir() ?? ""
     } else {
-        get_full_path(opts.dir)
+        opts.dir.clone()
     }
-    let dir = normalize_win_path(raw_dir)
-    if dir.is_empty() || is_protected_dir(dir, exact, trees) {
-        let shown = if opts.dir.is_empty() { dir.clone() } else { opts.dir.clone() }
+    if !requested.is_empty() && is_reparse(requested) {
+        report_error(opts.silent, "Couldn't install Marrow Launcher", "Refusing to install into a symbolic link or junction: ${requested}")
+        return 1
+    }
+    let dir = normalize_win_path(get_full_path(requested))
+    if dir.is_empty() || is_protected_os(dir, exact, trees) {
+        let shown = if requested.is_empty() { dir.clone() } else { requested }
         report_error(opts.silent, "Couldn't install Marrow Launcher", "Refusing to install into a protected or invalid folder: ${shown}")
         return 1
     }
@@ -363,7 +406,7 @@ priv fn run_install(opts: Options, exact: Vec<str>, trees: Vec<str>) -> u8 needs
 }
 
 priv fn verify_uninstall_dir(dir: str, exact: Vec<str>, trees: Vec<str>) -> Result<(), str> needs { Native, std.sys.Fs } {
-    if dir.is_empty() || is_protected_dir(dir, exact, trees) {
+    if dir.is_empty() || is_protected_os(dir, exact, trees) {
         return .Err("Refusing to uninstall from a protected or invalid folder.")
     }
     if is_reparse(dir) {
@@ -377,12 +420,16 @@ priv fn verify_uninstall_dir(dir: str, exact: Vec<str>, trees: Vec<str>) -> Resu
 
 priv fn run_uninstall(opts: Options, self_path: str, exact: Vec<str>, trees: Vec<str>) -> u8 needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if !(std.os.target() is .Windows) { return 1 }
-    let raw_dir = if opts.dir.is_empty() {
+    let requested = if opts.dir.is_empty() {
         win_parent(self_path) ?? ""
     } else {
-        get_full_path(opts.dir)
+        opts.dir.clone()
     }
-    let dir = normalize_win_path(raw_dir)
+    if !requested.is_empty() && is_reparse(requested) {
+        report_error(opts.silent, "Couldn't uninstall Marrow Launcher", "Refusing to uninstall a symbolic link or junction.")
+        return 1
+    }
+    let dir = normalize_win_path(get_full_path(requested))
     if verify_uninstall_dir(dir, exact, trees) is .Err(msg) {
         report_error(opts.silent, "Couldn't uninstall Marrow Launcher", msg)
         return 1
@@ -394,7 +441,8 @@ priv fn run_uninstall(opts: Options, self_path: str, exact: Vec<str>, trees: Vec
         report_error(opts.silent, "Couldn't uninstall Marrow Launcher", "Marrow Launcher is still running. Close it and try again.")
         return 1
     }
-    if is_inside_win(self_path, dir) {
+    let canon_self = get_full_path(self_path)
+    if is_inside_os(self_path, dir) || (!canon_self.is_empty() && is_inside_os(canon_self, dir)) {
         // Spawn the staged helper first (it waits on our PID) so a copy/spawn failure never
         // leaves the install half-unregistered, then unregister before exiting.
         if Native.spawn_uninstall_finish(dir) == 0 {
@@ -418,8 +466,10 @@ priv fn run_uninstall_finish(opts: Options, self_path: str, exact: Vec<str>, tre
     if opts.wait_pid != 0 {
         let _ = Native.wait_pid(opts.wait_pid, WAIT_PARENT_MS)
     }
+    if opts.dir.is_empty() || is_reparse(opts.dir) { return 1 }
     let dir = normalize_win_path(get_full_path(opts.dir))
-    if is_inside_win(self_path, dir) { return 1 }
+    let canon_self = get_full_path(self_path)
+    if is_inside_os(self_path, dir) || (!canon_self.is_empty() && is_inside_os(canon_self, dir)) { return 1 }
     if verify_uninstall_dir(dir, exact, trees) is .Err(_) { return 1 }
     if Native.close_running(dir, FINISH_CLOSE_MS) == 0 { return 1 }
     Native.unregister(dir)

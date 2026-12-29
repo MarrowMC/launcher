@@ -37,7 +37,7 @@ static wchar_t *utf8_to_wide(const uint8_t *s, size_t len) {
     if (len == 0) {
         return (wchar_t *)calloc(1, sizeof(wchar_t));
     }
-    if (len > (size_t)INT_MAX) return NULL;
+    if (!s || len > (size_t)INT_MAX || memchr(s, 0, len) != NULL) return NULL;
     int need = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)s, (int)len, NULL, 0);
     if (need <= 0) return NULL;
     wchar_t *w = (wchar_t *)malloc(((size_t)need + 1) * sizeof(wchar_t));
@@ -53,13 +53,33 @@ static wchar_t *utf8_to_wide(const uint8_t *s, size_t len) {
 
 static uint64_t wide_to_utf8_buf(const wchar_t *w, uint8_t *out, size_t cap) {
     if (!w || !w[0]) return 0;
-    int need = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
-    if (need <= 1) return 0;
-    size_t len = (size_t)(need - 1);
+    size_t wlen = wcslen(w);
+    if (wlen > (size_t)INT_MAX) return 0;
+    int need = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, (int)wlen, NULL, 0, NULL, NULL);
+    if (need <= 0) return 0;
+    size_t len = (size_t)need;
     if (out && cap >= len) {
-        WideCharToMultiByte(CP_UTF8, 0, w, (int)wcslen(w), (char *)out, (int)cap, NULL, NULL);
+        int got = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, (int)wlen, (char *)out, (int)len, NULL, NULL);
+        if (got != need) return 0;
     }
     return (uint64_t)len;
+}
+
+static int weq_ci(const wchar_t *a, const wchar_t *b) {
+    if (!a || !b) return 0;
+    return CompareStringOrdinal(a, -1, b, -1, TRUE) == CSTR_EQUAL;
+}
+
+static int wprefix_ci(const wchar_t *s, const wchar_t *prefix, size_t plen) {
+    if (!s || !prefix || plen > (size_t)INT_MAX) return 0;
+    if (wcslen(s) < plen) return 0;
+    return CompareStringOrdinal(s, (int)plen, prefix, (int)plen, TRUE) == CSTR_EQUAL;
+}
+
+static int is_drive_path_w(const wchar_t *p) {
+    if (!p) return 0;
+    return ((p[0] >= L'A' && p[0] <= L'Z') || (p[0] >= L'a' && p[0] <= L'z')) &&
+           p[1] == L':' && p[2] == L'\\';
 }
 
 static wchar_t *wdup(const wchar_t *s) {
@@ -109,7 +129,7 @@ static int same_path_w(const wchar_t *a, const wchar_t *b) {
     }
     norm_slashes(na);
     norm_slashes(nb);
-    int eq = (_wcsicmp(na, nb) == 0);
+    int eq = weq_ci(na, nb);
     free(na);
     free(nb);
     return eq;
@@ -129,7 +149,7 @@ static int is_inside_w(const wchar_t *child, const wchar_t *dir) {
     size_t dl = wcslen(nd);
     size_t cl = wcslen(nc);
     int inside = 0;
-    if (dl > 0 && cl >= dl && _wcsnicmp(nc, nd, dl) == 0) {
+    if (dl > 0 && cl >= dl && wprefix_ci(nc, nd, dl)) {
         if (cl == dl || nd[dl - 1] == L'\\' || nc[dl] == L'\\') {
             inside = 1;
         }
@@ -137,6 +157,21 @@ static int is_inside_w(const wchar_t *child, const wchar_t *dir) {
     free(nc);
     free(nd);
     return inside;
+}
+
+uint32_t marrow_setup_is_inside(const uint8_t *child, size_t child_len,
+                                const uint8_t *parent, size_t parent_len) {
+    wchar_t *wc = utf8_to_wide(child, child_len);
+    wchar_t *wp = utf8_to_wide(parent, parent_len);
+    if (!wc || !wp) {
+        free(wc);
+        free(wp);
+        return 0;
+    }
+    int inside = is_inside_w(wc, wp);
+    free(wc);
+    free(wp);
+    return inside ? 1u : 0u;
 }
 
 static wchar_t *get_known_folder_w(REFKNOWNFOLDERID id) {
@@ -227,6 +262,38 @@ uint64_t marrow_setup_known_folder(uint32_t kind, uint8_t *out, size_t cap) {
     return n;
 }
 
+static wchar_t *final_drive_path_w(HANDLE h) {
+    DWORD cap = 512;
+    for (int tries = 0; tries < 6; tries++) {
+        wchar_t *buf = (wchar_t *)malloc(cap * sizeof(wchar_t));
+        if (!buf) return NULL;
+        DWORD got = GetFinalPathNameByHandleW(h, buf, cap, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (got == 0) {
+            free(buf);
+            return NULL;
+        }
+        if (got < cap) {
+            buf[got] = L'\0';
+            // Accept only local drive paths (\\?\X:\...); reject \\?\UNC\ and device paths.
+            if (got >= 7 && buf[0] == L'\\' && buf[1] == L'\\' && buf[2] == L'?' && buf[3] == L'\\' &&
+                is_drive_path_w(buf + 4)) {
+                wchar_t *plain = wdup(buf + 4);
+                free(buf);
+                if (plain) norm_slashes(plain);
+                return plain;
+            }
+            free(buf);
+            return NULL;
+        }
+        free(buf);
+        cap = got + 2;
+    }
+    return NULL;
+}
+
+// Resolves `path` to a canonical local drive path, expanding 8.3 short names and resolving
+// symlinks/junctions on the deepest existing ancestor prefix via GetFinalPathNameByHandleW.
+// Returns 0 (fail closed) on UNC/device paths, dangling reparse points, or access errors.
 uint64_t marrow_setup_full_path(const uint8_t *path, size_t len, uint8_t *out, size_t cap) {
     wchar_t *w = utf8_to_wide(path, len);
     if (!w || !w[0]) {
@@ -250,17 +317,72 @@ uint64_t marrow_setup_full_path(const uint8_t *path, size_t len, uint8_t *out, s
         return 0;
     }
     norm_slashes(full);
-    uint64_t n = wide_to_utf8_buf(full, out, cap);
+    if (!is_drive_path_w(full)) {
+        free(full);
+        return 0;
+    }
+
+    size_t flen = wcslen(full);
+    wchar_t *prefix = wdup(full);
+    if (!prefix) {
+        free(full);
+        return 0;
+    }
+    size_t plen = flen;
+    wchar_t *resolved = NULL;
+    for (;;) {
+        HANDLE h = CreateFileW(prefix, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            wchar_t *base = final_drive_path_w(h);
+            CloseHandle(h);
+            if (base) {
+                if (plen < flen) {
+                    const wchar_t *tail = full + plen;
+                    while (*tail == L'\\') tail++;
+                    resolved = *tail ? wjoin(base, tail) : wdup(base);
+                    free(base);
+                } else {
+                    resolved = base;
+                }
+            }
+            break;
+        }
+        DWORD err = GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) {
+            break;
+        }
+        // Fail closed on a dangling symlink or junction.
+        DWORD attr = GetFileAttributesW(prefix);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            break;
+        }
+        if (plen <= 3) break;
+        while (plen > 3 && prefix[plen - 1] != L'\\') plen--;
+        if (plen > 3) plen--;
+        prefix[plen] = L'\0';
+    }
+    free(prefix);
     free(full);
+    if (!resolved) return 0;
+    norm_slashes(resolved);
+    uint64_t n = wide_to_utf8_buf(resolved, out, cap);
+    free(resolved);
     return n;
 }
 
 uint32_t marrow_setup_is_reparse(const uint8_t *path, size_t len) {
     wchar_t *w = utf8_to_wide(path, len);
-    if (!w) return 1;
+    if (!w || !w[0]) {
+        free(w);
+        return 1u;
+    }
     DWORD attr = GetFileAttributesW(w);
     free(w);
-    if (attr == INVALID_FILE_ATTRIBUTES) return 0;
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        DWORD err = GetLastError();
+        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? 0u : 1u;
+    }
     return (attr & FILE_ATTRIBUTE_REPARSE_POINT) ? 1u : 0u;
 }
 
@@ -331,8 +453,8 @@ static size_t find_running_pids_w(const wchar_t *dir, DWORD *pids, size_t max_pi
     if (Process32FirstW(snap, &pe)) {
         do {
             if (pe.th32ProcessID == 0 || pe.th32ProcessID == self) continue;
-            if (_wcsicmp(pe.szExeFile, L"Marrow.exe") != 0 &&
-                _wcsicmp(pe.szExeFile, L"keeper.exe") != 0) {
+            if (!weq_ci(pe.szExeFile, L"Marrow.exe") &&
+                !weq_ci(pe.szExeFile, L"keeper.exe")) {
                 continue;
             }
             HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
@@ -420,7 +542,7 @@ static int remove_tree_w(const wchar_t *path) {
         DWORD err = GetLastError();
         return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? 1 : 0;
     }
-    if (attr & FILE_ATTRIBUTE_READONLY) {
+    if ((attr & FILE_ATTRIBUTE_READONLY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
         SetFileAttributesW(path, attr & ~FILE_ATTRIBUTE_READONLY);
     }
     if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -738,7 +860,7 @@ void marrow_setup_unregister(const uint8_t *dir, size_t dir_len) {
         if (prefix) {
             _snwprintf_s(prefix, pcap, _TRUNCATE, L"\"%ls\"", exe);
             size_t plen = wcslen(prefix);
-            if (_wcsnicmp(scmd, prefix, plen) == 0) {
+            if (wprefix_ci(scmd, prefix, plen) && (scmd[plen] == L'\0' || scmd[plen] == L' ')) {
                 RegDeleteTreeW(HKEY_CURRENT_USER, MARROW_SCHEME_KEY);
             }
             free(prefix);
@@ -838,6 +960,11 @@ uint32_t marrow_setup_spawn_uninstall_finish(const uint8_t *dir, size_t dir_len)
         return 0;
     }
     norm_slashes(wdir);
+    size_t wdir_len = wcslen(wdir);
+    if (wdir_len == 0 || wdir[wdir_len - 1] == L'\\' || wcschr(wdir, L'"')) {
+        free(wdir); free(self); free(temp);
+        return 0;
+    }
     DWORD pid = GetCurrentProcessId();
 
     wchar_t *hdir = NULL;
@@ -938,7 +1065,7 @@ void marrow_setup_sweep_temp_helpers(void) {
         do {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
-            if (_wcsnicmp(fd.cFileName, MARROW_TEMP_PREFIX, plen) != 0) continue;
+            if (!wprefix_ci(fd.cFileName, MARROW_TEMP_PREFIX, plen)) continue;
             const wchar_t *rest = fd.cFileName + plen;
             wchar_t *end = NULL;
             unsigned long pid = wcstoul(rest, &end, 10);

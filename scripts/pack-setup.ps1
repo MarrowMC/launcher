@@ -54,14 +54,31 @@ try {
     if ($sub -ne 3) { throw "expected console PE subsystem (3), got $sub" }
     $guiBytes[$pe + 92] = 2
 
-    $rcExe = Join-Path $env:WindowsSdkDir "bin\$($env:WindowsSDKVersion)x64\rc.exe"
-    if (-not (Test-Path -LiteralPath $rcExe)) {
-        $foundRc = Get-Command rc.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($foundRc) { $rcExe = $foundRc.Source } else { $rcExe = $null }
+    $rcExe = $null
+    if ($env:WindowsSdkDir) {
+        $sdkBin = Join-Path $env:WindowsSdkDir 'bin'
+        if (Test-Path -LiteralPath $sdkBin -PathType Container) {
+            $rcExe = Get-ChildItem -LiteralPath $sdkBin -Directory |
+                Where-Object Name -Match '^10\.' |
+                Sort-Object { [version]$_.Name } -Descending |
+                ForEach-Object { Join-Path $_.FullName 'x64\rc.exe' } |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+                Select-Object -First 1
+        }
     }
+    if (-not $rcExe) {
+        foreach ($cand in 'rc.exe', 'llvm-rc.exe') {
+            $foundRc = Get-Command $cand -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($foundRc) { $rcExe = $foundRc.Source; break }
+        }
+    }
+    if (-not $rcExe -and $env:BLOOD_CC) {
+        $llvmRc = Join-Path (Split-Path -Parent $env:BLOOD_CC) 'llvm-rc.exe'
+        if (Test-Path -LiteralPath $llvmRc -PathType Leaf) { $rcExe = $llvmRc }
+    }
+    if (-not $rcExe) { throw 'rc.exe or llvm-rc.exe is required to stamp VS_VERSION_INFO; install the Windows SDK or LLVM.' }
 
     function New-VersionResource([string]$desc, [string]$origName) {
-        if (-not $rcExe) { return $null }
         $rcFile = Join-Path $tmpDir "$origName.rc"
         $resFile = Join-Path $tmpDir "$origName.res"
         $rcText = @"
@@ -98,15 +115,18 @@ END
         [IO.File]::WriteAllText($rcFile, $rcText, [Text.Encoding]::ASCII)
         $incUm = Join-Path $env:WindowsSdkDir "Include\$($env:WindowsSDKVersion)um"
         $incShared = Join-Path $env:WindowsSdkDir "Include\$($env:WindowsSDKVersion)shared"
-        & $rcExe /nologo /i $incUm /i $incShared /fo $resFile $rcFile | Out-Null
-        if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $resFile)) { throw "rc.exe failed for $origName" }
+        $rcOut = & $rcExe /nologo /i $incUm /i $incShared /fo $resFile $rcFile 2>&1
+        if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $resFile)) {
+            if ($rcOut) { $rcOut | Out-Host }
+            throw "resource compiler ($rcExe) failed for $origName (exit $LASTEXITCODE)"
+        }
         # Parse the .res stream: skip the 32-byte null header, then read the RT_VERSION (16) record.
         $rb = [IO.File]::ReadAllBytes($resFile)
         $pos = 0
         while ($pos + 8 -le $rb.Length) {
             $dataSize = [BitConverter]::ToInt32($rb, $pos)
             $hdrSize = [BitConverter]::ToInt32($rb, $pos + 4)
-            if ($hdrSize -lt 8 -or $pos + $hdrSize + $dataSize -gt $rb.Length) { throw 'malformed .res file' }
+            if ($hdrSize -lt 12 -or $pos + $hdrSize + $dataSize -gt $rb.Length) { throw 'malformed .res file' }
             if ($dataSize -gt 0 -and [BitConverter]::ToUInt16($rb, $pos + 8) -eq 0xffff -and [BitConverter]::ToUInt16($rb, $pos + 10) -eq 16) {
                 $slice = New-Object byte[] $dataSize
                 [Array]::Copy($rb, $pos + $hdrSize, $slice, 0, $dataSize)
