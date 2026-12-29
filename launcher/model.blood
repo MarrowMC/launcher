@@ -791,6 +791,16 @@ priv fn rows_for(count: u64, row: f32, view: f32, over: f32 = ENTRY_H) -> ui.VLi
     ui.VList.from(count, 0, heights, [false for _ in 0..count], view, over)
 }
 
+/// Counts every category of each mod when the catalogue changes.
+pub fn State.count_kinds(mut s: State) {
+    s.kinds = [0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..s.catalogue.entries.len() {
+        if !(s.catalogue.entries[i].sort() is .Mods) { continue }
+        s.kinds[s.catalogue.entries[i].kind.place()] += 1
+        for k in s.catalogue.entries[i].also { s.kinds[k.place()] += 1 }
+    }
+}
+
 /// The host defers the first search until it knows the window size and downloaded files.
 pub fn State.open(move catalogue: Catalogue, move packs: Vec<Pack>, now: u64, defer_search: bool = false) -> State {
     let found: Vec<u64> = []
@@ -1401,16 +1411,6 @@ pub fn State.remod(mut s: State, keep: bool) {
     for id in ids { s.want_icon(id) }
     let own = [s.own_art(i.dir) for i in s.packs[ix].items if !i.dir.is_empty()]
     for art in own { if !art.is_empty() { s.want("${art}@icon") } }
-}
-
-/// Counts every category of each mod when the catalogue changes.
-pub fn State.count_kinds(mut s: State) {
-    s.kinds = [0, 0, 0, 0, 0, 0, 0, 0]
-    for i in 0..s.catalogue.entries.len() {
-        if !(s.catalogue.entries[i].sort() is .Mods) { continue }
-        s.kinds[s.catalogue.entries[i].kind.place()] += 1
-        for k in s.catalogue.entries[i].also { s.kinds[k.place()] += 1 }
-    }
 }
 
 /// Runs the search again and returns to its first result. Mods that do not run on the pack's
