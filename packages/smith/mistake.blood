@@ -91,10 +91,26 @@ priv fn read_crash(said: str, m: Made) -> Mistake needs { std.sys.Fs } {
     move x
 }
 
+/// `C:/work/coords/gui/screen.blood:6: what is wrong`, which is how Marrow says what it finds before it
+/// builds: the file inside the mod's folder `top`, the line, and where the rest begins.
+priv fn place_first(text: str, top: str) -> Option<(str, u64, u64)> {
+    let end = (text.find(".blood:") ?? return .None) + ".blood".len()
+    let path = plain(text[0..end].clone())
+    if path.contains("\n") || !path.starts_with("${top}/") { return .None }
+    let (line, to) = number_at(text, end + 1)
+    if line == 0 || !text[to..].starts_with(": ") { return .None }
+    .Some((path[top.len() + 1..].clone(), line, to + 2))
+}
+
 /// The mistake in what `marrow` said. `folder_of` finds the folder of a package, for a file in one
 /// of several mods.
 priv fn read_mistake(said: str, m: Made) -> Mistake needs { std.sys.Fs } {
     let whole = cut(said, WHOLE_MAX)
+    if place_first(said, m.dir) is .Some((file, line, from)) {
+        // Where the mod is on this computer says nothing new, and pushes the rest out of sight.
+        let message = in_a_line(said[from..]).replace("${m.dir}/", "").replace("${m.dir}\\", "")
+        return Mistake { message, file, line, whole }
+    }
     if place_in(said) is .Some((package, file, line)) {
         let path = if m.kind == .Several { "mods/${folder_named(source_of(m), package)}/${file}" } else { file.clone() }
         return Mistake { message: in_a_line(said), file: path, line, whole }
