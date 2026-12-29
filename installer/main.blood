@@ -326,7 +326,7 @@ priv fn flaw_text(f: renew.Flaw) -> str {
     }
 }
 
-priv fn install_into(dir: str, data_dir: str, def_data: str, version: str, desktop_shortcut: bool, register_app: bool) -> Result<(), str> needs { Native, std.sys.Fs, std.sys.Clock } {
+priv fn install_into(dir: str, data_dir: str, def_data: str, version: str, desktop_shortcut: bool, register_app: bool, sync_pointer: bool) -> Result<(), str> needs { Native, std.sys.Fs, std.sys.Clock } {
     if !(std.os.target() is .Windows) { return .Err("Windows only.") }
     if Native.has_resource(RES_ZIP) == 0 || Native.has_resource(RES_UNINSTALL) == 0 {
         return .Err("This installer does not contain the Marrow Launcher payload.")
@@ -445,7 +445,9 @@ priv fn install_into(dir: str, data_dir: str, def_data: str, version: str, deskt
     }
 
     if register_app {
-        sync_existing_storage_pointer(def_data, data_dir)
+        if sync_pointer {
+            sync_existing_storage_pointer(def_data, data_dir)
+        }
         if Native.register(dir, version, size_kb, if desktop_shortcut { 1u32 } else { 0u32 }) == 0 {
             return .Err("Files were installed, but Windows shortcuts or uninstall registration failed.")
         }
@@ -516,9 +518,10 @@ priv fn run_install(opts: Options, exact: Vec<str>, trees: Vec<str>) -> u8 needs
         }
     }
     let is_update = is_existing_install(dir)
+    let sync_pointer = should_sync_storage_pointer(!opts.data_dir.is_empty(), is_update, data_dir, def_data)
 
     if opts.silent {
-        match install_into(dir, data_dir, def_data, shown_ver, desktop_chosen, !opts.no_register) {
+        match install_into(dir, data_dir, def_data, shown_ver, desktop_chosen, !opts.no_register, sync_pointer) {
             .Ok(_) => {
                 if opts.launch {
                     let _ = Native.launch(win_join(dir, "Marrow.exe"), dir)
@@ -534,7 +537,7 @@ priv fn run_install(opts: Options, exact: Vec<str>, trees: Vec<str>) -> u8 needs
         let desktop_out: u32 = if desktop_chosen { 1u32 } else { 0u32 }
         let go = Native.wizard_start(shown_ver, dir, if is_update { 1u32 } else { 0u32 }, desktop_out, mut desktop_out)
         if go == 0 { return 2 }
-        let outcome = install_into(dir, data_dir, def_data, shown_ver, desktop_chosen, !opts.no_register)
+        let outcome = install_into(dir, data_dir, def_data, shown_ver, desktop_chosen, !opts.no_register, sync_pointer)
         let after = match outcome {
             .Ok(_) => Native.wizard_finish(1u32, "")
             .Err(msg) => Native.wizard_finish(0u32, msg)

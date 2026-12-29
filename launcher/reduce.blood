@@ -48,6 +48,22 @@ priv fn Msg.lands(m: Msg) -> bool {
     }
 }
 
+/// Whether this action launches Minecraft, downloads/mutates files in the storage folder, or
+/// clears cache, so it must wait while `moving_folder` is in progress.
+priv fn Msg.blocked_while_moving(m: Msg) -> bool {
+    match m {
+        .Play | .PlayAt(_) | .PlayReady(_) | .PlayAgain | .PlayWithout | .PlayAnyway => true
+        .Enter(_) | .EnterWorld(_) | .Mend | .AllowOnce | .TakeAndPlay => true
+        .AddPointed | .AddEntry(_) | .AddLook(_) | .AddMade(_) | .AddPacked(_) | .Suggest(_) => true
+        .GetPack(_) | .GetOne(_) | .UseRelease { .. } | .Update | .UpdateOne(_) | .Grow | .MarrowTo(_) => true
+        .BringPack | .TakeCode | .RenewCode | .TakeFound(_) | .CopyWorld(_) | .MakeServer | .LetGo(_) => true
+        .DeletePack | .CopyPack | .SaveVersion | .GoBack(_) | .CopyVersion(_) | .NewPack | .IntoNew => true
+        .LeaveOut(_) | .Remove(_) | .Toggle(_) | .DropMade(_) | .DropPacked(_) => true
+        .Tidy | .Renew => true
+        _ => false
+    }
+}
+
 /// Notes what a key was just about, when the same key does something else next.
 pub fn State.leaves(mut s: State, what: str, mut cmds: ui.Cmds<Msg>) {
     s.spent = [what.clone()]
@@ -607,6 +623,10 @@ priv fn answer_notice(mut s: State, serial: u64, how: NoticeKey, mut cmds: ui.Cm
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.slid && msg.lands() { return }
+    if s.moving_folder && msg.blocked_while_moving() {
+        say(mut s, mut cmds, "Wait for Marrow to finish moving your files.")
+        return
+    }
     match move msg {
         .Window(info) => {
             let was = s.win
@@ -802,6 +822,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 say(mut s, mut cmds, "Close Minecraft before changing where Marrow keeps your files.")
             } else if !s.coming.is_empty() || s.ahead is .Some(_) {
                 say(mut s, mut cmds, "Wait for downloads to finish before changing where Marrow keeps your files.")
+            } else if s.clearing {
+                say(mut s, mut cmds, "Wait for cache cleanup to finish before changing where Marrow keeps your files.")
             } else if !s.moving_folder && !s.choosing {
                 s.moving_folder = true
                 s.choose_by(.ChooseStorage)

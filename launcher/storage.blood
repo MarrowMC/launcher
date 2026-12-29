@@ -116,16 +116,37 @@ priv fn is_transient_home_entry(name: str) -> bool {
     name == "launcher.lock" || name == "launcher.port" || name == STORAGE_FILE || name == "copied.png"
 }
 
-/// Whether a non-empty folder already looks like a Marrow data folder.
-priv fn looks_like_marrow_home(entries: Vec<std.sys.DirEntry>) -> bool {
+/// Whether a non-empty folder already holds a Marrow-specific data marker.
+/// Avoids matching generic folder names such as `games`, `store`, or `library` on their own.
+priv fn looks_like_marrow_home(dir: str, entries: Vec<std.sys.DirEntry>) -> bool needs { std.sys.Fs } {
     for e in entries {
-        if e.name == "launcher.json" || e.name == "instances" || e.name == "games"
-            || e.name == "store" || e.name == "runtimes" || e.name == "library"
-            || e.name == "accounts.json" {
+        if (e.name == "launcher.json" || e.name == "accounts.json") && e.kind is .File {
+            return true
+        }
+        if e.name == "store" && e.kind is .Dir && is_real_dir("${dir}/store/v1") {
             return true
         }
     }
     false
+}
+
+/// Whether another running launcher holds `launcher.lock` inside `dir` (without creating it).
+priv fn is_home_locked(dir: str) -> bool needs { std.sys.Fs } {
+    let path = "${dir}/launcher.lock"
+    let st = try { entry_stat(path)? } catch { std.sys.IoError { .. } => return true }
+    let .Some(s) = st else { return false }
+    if !(s.kind is .File) { return true }
+    let fd = std.sys.Fs.open(path, .ReadWrite) catch {
+        std.sys.IoError { kind, .. } => return kind is .WouldBlock
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+        std.sys.Fs.lock(fd, .Unlock) ?? ()
+        false
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .WouldBlock
+    }
 }
 
 priv fn same_drive_path(a: str, b: str, windows: bool) -> bool {
@@ -202,7 +223,7 @@ pub fn check_storage_target(raw: str, cur_home: str, app_dir: str, user: str, wi
                 std.sys.IoError { .. } => return .Err("Could not read that folder.")
             }
             if entries.all({ e => is_transient_home_entry(e.name) }) { return .Ok((dir, .Move)) }
-            if looks_like_marrow_home(entries) { return .Ok((dir, .Switch)) }
+            if looks_like_marrow_home(dir, entries) { return .Ok((dir, .Switch)) }
             .Err("Choose an empty folder, or create a new folder inside it.")
         }
     }
@@ -297,45 +318,93 @@ priv fn write_home_pointer(app_dir: str, to: str) -> bool needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => false }
 }
 
-/// Persists the new storage folder pointer. When moving off a completely full default drive,
-/// `free_verified_cache` may clear already-verified cache folders from `from` so the tiny pointer
-/// file can be saved cleanly.
-priv fn commit_pointer(to: str, def_home: str, app_dir: str, from: str, windows: bool, can_free_source: bool) -> bool needs { std.sys.Fs } {
+/// Returns `.Some(true)` if `path` exists, `.Some(false)` if not found, or `.None` on stat error
+/// so pointer shadowing checks fail closed.
+priv fn pointer_exists(path: str) -> Option<bool> needs { std.sys.Fs } {
+    try { .Some(entry_stat(path)? is .Some(_)) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Removes a pointer file, returning `true` when it is removed or already absent.
+priv fn remove_pointer(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .NotFound
+    }
+}
+
+/// Persists the new storage folder pointer without ever deleting source data before commit.
+/// Fails closed whenever an existing or unreadable higher-priority pointer would shadow the new
+/// location after relaunch.
+priv fn commit_pointer(to: str, def_home: str, app_dir: str, windows: bool) -> bool needs { std.sys.Fs } {
     let def_clean = plain_dir_on(def_home, windows)
     let app_clean = plain_dir_on(app_dir, windows)
-    let ptr_path = "${def_clean}/${STORAGE_FILE}"
+    let ptr_path = if def_clean.is_empty() { "" } else { "${def_clean}/${STORAGE_FILE}" }
     let app_ptr = if app_clean.is_empty() { "" } else { "${app_clean}/${HOME_POINTER}" }
-    let has_app_ptr = !app_ptr.is_empty() && (entry_stat(app_ptr) ?? .None) is .Some(_)
+    let app_state: Option<bool> = if app_ptr.is_empty() { .Some(false) } else { pointer_exists(app_ptr) }
 
     if !def_clean.is_empty() && same_storage_path(to, def_clean, windows) {
-        let ok_def = try {
-            if entry_stat(ptr_path)? is .Some(_) { std.sys.Fs.remove(ptr_path)? }
-            true
-        } catch { std.sys.IoError { .. } => false }
-        if has_app_ptr { std.sys.Fs.remove(app_ptr) ?? () }
-        return ok_def
+        // Remove the install-local pointer first so a read-only app folder fails before we drop
+        // `storage.json` and never leaves `.marrow-home` pointing at the old folder.
+        let .Some(has_app) = app_state else { return false }
+        if has_app && !remove_pointer(app_ptr) { return false }
+        let .Some(has_def) = pointer_exists(ptr_path) else { return false }
+        if has_def && !remove_pointer(ptr_path) { return false }
+        return true
     }
 
     let wrote_def = !def_clean.is_empty() && write_storage_json(def_clean, to)
-    if !wrote_def && can_free_source && !def_clean.is_empty() && same_storage_path(from, def_clean, windows) {
-        // Free already-copied and verified cache folders on the full source drive before retrying.
-        for cache in ["registry", "store", "games"] {
-            let p = "${from}/${cache}"
-            if is_real_dir(p) {
-                std.sys.Fs.remove_tree(p) ?? ()
-                if write_storage_json(def_clean, to) {
-                    wrote_def = true
-                    break
-                }
-            }
+    if wrote_def {
+        if app_state == .Some(true) {
+            let _ = write_home_pointer(app_clean, to)
         }
+        return true
     }
 
-    let wrote_app = false
-    if has_app_ptr || (!wrote_def && !app_clean.is_empty() && (entry_stat(ptr_path) ?? .None) is .None) {
-        wrote_app = write_home_pointer(app_clean, to)
+    // Falling back to `<app_dir>/.marrow-home` is safe only when `<def_home>/storage.json` is
+    // confirmed absent; otherwise the stale or unreadable `storage.json` would shadow it.
+    let def_absent = if ptr_path.is_empty() { true } else { pointer_exists(ptr_path) == .Some(false) }
+    if !def_absent || app_clean.is_empty() { return false }
+    write_home_pointer(app_clean, to)
+}
+
+/// Checks whether `avail_bytes` holds `expected_bytes + FREE_MARGIN`, returning a user message on shortage.
+priv fn check_copy_space(expected_bytes: u64, avail_bytes: Option<u64>) -> Result<(), str> {
+    if avail_bytes is .Some(avail) {
+        let need = expected_bytes.saturating_add(FREE_MARGIN)
+        if avail < need {
+            return .Err("Not enough free space on that drive. Needs ${size_of(expected_bytes)}, ${size_of(avail)} free.")
+        }
     }
-    wrote_def || wrote_app
+    .Ok(())
+}
+
+/// Copies `names` from `src_clean` to `to`, recording in `created` only top-level entries that did
+/// not already exist at `to` (so rollback never deletes a pre-existing or concurrently-created entry).
+priv fn copy_entries_verified(src_clean: str, to: str, names: Vec<str>, expected_files: u64, expected_bytes: u64, mut created: Vec<str>) -> bool needs { std.sys.Fs } {
+    let got_files: u64 = 0
+    let got_bytes: u64 = 0
+    for name in names {
+        let dst = "${to}/${name}"
+        let absent = match try { entry_stat(dst)? } catch { std.sys.IoError { .. } => return false } {
+            .None => true
+            .Some(_) => false
+        }
+        if !absent { return false }
+        let step_ok = try {
+            copy_and_verify("${src_clean}/${name}", dst, 0, mut got_files, mut got_bytes)?
+            true
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .Exists) { created.push(name.clone()) }
+                false
+            }
+        }
+        if !step_ok { return false }
+        created.push(name.clone())
+    }
+    got_files == expected_files && got_bytes == expected_bytes
 }
 
 /// Removes a file or directory tree best-effort, returning whether it is now gone.
@@ -359,13 +428,16 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
     let (to, plan) = check_storage_target(raw_to, from, app_dir, user, windows)?
     let src_clean = plain_dir_on(from, windows)
     let existed = (try { entry_stat(to)? } catch { std.sys.IoError { .. } => return .Err("Could not read that folder.") }) is .Some(_)
+    if existed && is_home_locked(to) {
+        return .Err("Close the other open Marrow Launcher using that folder first.")
+    }
 
     if plan is .Switch {
         if !probe_writable(to) {
             return .Err("Marrow cannot write to ${to}. Choose a writable folder.")
         }
-        if !commit_pointer(to, def_home, app_dir, src_clean, windows, false) {
-            return .Err("Could not save the new folder location. Check free disk space.")
+        if !commit_pointer(to, def_home, app_dir, windows) {
+            return .Err("Could not save the new folder location. Free space on your system drive or check permissions, then try again.")
         }
         return .Ok(StorageChange { dir: to, switched: true, leftover: false })
     }
@@ -392,11 +464,8 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
     }
 
     let same_vol = same_drive_path(src_clean, to, windows)
-    if !same_vol && avail_bytes is .Some(avail) {
-        let need = expected_bytes.saturating_add(FREE_MARGIN)
-        if avail < need {
-            return .Err("Not enough free space on that drive. Needs ${size_of(expected_bytes)}, ${size_of(avail)} free.")
-        }
+    if !same_vol {
+        check_copy_space(expected_bytes, avail_bytes)?
     }
 
     if !existed {
@@ -434,35 +503,27 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
 
     let copied: Vec<str> = []
     if !used_rename {
-        let got_files: u64 = 0
-        let got_bytes: u64 = 0
-        let copy_ok = true
-        for name in names {
-            let step_ok = try {
-                copy_and_verify("${src_clean}/${name}", "${to}/${name}", 0, mut got_files, mut got_bytes)?
-                true
-            } catch { std.sys.IoError { .. } => false }
-            copied.push(name.clone())
-            if !step_ok {
-                copy_ok = false
-                break
+        if same_vol {
+            if check_copy_space(expected_bytes, avail_bytes) is .Err(msg) {
+                if !existed { remove_if_empty(to) }
+                return .Err(msg)
             }
         }
-        if !copy_ok || got_files != expected_files || got_bytes != expected_bytes {
+        if !copy_entries_verified(src_clean, to, names, expected_files, expected_bytes, mut copied) {
             for name in copied { let _ = drop_entry("${to}/${name}") }
             if !existed { remove_if_empty(to) }
             return .Err("Could not copy all files to ${to}. Your files are still in ${src_clean}.")
         }
     }
 
-    if !commit_pointer(to, def_home, app_dir, src_clean, windows, !used_rename) {
+    if !commit_pointer(to, def_home, app_dir, windows) {
         if used_rename {
             for name in renamed { std.sys.Fs.rename("${to}/${name}", "${src_clean}/${name}") ?? () }
         } else {
             for name in copied { let _ = drop_entry("${to}/${name}") }
         }
         if !existed { remove_if_empty(to) }
-        return .Err("Could not save the new folder location. Check free disk space.")
+        return .Err("Could not save the new folder location. Free space on your system drive or check permissions, then try again.")
     }
 
     let leftover = false
@@ -477,6 +538,7 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
 /// Available free bytes on the volume containing `path` (Windows only; `.None` when unavailable).
 priv fn free_bytes_for(path: str) -> Option<u64> needs { Front } {
     if !(std.os.target() is .Windows) { return .None }
+    if !is_safe_folder_on(path, true) { return .None }
     let d = plain_dir_on(path, true)
     if d.len() < 3 { return .None }
     let root = "${d[0..2]}\\".replace("/", "\\")

@@ -1653,13 +1653,18 @@ static void validate_welcome(WelcomeDlg *d) {
                     if (wcslen(data_path) > 240 || is_inside_w(data_path, canon) || is_inside_w(canon, data_path)) {
                         _snwprintf_s(msg, 640, _TRUNCATE, L"That folder path is too long or overlaps Marrow's data folder.");
                     } else {
-                        uint64_t data_free = free_b;
+                        uint64_t data_free = 0;
+                        int has_data_free = 0;
                         if (is_drive_path_w(data_path)) {
-                            drive_free_bytes_w(data_path[0], &data_free);
+                            has_data_free = drive_free_bytes_w(data_path[0], &data_free);
                         }
-                        wchar_t free_str[32];
-                        format_bytes_w(data_free, free_str, 32);
-                        _snwprintf_s(msg, 640, _TRUNCATE, L"Game files and downloads: %ls (%ls free)", data_path, free_str);
+                        if (has_data_free) {
+                            wchar_t free_str[32];
+                            format_bytes_w(data_free, free_str, 32);
+                            _snwprintf_s(msg, 640, _TRUNCATE, L"Game files and downloads: %ls (%ls free)", data_path, free_str);
+                        } else {
+                            _snwprintf_s(msg, 640, _TRUNCATE, L"Game files and downloads: %ls", data_path);
+                        }
                         ok = 1;
                     }
                 }
@@ -2043,6 +2048,7 @@ cleanup:;
     uint64_t out_len = 0;
     if (d.accepted && d.chosen_dir) {
         out_len = wide_to_utf8_buf(d.chosen_dir, out_dir, out_dir_cap);
+        if (out_len > out_dir_cap) out_len = 0;
         if (out_desktop) *out_desktop = d.desktop ? 1u : 0u;
     }
     if (d.font_title) DeleteObject(d.font_title);

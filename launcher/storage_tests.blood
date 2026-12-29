@@ -164,3 +164,103 @@ test "relocate_storage copies, verifies, and cleans up on a real filesystem" {
         assert resolve_home_on("", def, app, "", std.os.windows()) == dst
     }
 }
+
+test "check_storage_target rejects generic folders and only switches on Marrow markers" {
+    provide { std.sys.MemFs } {
+        let cur = "C:/Users/user/AppData/Local/marrow"
+        let app = "D:/Marrow"
+        let user = "C:/Users/user"
+
+        for generic in ["games", "store", "library", "instances", "runtimes"] {
+            let d = "D:/Generic_${generic}"
+            std.sys.Fs.make_dir_all("${d}/${generic}")?
+            assert check_storage_target(d, cur, app, user, true) is .Err(_)
+        }
+
+        // Marrow-specific markers are accepted as .Switch.
+        put_file("E:/HasAccounts/accounts.json", "{}")?
+        assert check_storage_target("E:/HasAccounts", cur, app, user, true) == .Ok(("E:/HasAccounts", .Switch))
+        std.sys.Fs.make_dir_all("E:/HasStoreV1/store/v1")?
+        assert check_storage_target("E:/HasStoreV1", cur, app, user, true) == .Ok(("E:/HasStoreV1", .Switch))
+    }
+}
+
+test "failed pointer commit keeps source intact and never allows stale pointer shadowing" {
+    provide { std.sys.MemFs } {
+        let def = "C:/Users/user/AppData/Local/marrow"
+        let app = "D:/Marrow"
+        let user = "C:/Users/user"
+
+        put_file("${def}/launcher.json", "{\"memory_mb\":4096}")?
+        put_file("${def}/registry/index.json", "[]")?
+        put_file("${def}/store/v1/layers/aa/blob", "keep-mod")?
+        put_file("${def}/games/versions/list.json", "keep-game")?
+        // Make storage.json a directory so writing it fails while it still exists on disk.
+        std.sys.Fs.make_dir_all("${def}/${STORAGE_FILE}/blocker")?
+        // Also place a writable .marrow-home in app_dir: it must NOT be treated as a valid commit
+        // while storage.json exists and would shadow it.
+        put_file("${app}/${HOME_POINTER}", "D:\\OldData\n")?
+
+        let res = relocate_storage(def, "E:/NewData", def, app, user, true, .Some(1_000_000_000))
+        assert res is .Err(_)
+        // Source caches and data are 100% intact (no pre-commit eviction).
+        assert std.sys.Fs.read_text("${def}/registry/index.json")? == "[]"
+        assert std.sys.Fs.read_text("${def}/store/v1/layers/aa/blob")? == "keep-mod"
+        assert std.sys.Fs.read_text("${def}/games/versions/list.json")? == "keep-game"
+        assert std.sys.Fs.read_text("${def}/launcher.json")? == "{\"memory_mb\":4096}"
+        // Destination copy was rolled back and .marrow-home was not overwritten.
+        assert entry_stat("E:/NewData")?.is_none()
+        assert std.sys.Fs.read_text("${app}/${HOME_POINTER}")? == "D:\\OldData\n"
+
+        // Moving back to default fails cleanly when .marrow-home cannot be removed, keeping storage.json.
+        let def2 = "C:/Users/user/AppData/Local/marrow2"
+        let app2 = "D:/Marrow2"
+        put_file("${def2}/${STORAGE_FILE}", "{\"dir\":\"E:/Active\"}")?
+        std.sys.Fs.make_dir_all("${app2}/${HOME_POINTER}/blocker")?
+        assert !commit_pointer(def2, def2, app2, true)
+        assert entry_stat("${def2}/${STORAGE_FILE}")?.is_some()
+    }
+}
+
+test "copy_entries_verified never marks pre-existing destination entries for rollback and check_copy_space enforces margin" {
+    provide { std.sys.MemFs } {
+        put_file("C:/src/a.txt", "new-a")?
+        put_file("C:/src/b.txt", "new-b")?
+        std.sys.Fs.make_dir_all("D:/dst")?
+        put_file("D:/dst/b.txt", "pre-existing")?
+
+        let created: Vec<str> = []
+        let ok = copy_entries_verified("C:/src", "D:/dst", ["a.txt", "b.txt"], 2, 10, mut created)
+        assert !ok
+        assert created == ["a.txt"]
+        for name in created { let _ = drop_entry("D:/dst/${name}") }
+        assert entry_stat("D:/dst/a.txt")?.is_none()
+        assert std.sys.Fs.read_text("D:/dst/b.txt")? == "pre-existing"
+
+        assert check_copy_space(100, .Some(100 + FREE_MARGIN - 1)) is .Err(_)
+        assert check_copy_space(100, .Some(100 + FREE_MARGIN)) is .Ok(())
+        assert check_copy_space(100, .None) is .Ok(())
+    }
+}
+
+test "moving_folder blocks Play, downloads, and Tidy, and clearing blocks ChangeFolder" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.moving_folder = true
+    s.errands.clear()
+    tell_it(mut s, .Play)
+    tell_it(mut s, .AddEntry(0))
+    tell_it(mut s, .GetPack(0))
+    tell_it(mut s, .Tidy)
+    tell_it(mut s, .Renew)
+    assert s.playing is .None
+    assert s.coming.is_empty()
+    assert !s.clearing
+    assert s.errands.is_empty()
+    assert s.renewal.wishes.is_empty()
+
+    s.moving_folder = false
+    s.clearing = true
+    tell_it(mut s, .ChangeFolder)
+    assert !s.moving_folder
+    assert !s.errands.any({ e => e is .ChooseStorage })
+}

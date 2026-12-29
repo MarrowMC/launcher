@@ -165,3 +165,18 @@ test "path helpers, scheme command, marker, and replace guard" {
     assert !can_replace_dir([".marrow-installed", "Uninstall.exe"], false)
     assert !can_replace_dir(["notes.txt", "photos"], false)
 }
+
+test "should_sync_storage_pointer preserves Settings override on updates and default-drive installs" {
+    let def_data = "C:\\Users\\user\\AppData\\Local\\marrow"
+    // Default-drive update or reinstall without --data-dir must never wipe storage.json.
+    assert !should_sync_storage_pointer(false, true, def_data, def_data)
+    assert !should_sync_storage_pointer(false, false, def_data, def_data)
+    // Updating an existing non-default-drive install without --data-dir preserves a later Settings move.
+    assert !should_sync_storage_pointer(false, true, "D:\\Marrow Data", def_data)
+    // Fresh non-default-drive install syncs an existing pointer to the newly chosen drive.
+    assert should_sync_storage_pointer(false, false, "D:\\Marrow Data", def_data)
+    // Explicit --data-dir always syncs (including resetting back to default).
+    assert should_sync_storage_pointer(true, true, def_data, def_data)
+    assert should_sync_storage_pointer(true, true, "E:\\Custom", def_data)
+    assert should_sync_storage_pointer(true, false, def_data, def_data)
+}
