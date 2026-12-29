@@ -14,6 +14,9 @@ pub const STORAGE_FILE: str = "storage.json"
 /// Install-local storage pointer written beside `Marrow.exe` for non-default drives.
 pub const HOME_POINTER: str = ".marrow-home"
 
+/// Stands in the new folder for as long as files are being copied there, and says where from.
+priv const MOVING: str = ".marrow-moving"
+
 priv const POINTER_MAX: u64 = 4_096
 priv const STORAGE_DEPTH_MAX: u64 = 32
 priv const STORAGE_FILES_MAX: u64 = 500_000
@@ -24,8 +27,8 @@ priv const STORAGE_DIR_MODE: u32 = 493u32
 
 @derive(std.Json, Eq) priv struct StoragePointer { priv dir: str = "" }
 
-/// How a chosen destination folder will be used.
-@derive(Copy, Eq, Show) pub enum StoragePlan { Move, Switch }
+/// How a chosen destination folder will be used. `Again` starts a move over that was cut short.
+@derive(Copy, Eq, Show) pub enum StoragePlan { Move, Again, Switch }
 
 /// Outcome of moving or switching the launcher's storage folder.
 @derive(Eq, Show) pub struct StorageChange {
@@ -113,7 +116,7 @@ pub fn storage_home() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
 
 /// Whether `name` is a runtime or pointer file that stays behind when migrating data.
 priv fn is_transient_home_entry(name: str) -> bool {
-    name == "launcher.lock" || name == "launcher.port" || name == STORAGE_FILE || name == "copied.png"
+    name == "launcher.lock" || name == "launcher.port" || name == STORAGE_FILE || name == "copied.png" || name == MOVING
 }
 
 /// Whether a non-empty folder already holds a Marrow-specific data marker.
@@ -188,6 +191,13 @@ priv fn check_no_reparse_ancestors(dir: str, windows: bool) -> bool needs { std.
     true
 }
 
+/// The folder that a move into `dir` was copying from when it was cut short.
+priv fn began_from(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("${dir}/${MOVING}", POINTER_MAX) ?? return .None
+    let text = bytes.to_str() ?? return .None
+    .Some(text.clone())
+}
+
 /// Validates `raw` as a target storage folder and decides whether to move existing files into it
 /// or switch to an existing Marrow folder already there.
 pub fn check_storage_target(raw: str, cur_home: str, app_dir: str, user: str, windows: bool) -> Result<(str, StoragePlan), str> needs { std.sys.Fs } {
@@ -223,6 +233,10 @@ pub fn check_storage_target(raw: str, cur_home: str, app_dir: str, user: str, wi
                 std.sys.IoError { .. } => return .Err("Could not read that folder.")
             }
             if entries.all({ e => is_transient_home_entry(e.name) }) { return .Ok((dir, .Move)) }
+            if entries.any({ e => e.name == MOVING }) {
+                if began_from(dir) is .Some(old) && same_storage_path(old, cur, windows) { return .Ok((dir, .Again)) }
+                return .Err("An earlier move into this folder was cut short. Choose another folder.")
+            }
             if looks_like_marrow_home(dir, entries) { return .Ok((dir, .Switch)) }
             .Err("Choose an empty folder, or create a new folder inside it.")
         }
@@ -320,6 +334,25 @@ priv fn copy_and_verify(src: str, dst: str, depth: u64, mut files: u64, mut byte
         copy_and_verify("${src}/${e.name}", "${dst}/${e.name}", depth + 1, mut files, mut bytes)?
     }
 }
+
+/// Clears what a move that was cut short left in `to`. `from` still has all of it. Nothing is
+/// touched when anything else stands there. Answers how many bytes that gave back.
+priv fn clear_cut_short(to: str, names: Vec<str>) -> Option<u64> needs { std.sys.Fs } {
+    let there = std.sys.Fs.list(to) ?? return .None
+    let mine = [e.name.clone() for e in there if !is_transient_home_entry(e.name)]
+    if !mine.all({ n => names.contains(n) || n.contains(".blood-tmp-") }) { return .None }
+    let files: u64 = 0
+    let bytes: u64 = 0
+    for n in mine {
+        measure_entry("${to}/${n}", 0, mut files, mut bytes) ?? ()
+        if !drop_entry("${to}/${n}") { return .None }
+    }
+    .Some(bytes)
+}
+
+/// A folder that the launcher runs in is no half copy, however it came to that. What is made in it
+/// from now on is nowhere else, so no later move may clear it.
+pub fn take_into_use(home: str) needs { std.sys.Fs } { let _ = remove_pointer("${home}/${MOVING}") }
 
 priv fn probe_writable(dir: str) -> bool needs { std.sys.Fs } {
     let probe = "${dir}/.marrow-write-check"
@@ -453,6 +486,13 @@ priv fn drop_entry(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+/// Takes back a copy that failed. What marks it stays when any of it does.
+priv fn undo_copy(to: str, copied: Vec<str>) needs { std.sys.Fs } {
+    let gone = true
+    for name in copied { if !drop_entry("${to}/${name}") { gone = false } }
+    if gone { let _ = remove_pointer("${to}/${MOVING}") }
+}
+
 /// Moves or switches Marrow's storage folder from `from` to `raw_to`.
 /// Copies and verifies every file across drives before saving the new location and cleaning up
 /// the old files. On failure before commit, removes any partial copy in the destination and keeps
@@ -496,9 +536,15 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
         }
     }
 
+    let free = avail_bytes
+    if plan is .Again {
+        let .Some(back) = clear_cut_short(to, names) else { return .Err("An earlier move into this folder was cut short. Choose another folder.") }
+        if avail_bytes is .Some(avail) { free = .Some(avail.saturating_add(back)) }
+    }
+
     let same_vol = same_drive_path(src_clean, to, windows)
     if !same_vol {
-        check_copy_space(expected_bytes, avail_bytes)?
+        check_copy_space(expected_bytes, free)?
     }
 
     if !existed {
@@ -509,6 +555,10 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
         if !existed { remove_if_empty(to) }
         return .Err("Marrow cannot write to ${to}. Choose a writable folder.")
     }
+
+    // What is renamed into the new folder is nowhere else, so it must never stand in a marked one.
+    let moving = "${to}/${MOVING}"
+    if !remove_pointer(moving) { return .Err("Marrow cannot write to ${to}. Choose a writable folder.") }
 
     // Fast path on the same drive: rename top-level entries, rolling back on error.
     let renamed: Vec<str> = []
@@ -527,9 +577,13 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
         if all_renamed {
             used_rename = true
         } else {
+            let stuck = false
             for name in renamed {
-                std.sys.Fs.rename("${to}/${name}", "${src_clean}/${name}") ?? ()
+                let back = try { std.sys.Fs.rename("${to}/${name}", "${src_clean}/${name}")?; true } catch { std.sys.IoError { .. } => false }
+                if !back { stuck = true }
             }
+            // What could not go back is only in the new folder now, which must not be marked as a copy.
+            if stuck { return .Err("Some of your files are in ${to} now and could not be moved back. Close what uses them, and move them to ${src_clean}.") }
             renamed.clear()
         }
     }
@@ -537,13 +591,15 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
     let copied: Vec<str> = []
     if !used_rename {
         if same_vol {
-            if check_copy_space(expected_bytes, avail_bytes) is .Err(msg) {
+            if check_copy_space(expected_bytes, free) is .Err(msg) {
                 if !existed { remove_if_empty(to) }
                 return .Err(msg)
             }
         }
-        if !copy_entries_verified(src_clean, to, names, expected_files, expected_bytes, mut copied) {
-            for name in copied { let _ = drop_entry("${to}/${name}") }
+        // Without it, a copy that is cut short would pass for a whole folder the next time.
+        let marked = try { std.sys.Fs.write_durable(moving, std.bytes.of_str(src_clean), .Stable)?; true } catch { std.sys.IoError { .. } => false }
+        if !marked || !copy_entries_verified(src_clean, to, names, expected_files, expected_bytes, mut copied) {
+            undo_copy(to, copied)
             if !existed { remove_if_empty(to) }
             return .Err("Could not copy all files to ${to}. Your files are still in ${src_clean}.")
         }
@@ -553,12 +609,13 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
         if used_rename {
             for name in renamed { std.sys.Fs.rename("${to}/${name}", "${src_clean}/${name}") ?? () }
         } else {
-            for name in copied { let _ = drop_entry("${to}/${name}") }
+            undo_copy(to, copied)
         }
         if !existed { remove_if_empty(to) }
         return .Err("Could not save the new folder location. Free space on your system drive or check permissions, then try again.")
     }
 
+    take_into_use(to)
     let leftover = false
     if !used_rename {
         for name in copied {

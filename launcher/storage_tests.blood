@@ -304,3 +304,153 @@ test "a link that leads out of Marrow's folder stops the move before it begins" 
         }
     }
 }
+
+test "a move that was cut short starts over, and is never taken for a whole folder" {
+    let (def, to) = ("C:/data/marrow", "D:/MarrowData")
+    provide { std.sys.MemFs } {
+        put_file("${def}/accounts.json", "{\"me\":1}")?
+        put_file("${def}/instances/p1/saves/w/level.dat", "all of the world")?
+        put_file("${def}/launcher.json", "{}")?
+        // The power went in the middle of the world.
+        put_file("${to}/${MOVING}", def)?
+        put_file("${to}/accounts.json", "{\"me\":1}")?
+        put_file("${to}/instances/p1/saves/w/level.dat", "all of")?
+        put_file("${to}/.launcher.json.blood-tmp-7-a", "{")?
+
+        // Something of the player's own is not cleared away.
+        put_file("${to}/notes.txt", "keep")?
+        assert relocate_storage(def, to, def, "", "", true, .None) is .Err(_)
+        assert std.sys.Fs.read_text("${to}/notes.txt")? == "keep" && std.sys.Fs.read_text("${to}/accounts.json")? == "{\"me\":1}"
+        std.sys.Fs.remove("${to}/notes.txt")?
+
+        // Nor is it finished, or switched to, from another folder than it began in.
+        put_file("E:/another/launcher.json", "{}")?
+        assert relocate_storage("E:/another", to, def, "", "", true, .None) is .Err(_)
+
+        assert relocate_storage(def, to, def, "", "", true, .None) == .Ok(StorageChange { dir: to.clone(), switched: false, leftover: false })
+        assert std.sys.Fs.read_text("${to}/instances/p1/saves/w/level.dat")? == "all of the world"
+        assert entry_stat("${to}/${MOVING}")?.is_none() && entry_stat("${to}/.launcher.json.blood-tmp-7-a")?.is_none()
+        assert entry_stat("${def}/instances")?.is_none() && resolve_home_on("", def, "", "", true) == to
+    }
+}
+
+test "what a cut short move left counts as free space when it starts over" {
+    let (def, to) = ("C:/data/marrow", "D:/MarrowData")
+    provide { std.sys.MemFs } {
+        put_file("${def}/launcher.json", "0123456789")?
+        put_file("${to}/${MOVING}", def)?
+        put_file("${to}/launcher.json", "01234567")?
+        assert relocate_storage(def, to, def, "", "", true, .Some(FREE_MARGIN + 2)) is .Ok(_)
+    }
+}
+
+priv fn storage_step(left: std.sync.Shared<std.sync.Mutex<u64>>) fails { std.sys.IoError } {
+    let on = std.sync.Shared.with_mutex(left) { mut n =>
+        let some = n > 0
+        if some { n -= 1 }
+        some
+    }
+    if !on { fail std.sys.io(.Other { code: 5 }, "") }
+}
+
+/// Power that goes after so many changes to the disk. `held` cannot be renamed, as when it is open.
+priv layer PowerCut(move left: std.sync.Shared<std.sync.Mutex<u64>>, held: str): std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        storage_step(left)?
+        if !held.is_empty() && from.ends_with(held) { fail std.sys.io(.Other { code: 13 }, from) }
+        std.sys.Fs.rename(from, to)?
+    }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { storage_step(left)?; std.sys.Fs.rename_os(from, to)? }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { storage_step(left)?; std.sys.Fs.write_all(fd, bytes)? }
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } { storage_step(left)?; std.sys.Fs.create_dir_mode(path, mode)? }
+    fn make_dir_all(path: str) fails { std.sys.IoError } { storage_step(left)?; std.sys.Fs.make_dir_all(path)? }
+    fn remove(path: str) fails { std.sys.IoError } { storage_step(left)?; std.sys.Fs.remove(path)? }
+    fn remove_tree(path: str) fails { std.sys.IoError } { storage_step(left)?; std.sys.Fs.remove_tree(path)? }
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } { storage_step(left)?; std.sys.Fs.write(path, bytes)? }
+    fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } { storage_step(left)?; std.sys.Fs.copy_file_with(from, to, opts)? }
+    ..
+}
+
+/// A try at moving that has the power for `steps` changes, and whether that was enough.
+priv fn cut_move(from: str, to: str, def: str, steps: u64, held: str) -> bool needs { std.sys.Fs } {
+    let left = std.sync.Shared.new_mutex(steps)
+    let _ = provide { PowerCut(left.share(), held) } { relocate_storage(from, to, def, "", "", true, .None) }
+    let spare = std.sync.Shared.with_mutex(left) { mut n => n }
+    std.sync.Shared.release_mutex(move left)
+    spare > 0
+}
+
+/// What the launcher does in its folder when it starts: it is taken into use, and there are packs.
+priv fn start_in(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    take_into_use(home)
+    std.sys.Fs.make_dir_all("${home}/instances")?
+}
+
+test "wherever the power goes, twice over, the only copy of a world is never cleared" {
+    // On another drive everything is copied. On the same one a file that is open for a while has it copied, too.
+    for (to, held) in [("D:/MarrowData", ""), ("C:/MarrowData", ""), ("C:/MarrowData", "launcher.json")] {
+        let first: u64 = 0
+        loop {
+            let enough = false
+            let second: u64 = 0
+            loop {
+                let done = false
+                provide { std.sys.MemFs } {
+                    let def = "C:/data/marrow"
+                    put_file("${def}/accounts.json", "{}")?
+                    put_file("${def}/instances/p1/level.dat", "the world")?
+                    put_file("${def}/launcher.json", "{}")?
+                    enough = cut_move(def, to, def, first, held)
+                    start_in(resolve_home_on("", def, "", "", true))?
+                    done = cut_move(resolve_home_on("", def, "", "", true), to, def, second, "")
+                    start_in(resolve_home_on("", def, "", "", true))?
+                    let _ = relocate_storage(resolve_home_on("", def, "", "", true), to, def, "", "", true, .None)
+                    let (old, new) = (std.sys.Fs.read_text("${def}/instances/p1/level.dat") ?? "", std.sys.Fs.read_text("${to}/instances/p1/level.dat") ?? "")
+                    assert old == "the world" || new == "the world"
+                }
+                if done { break }
+                second += 1
+            }
+            if enough { break }
+            first += 1
+        }
+        assert first > 3
+    }
+}
+
+test "a half copy that was used since is never cleared" {
+    provide { std.sys.MemFs } {
+        let (def, to) = ("C:/data/marrow", "D:/MarrowData")
+        put_file("${def}/launcher.json", "{}")?
+        put_file("${def}/instances/p1/level.dat", "old")?
+        put_file("${to}/${MOVING}", def)?
+        put_file("${to}/launcher.json", "{}")?
+        // The launcher ran there, by `MARROW_HOME` or a pointer of the installer, and a world was made.
+        start_in(to)?
+        put_file("${to}/instances/p2/level.dat", "new")?
+        assert relocate_storage(def, to, def, "", "", true, .None) == .Ok(StorageChange { dir: to.clone(), switched: true, leftover: false })
+        assert std.sys.Fs.read_text("${to}/instances/p2/level.dat")? == "new"
+        assert std.sys.Fs.read_text("${def}/instances/p1/level.dat")? == "old"
+    }
+}
+
+/// Lets nothing out of the new folder again, and has one file that is open.
+priv layer OneWay: std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if from.ends_with("launcher.json") || from.starts_with("C:/new/") { fail std.sys.io(.Other { code: 13 }, from) }
+        std.sys.Fs.rename(from, to)?
+    }
+    ..
+}
+
+test "files that could not be moved back are named, and never marked as a copy" {
+    provide { std.sys.MemFs } {
+        let def = "C:/data/marrow"
+        put_file("${def}/instances/p1/level.dat", "the world")?
+        put_file("${def}/launcher.json", "{}")?
+        let got = provide { OneWay } { relocate_storage(def, "C:/new", def, "", "", true, .None) }
+        assert got is .Err(why) && why.contains("could not be moved back") && why.contains("C:/new")
+        assert std.sys.Fs.read_text("C:/new/instances/p1/level.dat")? == "the world"
+        assert entry_stat("C:/new/${MOVING}")?.is_none()
+    }
+}
