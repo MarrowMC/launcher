@@ -242,7 +242,27 @@ priv fn any_pack_running(home: str) -> bool needs { std.sys.Fs, game.Machine } {
     false
 }
 
-/// Counts regular files and total bytes in `path` (directory or file), refusing symlinks.
+/// Where the link at `path` leads, when it can move along: it is relative and stays inside Marrow's
+/// folder, as the links in Minecraft's Java do. `depth` is how many folders down `path` stands.
+/// Never on Windows, where no part of Marrow has links.
+priv fn link_inside(path: str, depth: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+    let to = std.sys.Fs.read_link(path)?
+    let level = depth
+    let inside = !to.is_empty() && !to.starts_with("/")
+    for part in to.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if level == 0 { inside = false; break }
+            level -= 1
+        } else { level += 1 }
+    }
+    if !inside { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+    to
+}
+
+/// Counts files, links and total bytes in `path` (directory or file), refusing links that lead
+/// out of Marrow's folder.
 priv fn measure_entry(path: str, depth: u64, mut files: u64, mut bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     if depth > STORAGE_DEPTH_MAX { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
     let st = std.sys.Fs.lstat(path)?
@@ -250,6 +270,11 @@ priv fn measure_entry(path: str, depth: u64, mut files: u64, mut bytes: u64) nee
         files += 1
         if files > STORAGE_FILES_MAX { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
         bytes = bytes.saturating_add(st.len)
+        return
+    }
+    if st.kind is .Symlink {
+        let _ = link_inside(path, depth)?
+        files += 1
         return
     }
     if !(st.kind is .Dir) {
@@ -262,19 +287,27 @@ priv fn measure_entry(path: str, depth: u64, mut files: u64, mut bytes: u64) nee
 }
 
 /// Copies a regular file or directory tree from `src` to `dst`, verifying exact byte size on every
-/// copied regular file so cross-drive transfers never silently truncate.
+/// copied regular file so cross-drive transfers never silently truncate. Files keep their mode, so
+/// that Java and Marrow still run and private files stay private. Links stay links.
 priv fn copy_and_verify(src: str, dst: str, depth: u64, mut files: u64, mut bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     if depth > STORAGE_DEPTH_MAX { fail std.sys.IoError { kind: .Invalid, path: src.clone() } }
     let st = std.sys.Fs.lstat(src)?
     if st.kind is .File {
         if entry_stat(dst)? is .Some(_) { fail std.sys.IoError { kind: .Exists, path: dst.clone() } }
-        let _ = std.sys.Fs.copy_file_with(src, dst, std.sys.CopyOptions { mode: .Default })?
+        let _ = std.sys.Fs.copy_file_with(src, dst, std.sys.CopyOptions { mode: .Preserve })?
         let out_st = std.sys.Fs.lstat(dst)?
         if !(out_st.kind is .File) || out_st.len != st.len {
             fail std.sys.IoError { kind: .Invalid, path: dst.clone() }
         }
         files += 1
         bytes = bytes.saturating_add(out_st.len)
+        return
+    }
+    if st.kind is .Symlink {
+        let to = link_inside(src, depth)?
+        if entry_stat(dst)? is .Some(_) { fail std.sys.IoError { kind: .Exists, path: dst.clone() } }
+        std.sys.Fs.symlink(to, dst)?
+        files += 1
         return
     }
     if !(st.kind is .Dir) {
@@ -457,7 +490,7 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
                 true
             } catch { std.sys.IoError { .. } => false }
             if !ok {
-                return .Err("Could not read all files in your current Marrow folder. Make sure no files are locked or symbolic links.")
+                return .Err("Could not read all files in your current Marrow folder. Make sure no files are locked and no links lead out of it.")
             }
             names.push(e.name.clone())
         }
