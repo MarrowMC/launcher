@@ -45,6 +45,7 @@ priv const PID_MAX: u32 = 0x7fff_ffffu32
 priv const LOOKS_WHY: str = "Pictures, models, sounds and texts are read when the game starts."
 priv const DATA_WHY: str = "Recipes, loot and other data are read when the game starts."
 priv const CONTENT_WHY: str = "Blocks, items or other content changed. The game reads those when it starts."
+priv const KEYS_WHY: str = "A key was added. The game reads those when it starts."
 priv const ASKS_WHY: str = "The mod asks for something the game did not give it when it started."
 priv const OTHER_WHY: str = "The game was started with something else than this mod as it is now."
 priv const UNSURE_WHY: str = "Blocks or items may have changed. The game reads those when it starts."
@@ -87,6 +88,12 @@ priv fn hear(text: str, m: Made) -> Heard needs { std.sys.Fs } {
         if l.reloaded { return .Looks { drawn: true, why: "" } }
         let data = !l.needs_restart.is_empty() && l.needs_restart.all({ p => is_data(p) })
         return .Looks { drawn: l.assets_reloaded, why: if data { DATA_WHY } else { LOOKS_WHY } }
+    }
+    // Marrow from 0.3.22 on does not even build what the game cannot take, and leaves the last build in it.
+    if l.event == "restart_required" {
+        if l.ok { return .Nothing }
+        let keys = !l.needs_restart.is_empty() && l.needs_restart.all({ id => id.starts_with("keybind:") })
+        return .Restart(if keys { KEYS_WHY } else { CONTENT_WHY })
     }
     if l.event == "trap" {
         // Marrow up to 0.3.5 takes every line with the word in it for one, and there are mods about trapdoors.
