@@ -129,7 +129,7 @@ pub fn fetch(home: str, plan: Plan, tell: std.sync.Sink<Progress>) needs { Direc
         stop: std.sync.Atomic.new(false)
         failed: std.sync.Mutex.new(.None)
         over: std.sync.WaitFlag.new()
-        live: Live { ids: std.sync.Mutex.new([]) }
+        live: Live { ids: std.sync.Mutex.new([]), came: std.sync.Atomic.new(false) }
     }
     scope {
         let crew = fork { work(home, jobs, t) }
@@ -142,7 +142,7 @@ pub fn fetch(home: str, plan: Plan, tell: std.sync.Sink<Progress>) needs { Direc
     }
     let _ = tell.try_send(Progress { step: .Downloading, done: t.done.load(.Relaxed), total })
     let Tally { failed, live, .. } = move t
-    let Live { ids } = move live
+    let Live { ids, .. } = move live
     let _ = std.sync.Mutex.into_inner(move ids)
     if std.sync.Mutex.into_inner(move failed) is .Some(e) { fail e }
     if std.tasks.scope_cancelled() { fail .Stopped }

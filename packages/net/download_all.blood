@@ -19,6 +19,8 @@ priv const TICK_NS: u64 = 50_000_000
 /// What the workers share.
 priv struct Tally {
     priv done: std.sync.Atomic<u64>
+    /// Whether anything has arrived since this began.
+    priv came: std.sync.Atomic<bool>
     priv stop: std.sync.Atomic<bool>
     priv failed: std.sync.Mutex<Option<Failed>>
     priv over: std.sync.WaitFlag
@@ -52,7 +54,7 @@ priv fn fetch(file: File, tally: Tally) -> Option<Reason> needs { Net, std.sys.C
     }
     let counted: u64 = 0
     try {
-        download(file) { got =>
+        download_among(file, tally.came) { got =>
             // A repeated try starts over at 0 and takes its bytes back.
             if file.size is .Some(_) {
                 if got >= counted { let _ = tally.done.fetch_add(got - counted, .Relaxed) }
@@ -92,6 +94,7 @@ pub fn download_all(files: Vec<File>, workers: u64 = WORKERS, tell: Progress -> 
     let total = total_of(files, order)
     let tally = Tally {
         done: std.sync.Atomic.new(0)
+        came: std.sync.Atomic.new(false)
         stop: std.sync.Atomic.new(false)
         failed: std.sync.Mutex.new(.None)
         over: std.sync.WaitFlag.new()

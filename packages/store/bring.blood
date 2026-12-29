@@ -4,6 +4,9 @@ namespace store
 
 priv const HOPS_MAX: u64 = 5
 priv const TRIES: u64 = 3
+/// How long a file waits for a connection that was there a moment ago, as when a laptop changes its
+/// Wi-Fi. Whoever was offline to begin with is told so after `TRIES`.
+priv const LULL_NS: u64 = 30_000_000_000
 /// Silence after which a download counts as stuck.
 priv const STALL_MS: u64 = 15_000
 priv const WAIT_MAX_S: u64 = 60
@@ -26,7 +29,11 @@ priv enum Miss {
 
 /// The answers that are being read now, so that stopping can cut them off instead of waiting for
 /// each to say something more.
-pub struct Live { priv ids: std.sync.Mutex<Vec<u64>> }
+pub struct Live {
+    priv ids: std.sync.Mutex<Vec<u64>>
+    /// Whether anything has arrived since this download began.
+    priv came: std.sync.Atomic<bool>
+}
 
 /// Notes an answer that is being read from now on.
 pub fn Live.add(l: Live, id: u64) { l.ids.with { mut ids => ids.push(id) } }
@@ -121,10 +128,11 @@ priv fn write_all_at(fd: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } f
 }
 
 /// Pours an answer into the file. `tell` hears how much of it is here and says whether to go on.
-priv fn pour(mut h: Half, id: u64, size: u64, fd: std.os.Fd, tell: u64 -> bool from { tell }) needs { Direct, std.sys.Fs } fails { Miss } {
+priv fn pour(mut h: Half, id: u64, size: u64, fd: std.os.Fd, live: Live, tell: u64 -> bool from { tell }) needs { Direct, std.sys.Fs } fails { Miss } {
     loop {
         let part = Direct.take(id, PIECE) catch { f => fail miss_of(f) }
         if part.is_empty() { return }
+        live.came.store(true, .Relaxed)
         if h.got > size || part.len() > size - h.got { fail .Wrong }
         write_all_at(fd, h.got, part.view_of())?
         h.sum.update(part)
@@ -149,13 +157,13 @@ priv fn attempt(mut h: Half, url: str, l: Layer, fd: std.os.Fd, live: Live, tell
         if !goes_on { start_over(mut h, fd)? }
         if !goes_on && head.status != 200 { fail .Passing { fault: .Broken, wait_s: 0 } }
     } else if head.status != 200 { fail miss_of_status(head) }
-    pour(mut h, head.id, l.size, fd, tell)?
+    pour(mut h, head.id, l.size, fd, live, tell)?
     if h.got < l.size { fail .Wrong }
 }
 
-/// Half a second, then two, or what the server asked for, in naps short enough to be stopped.
+/// Half a second, then two, then five, or what the server asked for, in naps short enough to be stopped.
 priv fn rest(tried: u64, wait_s: u64, h: Half, tell: u64 -> bool from { tell }) needs { std.sys.Clock } fails { Miss } {
-    let left = if wait_s > 0 { std.num.min(wait_s, WAIT_MAX_S) * 1_000 } else if tried == 1 { 500 } else { 2_000 }
+    let left = if wait_s > 0 { std.num.min(wait_s, WAIT_MAX_S) * 1_000 } else if tried == 1 { 500 } else if tried < TRIES { 2_000 } else { 5_000 }
     while left > 0 {
         if !tell(h.got) { fail .Stopped }
         let nap = std.num.min(left, NAP_MS)
@@ -194,6 +202,9 @@ priv fn fill(l: Layer, fd: std.os.Fd, live: Live, tell: u64 -> bool from { tell 
     let h = Half { got: 0, sum: std.hash.Blake3.new() }
     read_back(mut h, fd, l.size)?
     let tried: u64 = 1
+    // The most of it there has been, and when it last got further.
+    let most = h.got
+    let moved = std.sys.Clock.now()
     // Whatever was left behind may be whole already, or be wrong.
     if h.got == l.size && !is_right(h, l) { start_over(mut h, fd)? }
     while !is_right(h, l) {
@@ -223,7 +234,13 @@ priv fn fill(l: Layer, fd: std.os.Fd, live: Live, tell: u64 -> bool from { tell 
         }
         if is_right(h, l) { break }
         let .Some(fault) = last else { fail why }
-        if tried == TRIES { fail .Net(fault) }
+        // A large file over a poor connection may be cut off many times, and still arrive.
+        if h.got >= most + PIECE {
+            most = h.got
+            tried = 1
+            moved = std.sys.Clock.now()
+        }
+        if tried >= TRIES && !(live.came.load(.Relaxed) && std.sys.Clock.now() - moved < LULL_NS) { fail .Net(fault) }
         rest(tried, wait_s, h, tell)?
         tried += 1
     }

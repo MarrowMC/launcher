@@ -21,6 +21,9 @@ pub struct File {
 }
 
 priv const TRIES: u64 = 3
+/// How long a file waits for a connection that was there a moment ago, as when a laptop changes its
+/// Wi-Fi. Whoever was offline to begin with is told so after `TRIES`.
+priv const LULL_NS: u64 = 30_000_000_000
 /// Silence after which a download counts as stuck.
 priv const STALL_MS: u64 = 15_000
 priv const WAIT_MAX_S: u64 = 60
@@ -107,10 +110,10 @@ priv fn attempt(file: File, part: str, tell: u64 -> bool from { tell }) needs { 
 /// Whether a refusal may be different in a moment.
 priv fn passing(status: u64) -> bool { status == 408 || status == 429 || (status >= 500 && status < 600) }
 
-/// Half a second, then two, or what the server asked for.
+/// Half a second, then two, then five, or what the server asked for.
 priv fn pause_ms(tried: u64, wait_s: u64) -> u64 {
     if wait_s > 0 { return std.num.min(wait_s, WAIT_MAX_S) * 1_000 }
-    if tried == 1 { 500 } else { 2_000 }
+    if tried == 1 { 500 } else if tried < TRIES { 2_000 } else { 5_000 }
 }
 
 /// Sleeps in short naps, so that a player who stops the download is not kept waiting.
@@ -127,19 +130,40 @@ priv fn rest(ms: u64, tell: u64 -> bool from { tell }) needs { std.sys.Clock } f
 /// Fetches one file. `tell` hears how many bytes have arrived, starts over at 0 when a try is
 /// repeated, and stops the download by answering `false`.
 pub fn download(file: File, tell: u64 -> bool from { tell }) needs { Net, std.sys.Clock, std.sys.Fs } fails { Fault, Refused } {
+    let came = std.sync.Atomic.new(false)
+    download_among(file, came, tell)?
+}
+
+/// The same for one of many files. `came` is whether anything of any of them has arrived.
+priv fn download_among(file: File, came: std.sync.Atomic<bool>, tell: u64 -> bool from { tell }) needs { Net, std.sys.Clock, std.sys.Fs } fails { Fault, Refused } {
     let part = "${file.to}.part"
     errdefer std.sys.Fs.remove(part) ?? ()
     let dir = std.path.parent(file.to) ?? "."
     std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail .Disk }
     let tried: u64 = 1
+    // The most of it there has been, and when it last got further.
+    let most: u64 = 0
+    let moved = std.sys.Clock.now()
     loop {
+        let here: u64 = 0
         let wait_s: u64 = try {
-            attempt(file, part, tell)?
+            attempt(file, part) { got =>
+                here = got
+                if got > 0 { came.store(true, .Relaxed) }
+                tell(got)
+            }?
             break
         } catch {
             Refused { status, wait_s } => if tried < TRIES && passing(status) { wait_s } else { fail Refused { status, wait_s } }
-            Fault.Offline | Fault.Timeout | Fault.Broken if tried < TRIES => 0
-            _ => ?
+            f => {
+                if !(f is .Offline | .Timeout | .Broken) { fail f }
+                if here >= most + CHUNK {
+                    most = here
+                    moved = std.sys.Clock.now()
+                }
+                if tried >= TRIES && !(came.load(.Relaxed) && std.sys.Clock.now() - moved < LULL_NS) { fail f }
+                0
+            }
         }
         rest(pause_ms(tried, wait_s), tell)?
         tried += 1
