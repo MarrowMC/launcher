@@ -728,7 +728,8 @@ pub struct State {
     /// Whether a registry refresh is queued or out on a worker, and how many have been queued.
     priv refreshing: bool = false
     priv refresh_turn: u64 = 0
-    pub waiting: u64 = 0
+    /// Picture keys with a worker, until it answers.
+    pub waiting: Vec<str> = []
     /// Whether a print is being made.
     pub printing: bool = false
 }
@@ -790,16 +791,33 @@ priv fn rows_for(count: u64, row: f32, view: f32, over: f32 = ENTRY_H) -> ui.VLi
     ui.VList.from(count, 0, heights, [false for _ in 0..count], view, over)
 }
 
-pub fn State.open(move catalogue: Catalogue, move packs: Vec<Pack>, now: u64) -> State {
+/// Counts every category of each mod when the catalogue changes.
+pub fn State.count_kinds(mut s: State) {
+    s.kinds = [0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..s.catalogue.entries.len() {
+        if !(s.catalogue.entries[i].sort() is .Mods) { continue }
+        s.kinds[s.catalogue.entries[i].kind.place()] += 1
+        for k in s.catalogue.entries[i].also { s.kinds[k.place()] += 1 }
+    }
+}
+
+/// The host defers the first search until it knows the window size and downloaded files.
+pub fn State.open(move catalogue: Catalogue, move packs: Vec<Pack>, now: u64, defer_search: bool = false) -> State {
     let found: Vec<u64> = []
     let win = ui.WindowInfo { w: WINDOW_W, h: WINDOW_H }
     let s = State { look: look(), win, now, packs, catalogue, found, list: rows_for(0, ENTRY_H, list_height(win)), mods: rows_for(0, LINE_H, list_height(win)), racks: rows_for(0, ENTRY_H, list_height(win)), piles: rows_for(0, LINE_H, list_height(win)), menu: rows_for(0, ENTRY_H, list_height(win)) }
-    s.refind()
-    s.want(BONE.clone())
-    s.want(SMALL_BONE.clone())
+    s.count_kinds()
+    if !defer_search { s.first_results() }
     for i in 0..s.packs.len() { s.packs[i].forget_gone() }
     if !s.packs.is_empty() { s.play_pack(s.last_played()) }
     move s
+}
+
+/// Queue the visible icons before the two sizes of the launcher mark.
+pub fn State.first_results(mut s: State) {
+    s.refind()
+    s.want(BONE.clone())
+    s.want(SMALL_BONE.clone())
 }
 
 /// The pack to open on: the one played last, or the newest.
@@ -956,8 +974,9 @@ pub fn State.enter(mut s: State, to: Page) {
 
 /// Takes what the registry says now. Pages hold places in the catalogue, so each is found again.
 pub fn State.renew(mut s: State, fresh: Vec<Entry>) {
-    let was = s.catalogue.clone()
-    s.catalogue = was.renewed(fresh)
+    let next = s.catalogue.renewed(fresh)
+    let was = std.mem.replace(mut s.catalogue, move next)
+    s.count_kinds()
     s.doubt()
     let moved: Vec<Page> = []
     let kept_turns: Vec<u64> = []
@@ -1020,7 +1039,7 @@ pub fn State.want_icon(mut s: State, id: str) {
 
 /// Asks once for the rest of an entry's page.
 pub fn State.ask_about(mut s: State, entry: u64) {
-    let e = s.catalogue.entries[entry].clone()
+    let e = s.catalogue.entries[entry]
     // The registry's index says all there is about what is in Bloodstream itself.
     if is_built_in(e.id) { return }
     let name = id_of(e.id, e.pack)
@@ -1128,14 +1147,13 @@ pub fn State.open_entry(mut s: State, id: str, pack: bool) {
 pub fn State.want(mut s: State, move key: str) {
     for i in 0..s.held.len() {
         if s.held[i].key != key { continue }
-        if key.ends_with("@stage") {
-            let h = Held { key: s.held[i].key.clone(), id: s.held[i].id }
-            s.held.retain { o => o.key != key }
-            s.held.push(h)
+        if key.ends_with("@stage") && i + 1 < s.held.len() {
+            let h = s.held.remove(i) ?? return
+            s.held.push(move h)
         }
         return
     }
-    if !s.wanted.contains(key) { s.wanted.push(move key) }
+    if !s.waiting.contains(key) && !s.wanted.contains(key) { s.wanted.push(move key) }
 }
 
 /// Keeps a picture that is ready, and hands back the one it takes the place of.
@@ -1252,8 +1270,14 @@ priv fn State.want_maker(mut s: State, one: u64) {
     for entry in s.catalogue.by(s.catalogue.entries[one].author) {
         let art = s.catalogue.entries[entry].art.clone()
         if !art.is_empty() { s.want("${art}@icon") }
-        let ids = [m.id.clone() for m in s.catalogue.entries[entry].mods]
-        for at in 0..std.num.min(ids.len(), BROUGHT + 1) { s.want_icon(ids[at]) }
+        s.want_brought(entry)
+    }
+}
+
+priv fn State.want_brought(mut s: State, entry: u64) {
+    for i in 0..in_row(s.catalogue.entries[entry].mods.len(), BROUGHT) {
+        let id = s.catalogue.entries[entry].mods[i].id.clone()
+        s.want_icon(id)
     }
 }
 
@@ -1265,12 +1289,11 @@ priv fn State.want_row(mut s: State, entry: u64) {
         for a in [art, before ?? ""] { if !a.is_empty() { s.want("${a}@stage") } }
         return
     }
-    let ids = [m.id.clone() for m in s.catalogue.entries[entry].mods]
     // Its page says which older version is built for this computer. The one known here may be from
     // long before that.
     if !s.catalogue.entries[entry].pack && (s.catalogue.entries[entry].ready == .Some(false) || !s.catalogue.entries[entry].unbuilt.is_empty()) { s.ask_about(entry) }
-    s.want("${art}@icon")
-    for at in 0..std.num.min(ids.len(), BROUGHT + 1) { s.want_icon(ids[at]) }
+    if !art.is_empty() { s.want("${art}@icon") }
+    s.want_brought(entry)
 }
 
 /// Packs in the order they matter: the one played or made last comes first.
@@ -1400,12 +1423,6 @@ pub fn State.remod(mut s: State, keep: bool) {
 pub fn State.refind(mut s: State) {
     s.laid += 1
     s.catalogue.search(s.search.value, mut s.found)
-    s.kinds = [0, 0, 0, 0, 0, 0, 0, 0]
-    for i in 0..s.catalogue.entries.len() {
-        if !(s.catalogue.entries[i].sort() is .Mods) { continue }
-        s.kinds[s.catalogue.entries[i].kind.place()] += 1
-        for k in s.catalogue.entries[i].also { s.kinds[k.place()] += 1 }
-    }
     for i in 0..s.counts.len() { s.counts[i] = 0 }
     let picked: u64 = 0
     // How many of the player's own fit is known already.
@@ -1425,15 +1442,16 @@ pub fn State.refind(mut s: State) {
     // A search has the best answer first, whatever it is, unless the player asked for the newest.
     let looks = s.search.value.trim().is_empty()
     let newest = s.sort is .Mods && s.order is .Updated
-    if newest { s.found = s.by_updated() }
-    else if looks && s.sort is .Mods { s.found = s.by_name() }
+    if newest { sort_updated(mut s.found, s.catalogue) }
+    else if looks && s.sort is .Mods { sort_names(mut s.found, s.catalogue) }
     if looks && s.kind is .None && !newest { s.found = s.parts_last() }
     let late: Vec<u64> = []
     let kept: u64 = 0
     for i in 0..s.found.len() {
         let entry = s.found[i]
         let waits = looks && !(s.sort is .Shaders) && s.standing(entry) is .Waits
-        if s.fits(entry) && !waits { s.found[kept] = entry; kept += 1 } else { late.push(entry) }
+        let e = s.catalogue.entries[entry]
+        if !waits && (e.pack || e.runs_on(s.found_for)) { s.found[kept] = entry; kept += 1 } else { late.push(entry) }
     }
     for i in 0..late.len() { s.found[kept + i] = late[i] }
     // A shader is chosen by how it looks, so those that cannot be seen come after the others.
@@ -1446,21 +1464,17 @@ pub fn State.refind(mut s: State) {
 
 /// What was found, in the order of the names people read. The registry goes by ids, which can start
 /// with another letter.
-priv fn State.by_name(s: State) -> Vec<u64> {
-    let out = s.found.clone()
-    out.sort_by { (a: u64, b: u64) -> std.Ordering => s.catalogue.lines[a].cmp(s.catalogue.lines[b]) }
-    move out
+priv fn sort_names(mut out: Vec<u64>, c: Catalogue) {
+    out.sort_by { (a: u64, b: u64) -> std.Ordering => c.lines[a].cmp(c.lines[b]) }
 }
 
 /// What was found, the newest versions first. Whatever nobody has said a day of comes after, by name.
-priv fn State.by_updated(s: State) -> Vec<u64> {
-    let days = [s.catalogue.entries[i].updated_on() for i in 0..s.catalogue.entries.len()]
-    let out = s.found.clone()
+priv fn sort_updated(mut out: Vec<u64>, c: Catalogue) {
+    let days = [e.updated_on() for e in c.entries]
     out.sort_by { (a: u64, b: u64) -> std.Ordering =>
-        if days[a] == days[b] { s.catalogue.lines[a].cmp(s.catalogue.lines[b]) }
+        if days[a] == days[b] { c.lines[a].cmp(c.lines[b]) }
         else if days[a].is_empty() { .Greater } else if days[b].is_empty() { .Less } else { days[b].cmp(days[a]) }
     }
-    move out
 }
 
 /// What was found, with libraries after everything else. A mod brings the ones it needs, so nobody

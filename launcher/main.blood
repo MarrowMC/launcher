@@ -127,17 +127,13 @@ priv fn roll(mut r: ui.app.Runner<Win, Msg>, mut s: State, last: u64) -> u64 nee
 
 /// How far the page that is open is rolled, as it was drawn last. A list knows that by itself. While
 /// something lies over the page it is as it was.
-priv fn rolled_of(mut r: ui.app.Runner<Win, Msg>, s: State) -> Option<Rolled> {
+priv fn rolled_of(scene: ui.Scene<Msg>, s: State) -> Option<Rolled> {
     if s.into || s.large { return s.rolled }
     if s.win.h <= BACK_TOP { return .None }
-    let .Some(ix) = r.find_slot(.Main) else { return .None }
-    let .Some(slot) = r.take_slot(ix) else { return .None }
-    let out: Option<Rolled> = match slot.session.scene.scroll_range(RAIL_W + EDGE, s.win.h - BACK_TOP) {
-        .Some(at) => .Some(Rolled { turn: s.turn, view: at.height, most: at.most, at: slot.session.scene.scroll_of(ui.Id { bits: at.key }) })
+    match scene.scroll_range(RAIL_W + EDGE, s.win.h - BACK_TOP) {
+        .Some(at) => .Some(Rolled { turn: s.turn, view: at.height, most: at.most, at: scene.scroll_of(ui.Id { bits: at.key }) })
         .None => .None
     }
-    r.restore_slot(ix, move slot)
-    out
 }
 
 /// Draws everything at the scale that suits the window. Changing the scale also resizes the window
@@ -182,7 +178,7 @@ priv fn take_pictures(mut r: ui.app.Runner<Win, Msg>, mut s: State, ready: std.s
     loop {
         let .Ok(p) = ready.try_recv() else { break }
         took = true
-        s.waiting = if s.waiting > 0 { s.waiting - 1 } else { 0 }
+        if s.waiting.find_index({ key => key == p.key }) is .Some(i) { let _ = s.waiting.swap_remove(i) ?? "" }
         let id = ui.ImageId.none()
         if p.w > 0 { let _ = r.with_window(.Main) { mut w => id = w.upload_image(p.rgba.view_of(), p.w, p.h) } }
         if p.key.ends_with("@print") || p.key.ends_with("@live") { s.printing = false }
@@ -195,15 +191,6 @@ priv fn take_pictures(mut r: ui.app.Runner<Win, Msg>, mut s: State, ready: std.s
     r.invalidate(.Main)
 }
 
-/// What the keyboard is on now, or none while the player uses the mouse.
-priv fn focus_of(mut r: ui.app.Runner<Win, Msg>) -> ui.Id {
-    let .Some(ix) = r.find_slot(.Main) else { return ui.Id.none() }
-    let .Some(slot) = r.take_slot(ix) else { return ui.Id.none() }
-    let on = if slot.session.scene.focus_visible() { slot.session.scene.focused() } else { ui.Id.none() }
-    r.restore_slot(ix, move slot)
-    on
-}
-
 /// The part that has the keyboard, whether or not that shows.
 priv fn held_by(mut r: ui.app.Runner<Win, Msg>) -> ui.Id {
     let .Some(ix) = r.find_slot(.Main) else { return ui.Id.none() }
@@ -213,27 +200,35 @@ priv fn held_by(mut r: ui.app.Runner<Win, Msg>) -> ui.Id {
     on
 }
 
-/// Gives the pointer the shape of what it is over.
-priv fn point(mut r: ui.app.Runner<Win, Msg>, s: State) needs { ui.WindowHost } {
+/// Reads focus, scroll and hover from the same frame.
+priv fn track(mut r: ui.app.Runner<Win, Msg>, mut s: State) needs { ui.WindowHost } {
     let .Some(ix) = r.find_slot(.Main) else { return }
     let .Some(slot) = r.take_slot(ix) else { return }
     let on = slot.session.scene.hovered()
+    let focus = if slot.session.scene.focus_visible() { slot.session.scene.focused() } else { ui.Id.none() }
+    let rolled = rolled_of(slot.session.scene, s)
     r.restore_slot(ix, move slot)
-    let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(if s.is_still(on) { .Default } else { pointer_for(on, s.turn, s.card_lines()) }) } }
+    if focus != s.focus || rolled != s.rolled {
+        s.focus = focus
+        s.rolled = rolled
+        r.invalidate(.Main)
+    }
+    let cursor = if on.is_none() || s.is_still(on) { ui.PointerCursor.Default } else { pointer_for(on, s.turn, s.card_lines()) }
+    let _ = r.with_window(.Main) { mut w => { let _ = w.set_cursor(cursor) } }
 }
 
 /// Lets the oldest pictures of a kind go until at most `most` are left.
 priv fn thin(mut r: ui.app.Runner<Win, Msg>, mut s: State, kind: str, most: u64) needs { ui.WindowHost } {
     let n: u64 = 0
     for h in s.held { if h.key.ends_with(kind) { n += 1 } }
-    let kept: Vec<Held> = []
-    for h in s.held {
+    if n <= most { return }
+    s.held.retain { h =>
         if n > most && h.key.ends_with(kind) {
             let _ = r.with_window(.Main) { mut w => w.release_image(h.id) }
             n -= 1
-        } else { kept.push(Held { key: h.key.clone(), id: h.id }) }
+            false
+        } else { true }
     }
-    s.held = kept
 }
 
 /// The ways to the two long workers.
@@ -290,11 +285,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             if a.proof { return 0 }
         }
         rolled = roll(mut r, mut s, rolled)
-        let on = focus_of(mut r)
-        if on != s.focus { s.focus = on; r.invalidate(.Main) }
-        let now_rolled = rolled_of(mut r, s)
-        if now_rolled != s.rolled { s.rolled = now_rolled; r.invalidate(.Main) }
-        point(mut r, s)
+        track(mut r, mut s)
         let host = r.window_handle(.Main)
         if turns == 1 {
             s.shown = true
@@ -322,8 +313,9 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         if returned && s.page is .Browse { s.seek_made() }
         was_front = front
         if std.mem.replace(mut s.settled, false) && a.shot.is_empty() { fit(mut r, mut s) }
-        for key in s.wanted { if asks.send(Ask { key: key.clone(), dot: dots(s.scale()), host }) is .Ok(_) { s.waiting += 1 } }
-        s.wanted.clear()
+        for key in move std.mem.take(mut s.wanted) {
+            if asks.send(Ask { key: key.clone(), dot: dots(s.scale()), host }) is .Ok(_) { s.waiting.push(move key) }
+        }
         take_pictures(mut r, mut s, ready)
         for id in s.unsaved {
             for p in s.packs { if p.id == id { let _ = jobs.send(Keep { id: id.clone(), pack: .Some(p.clone()), host }) } }
@@ -384,6 +376,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 .Untold { id, pack } => s.found_out(id, pack, false)
                 .Told { entry: e, more } => {
                     s.catalogue.tell(e)
+                    s.count_kinds()
                     s.found_out(e.id, e.pack, more)
                     let page = s.page
                     if page is .Mod(entry) { s.want_mod(entry) }
@@ -472,7 +465,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             s.ask_again(s.now, front, returned)
             r.set_idle_wait_ms(if lands || hasty { LANDS_LOOK_MS } else if !fading.is_empty() { NOTICE_LOOK_MS } else if !s.reached { SILENT_LOOK_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         }
-        if !a.shot.is_empty() && s.waiting == 0 && s.away == 0 && s.out_getting == 0 { still += 1 }
+        if !a.shot.is_empty() && s.waiting.is_empty() && s.away == 0 && s.out_getting == 0 { still += 1 }
         if still == SETTLED / 2 && a.over is .Some((x, y)) { let _ = r.with_window(.Main) { w => let _ = w.post_event(ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } }
         // A headless capture has no display link, so tick hover springs until they settle.
         if still > SETTLED / 2 && still < SETTLED && a.over is .Some(_) {
@@ -509,7 +502,7 @@ pub fn main() -> u8 {
         // A process that only draws a card has no business with the player's packs.
         let none: Vec<Pack> = []
         let (packs, bad) = if a.card.is_empty() && !a.proof { read_packs(root) } else { (move none, 0u64) }
-        let s = State.open(known(art_dir(), root), move packs, now)
+        let s = State.open(known(art_dir(), root), move packs, now, true)
         s.unread = bad
         s.settings = read_settings(root)
         s.way = way_in()
@@ -531,7 +524,7 @@ pub fn main() -> u8 {
         if (a.shot.is_empty() || a.live) && !a.proof { s.queue_refresh(); s.seek_made() }
         s.win.w = a.size.w
         s.win.h = a.size.h
-        s.refind()
+        s.first_results()
         // The first frame has the keys already, and a picture of the window shows them too.
         s.framed = a.card.is_empty()
         s.lights = std.os.target() is .MacOs
