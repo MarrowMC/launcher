@@ -1,0 +1,199 @@
+/// Pure argument parsing and Windows install-path guards for the installer and uninstaller.
+/// Kept free of OS calls so every rule is tested on Windows, Linux, and macOS.
+namespace installer
+
+/// Marker written inside an installed folder so uninstall only ever removes folders we own.
+pub const MARKER_FILE: str = ".marrow-installed"
+
+/// Expected contents of `MARKER_FILE`.
+pub const MARKER_TEXT: str = "marrow-launcher\n"
+
+/// Maximum install directory length, leaving room for sibling staging folders and binaries.
+priv const DIR_LEN_MAX: u64 = 240
+
+/// What the installer binary was asked to do.
+@derive(Copy, Eq, Show) pub enum Mode { Install, Uninstall, UninstallFinish }
+
+/// Parsed command-line options for setup and uninstall.
+@derive(Eq, Show) pub struct Options {
+    pub mode: Mode = .Install
+    pub silent: bool = false
+    pub desktop_shortcut: bool = false
+    pub launch: bool = false
+    pub dir: str = ""
+    pub wait_pid: u32 = 0
+}
+
+/// Parses command-line arguments. When `exe_name` is `Uninstall.exe`, uninstall is the default.
+pub fn parse_args(args: Vec<str>, exe_name: str) -> Result<Options, str> {
+    let low_exe = std.text.ascii_lower_str(exe_name)
+    let opts = Options {
+        mode: if low_exe == "uninstall.exe" || low_exe == "uninstall" { .Uninstall } else { .Install }
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let a: view str = args[i]
+        if a == "--silent" || a == "/S" || a == "/s" {
+            opts.silent = true
+        } else if a == "--desktop-shortcut" {
+            opts.desktop_shortcut = true
+        } else if a == "--launch" {
+            opts.launch = true
+        } else if a == "--uninstall" {
+            opts.mode = .Uninstall
+        } else if a == "--dir" {
+            if i + 1 >= args.len() || args[i + 1].trim().is_empty() {
+                return .Err("Missing folder path after --dir.")
+            }
+            i += 1
+            opts.dir = args[i].clone()
+        } else if a.starts_with("--dir=") {
+            let val = a[6..].clone()
+            if val.trim().is_empty() { return .Err("Missing folder path after --dir=.") }
+            opts.dir = val
+        } else if a == "--uninstall-finish" {
+            if i + 1 >= args.len() || args[i + 1].trim().is_empty() {
+                return .Err("Missing folder path after --uninstall-finish.")
+            }
+            i += 1
+            opts.mode = .UninstallFinish
+            opts.silent = true
+            opts.dir = args[i].clone()
+        } else if a == "--wait" {
+            if i + 1 >= args.len() { return .Err("Missing process ID after --wait.") }
+            i += 1
+            let n = std.num.parse_u64(args[i]) ?? return .Err("Invalid process ID after --wait.")
+            if n > 0xffff_ffffu64 { return .Err("Invalid process ID after --wait.") }
+            opts.wait_pid = n.to_u32()
+        } else {
+            return .Err("Unknown option: ${a}")
+        }
+        i += 1
+    }
+    .Ok(move opts)
+}
+
+priv fn is_ascii_letter(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+/// Normalizes a Windows path to backslashes and strips trailing separators except on a drive root.
+pub fn normalize_win_path(raw: str) -> str {
+    let s = raw.trim().replace("/", "\\")
+    while s.len() > 3 && s.ends_with("\\") {
+        s = s[..s.len() - 1].clone()
+    }
+    if s.len() == 2 && is_ascii_letter(s.byte(0)) && s.byte(1) == ':' {
+        s.push("\\")
+    }
+    s
+}
+
+/// Whether `path` names a Windows drive root such as `C:\` or `C:`.
+pub fn is_drive_root(path: str) -> bool {
+    let s = normalize_win_path(path)
+    s.len() == 3 && is_ascii_letter(s.byte(0)) && s.byte(1) == ':' && s.byte(2) == '\\'
+}
+
+/// Whether `path` is a plain absolute local Windows directory path (`X:\...`), rejecting UNC
+/// shares, device prefixes, relative segments, control bytes, wildcards, and alternate streams.
+pub fn is_valid_local_win_dir(path: str) -> bool {
+    let s = normalize_win_path(path)
+    if s.len() < 3 || s.len() > DIR_LEN_MAX { return false }
+    if !is_ascii_letter(s.byte(0)) || s.byte(1) != ':' || s.byte(2) != '\\' { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 { return false }
+        if i > 1 && b == ':' { return false }
+        for bad in std.bytes.of_str("\"*<>?|") { if b == bad { return false } }
+    }
+    if s.len() == 3 { return true }
+    let rest = s[3..].clone()
+    for part in rest.split("\\") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+        if part.ends_with(".") || part.ends_with(" ") { return false }
+    }
+    true
+}
+
+/// Whether `child` equals `parent` or sits inside it, comparing Windows paths case-insensitively.
+pub fn is_inside_win(child: str, parent: str) -> bool {
+    let c = std.text.ascii_lower_str(normalize_win_path(child))
+    let p = std.text.ascii_lower_str(normalize_win_path(parent))
+    if c.is_empty() || p.is_empty() || c.len() < p.len() { return false }
+    if !c.starts_with(p) { return false }
+    if c.len() == p.len() { return true }
+    p.ends_with("\\") || c.byte(p.len()) == '\\'
+}
+
+/// Whether `dir` must be refused as an install or uninstall target.
+/// `exact` holds folders refused when matched directly (such as `TEMP` or `Downloads`).
+/// `trees` holds folders refused both directly and for any subfolder (such as `Windows` or `MARROW_HOME`).
+pub fn is_protected_dir(dir: str, exact: Vec<str>, trees: Vec<str>) -> bool {
+    if !is_valid_local_win_dir(dir) || is_drive_root(dir) { return true }
+    let norm = std.text.ascii_lower_str(normalize_win_path(dir))
+    for item in exact {
+        if item.trim().is_empty() { continue }
+        if norm == std.text.ascii_lower_str(normalize_win_path(item)) { return true }
+    }
+    for root in trees {
+        if root.trim().is_empty() { continue }
+        if is_inside_win(norm, root) { return true }
+    }
+    false
+}
+
+/// Returns the parent directory of a normalized local Windows path, or `.None` for a drive root.
+pub fn win_parent(dir: str) -> Option<str> {
+    let s = normalize_win_path(dir)
+    if s.len() <= 3 { return .None }
+    let cut: u64 = s.len()
+    while cut > 0 {
+        cut -= 1
+        if s.byte(cut) == '\\' {
+            if cut == 2 { return .Some(s[..3].clone()) }
+            return .Some(s[..cut].clone())
+        }
+    }
+    .None
+}
+
+/// Returns the final component of a Windows path.
+pub fn win_file_name(path: str) -> str {
+    let s = normalize_win_path(path)
+    let cut: u64 = s.len()
+    while cut > 0 {
+        cut -= 1
+        if s.byte(cut) == '\\' { return s[cut + 1..].clone() }
+    }
+    s
+}
+
+/// Joins a Windows directory and a single child name with one backslash.
+pub fn win_join(parent: str, name: str) -> str {
+    let p = normalize_win_path(parent)
+    if p.ends_with("\\") { "${p}${name}" } else { "${p}\\${name}" }
+}
+
+/// Builds the `HKCU\Software\Classes\marrow\shell\open\command` value matching `launcher/site_links.blood`.
+pub fn scheme_command(dir: str) -> Option<str> {
+    if !is_valid_local_win_dir(dir) || is_drive_root(dir) { return .None }
+    let exe = win_join(dir, "Marrow.exe")
+    if exe.contains("%") || exe.contains("\"") { return .None }
+    .Some("\"${exe}\" -- \"%1\"")
+}
+
+/// Whether the contents of `.marrow-installed` identify a Marrow Launcher installation.
+pub fn is_valid_marker(text: str) -> bool {
+    text.trim() == "marrow-launcher"
+}
+
+/// Whether an existing folder with these top-level entry names may be replaced during install.
+pub fn can_replace_entries(names: Vec<str>) -> bool {
+    if names.is_empty() { return true }
+    for n in names {
+        let low = std.text.ascii_lower_str(n)
+        if low == "marrow.exe" || low == MARKER_FILE { return true }
+    }
+    false
+}

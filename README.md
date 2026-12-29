@@ -49,6 +49,7 @@ gets Marrow's own tools, and never installs the other two. Playing mods from the
 | Folder | What it is |
 | --- | --- |
 | `launcher/` | The app: its window, its state, and the workers behind it |
+| `installer/` | The per-user Windows installer and uninstaller |
 | `packages/net` | HTTPS and downloads, through each system's own library |
 | `packages/store` | Mods from the registry: planning, fetching, checking and locking them |
 | `packages/account` | Microsoft sign-in, and secrets kept by the system |
@@ -66,6 +67,7 @@ The app may use any package. No package uses the app.
 
 - `packages/net/native`: C, for WinHTTP and libcurl.
 - `launcher/native`: C, for the launcher's own title bar on Windows and Linux.
+- `installer/native`: C and an application manifest, for the Windows installer's native task dialogs, shortcuts, registry entries and embedded resources.
 - `packages/account/native`: C and Objective-C, for each system's keychain.
 - `scripts/*.ps1`: PowerShell, for building, packing and capturing on Windows.
 - `scripts/*.sh`: Bash, for building and packing on Linux and macOS. They use Python 3 for archives and the icon.

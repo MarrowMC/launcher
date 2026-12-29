@@ -1,0 +1,127 @@
+namespace installer
+
+priv fn sample_exact() -> Vec<str> {
+    [
+        "C:\\Users",
+        "C:\\Users\\user",
+        "C:\\Users\\user\\AppData\\Local",
+        "C:\\Users\\user\\AppData\\Local\\Programs",
+        "C:\\Users\\user\\AppData\\Roaming",
+        "C:\\Users\\user\\Desktop",
+        "C:\\Users\\user\\Documents",
+        "C:\\Users\\user\\Downloads",
+        "C:\\Users\\user\\AppData\\Local\\Temp",
+        "C:\\Program Files",
+        "C:\\Program Files (x86)",
+    ]
+}
+
+priv fn sample_trees() -> Vec<str> {
+    [
+        "C:\\Windows",
+        "C:\\Users\\user\\AppData\\Local\\marrow",
+        "C:\\Users\\user\\.marrow",
+        "D:\\custom-marrow-home",
+    ]
+}
+
+test "parse_args handles install, uninstall, and errors" {
+    let .Ok(def) = parse_args([], "marrow-launcher-0.0.2-windows-x86_64-setup.exe") else { assert false; return }
+    assert def.mode is .Install && !def.silent && !def.desktop_shortcut && !def.launch && def.dir.is_empty()
+
+    let .Ok(by_name) = parse_args([], "Uninstall.exe") else { assert false; return }
+    assert by_name.mode is .Uninstall && !by_name.silent
+
+    let .Ok(full) = parse_args(["--silent", "--desktop-shortcut", "--launch", "--dir", "C:\\tmp\\app"], "setup.exe") else { assert false; return }
+    assert full.mode is .Install && full.silent && full.desktop_shortcut && full.launch && full.dir == "C:\\tmp\\app"
+
+    let .Ok(slash_s) = parse_args(["/S", "--dir=D:\\Games\\Marrow"], "setup.exe") else { assert false; return }
+    assert slash_s.silent && slash_s.dir == "D:\\Games\\Marrow"
+
+    let .Ok(fin) = parse_args(["--uninstall-finish", "C:\\tmp\\app", "--wait", "4242"], "Uninstall.exe") else { assert false; return }
+    assert fin.mode is .UninstallFinish && fin.silent && fin.dir == "C:\\tmp\\app" && fin.wait_pid == 4242
+
+    assert parse_args(["--dir"], "setup.exe") is .Err(_)
+    assert parse_args(["--dir="], "setup.exe") is .Err(_)
+    assert parse_args(["--wait", "abc"], "setup.exe") is .Err(_)
+    assert parse_args(["--bogus"], "setup.exe") is .Err(_)
+}
+
+test "protected folders and invalid paths are refused" {
+    let exact = sample_exact()
+    let trees = sample_trees()
+    let refused = [
+        "",
+        "relative\\Marrow",
+        "\\\\server\\share\\Marrow",
+        "\\\\?\\C:\\Marrow",
+        "C:",
+        "C:\\",
+        "d:/",
+        "C:\\Windows",
+        "c:\\windows\\System32",
+        "C:\\Program Files",
+        "C:\\Program Files (x86)\\",
+        "C:\\Users",
+        "C:\\Users\\user",
+        "C:\\Users\\user\\AppData\\Local",
+        "C:\\Users\\user\\AppData\\Local\\Programs",
+        "c:/users/user/appdata/local/programs/",
+        "C:\\Users\\user\\AppData\\Roaming",
+        "C:\\Users\\user\\Desktop",
+        "C:\\Users\\user\\Documents",
+        "C:\\Users\\user\\Downloads",
+        "C:\\Users\\user\\AppData\\Local\\Temp",
+        "C:\\Users\\user\\AppData\\Local\\marrow",
+        "C:\\Users\\user\\AppData\\Local\\marrow\\packs",
+        "C:\\Users\\user\\.marrow",
+        "D:\\custom-marrow-home",
+        "D:\\custom-marrow-home\\worlds",
+        "C:\\tmp\\..\\Marrow",
+        "C:\\tmp\\Marrow:stream",
+        "C:\\tmp\\Marrow*",
+    ]
+    for p in refused {
+        assert is_protected_dir(p, exact, trees)
+    }
+
+    let allowed = [
+        "C:\\Users\\user\\AppData\\Local\\Programs\\Marrow",
+        "C:\\Users\\user\\AppData\\Local\\Temp\\inst-try",
+        "C:\\Users\\user\\Downloads\\Marrow",
+        "C:\\tmp\\marrow-inst-test\\app",
+        "D:\\Marrow",
+    ]
+    for p in allowed {
+        assert !is_protected_dir(p, exact, trees)
+    }
+}
+
+test "path helpers, scheme command, marker, and replace guard" {
+    assert normalize_win_path("  c:/tmp/app/// ") == "c:\\tmp\\app"
+    assert normalize_win_path("C:/") == "C:\\"
+    assert win_parent("C:\\") is .None
+    assert win_parent("C:\\Marrow") == .Some("C:\\")
+    assert win_parent("C:\\tmp\\app") == .Some("C:\\tmp")
+    assert win_join("C:\\", "Marrow.exe") == "C:\\Marrow.exe"
+    assert win_join("C:\\tmp\\app", "Marrow.exe") == "C:\\tmp\\app\\Marrow.exe"
+    assert win_file_name("C:\\tmp\\app\\Uninstall.exe") == "Uninstall.exe"
+
+    assert is_inside_win("C:\\tmp\\app\\Uninstall.exe", "c:\\tmp\\app")
+    assert is_inside_win("C:\\tmp\\app", "C:\\tmp\\app\\")
+    assert !is_inside_win("C:\\tmp\\app2\\Marrow.exe", "C:\\tmp\\app")
+
+    assert scheme_command("C:\\Users\\user\\AppData\\Local\\Programs\\Marrow") == .Some("\"C:\\Users\\user\\AppData\\Local\\Programs\\Marrow\\Marrow.exe\" -- \"%1\"")
+    assert scheme_command("C:\\tmp\\100%\\Marrow") is .None
+    assert scheme_command("C:\\") is .None
+
+    assert is_valid_marker("marrow-launcher\n")
+    assert is_valid_marker("marrow-launcher\r\n")
+    assert !is_valid_marker("")
+    assert !is_valid_marker("other-app\n")
+
+    assert can_replace_entries([])
+    assert can_replace_entries(["Marrow.exe", "art"])
+    assert can_replace_entries([".marrow-installed", "Uninstall.exe"])
+    assert !can_replace_entries(["notes.txt", "photos"])
+}
