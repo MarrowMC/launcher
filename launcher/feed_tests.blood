@@ -153,3 +153,97 @@ test "a pack stays at the version anybody can play until the mods of its next on
     if duo_page(true) is .Some(e) { still.tell(e) }
     assert still.entries[0].version() == "0.0.8" && still.entries[0].ready == .Some(false)
 }
+
+test "per-shot comparisons, ids, labels, and about_blocks follow trusted rules and stay additive" {
+    let a = "https://raw.githubusercontent.com/somebody/glow/v1.0.0/media/a.webp"
+    let ab = "https://raw.githubusercontent.com/somebody/glow/v1.0.0/media/a-before.png"
+    let b = "https://marrowmc.com/media/bs-v2-solstice.webp"
+    let top = "https://marrowmc.com/media/standalone-sunset-vanilla.webp"
+    let json = "{\"schema\":1,\"mc\":\"26.4.1\",\"mods\":[{\"id\":\"glow\",\"name\":\"Glow\",\"summary\":\"Soft light.\",\"before\":\"${top}\",\"about\":[\"Fallback.\"],\"shots\":[{\"id\":\"sunset-1\",\"art\":\"${a}\",\"title\":\"Sunset\",\"same_spot\":true,\"before\":\"${ab}\",\"before_label\":\"Vanilla\",\"after_label\":\"Glow\"},{\"id\":\"sunset-1\",\"art\":\"${b}\",\"title\":\"Dup id\",\"same_spot\":true,\"before\":\"https://evil.example/x.png\",\"before_label\":\"Bad\\nLabel\",\"after_label\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"},{\"id\":\"BadId\",\"art\":\"${a}\",\"title\":\"Plain\"}],\"about_blocks\":[\"Soft light.\",\"First paragraph.\",{\"shot\":\"sunset-1\"},{\"shot\":\"missing\"},42,{\"other\":\"x\"},\"Closing.\"]}]}"
+    let feed = read_feed(json)?
+    let entries = feed.entries()
+    assert entries.len() == 1
+    let e = entries[0].clone()
+    assert e.before == .Some("vanilla")
+    assert e.shots.len() == 3
+    // First shot keeps its valid id, per-shot before (precedence over top-level), and custom labels.
+    assert e.shots[0].id == "sunset-1"
+    assert e.shot_before(0) == .Some(far_art(ab))
+    assert e.shots[0].labels() == ("Vanilla", "Glow")
+    // Second shot drops duplicate id, untrusted per-shot before (falling back to same_spot top-level), and invalid labels.
+    assert e.shots[1].id.is_empty()
+    assert e.shots[1].art == "bs-v2-solstice"
+    assert e.shot_before(1) == .Some("vanilla")
+    assert e.shots[1].labels() == ("Without", "With")
+    // Third shot drops invalid id and has no before.
+    assert e.shots[2].id.is_empty() && e.shot_before(2) is .None
+    // about_blocks skips duplicate summary, dangling shot ref, and malformed values.
+    assert e.about_blocks == [AboutBlock.Text("First paragraph."), AboutBlock.Shot("sunset-1"), AboutBlock.Text("Closing.")]
+    assert e.about == ["Fallback."]
+
+    // A cover-only index update keeps about_blocks and 1-shot metadata from a loaded detail page.
+    let one = Entry {
+        id: "one", name: "One", kind: .Visuals, author: "A", summary: "S"
+        art: far_art(a)
+        shots: [Shot { id: "hero", art: far_art(a), title: "Hero", before: far_art(ab), before_label: "Off", after_label: "On" }]
+        about_blocks: [.Text("See it."), .Shot("hero")]
+        games: [GAME_LATEST]
+    }
+    let idx_listed = Listed { id: "one", name: "One", summary: "S", cover: .Some(a.clone()) }
+    let .Some(idx_e) = idx_listed.entry(GAME_LATEST, false) else { assert false; return }
+    let merged = idx_e.over(one)
+    assert merged.shots.len() == 1 && merged.shots[0].id == "hero" && merged.shots[0].before == far_art(ab)
+    assert merged.about_blocks.len() == 2
+}
+
+test "gallery tab hides with zero shots, tracks splits per shot, and opens chosen shot large" {
+    let s = State.open(sample(), [], 1_000_000)
+    let at = s.catalogue.find("bloodstream") ?? 99
+    s.catalogue.entries[at].shots = [
+        Shot { id: "day", art: "dusk", title: "Day", before: "vanilla", before_label: "Off", after_label: "On" },
+        Shot { id: "night", art: "amber", title: "Night", before: "violet", before_label: "Dark", after_label: "Lit" },
+    ]
+    s.catalogue.entries[at].about_blocks = [.Text("Compare day and night."), .Shot("day"), .Shot("night")]
+    s.go(.Mod(at))
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Inline shots in Description request their stage images including per-shot before.
+    assert s.wanted.contains("dusk@stage") && s.wanted.contains("vanilla@stage")
+    assert s.wanted.contains("amber@stage") && s.wanted.contains("violet@stage")
+
+    // Each comparison tracks its own divider position independently.
+    update(mut s, .Split { entry: at, shot: 0, at: 0.25 }, mut cmds)
+    update(mut s, .Split { entry: at, shot: 1, at: 0.8 }, mut cmds)
+    assert std.f32.abs(s.split("bloodstream") - 0.25) < 0.001
+    assert std.f32.abs(s.split_at("bloodstream", 1) - 0.8) < 0.001
+
+    // Gallery tab is visible, switches cleanly, requests @card images (including per-shot before), and renders tiles.
+    let w = ui.Scene.open<Msg>(2048, WINDOW_W, 1200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let story = page_id().child("about").child(turn_key("mod", s.turn)).child("body").child("story")
+    assert w.rect_of(story.child("parts").child("gallery")) is .Some(_)
+    assert w.rect_of(story.child("about").child("media").index(1).child("compare")) is .Some(_)
+    assert pointer_for(story.child("about").child("media").index(2).child("compare"), s.turn, s.card_lines()) is .ResizeEW
+
+    update(mut s, .ShowPart(.Gallery), mut cmds)
+    assert part_of(s, s.catalogue.entries[at]) is .Gallery
+    assert s.wanted.contains("violet@card") && s.wanted.contains("vanilla@card")
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    let tile1 = story.child("gallery").child("row").index(0).child("item").index(1).child("compare")
+    assert w.rect_of(tile1) is .Some(_)
+    assert pointer_for(tile1, s.turn, s.card_lines()) is .ResizeEW
+
+    // Opening shot 1 from the gallery selects it and opens the full-window view.
+    update(mut s, .OpenShot(1), mut cmds)
+    assert s.shot == 1 && s.large
+
+    // A mod with zero shots hides the Gallery tab and falls back to Description.
+    s.large = false
+    s.catalogue.entries[at].shots = []
+    assert part_of(s, s.catalogue.entries[at]) is .Description
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, paint)
+    assert w.rect_of(story.child("parts").child("gallery")) is .None
+}

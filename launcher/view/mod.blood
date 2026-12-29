@@ -46,13 +46,13 @@ priv fn grip(mut v: ui.View<Msg>, k: Kit) {
 
 /// The game without something to the left of a line, and with it to the right. The line follows the
 /// pointer anywhere on the picture, and the arrow keys once the keyboard is there.
-priv fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: str, names: (str, str), size: ui.Size, grows: bool, k: Kit) {
-    let at = s.split(s.catalogue.entries[entry].id)
+priv fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: str, names: (str, str), size: ui.Size, grows: bool, k: Kit, shot: u64 = 0, use_as: str = "@stage", open_at: Option<u64> = .None) {
+    let at = s.split_at(s.catalogue.entries[entry].id, shot)
     let x = std.f32.floor(size.w * at)
     let st = focal(mut v, v.scope_id().child("compare"), ui.Style { radius: R_KEY, clip_children: true })
     v.stack("compare", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: st }) { mut v =>
-        pictured(mut v, "with", size, s.image(after, "@stage"))
-        v.col("cut", ui.Box { w: .Fixed(x), h: .Fill, style: k.clip }) { mut v => pictured(mut v, "without", size, s.image(before, "@stage")) }
+        pictured(mut v, "with", size, s.image(after, use_as))
+        v.col("cut", ui.Box { w: .Fixed(x), h: .Fill, style: k.clip }) { mut v => pictured(mut v, "without", size, s.image(before, use_as)) }
         v.row("line", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.spacer("left", .Fixed(std.num.max(x - 2.0, 0.0)), .Fixed(1.0))
             vessel(mut v, "vessel", k, size.h)
@@ -68,11 +68,11 @@ priv fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: s
             v.spacer("left", .Fixed(std.num.clamp(x - GRIP_W / 2.0, 0.0, std.num.max(size.w - GRIP_W, 0.0))), .Fixed(1.0))
             grip(mut v, k)
         }
-        if grows { corner(mut v, true, k) }
+        if grows { corner(mut v, true, k, open_at) }
     }
-    v.on_drag { e => .Some(.Split { entry, at: e.ratio_x() }) }
-    v.on_key(.Left, ui.Mods {}, .Split { entry, at: at - NUDGE })
-    v.on_key(.Right, ui.Mods {}, .Split { entry, at: at + NUDGE })
+    v.on_drag { e => .Some(.Split { entry, shot, at: e.ratio_x() }) }
+    v.on_key(.Left, ui.Mods {}, .Split { entry, shot, at: at - NUDGE })
+    v.on_key(.Right, ui.Mods {}, .Split { entry, shot, at: at + NUDGE })
     v.describe(0u8, "${(at * 100.0 + 0.5).to_u64()}%")
     heed(mut v, k.focus, v.scope_id().child("compare"))
 }
@@ -80,23 +80,27 @@ priv fn compare(mut v: ui.View<Msg>, s: State, entry: u64, before: str, after: s
 /// About as wide as a plate with these words, and the edge beside it.
 priv fn plate_room(words: str) -> f32 { 38.0 + 7.5 * words.len().to_f32() }
 
-/// The capture being looked at. Where it `grows`, a press on it or its corner shows it large.
-priv fn shown(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, size: ui.Size, grows: bool, k: Kit) {
-    let shot = e.shots[s.shot]
-    let before: Option<str> = if shot.same_spot { e.before.clone() } else { .None }
-    match before {
-        .Some(art) => compare(mut v, s, entry, art, shot.art, ("Without", "With"), size, grows, k)
+/// Capture `i` of `e`. Where it `grows`, a press on it or its corner shows it large.
+priv fn shown_at(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, i: u64, size: ui.Size, grows: bool, k: Kit, use_as: str = "@stage", open_at: Option<u64> = .None) {
+    let shot = e.shots[i]
+    match e.shot_before(i) {
+        .Some(art) => compare(mut v, s, entry, art, shot.art, shot.labels(), size, grows, k, i, use_as, open_at)
         .None => if grows {
             let st = focal(mut v, v.scope_id().child("whole"), ui.Style { radius: R_KEY })
             v.stack("whole", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: st }) { mut v =>
-                v.on_click(.Large)
-                pictured(mut v, "picture", size, s.image(shot.art, "@stage"))
+                v.on_click(match open_at { .Some(ix) => .OpenShot(ix), .None => .Large })
+                pictured(mut v, "picture", size, s.image(shot.art, use_as))
                 corner(mut v, false, k)
             }
             v.describe(0u8, "Show it larger")
             heed(mut v, k.focus, v.scope_id().child("whole"))
-        } else { pictured(mut v, "picture", size, s.image(shot.art, "@stage")) }
+        } else { pictured(mut v, "picture", size, s.image(shot.art, use_as)) }
     }
+}
+
+/// The capture being looked at. Where it `grows`, a press on it or its corner shows it large.
+priv fn shown(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, size: ui.Size, grows: bool, k: Kit) {
+    shown_at(mut v, s, entry, e, s.shot, size, grows, k)
 }
 
 /// How wide each capture under the large one is, and how many stand there at a time. When that is
@@ -272,12 +276,66 @@ priv fn short_list(mut v: ui.View<Msg>, s: State, key: str, label: str, all: Vec
     }
 }
 
+priv const GALLERY_GAP: f32 = 16.0
+priv const GALLERY_TWO_COL_W: f32 = 520.0
+
+/// How many captures stand side by side in the Gallery tab.
+priv fn gallery_cols(win: ui.WindowInfo) -> u64 { if story_w(win) >= GALLERY_TWO_COL_W { 2 } else { 1 } }
+
+/// Every capture on a mod's page, including split-pane comparisons, with captions.
+priv fn gallery(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
+    let w = story_w(s.win)
+    let cols = gallery_cols(s.win)
+    let cw = std.num.max(1.0, std.f32.floor((w - GALLERY_GAP * (cols - 1).to_f32()) / cols.to_f32()))
+    let size = ui.Size { w: cw, h: std.f32.floor(cw * 0.5625) }
+    let rows = (e.shots.len() + cols - 1) / cols
+    v.col("gallery", ui.Box { gap: GALLERY_GAP }) { mut v =>
+        for r in 0..rows {
+            let first = r * cols
+            let end = std.num.min(first + cols, e.shots.len())
+            v.row_at("row", r, ui.Box { gap: GALLERY_GAP }) { mut v =>
+                for i in first..end {
+                    v.col_at("item", i, ui.Box { w: .Fixed(cw), gap: 8.0 }) { mut v =>
+                        shown_at(mut v, s, entry, e, i, size, true, k, "@card", .Some(i))
+                        if !e.shots[i].title.is_empty() { v.text("title", e.shots[i].title, k.small) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// `whole` puts its summary first, for when the head had no room for all of it.
 priv fn about_words(mut v: ui.View<Msg>, e: Entry, k: Kit, whole: bool = false) {
     v.col("about", ui.Box { gap: 14.0, max_w: PROSE_W }) { mut v =>
         if whole { v.text("summary", e.summary, k.body) }
         for i in 0..e.about.len() {
             v.row_at("part", i, ui.Box {}) { mut v => v.text("words", e.about[i], if i == 0 { k.body } else { k.soft }) }
+        }
+    }
+}
+
+/// Structured description interleaving plain-text paragraphs with referenced gallery shots.
+priv fn about_blocks_view(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit, whole: bool) {
+    let mw = std.num.max(1.0, std.f32.floor(std.num.min(story_w(s.win), PROSE_W)))
+    let size = ui.Size { w: mw, h: std.f32.floor(mw * 0.5625) }
+    v.col("about", ui.Box { gap: 16.0, max_w: PROSE_W }) { mut v =>
+        if whole { v.text("summary", e.summary, k.body) }
+        let first_text = true
+        for i in 0..e.about_blocks.len() {
+            match e.about_blocks[i] {
+                .Text(p) => {
+                    let ink = if first_text { k.body } else { k.soft }
+                    first_text = false
+                    v.row_at("part", i, ui.Box {}) { mut v => v.text("words", p, ink) }
+                }
+                .Shot(id) => if e.shot_at(id) is .Some(si) {
+                    v.col_at("media", i, ui.Box { gap: 8.0 }) { mut v =>
+                        shown_at(mut v, s, entry, e, si, size, true, k, "@stage", .Some(si))
+                        if !e.shots[si].title.is_empty() { v.text("title", e.shots[si].title, k.small) }
+                    }
+                }
+            }
         }
     }
 }
@@ -295,6 +353,7 @@ priv fn held_in(s: State, e: Entry) -> Vec<u64> { if e.pack { [] } else { s.cata
 /// The part of the page that is open. One that has nothing to show is not.
 priv fn part_of(s: State, e: Entry) -> ModTab {
     match s.part {
+        .Gallery if !e.shots.is_empty() => .Gallery
         .Versions if !e.releases.is_empty() => .Versions
         .Relations if !brings(s, e).is_empty() || !held_in(s, e).is_empty() => .Relations
         _ => .Description
@@ -307,17 +366,19 @@ priv fn parts(mut v: ui.View<Msg>, s: State, e: Entry, k: Kit) {
     let related = brings(s, e).len() + held_in(s, e).len()
     v.row("parts", ui.Box { h: .Fixed(TABS_H), gap: 24.0 }) { mut v =>
         tab(mut v, "description", "Description", on is .Description, k, .ShowPart(.Description))
+        if !e.shots.is_empty() { tab(mut v, "gallery", "Gallery ${e.shots.len()}", on is .Gallery, k, .ShowPart(.Gallery)) }
         if !e.releases.is_empty() { tab(mut v, "versions", "Versions ${e.releases.len()}", on is .Versions, k, .ShowPart(.Versions)) }
         if related > 0 { tab(mut v, "relations", "Relations ${related}", on is .Relations, k, .ShowPart(.Relations)) }
     }
 }
 
-/// The page's main column: how it looks and what it is, its versions, or what goes with it.
+/// The page's main column: how it looks and what it is, its gallery, its versions, or what goes with it.
 priv fn story(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
     if is_shader(e.id) { shader_story(mut v, s, entry, e, k); return }
     v.col("story", ui.Box { gap: 34.0 }) { mut v =>
         parts(mut v, s, e, k)
         match part_of(s, e) {
+            .Gallery => gallery(mut v, s, entry, e, k)
             .Versions => if e.pack { releases(mut v, e, k) } else { release_keys(mut v, s, entry, e, k) }
             .Relations => {
                 let brought = brings(s, e)
@@ -329,7 +390,8 @@ priv fn story(mut v: ui.View<Msg>, s: State, entry: u64, e: Entry, k: Kit) {
                 if !e.shots.is_empty() { stage(mut v, s, entry, e, k) }
                 if e.pack { contents(mut v, s, e, k) }
                 let rest = cut_short(s, e)
-                if rest || !e.about.is_empty() { about_words(mut v, e, k, rest) }
+                if !e.about_blocks.is_empty() { about_blocks_view(mut v, s, entry, e, k, rest) }
+                else if rest || !e.about.is_empty() { about_words(mut v, e, k, rest) }
                 if !e.does.is_empty() { does(mut v, e, k) }
                 if !e.presses.is_empty() { presses(mut v, e, k) }
             }

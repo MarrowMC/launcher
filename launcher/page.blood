@@ -8,7 +8,42 @@ namespace launcher
 /// A capture: a name in `art/`, or what `far_art` calls a maker's own. `same_spot` says it was taken
 /// where the mod's `before` was, so the two can be laid over each other.
 @derive(std.Json)
-pub struct Shot { pub art: str, pub title: str = "", pub same_spot: bool = false }
+pub struct Shot {
+    pub art: str
+    pub title: str = ""
+    pub same_spot: bool = false
+    /// Optional unique per-mod slug referenced by `about_blocks`.
+    pub id: str = ""
+    /// Optional per-shot comparison image; takes precedence over the entry's top-level `before`.
+    pub before: str = ""
+    /// Optional label for the left (before) side of a comparison; defaults to `Without`.
+    pub before_label: str = ""
+    /// Optional label for the right (after) side of a comparison; defaults to `With`.
+    pub after_label: str = ""
+}
+
+/// One block in a mod's structured description: plain prose or a reference to a declared shot `id`.
+@derive(Eq, Show)
+pub enum AboutBlock { Text(str), Shot(str) }
+
+/// Whether `text` is a valid per-mod shot slug (`^[a-z0-9][a-z0-9_-]{0,47}$`).
+pub fn is_shot_id(text: str) -> bool {
+    if text.is_empty() || text.len() > SHOT_ID_MAX { return false }
+    let first = text.byte(0)
+    if !(first >= 'a' && first <= 'z') && !(first >= '0' && first <= '9') { return false }
+    for i in 1..text.len() {
+        let b = text.byte(i)
+        if !(b >= 'a' && b <= 'z') && !(b >= '0' && b <= '9') && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+/// Labels shown on the left and right sides of a shot's split-pane comparison.
+pub fn Shot.labels(s: Shot) -> (str, str) {
+    let left = if s.before_label.is_empty() { "Without".clone() } else { s.before_label.clone() }
+    let right = if s.after_label.is_empty() { "With".clone() } else { s.after_label.clone() }
+    (left, right)
+}
 
 @derive(std.Json)
 pub struct Press { pub key: str, pub does: str }
@@ -25,6 +60,10 @@ priv const POINT_MAX: u64 = 110
 priv const KEY_MAX: u64 = 16
 /// Each is a file of its own to fetch as soon as the page opens.
 priv const PAGE_SHOTS_MAX: u64 = 12
+priv const SHOT_ID_MAX: u64 = 48
+priv const SHOT_LABEL_MAX: u64 = 32
+priv const SHOT_TITLE_MAX: u64 = 160
+priv const PAGE_BLOCKS_MAX: u64 = 24
 
 priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 

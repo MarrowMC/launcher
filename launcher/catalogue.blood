@@ -30,7 +30,7 @@ pub fn Sort.place(s: Sort) -> u64 { match s { .Mods => 0, .Packs => 1, .Shaders 
 @derive(Copy, Eq, Show) pub enum Order { Name, Updated }
 
 /// Which part of a mod's page is open.
-@derive(Copy, Eq, Show) pub enum ModTab { Description, Versions, Relations }
+@derive(Copy, Eq, Show) pub enum ModTab { Description, Gallery, Versions, Relations }
 
 /// A mod, a pack someone published, or a shader.
 pub struct Entry {
@@ -46,6 +46,8 @@ pub struct Entry {
     pub official: bool = false
     pub summary: str
     pub about: Vec<str> = []
+    /// Optional structured description blocks interleaving prose and `shots` references by `id`.
+    pub about_blocks: Vec<AboutBlock> = []
     /// Newest first. Empty until its maker puts one out.
     pub releases: Vec<Release> = []
     pub latest: str = ""
@@ -87,6 +89,24 @@ pub struct Entry {
 }
 
 pub fn Entry.runs_on(e: Entry, game: str) -> bool { e.games.contains(game) }
+
+/// The comparison `before` picture for shot `i`, preferring a per-shot `before` over top-level `before` + `same_spot`.
+pub fn Entry.shot_before(e: Entry, i: u64) -> Option<str> {
+    if i >= e.shots.len() { return .None }
+    let shot = e.shots[i]
+    if !shot.before.is_empty() { return .Some(shot.before.clone()) }
+    if shot.same_spot { e.before.clone() } else { .None }
+}
+
+/// Index of the shot with slug `id`, or nothing when absent.
+pub fn Entry.shot_at(e: Entry, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in 0..e.shots.len() { if e.shots[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Key in `State.splits` for one comparison. Shot 0 keeps the bare entry id for shaders and single-stage callers.
+pub fn split_key(id: str, shot: u64 = 0) -> str { if shot == 0 { id.clone() } else { "${id}#${shot}" } }
 
 /// Whether it is for this, mostly or besides.
 pub fn Entry.is_of(e: Entry, kind: Kind) -> bool { e.kind == kind || e.also.contains(kind) }

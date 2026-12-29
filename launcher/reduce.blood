@@ -994,7 +994,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.refind()
             s.attend(mut cmds, .Search)
         }
-        .ShowPart(part) => s.part = part
+        .ShowPart(part) => {
+            s.part = part
+            if part is .Gallery && s.page is .Mod(entry) { s.want_gallery(entry) }
+        }
         .OnlyHere => {
             s.settle_news()
             s.only_here = !s.only_here
@@ -1156,7 +1159,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TurnShot(by) => s.turn_shot(by)
         .Strip(by) => s.turn_strip(by)
         .Large => s.large = !s.large && s.pictured() is .Some(_)
-        .Split { entry, at } => if entry < s.catalogue.entries.len() { s.splits.insert(s.catalogue.entries[entry].id.clone(), ui.clamp01(at)) }
+        .OpenShot(i) => { s.show_shot(i); s.large = s.pictured() is .Some(_) }
+        .Split { entry, shot, at } => if entry < s.catalogue.entries.len() { s.splits.insert(split_key(s.catalogue.entries[entry].id, shot), ui.clamp01(at)) }
         .ListPowers => s.powers = !s.powers
         // On the page of the account it stands where the key was that has just been pressed.
         .Visit(url) => if !(s.hasty && s.page is .Account) { s.errands.push(.Visit(move url)) }
