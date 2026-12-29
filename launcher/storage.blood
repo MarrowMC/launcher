@@ -415,12 +415,14 @@ priv fn commit_pointer(to: str, def_home: str, app_dir: str, windows: bool) -> b
     let app_state: Option<bool> = if app_ptr.is_empty() { .Some(false) } else { pointer_exists(app_ptr) }
 
     if !def_clean.is_empty() && same_storage_path(to, def_clean, windows) {
-        // Remove the install-local pointer first so a read-only app folder fails before we drop
-        // `storage.json` and never leaves `.marrow-home` pointing at the old folder.
-        let .Some(has_app) = app_state else { return false }
-        if has_app && !remove_pointer(app_ptr) { return false }
-        let .Some(has_def) = pointer_exists(ptr_path) else { return false }
-        if has_def && !remove_pointer(ptr_path) { return false }
+        // A file that was removed can be back after a power cut, and point at the old folder, which
+        // is empty by then. So `storage.json` names the default folder first, safely on the disk.
+        let has_app = app_state != .Some(false)
+        if !has_app && pointer_exists(ptr_path) == .Some(false) { return true }
+        if !write_storage_json(def_clean, def_clean) { return false }
+        // Beside a pointer of the installer it stays, as it goes before that one, should it come
+        // back or not let itself be removed.
+        let _ = remove_pointer(if has_app { app_ptr } else { ptr_path })
         return true
     }
 
@@ -542,6 +544,7 @@ priv fn is_on_disk(to: str) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
     }
     true
 }
+
 /// Renames back what had been renamed, and says where the files are when some of it stays.
 priv fn take_back(src: str, to: str, renamed: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
     let stuck = false
