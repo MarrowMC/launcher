@@ -55,6 +55,8 @@ pub enum Errand {
     ChoosePack
     /// Let the player choose the picture of a pack, to open it.
     ChoosePicture
+    /// Let the player choose a new storage folder for game files, packs, and downloads.
+    ChooseStorage
     /// Ask the registry what is new, or for one entry in full.
     Refresh
     Detail { id: str, pack: bool }
@@ -102,6 +104,10 @@ pub enum News {
     Brought { id: str, stock: Vec<store.Stock>, chosen: bool }
     /// Choosing a folder or a file ended without one to add, with a reason to say or nothing.
     ChoseNone(str)
+    /// Storage folder was moved or switched cleanly.
+    MovedHome(StorageChange)
+    /// Storage folder choice was cancelled (`""`) or failed with a reason.
+    MoveHomeFailed(str)
     /// Everything in the registry, or one entry of it in full.
     Fresh(Vec<Entry>)
     Told { entry: Entry, more: bool }
@@ -821,7 +827,7 @@ priv fn in_running(home: str, id: str) -> bool needs { std.sys.Fs, game.Machine 
 
 /// Carries out errands one at a time. Several of these share one queue, so a slow server holds up
 /// nothing else. `spares` names what one that clears must leave alone after all.
-pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: std.sync.Channel<(u64, str)>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, game.Machine, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Chooser, Clip } {
+pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: std.sync.Channel<(u64, str)>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, game.Machine, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Chooser, Clip, Front } {
     loop {
         let Sent { host, errand } = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
         let news: News = match errand {
@@ -892,6 +898,14 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
                 .Dir(path) => read_chosen_picture(path)
                 .Nothing => .ChoseNone("")
                 .NoWindow => .ChoseNone(no_window())
+            }
+            .ChooseStorage => match choose(.Storage) {
+                .Dir(path) => match change_storage_home(home, path) {
+                    .Ok(changed) => .MovedHome(changed)
+                    .Err(why) => .MoveHomeFailed(why)
+                }
+                .Nothing => .MoveHomeFailed("")
+                .NoWindow => .MoveHomeFailed(no_window())
             }
             .Choose => match choose(.Folder) {
                 .Dir(raw) => {

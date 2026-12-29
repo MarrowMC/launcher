@@ -331,7 +331,8 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         let errands = std.mem.take(mut s.errands)
         for errand in move errands {
             let is_refresh = errand is .Refresh
-            let is_choose = errand is .Choose | .ChoosePack | .ChoosePicture
+            let is_choose = errand is .Choose | .ChoosePack | .ChoosePicture | .ChooseStorage
+            let is_move = errand is .ChooseStorage
             let is_link = errand is .Link(_) | .MeetLinks { .. }
             let is_bring = errand is .BringWorld { .. }
             let is_tidy = errand is .Tidy { .. }
@@ -352,6 +353,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             else {
                 if is_refresh { s.refreshing = false }
                 if is_choose { s.choosing = false }
+                if is_move { s.moving_folder = false }
                 if is_tidy { s.clearing = false }
                 if is_host { s.making_server = false }
                 if is_link { s.linking = false; s.link_next = .None }
@@ -405,6 +407,18 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 .Chose { dir, names, ids } => s.chose(dir, names, ids)
                 .Brought { id, stock, chosen } => s.brought(id, stock, mut ui.Cmds.new<Msg>(), chosen)
                 .ChoseNone(text) => { s.choosing = false; s.wrong(text.clone()) }
+                .MovedHome(changed) => {
+                    s.choosing = false
+                    s.moving_folder = false
+                    s.folder = changed.dir.clone()
+                    s.relaunch = true
+                    return 0
+                }
+                .MoveHomeFailed(text) => {
+                    s.choosing = false
+                    s.moving_folder = false
+                    if !text.is_empty() { s.wrong(text.clone()) }
+                }
                 .Made(found) => {
                     s.seeking = false
                     if std.mem.replace(mut s.reseek, false) { s.seek_made() }
@@ -488,7 +502,7 @@ pub fn main() -> u8 {
         let _ = net.set_agent(user_agent())
         let began = std.sys.Clock.now()
         let a = read_args()
-        let root = home()
+        let root = storage_home()
         let live = a.shot.is_empty() && a.card.is_empty() && !a.time && !a.proof
         if live && hand_over(root, a.link) { return 0 }
         let key: Option<std.os.Fd> = if live { key_of(root) } else { .None }
@@ -510,6 +524,7 @@ pub fn main() -> u8 {
         s.renewal.can = if self_exe.is_empty() { .Nowhere } else { can_renew() }
         s.ram_mb = game.Machine.memory() / 1_048_576
         s.folder = root.clone()
+        s.home_from_env = is_home_from_env()
         s.user = user_dir()
         s.settings.folders = clean_folders(s.settings.folders, s.user)
         s.program = self_exe.clone()
@@ -702,6 +717,7 @@ pub fn main() -> u8 {
         let _ = std.sync.Channel.into_vec(move failed)
         // The window is closed. A ready update only goes in when the player pressed Update.
         if live && s.renewal.can is .Yes && s.renewal.left && s.playing is .None { let _ = renew.hand_off(here, myself(), true) }
+        else if live && s.relaunch && !self_exe.is_empty() { relaunch_self(self_exe) }
         // A game that goes on without the launcher still needs its sounds.
         if live && s.playing is .Some(p) {
             if !p.stopping && s.packs.find_index({ q => q.id == p.id }) is .Some(i) { get_rest_after(root, p.id, s.packs[i].game) }

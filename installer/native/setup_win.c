@@ -291,42 +291,31 @@ static wchar_t *final_drive_path_w(HANDLE h) {
     return NULL;
 }
 
-// Resolves `path` to a canonical local drive path, expanding 8.3 short names and resolving
+// Resolves `w` to a canonical local drive path, expanding 8.3 short names and resolving
 // symlinks/junctions on the deepest existing ancestor prefix via GetFinalPathNameByHandleW.
-// Returns 0 (fail closed) on UNC/device paths, dangling reparse points, or access errors.
-uint64_t marrow_setup_full_path(const uint8_t *path, size_t len, uint8_t *out, size_t cap) {
-    wchar_t *w = utf8_to_wide(path, len);
-    if (!w || !w[0]) {
-        free(w);
-        return 0;
-    }
+// Returns NULL (fail closed) on UNC/device paths, dangling reparse points, or access errors.
+static wchar_t *resolve_full_path_w(const wchar_t *w) {
+    if (!w || !w[0]) return NULL;
     DWORD need = GetFullPathNameW(w, 0, NULL, NULL);
-    if (need == 0) {
-        free(w);
-        return 0;
-    }
+    if (need == 0) return NULL;
     wchar_t *full = (wchar_t *)malloc(((size_t)need + 1) * sizeof(wchar_t));
-    if (!full) {
-        free(w);
-        return 0;
-    }
+    if (!full) return NULL;
     DWORD got = GetFullPathNameW(w, need + 1, full, NULL);
-    free(w);
     if (got == 0 || got > need) {
         free(full);
-        return 0;
+        return NULL;
     }
     norm_slashes(full);
     if (!is_drive_path_w(full)) {
         free(full);
-        return 0;
+        return NULL;
     }
 
     size_t flen = wcslen(full);
     wchar_t *prefix = wdup(full);
     if (!prefix) {
         free(full);
-        return 0;
+        return NULL;
     }
     size_t plen = flen;
     wchar_t *resolved = NULL;
@@ -364,8 +353,20 @@ uint64_t marrow_setup_full_path(const uint8_t *path, size_t len, uint8_t *out, s
     }
     free(prefix);
     free(full);
-    if (!resolved) return 0;
+    if (!resolved) return NULL;
     norm_slashes(resolved);
+    return resolved;
+}
+
+uint64_t marrow_setup_full_path(const uint8_t *path, size_t len, uint8_t *out, size_t cap) {
+    wchar_t *w = utf8_to_wide(path, len);
+    if (!w || !w[0]) {
+        free(w);
+        return 0;
+    }
+    wchar_t *resolved = resolve_full_path_w(w);
+    free(w);
+    if (!resolved) return 0;
     uint64_t n = wide_to_utf8_buf(resolved, out, cap);
     free(resolved);
     return n;
@@ -1201,6 +1202,14 @@ static HRESULT CALLBACK wizard_cb(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LON
     switch (msg) {
         case TDN_CREATED:
             apply_window_icons(hwnd, w->hinst, &w->icon_big, &w->icon_small);
+            if (w->stage == STAGE_INSTALLING) {
+                SendMessageW(hwnd, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 0);
+                SendMessageW(hwnd, TDM_ENABLE_BUTTON, IDCANCEL, FALSE);
+                if (!w->started) {
+                    w->started = 1;
+                    SetEvent(w->start_event);
+                }
+            }
             break;
         case TDN_VERIFICATION_CLICKED:
             if (w->stage == STAGE_WELCOME) {
@@ -1288,7 +1297,10 @@ static DWORD WINAPI wizard_thread(LPVOID param) {
 
     int button = 0;
     BOOL verified = FALSE;
-    call_task_dialog(&w->cfg_welcome, &button, NULL, &verified);
+    const TASKDIALOGCONFIG *first = &w->cfg_welcome;
+    if (w->stage == STAGE_RUNNING) first = &w->cfg_running;
+    else if (w->stage == STAGE_INSTALLING) first = &w->cfg_installing;
+    call_task_dialog(first, &button, NULL, &verified);
 
     if (!w->started) {
         w->cancelled = 1;
@@ -1312,19 +1324,763 @@ static void free_wizard(Wizard *w) {
     free(w);
 }
 
+// ---------------------------------------------------------------------------
+// Native Windows 11 Welcome Dialog with Drive & Folder Picker
+// ---------------------------------------------------------------------------
+
+enum {
+    IDW_TITLE = 200,
+    IDW_SUBTITLE = 201,
+    IDW_DRIVE_LBL = 202,
+    IDW_DRIVE = 203,
+    IDW_DIR_LBL = 204,
+    IDW_DIR = 205,
+    IDW_BROWSE = 206,
+    IDW_STATUS = 207,
+    IDW_DESKTOP = 208,
+    IDW_INSTALL = 209,
+    IDW_CANCEL = 210,
+    IDW_ICON = 211
+};
+
+typedef struct {
+    wchar_t letter;
+    uint64_t free_bytes;
+} DriveItem;
+
+typedef struct {
+    HINSTANCE hinst;
+    UINT dpi;
+    HFONT font_title;
+    HFONT font_body;
+    HFONT font_label;
+    HBRUSH br_white;
+    HBRUSH br_footer;
+    HICON icon_big;
+    HICON icon_small;
+    HICON icon_header;
+
+    HWND hwnd;
+    HWND ctl_title;
+    HWND ctl_drive;
+    HWND ctl_dir;
+    HWND ctl_browse;
+    HWND ctl_status;
+    HWND ctl_desktop;
+    HWND ctl_install;
+
+    wchar_t *ver;
+    wchar_t *def_install;
+    wchar_t *def_data;
+    wchar_t *explicit_data;
+    wchar_t *exact_nl;
+    wchar_t *trees_nl;
+    wchar_t *chosen_dir;
+
+    DriveItem drives[26];
+    int drive_count;
+    int desktop;
+    int accepted;
+    int valid;
+    int is_update;
+    int syncing;
+} WelcomeDlg;
+
+static int scale_px(int px, UINT dpi) {
+    return MulDiv(px, (int)dpi, 96);
+}
+
+static wchar_t ascii_upper_w(wchar_t c) {
+    return (c >= L'a' && c <= L'z') ? (wchar_t)(c - 32) : c;
+}
+
+static void format_bytes_w(uint64_t bytes, wchar_t *out, size_t cap) {
+    const double gb = 1024.0 * 1024.0 * 1024.0;
+    const double mb = 1024.0 * 1024.0;
+    if ((double)bytes >= gb) {
+        _snwprintf_s(out, cap, _TRUNCATE, L"%.1f GB", (double)bytes / gb);
+    } else if ((double)bytes >= mb) {
+        _snwprintf_s(out, cap, _TRUNCATE, L"%.0f MB", (double)bytes / mb);
+    } else {
+        _snwprintf_s(out, cap, _TRUNCATE, L"%llu KB", (unsigned long long)((bytes + 1023u) / 1024u));
+    }
+}
+
+static int drive_free_bytes_w(wchar_t letter, uint64_t *out_free) {
+    wchar_t root[4] = { ascii_upper_w(letter), L':', L'\\', L'\0' };
+    UINT prev = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+    ULARGE_INTEGER avail;
+    avail.QuadPart = 0;
+    BOOL ok = GetDiskFreeSpaceExW(root, &avail, NULL, NULL);
+    SetErrorMode(prev);
+    if (!ok) return 0;
+    if (out_free) *out_free = (uint64_t)avail.QuadPart;
+    return 1;
+}
+
+static int is_valid_local_dir_w(const wchar_t *raw, wchar_t *norm_out, size_t norm_cap) {
+    if (!raw) return 0;
+    while (*raw == L' ' || *raw == L'\t') raw++;
+    size_t len = wcslen(raw);
+    while (len > 0 && (raw[len - 1] == L' ' || raw[len - 1] == L'\t')) len--;
+    if (len == 0 || len + 2 >= norm_cap) return 0;
+    wmemcpy(norm_out, raw, len);
+    norm_out[len] = L'\0';
+    norm_slashes(norm_out);
+    len = wcslen(norm_out);
+    if (len == 2 && ((norm_out[0] >= L'A' && norm_out[0] <= L'Z') || (norm_out[0] >= L'a' && norm_out[0] <= L'z')) && norm_out[1] == L':') {
+        norm_out[2] = L'\\';
+        norm_out[3] = L'\0';
+        len = 3;
+    }
+    if (len < 3 || len > 240) return 0;
+    if (!is_drive_path_w(norm_out)) return 0;
+    for (size_t i = 0; i < len; i++) {
+        wchar_t c = norm_out[i];
+        if (c < 0x20 || c == 0x7f) return 0;
+        if (i > 1 && c == L':') return 0;
+        if (c == L'"' || c == L'*' || c == L'<' || c == L'>' || c == L'?' || c == L'|') return 0;
+    }
+    if (len == 3) return 1;
+    const wchar_t *p = norm_out + 3;
+    while (*p) {
+        const wchar_t *seg = p;
+        while (*p && *p != L'\\') p++;
+        size_t slen = (size_t)(p - seg);
+        if (slen == 0) return 0;
+        if ((slen == 1 && seg[0] == L'.') || (slen == 2 && seg[0] == L'.' && seg[1] == L'.')) return 0;
+        if (seg[slen - 1] == L'.' || seg[slen - 1] == L' ') return 0;
+        if (*p == L'\\') p++;
+    }
+    return 1;
+}
+
+static int path_in_nl_list(const wchar_t *dir, const wchar_t *nl_list, int both_ways) {
+    if (!dir || !nl_list || !nl_list[0]) return 0;
+    const wchar_t *p = nl_list;
+    while (*p) {
+        const wchar_t *start = p;
+        while (*p && *p != L'\n') p++;
+        size_t len = (size_t)(p - start);
+        if (len > 0) {
+            wchar_t *item = (wchar_t *)malloc((len + 1) * sizeof(wchar_t));
+            if (item) {
+                wmemcpy(item, start, len);
+                item[len] = L'\0';
+                int hit = is_inside_w(item, dir) || (both_ways && is_inside_w(dir, item));
+                free(item);
+                if (hit) return 1;
+            }
+        }
+        if (*p == L'\n') p++;
+    }
+    return 0;
+}
+
+static int has_valid_marker_w(const wchar_t *dir) {
+    wchar_t *marker = wjoin(dir, L".marrow-installed");
+    if (!marker) return 0;
+    DWORD attr = GetFileAttributesW(marker);
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        free(marker);
+        return 0;
+    }
+    HANDLE f = CreateFileW(marker, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    free(marker);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    char buf[128];
+    DWORD got = 0;
+    int ok = 0;
+    if (ReadFile(f, buf, (DWORD)(sizeof(buf) - 1), &got, NULL)) {
+        buf[got] = '\0';
+        size_t a = 0;
+        while (a < got && (buf[a] == ' ' || buf[a] == '\t' || buf[a] == '\r' || buf[a] == '\n')) a++;
+        size_t b = got;
+        while (b > a && (buf[b - 1] == ' ' || buf[b - 1] == '\t' || buf[b - 1] == '\r' || buf[b - 1] == '\n')) b--;
+        if (b - a == 15 && memcmp(buf + a, "marrow-launcher", 15) == 0) ok = 1;
+    }
+    CloseHandle(f);
+    return ok;
+}
+
+static wchar_t *read_existing_home_w(const wchar_t *dir) {
+    wchar_t *hf = wjoin(dir, L".marrow-home");
+    if (!hf) return NULL;
+    DWORD attr = GetFileAttributesW(hf);
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        free(hf);
+        return NULL;
+    }
+    HANDLE f = CreateFileW(hf, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    free(hf);
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    uint8_t buf[1024];
+    DWORD got = 0;
+    wchar_t *out = NULL;
+    if (ReadFile(f, buf, (DWORD)sizeof(buf), &got, NULL) && got > 0) {
+        size_t a = 0;
+        while (a < got && (buf[a] == ' ' || buf[a] == '\t' || buf[a] == '\r' || buf[a] == '\n')) a++;
+        size_t b = got;
+        while (b > a && (buf[b - 1] == ' ' || buf[b - 1] == '\t' || buf[b - 1] == '\r' || buf[b - 1] == '\n')) b--;
+        if (b > a) {
+            wchar_t *w = utf8_to_wide(buf + a, b - a);
+            if (w) {
+                wchar_t norm[512];
+                if (is_valid_local_dir_w(w, norm, 512) && wcslen(norm) > 3) {
+                    out = wdup(norm);
+                }
+                free(w);
+            }
+        }
+    }
+    CloseHandle(f);
+    return out;
+}
+
+static int dir_is_empty_w(const wchar_t *dir) {
+    wchar_t *pat = wjoin(dir, L"*");
+    if (!pat) return 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW(pat, &fd);
+    free(pat);
+    if (hf == INVALID_HANDLE_VALUE) return 0;
+    int empty = 1;
+    do {
+        if (wcscmp(fd.cFileName, L".") != 0 && wcscmp(fd.cFileName, L"..") != 0) {
+            empty = 0;
+            break;
+        }
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+    return empty;
+}
+
+static void populate_drives(WelcomeDlg *d, wchar_t init_letter) {
+    DWORD mask = GetLogicalDrives();
+    UINT prev = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+    d->drive_count = 0;
+    for (int i = 0; i < 26; i++) {
+        if (!(mask & (1u << i))) continue;
+        wchar_t letter = (wchar_t)(L'A' + i);
+        wchar_t root[4] = { letter, L':', L'\\', L'\0' };
+        UINT dtype = GetDriveTypeW(root);
+        if (dtype != DRIVE_FIXED && ascii_upper_w(init_letter) != letter) continue;
+        ULARGE_INTEGER avail;
+        avail.QuadPart = 0;
+        if (!GetDiskFreeSpaceExW(root, &avail, NULL, NULL)) continue;
+        wchar_t vol[64] = { 0 };
+        GetVolumeInformationW(root, vol, 64, NULL, NULL, NULL, NULL, 0);
+        wchar_t free_str[32];
+        format_bytes_w((uint64_t)avail.QuadPart, free_str, 32);
+        wchar_t label[160];
+        if (vol[0]) {
+            _snwprintf_s(label, 160, _TRUNCATE, L"%lc:\\  %ls  (%ls free)", letter, vol, free_str);
+        } else {
+            _snwprintf_s(label, 160, _TRUNCATE, L"%lc:\\  (%ls free)", letter, free_str);
+        }
+        SendMessageW(d->ctl_drive, CB_ADDSTRING, 0, (LPARAM)label);
+        d->drives[d->drive_count].letter = letter;
+        d->drives[d->drive_count].free_bytes = (uint64_t)avail.QuadPart;
+        d->drive_count++;
+    }
+    SetErrorMode(prev);
+}
+
+static void sync_drive_combo(WelcomeDlg *d, wchar_t letter) {
+    wchar_t up = ascii_upper_w(letter);
+    int found = -1;
+    for (int i = 0; i < d->drive_count; i++) {
+        if (d->drives[i].letter == up) {
+            found = i;
+            break;
+        }
+    }
+    d->syncing = 1;
+    SendMessageW(d->ctl_drive, CB_SETCURSEL, (WPARAM)found, 0);
+    d->syncing = 0;
+}
+
+static void validate_welcome(WelcomeDlg *d) {
+    wchar_t raw[512] = { 0 };
+    GetWindowTextW(d->ctl_dir, raw, 512);
+
+    wchar_t norm[512] = { 0 };
+    wchar_t msg[640] = { 0 };
+    int ok = 0;
+    int is_upd = 0;
+
+    if (!is_valid_local_dir_w(raw, norm, 512)) {
+        _snwprintf_s(msg, 640, _TRUNCATE, L"Enter a full local folder path, such as D:\\Marrow.");
+    } else if (wcslen(norm) == 3) {
+        _snwprintf_s(msg, 640, _TRUNCATE, L"Cannot install directly into a drive root. Choose a folder such as %lc:\\Marrow.", ascii_upper_w(norm[0]));
+        sync_drive_combo(d, norm[0]);
+    } else {
+        sync_drive_combo(d, norm[0]);
+        uint64_t free_b = 0;
+        if (!drive_free_bytes_w(norm[0], &free_b)) {
+            _snwprintf_s(msg, 640, _TRUNCATE, L"Drive %lc:\\ is not available.", ascii_upper_w(norm[0]));
+        } else {
+            DWORD attr = GetFileAttributesW(norm);
+            int is_rep = (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT));
+            wchar_t *canon = is_rep ? NULL : resolve_full_path_w(norm);
+            if (is_rep || !canon) {
+                _snwprintf_s(msg, 640, _TRUNCATE, L"Refusing to install into a symbolic link, junction, or inaccessible path.");
+            } else if (path_in_nl_list(canon, d->exact_nl, 0) || path_in_nl_list(canon, d->trees_nl, 1)) {
+                _snwprintf_s(msg, 640, _TRUNCATE, L"That is a protected folder. Choose another folder.");
+            } else if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                _snwprintf_s(msg, 640, _TRUNCATE, L"That path is an existing file. Choose a folder.");
+            } else {
+                int marker = (attr != INVALID_FILE_ATTRIBUTES) ? has_valid_marker_w(canon) : 0;
+                if (attr != INVALID_FILE_ATTRIBUTES && !marker && !dir_is_empty_w(canon)) {
+                    _snwprintf_s(msg, 640, _TRUNCATE, L"That folder already contains other files. Choose an empty folder or an existing Marrow install.");
+                } else {
+                    is_upd = marker;
+                    wchar_t *existing_home = marker ? read_existing_home_w(canon) : NULL;
+                    wchar_t data_path[512] = { 0 };
+                    if (d->explicit_data && d->explicit_data[0]) {
+                        wcsncpy_s(data_path, 512, d->explicit_data, _TRUNCATE);
+                    } else if (existing_home) {
+                        wcsncpy_s(data_path, 512, existing_home, _TRUNCATE);
+                    } else if (d->def_data && d->def_data[0] && ascii_upper_w(canon[0]) == ascii_upper_w(d->def_data[0])) {
+                        wcsncpy_s(data_path, 512, d->def_data, _TRUNCATE);
+                    } else {
+                        _snwprintf_s(data_path, 512, _TRUNCATE, L"%ls Data", canon);
+                    }
+                    free(existing_home);
+
+                    if (wcslen(data_path) > 240 || is_inside_w(data_path, canon) || is_inside_w(canon, data_path)) {
+                        _snwprintf_s(msg, 640, _TRUNCATE, L"That folder path is too long or overlaps Marrow's data folder.");
+                    } else {
+                        uint64_t data_free = 0;
+                        int has_data_free = 0;
+                        if (is_drive_path_w(data_path)) {
+                            has_data_free = drive_free_bytes_w(data_path[0], &data_free);
+                        }
+                        if (has_data_free) {
+                            wchar_t free_str[32];
+                            format_bytes_w(data_free, free_str, 32);
+                            _snwprintf_s(msg, 640, _TRUNCATE, L"Game files and downloads: %ls (%ls free)", data_path, free_str);
+                        } else {
+                            _snwprintf_s(msg, 640, _TRUNCATE, L"Game files and downloads: %ls", data_path);
+                        }
+                        ok = 1;
+                    }
+                }
+            }
+            free(canon);
+        }
+    }
+
+    d->valid = ok;
+    d->is_update = is_upd;
+    SetWindowTextW(d->ctl_title, is_upd ? L"Update Marrow Launcher" : L"Install Marrow Launcher");
+    SetWindowTextW(d->ctl_install, is_upd ? L"Update" : L"Install");
+    SetWindowTextW(d->ctl_status, msg);
+    EnableWindow(d->ctl_install, ok ? TRUE : FALSE);
+    InvalidateRect(d->ctl_status, NULL, TRUE);
+}
+
+static void browse_for_install_dir(WelcomeDlg *d) {
+    IFileOpenDialog *dlg = NULL;
+    HRESULT hr = CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&dlg);
+    if (FAILED(hr) || !dlg) return;
+
+    DWORD opts = 0;
+    if (SUCCEEDED(IFileOpenDialog_GetOptions(dlg, &opts))) {
+        IFileOpenDialog_SetOptions(dlg, opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR | FOS_NODEREFERENCELINKS);
+    }
+    IFileOpenDialog_SetTitle(dlg, L"Choose where to install Marrow Launcher");
+    IFileOpenDialog_SetOkButtonLabel(dlg, L"Select Folder");
+
+    // Pre-navigate to the current folder or its deepest existing ancestor.
+    wchar_t cur[512] = { 0 };
+    GetWindowTextW(d->ctl_dir, cur, 512);
+    norm_slashes(cur);
+    wchar_t probe[512];
+    wcsncpy_s(probe, 512, cur, _TRUNCATE);
+    while (wcslen(probe) >= 3) {
+        DWORD a = GetFileAttributesW(probe);
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) {
+            IShellItem *init_item = NULL;
+            if (SUCCEEDED(SHCreateItemFromParsingName(probe, NULL, &IID_IShellItem, (void **)&init_item)) && init_item) {
+                IFileOpenDialog_SetFolder(dlg, init_item);
+                IShellItem_Release(init_item);
+            }
+            break;
+        }
+        if (wcslen(probe) <= 3) break;
+        size_t n = wcslen(probe);
+        while (n > 3 && probe[n - 1] != L'\\') n--;
+        if (n > 3) n--;
+        probe[n] = L'\0';
+    }
+
+    if (SUCCEEDED(IFileOpenDialog_Show(dlg, d->hwnd))) {
+        IShellItem *item = NULL;
+        if (SUCCEEDED(IFileOpenDialog_GetResult(dlg, &item)) && item) {
+            PWSTR raw = NULL;
+            if (SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &raw)) && raw) {
+                wchar_t picked[512];
+                wcsncpy_s(picked, 512, raw, _TRUNCATE);
+                CoTaskMemFree(raw);
+                norm_slashes(picked);
+                // If user picked a drive root or a non-empty folder that is not an existing Marrow
+                // install (such as D:\Games), install into a `Marrow` subfolder automatically.
+                int append_marrow = 0;
+                if (wcslen(picked) == 3 && is_drive_path_w(picked)) {
+                    append_marrow = 1;
+                } else if (!has_valid_marker_w(picked) && !dir_is_empty_w(picked)) {
+                    const wchar_t *leaf = wcsrchr(picked, L'\\');
+                    leaf = leaf ? leaf + 1 : picked;
+                    if (!weq_ci(leaf, L"Marrow")) append_marrow = 1;
+                }
+                if (append_marrow) {
+                    wchar_t *joined = wjoin(picked, L"Marrow");
+                    if (joined) {
+                        SetWindowTextW(d->ctl_dir, joined);
+                        free(joined);
+                    }
+                } else {
+                    SetWindowTextW(d->ctl_dir, picked);
+                }
+                validate_welcome(d);
+            }
+            IShellItem_Release(item);
+        }
+    }
+    IFileOpenDialog_Release(dlg);
+}
+
+static LRESULT CALLBACK welcome_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    WelcomeDlg *d = (WelcomeDlg *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_NCCREATE: {
+            CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            if (d) {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                int foot_y = scale_px(294, d->dpi);
+                RECT top_rc = { 0, 0, rc.right, foot_y };
+                RECT div_rc = { 0, foot_y, rc.right, foot_y + 1 };
+                RECT bot_rc = { 0, foot_y + 1, rc.right, rc.bottom };
+                FillRect(hdc, &top_rc, d->br_white);
+                HBRUSH br_div = CreateSolidBrush(RGB(223, 223, 223));
+                FillRect(hdc, &div_rc, br_div);
+                DeleteObject(br_div);
+                FillRect(hdc, &bot_rc, d->br_footer);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_CTLCOLORSTATIC: {
+            if (!d) break;
+            HDC hdc = (HDC)wp;
+            HWND ctl = (HWND)lp;
+            SetBkMode(hdc, TRANSPARENT);
+            if (ctl == d->ctl_status) {
+                SetTextColor(hdc, d->valid ? RGB(85, 85, 85) : RGB(180, 35, 24));
+            } else if (ctl == GetDlgItem(hwnd, IDW_SUBTITLE)) {
+                SetTextColor(hdc, RGB(90, 90, 90));
+            } else {
+                SetTextColor(hdc, RGB(24, 24, 24));
+            }
+            return (LRESULT)d->br_white;
+        }
+        case WM_CTLCOLORBTN: {
+            if (!d) break;
+            HWND ctl = (HWND)lp;
+            if (ctl == d->ctl_desktop) {
+                SetBkMode((HDC)wp, TRANSPARENT);
+                return (LRESULT)d->br_white;
+            }
+            break;
+        }
+        case WM_COMMAND: {
+            if (!d) break;
+            int id = LOWORD(wp);
+            int code = HIWORD(wp);
+            if (id == IDW_DRIVE && code == CBN_SELCHANGE && !d->syncing) {
+                int sel = (int)SendMessageW(d->ctl_drive, CB_GETCURSEL, 0, 0);
+                if (sel >= 0 && sel < d->drive_count) {
+                    wchar_t letter = d->drives[sel].letter;
+                    if (d->def_install && d->def_install[0] && ascii_upper_w(d->def_install[0]) == letter) {
+                        SetWindowTextW(d->ctl_dir, d->def_install);
+                    } else {
+                        wchar_t path[16];
+                        _snwprintf_s(path, 16, _TRUNCATE, L"%lc:\\Marrow", letter);
+                        SetWindowTextW(d->ctl_dir, path);
+                    }
+                    validate_welcome(d);
+                }
+                return 0;
+            }
+            if (id == IDW_DIR && code == EN_CHANGE && !d->syncing) {
+                validate_welcome(d);
+                return 0;
+            }
+            if (id == IDW_BROWSE && code == BN_CLICKED) {
+                browse_for_install_dir(d);
+                return 0;
+            }
+            if ((id == IDW_INSTALL || id == IDOK) && code == BN_CLICKED) {
+                validate_welcome(d);
+                if (d->valid) {
+                    wchar_t raw[512] = { 0 };
+                    GetWindowTextW(d->ctl_dir, raw, 512);
+                    wchar_t norm[512] = { 0 };
+                    if (is_valid_local_dir_w(raw, norm, 512)) {
+                        free(d->chosen_dir);
+                        d->chosen_dir = wdup(norm);
+                        d->desktop = (SendMessageW(d->ctl_desktop, BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0;
+                        d->accepted = 1;
+                        DestroyWindow(hwnd);
+                    }
+                }
+                return 0;
+            }
+            if (id == IDW_CANCEL || id == IDCANCEL) {
+                d->accepted = 0;
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            if (d) d->accepted = 0;
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+uint64_t marrow_setup_welcome(const uint8_t *ver, size_t ver_len,
+                              const uint8_t *init_dir, size_t init_dir_len,
+                              const uint8_t *def_install, size_t def_install_len,
+                              const uint8_t *def_data, size_t def_data_len,
+                              const uint8_t *explicit_data, size_t explicit_data_len,
+                              const uint8_t *exact_nl, size_t exact_len,
+                              const uint8_t *trees_nl, size_t trees_len,
+                              uint32_t desktop_default,
+                              uint8_t *out_dir, size_t out_dir_cap,
+                              uint32_t *out_desktop) {
+    HRESULT com_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    init_common_controls_once();
+
+    WelcomeDlg d;
+    ZeroMemory(&d, sizeof(d));
+    d.hinst = GetModuleHandleW(NULL);
+    d.dpi = GetDpiForSystem();
+    if (d.dpi < 96) d.dpi = 96;
+    d.ver = utf8_to_wide(ver, ver_len);
+    wchar_t *winit = utf8_to_wide(init_dir, init_dir_len);
+    d.def_install = utf8_to_wide(def_install, def_install_len);
+    d.def_data = utf8_to_wide(def_data, def_data_len);
+    d.explicit_data = explicit_data_len > 0 ? utf8_to_wide(explicit_data, explicit_data_len) : NULL;
+    d.exact_nl = utf8_to_wide(exact_nl, exact_len);
+    d.trees_nl = utf8_to_wide(trees_nl, trees_len);
+    d.desktop = desktop_default ? 1 : 0;
+    d.br_white = CreateSolidBrush(RGB(255, 255, 255));
+    d.br_footer = CreateSolidBrush(RGB(240, 240, 240));
+
+    if (!d.ver || !winit || !d.def_install || !d.def_data || !d.br_white || !d.br_footer) {
+        goto cleanup;
+    }
+
+    WNDCLASSEXW wc;
+    ZeroMemory(&wc, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = welcome_wndproc;
+    wc.hInstance = d.hinst;
+    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    wc.lpszClassName = L"MarrowSetupWelcomeClass";
+    RegisterClassExW(&wc);
+
+    int cw = scale_px(540, d.dpi);
+    int ch = scale_px(350, d.dpi);
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    DWORD ex_style = WS_EX_DLGMODALFRAME;
+    RECT wr = { 0, 0, cw, ch };
+    AdjustWindowRectExForDpi(&wr, style, FALSE, ex_style, d.dpi);
+    int ww = wr.right - wr.left;
+    int wh = wr.bottom - wr.top;
+    RECT wa;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    int wx = wa.left + ((wa.right - wa.left) - ww) / 2;
+    int wy = wa.top + ((wa.bottom - wa.top) - wh) / 2;
+
+    d.hwnd = CreateWindowExW(ex_style, wc.lpszClassName, L"Marrow Launcher Setup",
+                             style, wx, wy, ww, wh, NULL, NULL, d.hinst, &d);
+    if (!d.hwnd) goto cleanup;
+
+    d.dpi = GetDpiForWindow(d.hwnd);
+    if (d.dpi < 96) d.dpi = 96;
+    apply_window_icons(d.hwnd, d.hinst, &d.icon_big, &d.icon_small);
+    d.icon_header = (HICON)LoadImageW(d.hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                      scale_px(48, d.dpi), scale_px(48, d.dpi), LR_DEFAULTCOLOR);
+
+    NONCLIENTMETRICSW ncm;
+    ZeroMemory(&ncm, sizeof(ncm));
+    ncm.cbSize = sizeof(ncm);
+    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, d.dpi);
+    LOGFONTW lf_body = ncm.lfMessageFont;
+    lf_body.lfHeight = -MulDiv(9, (int)d.dpi, 72);
+    lf_body.lfWeight = FW_NORMAL;
+    d.font_body = CreateFontIndirectW(&lf_body);
+
+    LOGFONTW lf_label = lf_body;
+    lf_label.lfWeight = FW_SEMIBOLD;
+    d.font_label = CreateFontIndirectW(&lf_label);
+
+    LOGFONTW lf_title = lf_body;
+    lf_title.lfHeight = -MulDiv(14, (int)d.dpi, 72);
+    lf_title.lfWeight = FW_SEMIBOLD;
+    d.font_title = CreateFontIndirectW(&lf_title);
+
+    HWND ctl_icon = CreateWindowExW(0, L"STATIC", NULL, WS_CHILD | WS_VISIBLE | SS_ICON | SS_CENTERIMAGE,
+                                    scale_px(24, d.dpi), scale_px(22, d.dpi),
+                                    scale_px(48, d.dpi), scale_px(48, d.dpi),
+                                    d.hwnd, (HMENU)(INT_PTR)IDW_ICON, d.hinst, NULL);
+    if (d.icon_header) SendMessageW(ctl_icon, STM_SETICON, (WPARAM)d.icon_header, 0);
+
+    d.ctl_title = CreateWindowExW(0, L"STATIC", L"Install Marrow Launcher", WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                  scale_px(84, d.dpi), scale_px(22, d.dpi),
+                                  scale_px(432, d.dpi), scale_px(28, d.dpi),
+                                  d.hwnd, (HMENU)(INT_PTR)IDW_TITLE, d.hinst, NULL);
+    SendMessageW(d.ctl_title, WM_SETFONT, (WPARAM)d.font_title, FALSE);
+
+    wchar_t sub[256];
+    _snwprintf_s(sub, 256, _TRUNCATE, L"Version %ls, for your Windows account only. No administrator rights needed.", d.ver);
+    HWND ctl_sub = CreateWindowExW(0, L"STATIC", sub, WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                   scale_px(84, d.dpi), scale_px(52, d.dpi),
+                                   scale_px(432, d.dpi), scale_px(34, d.dpi),
+                                   d.hwnd, (HMENU)(INT_PTR)IDW_SUBTITLE, d.hinst, NULL);
+    SendMessageW(ctl_sub, WM_SETFONT, (WPARAM)d.font_body, FALSE);
+
+    HWND lbl_drive = CreateWindowExW(0, L"STATIC", L"Drive", WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                     scale_px(24, d.dpi), scale_px(100, d.dpi),
+                                     scale_px(492, d.dpi), scale_px(18, d.dpi),
+                                     d.hwnd, (HMENU)(INT_PTR)IDW_DRIVE_LBL, d.hinst, NULL);
+    SendMessageW(lbl_drive, WM_SETFONT, (WPARAM)d.font_label, FALSE);
+
+    d.ctl_drive = CreateWindowExW(0, L"COMBOBOX", NULL,
+                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
+                                  scale_px(24, d.dpi), scale_px(122, d.dpi),
+                                  scale_px(492, d.dpi), scale_px(200, d.dpi),
+                                  d.hwnd, (HMENU)(INT_PTR)IDW_DRIVE, d.hinst, NULL);
+    SendMessageW(d.ctl_drive, WM_SETFONT, (WPARAM)d.font_body, FALSE);
+
+    HWND lbl_dir = CreateWindowExW(0, L"STATIC", L"Install folder", WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                   scale_px(24, d.dpi), scale_px(160, d.dpi),
+                                   scale_px(492, d.dpi), scale_px(18, d.dpi),
+                                   d.hwnd, (HMENU)(INT_PTR)IDW_DIR_LBL, d.hinst, NULL);
+    SendMessageW(lbl_dir, WM_SETFONT, (WPARAM)d.font_label, FALSE);
+
+    d.ctl_dir = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", winit,
+                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                scale_px(24, d.dpi), scale_px(182, d.dpi),
+                                scale_px(396, d.dpi), scale_px(26, d.dpi),
+                                d.hwnd, (HMENU)(INT_PTR)IDW_DIR, d.hinst, NULL);
+    SendMessageW(d.ctl_dir, WM_SETFONT, (WPARAM)d.font_body, FALSE);
+    SendMessageW(d.ctl_dir, EM_SETLIMITTEXT, 240, 0);
+
+    d.ctl_browse = CreateWindowExW(0, L"BUTTON", L"Browse...",
+                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                   scale_px(428, d.dpi), scale_px(181, d.dpi),
+                                   scale_px(88, d.dpi), scale_px(28, d.dpi),
+                                   d.hwnd, (HMENU)(INT_PTR)IDW_BROWSE, d.hinst, NULL);
+    SendMessageW(d.ctl_browse, WM_SETFONT, (WPARAM)d.font_body, FALSE);
+
+    d.ctl_status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+                                   scale_px(24, d.dpi), scale_px(216, d.dpi),
+                                   scale_px(492, d.dpi), scale_px(36, d.dpi),
+                                   d.hwnd, (HMENU)(INT_PTR)IDW_STATUS, d.hinst, NULL);
+    SendMessageW(d.ctl_status, WM_SETFONT, (WPARAM)d.font_body, FALSE);
+
+    d.ctl_desktop = CreateWindowExW(0, L"BUTTON", L"Create a desktop shortcut",
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                                    scale_px(24, d.dpi), scale_px(260, d.dpi),
+                                    scale_px(320, d.dpi), scale_px(22, d.dpi),
+                                    d.hwnd, (HMENU)(INT_PTR)IDW_DESKTOP, d.hinst, NULL);
+    SendMessageW(d.ctl_desktop, WM_SETFONT, (WPARAM)d.font_body, FALSE);
+    SendMessageW(d.ctl_desktop, BM_SETCHECK, d.desktop ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    d.ctl_install = CreateWindowExW(0, L"BUTTON", L"Install",
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                                    scale_px(324, d.dpi), scale_px(308, d.dpi),
+                                    scale_px(92, d.dpi), scale_px(28, d.dpi),
+                                    d.hwnd, (HMENU)(INT_PTR)IDW_INSTALL, d.hinst, NULL);
+    SendMessageW(d.ctl_install, WM_SETFONT, (WPARAM)d.font_body, FALSE);
+
+    HWND ctl_cancel = CreateWindowExW(0, L"BUTTON", L"Cancel",
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                      scale_px(424, d.dpi), scale_px(308, d.dpi),
+                                      scale_px(92, d.dpi), scale_px(28, d.dpi),
+                                      d.hwnd, (HMENU)(INT_PTR)IDW_CANCEL, d.hinst, NULL);
+    SendMessageW(ctl_cancel, WM_SETFONT, (WPARAM)d.font_body, FALSE);
+
+    populate_drives(&d, winit[0]);
+    validate_welcome(&d);
+
+    ShowWindow(d.hwnd, SW_SHOW);
+    UpdateWindow(d.hwnd);
+    SetFocus(d.ctl_install);
+
+    MSG m;
+    while (GetMessageW(&m, NULL, 0, 0) > 0) {
+        if (!IsDialogMessageW(d.hwnd, &m)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+
+cleanup:;
+    uint64_t out_len = 0;
+    if (d.accepted && d.chosen_dir) {
+        out_len = wide_to_utf8_buf(d.chosen_dir, out_dir, out_dir_cap);
+        if (out_len > out_dir_cap) out_len = 0;
+        if (out_desktop) *out_desktop = d.desktop ? 1u : 0u;
+    }
+    if (d.font_title) DeleteObject(d.font_title);
+    if (d.font_body) DeleteObject(d.font_body);
+    if (d.font_label) DeleteObject(d.font_label);
+    if (d.br_white) DeleteObject(d.br_white);
+    if (d.br_footer) DeleteObject(d.br_footer);
+    if (d.icon_big) DestroyIcon(d.icon_big);
+    if (d.icon_small) DestroyIcon(d.icon_small);
+    if (d.icon_header) DestroyIcon(d.icon_header);
+    free(d.ver);
+    free(winit);
+    free(d.def_install);
+    free(d.def_data);
+    free(d.explicit_data);
+    free(d.exact_nl);
+    free(d.trees_nl);
+    free(d.chosen_dir);
+    if (com_hr == S_OK || com_hr == S_FALSE) CoUninitialize();
+    return out_len;
+}
+
 uint32_t marrow_setup_wizard_start(const uint8_t *ver, size_t ver_len,
                                    const uint8_t *dir, size_t dir_len,
                                    uint32_t is_update, uint32_t desktop_default,
                                    uint32_t *out_desktop) {
-    wchar_t *wver = utf8_to_wide(ver, ver_len);
+    (void)ver; (void)ver_len;
     wchar_t *wdir = utf8_to_wide(dir, dir_len);
-    if (!wver || !wdir) {
-        free(wver); free(wdir);
-        return 0;
-    }
+    if (!wdir) return 0;
     Wizard *w = (Wizard *)calloc(1, sizeof(Wizard));
     if (!w) {
-        free(wver); free(wdir);
+        free(wdir);
         return 0;
     }
     InitializeCriticalSection(&w->lock);
@@ -1333,35 +2089,13 @@ uint32_t marrow_setup_wizard_start(const uint8_t *ver, size_t ver_len,
     w->dir = wdir;
     w->is_update = is_update ? 1 : 0;
     w->desktop = desktop_default ? 1 : 0;
-    w->stage = STAGE_WELCOME;
 
-    size_t ccap = wcslen(wver) + 128;
-    size_t fcap = wcslen(wdir) + 32;
-    w->welcome_content = (wchar_t *)malloc(ccap * sizeof(wchar_t));
-    w->welcome_footer = (wchar_t *)malloc(fcap * sizeof(wchar_t));
-    if (!w->start_event || !w->welcome_content || !w->welcome_footer) {
-        free(wver);
+    DWORD pids[4];
+    w->stage = find_running_pids_w(w->dir, pids, 4) > 0 ? STAGE_RUNNING : STAGE_INSTALLING;
+    if (!w->start_event) {
         free_wizard(w);
         return 0;
     }
-    _snwprintf_s(w->welcome_content, ccap, _TRUNCATE,
-                 L"Version %ls, for your Windows account only. No administrator rights needed.", wver);
-    _snwprintf_s(w->welcome_footer, fcap, _TRUNCATE, L"Installs in %ls", wdir);
-    free(wver);
-
-    w->btn_welcome[0].nButtonID = BTN_INSTALL;
-    w->btn_welcome[0].pszButtonText = L"Install";
-    base_cfg(&w->cfg_welcome, w, 0);
-    w->cfg_welcome.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION |
-                             (w->desktop ? TDF_VERIFICATION_FLAG_CHECKED : 0);
-    w->cfg_welcome.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-    w->cfg_welcome.pszMainInstruction = w->is_update ? L"Update Marrow Launcher" : L"Install Marrow Launcher";
-    w->cfg_welcome.pszContent = w->welcome_content;
-    w->cfg_welcome.pszFooter = w->welcome_footer;
-    w->cfg_welcome.pszVerificationText = L"Create a desktop shortcut";
-    w->cfg_welcome.cButtons = 1;
-    w->cfg_welcome.pButtons = w->btn_welcome;
-    w->cfg_welcome.nDefaultButton = BTN_INSTALL;
 
     w->btn_running[0].nButtonID = BTN_CLOSE_AND_INSTALL;
     w->btn_running[0].pszButtonText = L"Close and install";

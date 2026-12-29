@@ -1,0 +1,266 @@
+namespace launcher
+
+test "resolve_home_on honors MARROW_HOME, then storage.json, then .marrow-home, then default" {
+    provide { std.sys.MemFs } {
+        let def = "C:/Users/user/AppData/Local/marrow"
+        let app = "D:/Marrow"
+        let user = "C:/Users/user"
+
+        // Default when no pointers exist.
+        assert resolve_home_on("", def, app, user, true) == def
+
+        // Install-local `.marrow-home` is used when storage.json is absent.
+        put_file("${app}/${HOME_POINTER}", "D:\\Marrow Data\n")?
+        assert resolve_home_on("", def, app, user, true) == "D:/Marrow Data"
+
+        // User `storage.json` overrides `.marrow-home`.
+        put_file("${def}/${STORAGE_FILE}", "{\"dir\":\"E:/Games/MarrowData\"}")?
+        assert resolve_home_on("", def, app, user, true) == "E:/Games/MarrowData"
+
+        // `MARROW_HOME` always wins over everything.
+        assert resolve_home_on("F:/EnvMarrow", def, app, user, true) == "F:/EnvMarrow"
+
+        // Unsafe or overlapping pointers are ignored safely.
+        put_file("${def}/${STORAGE_FILE}", "{\"dir\":\"\\\\\\\\server\\\\share\\\\marrow\"}")?
+        assert resolve_home_on("", def, app, user, true) == "D:/Marrow Data"
+
+        put_file("${app}/${HOME_POINTER}", "D:\\Marrow\\nested\n")?
+        assert resolve_home_on("", def, app, user, true) == def
+    }
+}
+
+test "check_storage_target validates local paths, rejects unsafe/overlapping/unrelated folders, and detects existing Marrow folders" {
+    provide { std.sys.MemFs } {
+        let cur = "C:/Users/user/AppData/Local/marrow"
+        let app = "D:/Marrow"
+        let user = "C:/Users/user"
+
+        for bad in [
+            "", "relative/path", "\\\\server\\share\\marrow", "D:/", "C:/Windows/marrow",
+            "C:/Users/user", cur.clone(), "${cur}/sub", "C:/Users/user/AppData/Local",
+            app.clone(), "${app}/data", "D:/"
+        ] {
+            assert check_storage_target(bad, cur, app, user, true) is .Err(_)
+        }
+
+        // Missing folder -> Move.
+        assert check_storage_target("D:\\MarrowData\\", cur, app, user, true) == .Ok(("D:/MarrowData", .Move))
+
+        // Empty existing folder -> Move.
+        std.sys.Fs.make_dir_all("D:/EmptyDir")?
+        assert check_storage_target("D:/EmptyDir", cur, app, user, true) == .Ok(("D:/EmptyDir", .Move))
+
+        // Non-empty folder with unrelated files -> refused.
+        put_file("D:/OtherStuff/notes.txt", "keep")?
+        assert check_storage_target("D:/OtherStuff", cur, app, user, true) is .Err(_)
+
+        // Non-empty existing Marrow folder -> Switch.
+        put_file("E:/OldMarrow/launcher.json", "{}")?
+        assert check_storage_target("E:/OldMarrow", cur, app, user, true) == .Ok(("E:/OldMarrow", .Switch))
+    }
+}
+
+test "relocate_storage copies, verifies, commits pointer, and cleans up across drives" {
+    provide { std.sys.MemFs } {
+        let def = "C:/Users/user/AppData/Local/marrow"
+        let app = "C:/Users/user/AppData/Local/Programs/Marrow"
+        let user = "C:/Users/user"
+
+        put_file("${def}/launcher.json", "{\"memory_mb\":4096}")?
+        put_file("${def}/instances/p1/pack.json", "{\"id\":\"p1\"}")?
+        put_file("${def}/store/v1/layers/aa/blob", "mod-bytes")?
+        put_file("${def}/games/versions/list.json", "[]")?
+        put_file("${def}/launcher.lock", "lock")?
+        put_file("${def}/launcher.port", "1234 secret")?
+
+        // Refuses when free space is below needed + margin.
+        assert relocate_storage(def, "D:/MarrowData", def, app, user, true, .Some(1024)) is .Err(_)
+        assert entry_stat("D:/MarrowData")?.is_none()
+        assert std.sys.Fs.read_text("${def}/instances/p1/pack.json")? == "{\"id\":\"p1\"}"
+
+        // Succeeds with enough space: copies all real data, writes storage.json, removes migrated entries, keeps transient files.
+        let got = relocate_storage(def, "D:/MarrowData", def, app, user, true, .Some(1_000_000_000))
+        assert got == .Ok(StorageChange { dir: "D:/MarrowData", switched: false, leftover: false })
+        assert std.sys.Fs.read_text("D:/MarrowData/launcher.json")? == "{\"memory_mb\":4096}"
+        assert std.sys.Fs.read_text("D:/MarrowData/instances/p1/pack.json")? == "{\"id\":\"p1\"}"
+        assert std.sys.Fs.read_text("D:/MarrowData/store/v1/layers/aa/blob")? == "mod-bytes"
+        assert entry_stat("D:/MarrowData/launcher.lock")?.is_none()
+        assert entry_stat("D:/MarrowData/launcher.port")?.is_none()
+        assert entry_stat("${def}/instances")?.is_none()
+        assert entry_stat("${def}/store")?.is_none()
+        assert entry_stat("${def}/launcher.lock")?.is_some()
+        assert resolve_home_on("", def, app, user, true) == "D:/MarrowData"
+
+        // Switching to an existing Marrow folder leaves old data untouched and updates pointer.
+        put_file("E:/ExistingMarrow/launcher.json", "{\"memory_mb\":8192}")?
+        let sw = relocate_storage("D:/MarrowData", "E:/ExistingMarrow", def, app, user, true, .Some(1_000_000_000))
+        assert sw == .Ok(StorageChange { dir: "E:/ExistingMarrow", switched: true, leftover: false })
+        assert resolve_home_on("", def, app, user, true) == "E:/ExistingMarrow"
+        assert std.sys.Fs.read_text("D:/MarrowData/instances/p1/pack.json")? == "{\"id\":\"p1\"}"
+
+        // Moving back to default (which still holds transient lock/port/storage.json) succeeds and clears storage.json.
+        let back = relocate_storage("E:/ExistingMarrow", def, def, app, user, true, .Some(1_000_000_000))
+        assert back == .Ok(StorageChange { dir: def.clone(), switched: false, leftover: false })
+        assert entry_stat("${def}/${STORAGE_FILE}")?.is_none()
+        assert std.sys.Fs.read_text("${def}/launcher.json")? == "{\"memory_mb\":8192}"
+        assert resolve_home_on("", def, app, user, true) == def
+    }
+}
+
+test "Settings shows Change folder cleanly and blocks changing while playing or overridden by MARROW_HOME" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.folder = "D:/Marrow Data"
+    s.enter(.Settings)
+    let folder = page_id().child("settings").child("all").child("folder")
+    let change_btn = folder.child("keys").child("change")
+    let open_btn = folder.child("keys").child("open")
+
+    let w = plain_scene(s)
+    assert w.rect_of(change_btn) is .Some(_) && w.rect_of(open_btn) is .Some(_)
+    assert face_of(w, folder.child("words").child("how")) == FACE_CODE
+
+    // Clicking Change folder queues ChooseStorage.
+    tell_it(mut s, .ChangeFolder)
+    assert s.moving_folder && s.choosing && s.errands.any({ e => e is .ChooseStorage })
+    let busy = plain_scene(s)
+    assert busy.rect_of(change_btn) is .None && words_of(busy, folder.child("words").child("how")) == "Moving your files..."
+
+    // Blocked while playing.
+    s.moving_folder = false
+    s.choosing = false
+    s.errands.clear()
+    s.playing = .Some(Playing { id: "p1", at: .Running })
+    tell_it(mut s, .ChangeFolder)
+    assert !s.moving_folder && !s.errands.any({ e => e is .ChooseStorage })
+
+    // Hidden when MARROW_HOME env override is active.
+    s.playing = .None
+    s.home_from_env = true
+    assert plain_scene(s).rect_of(change_btn) is .None
+}
+
+test "relocate_storage copies, verifies, and cleans up on a real filesystem" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let dir = std.r#test.TempDir.with_prefix("marrow-storage-reloc")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = plain_dir(dir.path())
+        let def = "${root}/def"
+        let dst = "${root}/moved"
+        let app = "${root}/app"
+
+        put_file("${def}/launcher.json", "{\"memory_mb\":4096}")?
+        put_file("${def}/instances/p1/pack.json", "{\"id\":\"p1\"}")?
+        put_file("${def}/store/v1/layers/aa/blob", "layer-bytes")?
+        put_file("${def}/launcher.lock", "lock")?
+
+        let got = relocate_storage(def, dst, def, app, "", std.os.windows(), .Some(1_000_000_000))
+        assert got == .Ok(StorageChange { dir: dst.clone(), switched: false, leftover: false })
+        assert std.sys.Fs.read_text("${dst}/launcher.json")? == "{\"memory_mb\":4096}"
+        assert std.sys.Fs.read_text("${dst}/instances/p1/pack.json")? == "{\"id\":\"p1\"}"
+        assert std.sys.Fs.read_text("${dst}/store/v1/layers/aa/blob")? == "layer-bytes"
+        assert entry_stat("${dst}/launcher.lock")?.is_none()
+        assert entry_stat("${def}/instances")?.is_none()
+        assert entry_stat("${def}/launcher.lock")?.is_some()
+        assert resolve_home_on("", def, app, "", std.os.windows()) == dst
+    }
+}
+
+test "check_storage_target rejects generic folders and only switches on Marrow markers" {
+    provide { std.sys.MemFs } {
+        let cur = "C:/Users/user/AppData/Local/marrow"
+        let app = "D:/Marrow"
+        let user = "C:/Users/user"
+
+        for generic in ["games", "store", "library", "instances", "runtimes"] {
+            let d = "D:/Generic_${generic}"
+            std.sys.Fs.make_dir_all("${d}/${generic}")?
+            assert check_storage_target(d, cur, app, user, true) is .Err(_)
+        }
+
+        // Marrow-specific markers are accepted as .Switch.
+        put_file("E:/HasAccounts/accounts.json", "{}")?
+        assert check_storage_target("E:/HasAccounts", cur, app, user, true) == .Ok(("E:/HasAccounts", .Switch))
+        std.sys.Fs.make_dir_all("E:/HasStoreV1/store/v1")?
+        assert check_storage_target("E:/HasStoreV1", cur, app, user, true) == .Ok(("E:/HasStoreV1", .Switch))
+    }
+}
+
+test "failed pointer commit keeps source intact and never allows stale pointer shadowing" {
+    provide { std.sys.MemFs } {
+        let def = "C:/Users/user/AppData/Local/marrow"
+        let app = "D:/Marrow"
+        let user = "C:/Users/user"
+
+        put_file("${def}/launcher.json", "{\"memory_mb\":4096}")?
+        put_file("${def}/registry/index.json", "[]")?
+        put_file("${def}/store/v1/layers/aa/blob", "keep-mod")?
+        put_file("${def}/games/versions/list.json", "keep-game")?
+        // Make storage.json a directory so writing it fails while it still exists on disk.
+        std.sys.Fs.make_dir_all("${def}/${STORAGE_FILE}/blocker")?
+        // Also place a writable .marrow-home in app_dir: it must NOT be treated as a valid commit
+        // while storage.json exists and would shadow it.
+        put_file("${app}/${HOME_POINTER}", "D:\\OldData\n")?
+
+        let res = relocate_storage(def, "E:/NewData", def, app, user, true, .Some(1_000_000_000))
+        assert res is .Err(_)
+        // Source caches and data are 100% intact (no pre-commit eviction).
+        assert std.sys.Fs.read_text("${def}/registry/index.json")? == "[]"
+        assert std.sys.Fs.read_text("${def}/store/v1/layers/aa/blob")? == "keep-mod"
+        assert std.sys.Fs.read_text("${def}/games/versions/list.json")? == "keep-game"
+        assert std.sys.Fs.read_text("${def}/launcher.json")? == "{\"memory_mb\":4096}"
+        // Destination copy was rolled back and .marrow-home was not overwritten.
+        assert entry_stat("E:/NewData")?.is_none()
+        assert std.sys.Fs.read_text("${app}/${HOME_POINTER}")? == "D:\\OldData\n"
+
+        // Moving back to default fails cleanly when .marrow-home cannot be removed, keeping storage.json.
+        let def2 = "C:/Users/user/AppData/Local/marrow2"
+        let app2 = "D:/Marrow2"
+        put_file("${def2}/${STORAGE_FILE}", "{\"dir\":\"E:/Active\"}")?
+        std.sys.Fs.make_dir_all("${app2}/${HOME_POINTER}/blocker")?
+        assert !commit_pointer(def2, def2, app2, true)
+        assert entry_stat("${def2}/${STORAGE_FILE}")?.is_some()
+    }
+}
+
+test "copy_entries_verified never marks pre-existing destination entries for rollback and check_copy_space enforces margin" {
+    provide { std.sys.MemFs } {
+        put_file("C:/src/a.txt", "new-a")?
+        put_file("C:/src/b.txt", "new-b")?
+        std.sys.Fs.make_dir_all("D:/dst")?
+        put_file("D:/dst/b.txt", "pre-existing")?
+
+        let created: Vec<str> = []
+        let ok = copy_entries_verified("C:/src", "D:/dst", ["a.txt", "b.txt"], 2, 10, mut created)
+        assert !ok
+        assert created == ["a.txt"]
+        for name in created { let _ = drop_entry("D:/dst/${name}") }
+        assert entry_stat("D:/dst/a.txt")?.is_none()
+        assert std.sys.Fs.read_text("D:/dst/b.txt")? == "pre-existing"
+
+        assert check_copy_space(100, .Some(100 + FREE_MARGIN - 1)) is .Err(_)
+        assert check_copy_space(100, .Some(100 + FREE_MARGIN)) is .Ok(())
+        assert check_copy_space(100, .None) is .Ok(())
+    }
+}
+
+test "moving_folder blocks Play, downloads, and Tidy, and clearing blocks ChangeFolder" {
+    let s = State.open(sample(), [Pack { id: "p1", name: "A", game: GAME_LATEST }], 1_000_000)
+    s.moving_folder = true
+    s.errands.clear()
+    tell_it(mut s, .Play)
+    tell_it(mut s, .AddEntry(0))
+    tell_it(mut s, .GetPack(0))
+    tell_it(mut s, .Tidy)
+    tell_it(mut s, .Renew)
+    assert s.playing is .None
+    assert s.coming.is_empty()
+    assert !s.clearing
+    assert s.errands.is_empty()
+    assert s.renewal.wishes.is_empty()
+
+    s.moving_folder = false
+    s.clearing = true
+    tell_it(mut s, .ChangeFolder)
+    assert !s.moving_folder
+    assert !s.errands.any({ e => e is .ChooseStorage })
+}

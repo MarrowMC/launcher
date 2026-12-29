@@ -8,6 +8,9 @@ pub const MARKER_FILE: str = ".marrow-installed"
 /// Expected contents of `MARKER_FILE`.
 pub const MARKER_TEXT: str = "marrow-launcher\n"
 
+/// Pointer written beside `Marrow.exe` when game files and downloads live outside `%LOCALAPPDATA%\marrow`.
+pub const HOME_FILE: str = ".marrow-home"
+
 /// Maximum install directory length, leaving room for sibling staging folders and binaries.
 priv const DIR_LEN_MAX: u64 = 240
 
@@ -20,7 +23,9 @@ priv const DIR_LEN_MAX: u64 = 240
     pub silent: bool = false
     pub desktop_shortcut: bool = false
     pub launch: bool = false
+    pub no_register: bool = false
     pub dir: str = ""
+    pub data_dir: str = ""
     pub wait_pid: u32 = 0
 }
 
@@ -39,6 +44,8 @@ pub fn parse_args(args: Vec<str>, exe_name: str) -> Result<Options, str> {
             opts.desktop_shortcut = true
         } else if a == "--launch" {
             opts.launch = true
+        } else if a == "--no-register" {
+            opts.no_register = true
         } else if a == "--uninstall" {
             opts.mode = .Uninstall
         } else if a == "--dir" {
@@ -51,6 +58,16 @@ pub fn parse_args(args: Vec<str>, exe_name: str) -> Result<Options, str> {
             let val = a[6..].clone()
             if val.trim().is_empty() { return .Err("Missing folder path after --dir=.") }
             opts.dir = val
+        } else if a == "--data-dir" {
+            if i + 1 >= args.len() || args[i + 1].trim().is_empty() {
+                return .Err("Missing folder path after --data-dir.")
+            }
+            i += 1
+            opts.data_dir = args[i].clone()
+        } else if a.starts_with("--data-dir=") {
+            let val = a[11..].clone()
+            if val.trim().is_empty() { return .Err("Missing folder path after --data-dir=.") }
+            opts.data_dir = val
         } else if a == "--uninstall-finish" {
             if i + 1 >= args.len() || args[i + 1].trim().is_empty() {
                 return .Err("Missing folder path after --uninstall-finish.")
@@ -195,4 +212,55 @@ pub fn is_valid_marker(text: str) -> bool {
 /// user unpacked a `.zip` alongside unrelated files is never deleted.
 pub fn can_replace_dir(names: Vec<str>, has_marker: bool) -> bool {
     names.is_empty() || has_marker
+}
+
+/// Uppercase ASCII drive letter of a local Windows path (`X:\...`), if present.
+pub fn drive_letter(path: str) -> Option<u8> {
+    let s = normalize_win_path(path)
+    if s.len() < 3 || !is_ascii_letter(s.byte(0)) || s.byte(1) != ':' || s.byte(2) != '\\' { return .None }
+    let b = s.byte(0)
+    .Some(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+}
+
+/// Whether two local Windows paths sit on the same drive letter.
+pub fn same_drive_win(a: str, b: str) -> bool {
+    let .Some(da) = drive_letter(a) else { return false }
+    let .Some(db) = drive_letter(b) else { return false }
+    da == db
+}
+
+/// Resolves the default game-data folder for an install at `install_dir`.
+/// Installs on another drive keep game files and downloads in a sibling `<install_dir> Data`
+/// folder on that drive so nothing spills onto the system drive, while staying outside
+/// `install_dir` so updates and uninstall never remove packs or worlds.
+pub fn default_data_dir(install_dir: str, default_data: str) -> str {
+    let norm_inst = normalize_win_path(install_dir)
+    let norm_def = normalize_win_path(default_data)
+    if norm_inst.is_empty() { return norm_def }
+    if !norm_def.is_empty() && !same_drive_win(norm_inst, norm_def) {
+        return "${norm_inst} Data"
+    }
+    norm_def
+}
+
+/// Whether `data_dir` differs from `default_data` and therefore needs a `.marrow-home` pointer.
+pub fn needs_home_pointer(data_dir: str, default_data: str) -> bool {
+    let a = std.text.ascii_lower_str(normalize_win_path(data_dir))
+    let b = std.text.ascii_lower_str(normalize_win_path(default_data))
+    !a.is_empty() && a != b
+}
+
+/// Whether Setup may overwrite or remove an existing `<def_data>/storage.json` pointer.
+/// Default-drive installs and updates without `--data-dir` keep the player's Settings choice.
+pub fn should_sync_storage_pointer(explicit_data: bool, is_update: bool, data_dir: str, def_data: str) -> bool {
+    explicit_data || (!is_update && needs_home_pointer(data_dir, def_data))
+}
+
+/// Whether `data_dir` is a valid, non-protected folder that does not overlap `install_dir`.
+pub fn is_valid_data_dir(data_dir: str, install_dir: str, exact: Vec<str>, trees: Vec<str>) -> bool {
+    if is_protected_dir(data_dir, exact, trees) { return false }
+    if !install_dir.is_empty() && (is_inside_win(data_dir, install_dir) || is_inside_win(install_dir, data_dir)) {
+        return false
+    }
+    true
 }

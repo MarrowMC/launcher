@@ -36,16 +36,48 @@ test "parse_args handles install, uninstall, and errors" {
     let .Ok(full) = parse_args(["--silent", "--desktop-shortcut", "--launch", "--dir", "C:\\tmp\\app"], "setup.exe") else { assert false; return }
     assert full.mode is .Install && full.silent && full.desktop_shortcut && full.launch && full.dir == "C:\\tmp\\app"
 
-    let .Ok(slash_s) = parse_args(["/S", "--dir=D:\\Games\\Marrow"], "setup.exe") else { assert false; return }
-    assert slash_s.silent && slash_s.dir == "D:\\Games\\Marrow"
+    let .Ok(slash_s) = parse_args(["/S", "--dir=D:\\Games\\Marrow", "--data-dir", "D:\\Games\\MarrowData", "--no-register"], "setup.exe") else { assert false; return }
+    assert slash_s.silent && slash_s.dir == "D:\\Games\\Marrow" && slash_s.data_dir == "D:\\Games\\MarrowData" && slash_s.no_register
+
+    let .Ok(eq_data) = parse_args(["--data-dir=E:\\Data"], "setup.exe") else { assert false; return }
+    assert eq_data.data_dir == "E:\\Data"
 
     let .Ok(fin) = parse_args(["--uninstall-finish", "C:\\tmp\\app", "--wait", "4242"], "Uninstall.exe") else { assert false; return }
     assert fin.mode is .UninstallFinish && fin.silent && fin.dir == "C:\\tmp\\app" && fin.wait_pid == 4242
 
     assert parse_args(["--dir"], "setup.exe") is .Err(_)
     assert parse_args(["--dir="], "setup.exe") is .Err(_)
+    assert parse_args(["--data-dir"], "setup.exe") is .Err(_)
+    assert parse_args(["--data-dir="], "setup.exe") is .Err(_)
     assert parse_args(["--wait", "abc"], "setup.exe") is .Err(_)
     assert parse_args(["--bogus"], "setup.exe") is .Err(_)
+}
+
+test "default_data_dir keeps non-system installs on the chosen drive without overlapping install_dir" {
+    let def_data = "C:\\Users\\user\\AppData\\Local\\marrow"
+    assert drive_letter("d:/Games/Marrow") == .Some('D')
+    assert drive_letter("C:\\") == .Some('C')
+    assert drive_letter("\\\\server\\share") is .None
+    assert same_drive_win("c:\\Marrow", "C:\\Users\\user\\AppData\\Local\\marrow")
+    assert !same_drive_win("D:\\Marrow", def_data)
+
+    assert default_data_dir("C:\\Users\\user\\AppData\\Local\\Programs\\Marrow", def_data) == def_data
+    assert default_data_dir("D:\\Marrow", def_data) == "D:\\Marrow Data"
+    assert default_data_dir("E:\\Games\\Marrow\\", def_data) == "E:\\Games\\Marrow Data"
+
+    assert !needs_home_pointer(def_data, def_data)
+    assert !needs_home_pointer("c:/users/user/appdata/local/marrow/", def_data)
+    assert needs_home_pointer("D:\\Marrow Data", def_data)
+
+    let exact = sample_exact()
+    let data_trees: Vec<str> = ["C:\\Windows"]
+    assert is_valid_data_dir("D:\\Marrow Data", "D:\\Marrow", exact, data_trees)
+    assert is_valid_data_dir(def_data, "C:\\Users\\user\\AppData\\Local\\Programs\\Marrow", exact, data_trees)
+    assert !is_valid_data_dir("D:\\Marrow", "D:\\Marrow", exact, data_trees)
+    assert !is_valid_data_dir("D:\\Marrow\\data", "D:\\Marrow", exact, data_trees)
+    assert !is_valid_data_dir("D:\\Games", "D:\\Games\\Marrow", exact, data_trees)
+    assert !is_valid_data_dir("D:\\", "D:\\Marrow", exact, data_trees)
+    assert !is_valid_data_dir("C:\\Windows\\marrow", "D:\\Marrow", exact, data_trees)
 }
 
 test "protected folders and invalid paths are refused" {
@@ -132,4 +164,19 @@ test "path helpers, scheme command, marker, and replace guard" {
     assert !can_replace_dir(["Marrow.exe"], false)
     assert !can_replace_dir([".marrow-installed", "Uninstall.exe"], false)
     assert !can_replace_dir(["notes.txt", "photos"], false)
+}
+
+test "should_sync_storage_pointer preserves Settings override on updates and default-drive installs" {
+    let def_data = "C:\\Users\\user\\AppData\\Local\\marrow"
+    // Default-drive update or reinstall without --data-dir must never wipe storage.json.
+    assert !should_sync_storage_pointer(false, true, def_data, def_data)
+    assert !should_sync_storage_pointer(false, false, def_data, def_data)
+    // Updating an existing non-default-drive install without --data-dir preserves a later Settings move.
+    assert !should_sync_storage_pointer(false, true, "D:\\Marrow Data", def_data)
+    // Fresh non-default-drive install syncs an existing pointer to the newly chosen drive.
+    assert should_sync_storage_pointer(false, false, "D:\\Marrow Data", def_data)
+    // Explicit --data-dir always syncs (including resetting back to default).
+    assert should_sync_storage_pointer(true, true, def_data, def_data)
+    assert should_sync_storage_pointer(true, true, "E:\\Custom", def_data)
+    assert should_sync_storage_pointer(true, false, def_data, def_data)
 }
