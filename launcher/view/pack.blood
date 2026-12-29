@@ -128,13 +128,13 @@ priv fn growth(mut v: ui.View<Msg>, above: Option<bool>, here: bool, below: Opti
 
 /// How many of `count` pictures to show where `most` have room and a number after them. One more
 /// takes no more room than saying that there is one more.
-priv fn in_row(count: u64, most: u64) -> u64 { if count == most + 1 { count } else { std.num.min(count, most) } }
+pub fn in_row(count: u64, most: u64) -> u64 { if count == most + 1 { count } else { std.num.min(count, most) } }
 
-priv fn brought(mut v: ui.View<Msg>, s: State, items: Vec<Item>, k: Kit) {
+priv fn brought(mut v: ui.View<Msg>, s: State, count: u64, k: Kit, item: |u64| -> Item) {
     v.row("brought", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-        let shown = in_row(items.len(), BROUGHT)
-        for i in 0..shown { v.row_at("mod", i, ui.Box { w: .Hug }) { mut v => item_face(mut v, "block", s, items[i], 28.0, k) } }
-        if items.len() > shown { v.text("more", "+${items.len() - shown}", k.small) }
+        let shown = in_row(count, BROUGHT)
+        for i in 0..shown { v.row_at("mod", i, ui.Box { w: .Hug }) { mut v => item_face(mut v, "block", s, item(i), 28.0, k) } }
+        if count > shown { v.text("more", "+${count - shown}", k.small) }
     }
 }
 
@@ -169,7 +169,10 @@ priv fn version_row(mut v: ui.View<Msg>, s: State, p: Pack, i: u64, k: Kit) {
         }
         let roomy = wide(s.win)
         away(mut v, "Duplicate", if roomy { BROUGHT_W } else { COPY_W }, k, .CopyVersion(e.n)) { mut v =>
-            if roomy { brought(mut v, s, [it.clone() for it in e.items if ids.contains(it.id)], k) } else { v.text("when", ago_alone(s.now, e.at), k.small) }
+            if roomy {
+                let added = [j for j in 0..e.items.len() if ids.contains(e.items[j].id)]
+                brought(mut v, s, added.len(), k) { j => e.items[added[j]].clone() }
+            } else { v.text("when", ago_alone(s.now, e.at), k.small) }
         }
         if using && s.draft.is_empty() {
             v.row("now", ui.Box { w: .Fixed(RESTORE_W), h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v => v.text("words", "In use", k.soft) }

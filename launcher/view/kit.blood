@@ -183,11 +183,10 @@ priv fn pictured(mut v: ui.View<Msg>, key: str, size: ui.Size, id: ui.ImageId) {
 /// An entry's picture, or its first letter on a plain ground when it has none.
 priv fn icon(mut v: ui.View<Msg>, key: str, s: State, e: Entry, side: f32, k: Kit) {
     // A maker's own picture may not come, and until it does the letter stands for it.
-    if !e.art.is_empty() && !(e.art.starts_with(FAR) && s.image(e.art, "@icon") == ui.ImageId.none()) {
-        block(mut v, key, s, e.art, side)
-        return
-    }
-    letter(mut v, key, e.name, side, k)
+    if e.art.is_empty() { letter(mut v, key, e.name, side, k); return }
+    let id = s.image(e.art, "@icon")
+    if e.art.starts_with(FAR) && id == ui.ImageId.none() { letter(mut v, key, e.name, side, k) }
+    else { block_image(mut v, key, s, id, side) }
 }
 
 /// The letter a name begins with, as a capital, in whatever script it is written.
@@ -209,7 +208,10 @@ priv fn letter(mut v: ui.View<Msg>, key: str, name: str, side: f32, k: Kit) {
 
 /// The square picture for `art`, or its place until it is ready.
 priv fn block(mut v: ui.View<Msg>, key: str, s: State, art: str, side: f32) {
-    let id = s.image(art, "@icon")
+    block_image(mut v, key, s, s.image(art, "@icon"), side)
+}
+
+priv fn block_image(mut v: ui.View<Msg>, key: str, s: State, id: ui.ImageId, side: f32) {
     if id == ui.ImageId.none() {
         let place = v.style(ui.Style { radius: R_KEY, bg: .Some(s.look.row_on) })
         v.rect(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: place })
@@ -386,9 +388,9 @@ priv fn busy(mut v: ui.View<Msg>, just: bool, c: Coming, w: f32, h: f32, k: Kit)
 /// The one key of an entry, wherever it stands. It speaks only of the pack: it adds the entry, says
 /// how far that is, and then that it is there. `long` is for an entry's own page, which has room to
 /// say more. It is as wide whatever it says, so nothing beside it ever moves.
-priv fn way_key(mut v: ui.View<Msg>, s: State, entry: u64, long: bool, w: f32, h: f32, k: Kit) {
+priv fn way_key(mut v: ui.View<Msg>, s: State, entry: u64, standing: Standing, long: bool, w: f32, h: f32, k: Kit) {
     let e = s.catalogue.entries[entry]
-    match s.standing(entry) {
+    match standing {
         // Nothing to press: the pack is on a Minecraft this mod does not run on yet.
         .Wrong => v.row("wrong", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v => if long { v.text("words", "Not for this Minecraft yet", k.soft) } }
         .Coming(i) => busy(mut v, s.just == e.id, s.coming[i], w, h, k)
@@ -407,12 +409,13 @@ priv const WAYS_H: f32 = PLAY_H + 8.0 + KEY_H
 /// The keys of an entry's own page: the one that gets it, the pack it goes to, and what is worth
 /// knowing first.
 priv fn ways(mut v: ui.View<Msg>, s: State, entry: u64, w: f32, k: Kit) {
-    way_key(mut v, s, entry, true, w, PLAY_H, k)
+    let standing = s.standing(entry)
+    way_key(mut v, s, entry, standing, true, w, PLAY_H, k)
     // Its place is as large when there is nothing to choose from, so nothing moves when there is.
     if !s.catalogue.entries[entry].pack {
         v.row("into", ui.Box { h: .Fixed(KEY_H), align: .Center, justify: .Center }) { mut v =>
             if s.at_choice() is .Some(ix) { into_key(mut v, s, ix, k) } else {
-                let has = match s.standing(entry) {
+                let has = match standing {
                     .Held | .Off => match s.at { .Some(at) => "In ${s.packs[at].name}", .None => adding_words(s) }
                     .Waits => why_waits(s, entry)
                     .Wrong => match s.at { .Some(at) => "${s.packs[at].name} is on ${s.packs[at].game}", .None => "New packs are on ${GAME_LATEST}" }

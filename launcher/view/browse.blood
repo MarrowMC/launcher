@@ -6,15 +6,17 @@ namespace launcher
 
 priv const WAY_W: f32 = 120.0
 
-priv fn row_key(mut v: ui.View<Msg>, s: State, entry: u64, k: Kit) {
-    v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center, justify: .End }) { mut v => way_key(mut v, s, entry, false, WAY_W, KEY_H, k) }
+priv fn row_key(mut v: ui.View<Msg>, s: State, entry: u64, standing: Standing, k: Kit) {
+    v.row("way", ui.Box { w: .Fixed(WAY_W), align: .Center, justify: .End }) { mut v => way_key(mut v, s, entry, standing, false, WAY_W, KEY_H, k) }
 }
 
 /// What sets an entry apart from the ones around it, in a few words.
-priv fn kin(s: State, e: Entry, fits: bool) -> str {
+priv fn kin(s: State, e: Entry, fits: bool, standing: Option<Standing> = .None) -> str {
     if !fits { return "Runs on Minecraft ${e.games[0]}, not ${s.game()} yet" }
     // Where its key says that it is added, this says that it does not play yet.
-    let wait = match s.catalogue.find(e.id, e.pack) { .Some(at) if s.waits(at) && !(s.standing(at) is .Waits) => ", not ready yet", _ => "" }
+    let wait = if standing is .Some(.Add) | .Some(.Waits) { "" } else {
+        match s.catalogue.find(e.id, e.pack) { .Some(at) if s.waits(at) && !((standing ?? s.standing(at)) is .Waits) => ", not ready yet", _ => "" }
+    }
     if e.pack { return "${count_of(e.count, "mod", "mods")} on Minecraft ${e.games[0]}${wait}" }
     // Among those of one kind it says that kind, also when it is mostly for something else.
     let most = match s.kind { .Some(one) if s.page is .Browse && e.is_of(one) => one, _ => e.kind }
@@ -47,7 +49,7 @@ priv fn letters_in(w: f32, lines: u64) -> u64 {
 priv fn shorter(text: str, most: u64, code: bool = false) -> str {
     if text.len() <= most { return text.clone() }
     if most < 3 { return "" }
-    let cut = text[0..text.floor_char_boundary(most - (if code { 1 } else { 3 }))].clone()
+    let cut = text[0..text.floor_char_boundary(most - (if code { 1 } else { 3 }))]
     let end = cut.rfind(" ") ?? cut.len()
     // The dots stand in place of whatever ended the words before them.
     while end > 0 && (cut.byte(end - 1) == ',' || cut.byte(end - 1) == '.') { end -= 1 }
@@ -60,13 +62,13 @@ priv fn name_w(name: str) -> f32 { 8.3 * name.len().to_f32() + 8.0 }
 /// As many of the small words after a name as fit in `w`, a whole part at a time. The first is always
 /// among them.
 priv fn parts_in(words: str, w: f32) -> str {
-    let out = ""
-    for part in words.split(", ") {
-        let more = if out.is_empty() { part.clone() } else { "${out}, ${part}" }
-        if !out.is_empty() && more.len().to_f32() * 6.4 > w { break }
-        out = more
+    let end = words.find(", ") ?? words.len()
+    while end < words.len() {
+        let next = words.find_from(", ", end + 2) ?? words.len()
+        if next.to_f32() * 6.4 > w { break }
+        end = next
     }
-    move out
+    words[0..end].clone()
 }
 
 /// How wide the words of a row may be when `after` of it is for what stands behind them.
@@ -97,6 +99,7 @@ priv fn titled(mut v: ui.View<Msg>, s: State, name: str, after: str, k: Kit, fit
 priv fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, alone: bool = false) {
     let e = s.catalogue.entries[entry]
     let fits = s.fits(entry)
+    let standing = s.standing(entry)
     let ground = focal(mut v, v.scope_id().child("entry"), ui.Style { radius: R_KEY, bg: if on { .Some(k.look.row_on) } else { .None }, hover_bg: .Some(k.look.row_hover), pressed_bg: .Some(k.look.row_on), clip_children: true })
     let quiet = kit_for(k, !fits)
     v.row("entry", ui.Box { h: .Fixed(ENTRY_H), align: .Center, gap: 24.0, pad: ui.Insets.xy(REACH, 0.0), style: ground }) { mut v =>
@@ -110,7 +113,8 @@ priv fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, a
             v.col("words", ui.Box { h: .Fixed(if roomy { ENTRY_ICON } else { ENTRY_ICON + 20.0 }), gap: 4.0, style: k.clip }) { mut v =>
                 v.row("line", ui.Box { h: .Fixed(20.0), gap: 8.0, align: .End }) { mut v =>
                     v.text("name", e.name, quiet.strong)
-                    let words = if alone || !fits || !roomy { kin(s, e, fits) } else { "by ${e.author}, ${kin(s, e, fits)}" }
+                    let about = kin(s, e, fits, .Some(standing))
+                    let words = if alone || !fits || !roomy { move about } else { "by ${e.author}, ${about}" }
                     // Lined up by day, the day is what each row says first.
                     let day = if s.page is .Browse && s.order is .Updated && !e.pack { day_words(e.updated_on()) } else { "" }
                     v.text_box("kin", parts_in(if day.is_empty() { words } else { "updated ${day}, ${words}" }, across - name_w(e.name)), .Fill, .Fixed(18.0), k.small)
@@ -118,9 +122,12 @@ priv fn entry_row(mut v: ui.View<Msg>, s: State, entry: u64, on: bool, k: Kit, a
                 v.text_box("summary", shorter(e.summary, letters_in(across, if roomy { 2 } else { 3 })), .Fill, .Fixed(if roomy { 40.0 } else { 60.0 }), quiet.soft)
             }
         }
-        if wide(s.win) && e.pack { brought(mut v, s, [Item { id: m.id.clone(), name: m.id.clone(), version: "" } for m in e.mods], k) }
-        if wide(s.win) && !e.version().is_empty() { v.text("version", e.version(), k.small) }
-        row_key(mut v, s, entry, k)
+        if wide(s.win) {
+            if e.pack { brought(mut v, s, e.mods.len(), k) { i => Item { id: e.mods[i].id.clone(), name: e.mods[i].id.clone(), version: "" } } }
+            let version = e.version()
+            if !version.is_empty() { v.text("version", version, k.small) }
+        }
+        row_key(mut v, s, entry, standing, k)
     }
     heed(mut v, k.focus, v.scope_id().child("entry"))
 }
