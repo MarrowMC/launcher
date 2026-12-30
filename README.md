@@ -78,7 +78,7 @@ The app may use any package. No package uses the app.
 
 ## Build
 
-You need Blood `0.0.27`. On Windows you also need Visual Studio Build Tools with the C++ workload.
+You need Blood `0.0.28`. On Windows you also need Visual Studio Build Tools with the C++ workload.
 
 ```powershell
 . .\scripts\env.ps1                # Windows only: finds the C tools
