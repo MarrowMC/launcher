@@ -257,6 +257,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
     // A hidden window hears nothing from the desktop, so it would sit out a whole wait first.
     if !a.shot.is_empty() || a.time || a.proof { r.set_idle_wait_ms(CAPTURE_WAIT_MS) }
     let turns: u64 = 0
+    let sent_turn: u64 = 0
     let still: u64 = 0
     let rushed: u64 = 0
     let turned = opened
@@ -346,10 +347,12 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
             if !a.shot.is_empty() && (errand is .Visit(_) | .Report(_)) { continue }
             if errand is .Seek { .. } {
                 if s.seeking { s.reseek = true; continue }
-                if chores.send(Sent { host, errand }) is .Ok(_) { s.seeking = true; s.away += 1 }
+                sent_turn += 1
+                if chores.send(Sent { host, errand, turn: sent_turn }) is .Ok(_) { s.seeking = true; s.away += 1 }
                 continue
             }
-            if chores.send(Sent { host, errand }) is .Ok(_) { s.away += 1 }
+            sent_turn += 1
+            if chores.send(Sent { host, errand, turn: sent_turn }) is .Ok(_) { s.away += 1 }
             else {
                 if is_refresh { s.refreshing = false }
                 if is_choose { s.choosing = false }
@@ -595,6 +598,7 @@ pub fn main() -> u8 {
         if bad > 0 { s.wrong("${count_of(bad, "pack", "packs")} could not be read. Nothing was changed.") }
         let jobs = std.sync.Channel.new<Keep>(0)
         let chores = std.sync.Channel.new<Sent>(0)
+        let settled = std.sync.Shared.new_mutex<u64>(0u64)
         let news = std.sync.Channel.new<News>(0)
         let chores_tx = chores.sink()
         let news_tx = news.sink()
@@ -635,8 +639,8 @@ pub fn main() -> u8 {
             let one_only = fork { if live { keep_one(root, hosts, words_tx) } }
             let renewer = fork { if live && !self_exe.is_empty() { run_renewal(here, can, follows, drawn, wishes, words_tx) } }
             // Only the errand workers hold `Chooser` (whose Windows COM vtable calls need `std.Unsafe` to wire).
-            let runner = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, spares, news_tx) } } }
-            let second = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, spares, news_tx) } } }
+            let runner = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, spares, news_tx, settled) } } }
+            let second = fork { provide { std.Unsafe } { provide { Chooser } { run_errands(root, saves, chores, spares, news_tx, settled) } } }
             let fetcher = fork { if fetch_pics { paint_pictures(dirs, far, far_tx, true, ready_tx) } }
             let keeper = fork { keep_packs(root, jobs, failed_tx) }
             let one = fork { paint_pictures(dirs, asks, far_tx, false, ready_tx) }
@@ -712,6 +716,7 @@ pub fn main() -> u8 {
         chores_tx.release()
         news_tx.release()
         let _ = std.sync.Channel.into_vec(move chores)
+        std.sync.Shared.release_mutex(move settled)
         let _ = std.sync.Channel.into_vec(move news)
         let _ = std.sync.Channel.into_vec(move asks)
         let _ = std.sync.Channel.into_vec(move far)
