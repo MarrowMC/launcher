@@ -163,6 +163,81 @@ priv fn linux_holder(me: str) -> Holder needs { std.sys.Env, std.sys.Fs, std.sys
     if text.lines().contains("Exec=${exec} -- %u") { .Me } else { .Other }
 }
 
+priv const MIMEAPPS_MAX: u64 = 1_048_576
+
+/// Where `xdg-mime` records this player's default MIME associations.
+priv fn linux_mimeapps() -> Option<str> needs { std.sys.Env } {
+    let user = std.sys.Env.var_non_empty("HOME") ?? return .None
+    if !user.starts_with("/") { return .None }
+    .Some("${xdg_dir("XDG_CONFIG_HOME", "${user}/.config")}/mimeapps.list")
+}
+
+/// Refreshes `mimeinfo.cache` in `dir` best-effort so desktops that read it see changes at once.
+priv fn refresh_desktop_db(dir: str) needs { std.sys.Process } {
+    let _ = ask_system(["update-desktop-database", dir.clone()])
+}
+
+priv fn find_eq(line: str) -> Option<u64> {
+    for i in 0..line.len() {
+        if line.byte(i) == '=' { return .Some(i) }
+    }
+    .None
+}
+
+/// Removes `LINKS_FILE` from `LINKS_KIND` entries under `[Default Applications]` and
+/// `[Added Associations]`, leaving other handlers, unrelated keys, and `[Removed Associations]`
+/// intact. Returns the updated text and whether anything changed.
+priv fn strip_mimeapps(text: str) -> (str, bool) {
+    let out: Vec<str> = []
+    let in_target = false
+    let changed = false
+    let trailing_nl = text.ends_with("\n")
+    for raw in text.lines() {
+        let line = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+        let trimmed = line.trim()
+        if trimmed.starts_with("[") && trimmed.ends_with("]") {
+            in_target = trimmed == "[Default Applications]" || trimmed == "[Added Associations]"
+            out.push(line)
+            continue
+        }
+        if in_target && !trimmed.starts_with("#") {
+            if find_eq(line) is .Some(at) && line[0..at].trim() == LINKS_KIND {
+                let val = line[at + 1..].trim()
+                let kept: Vec<str> = []
+                let saw = false
+                for part in val.split(";") {
+                    let item = part.trim()
+                    if item.is_empty() { continue }
+                    if item == LINKS_FILE { saw = true } else { kept.push(item.clone()) }
+                }
+                if saw {
+                    changed = true
+                    if !kept.is_empty() {
+                        let suffix = if val.ends_with(";") { ";" } else { "" }
+                        out.push("${LINKS_KIND}=${std.text.join(kept, ";")}${suffix}")
+                    }
+                    continue
+                }
+            }
+        }
+        out.push(line)
+    }
+    if !changed { return (text.clone(), false) }
+    if out.is_empty() { return ("", true) }
+    let joined = std.text.join(out, "\n")
+    (if trailing_nl { "${joined}\n" } else { joined }, true)
+}
+
+/// Removes a dangling `LINKS_FILE` entry from `mimeapps.list` best-effort without following
+/// symlinks (for example, a read-only file managed by Home Manager).
+priv fn drop_mimeapps() needs { std.sys.Env, std.sys.Fs } {
+    let path = linux_mimeapps() ?? return
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MIMEAPPS_MAX) ?? return
+    let text = bytes.to_str() ?? return
+    let (next, changed) = strip_mimeapps(text)
+    if changed { std.sys.Fs.write_atomic(path, next) ?? () }
+}
+
 priv fn linux_hold(me: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !is_safe_file_on(me, false) { return false }
     let file = linux_file() ?? return false
@@ -171,18 +246,24 @@ priv fn linux_hold(me: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     try {
         std.sys.Fs.make_dir_all(dir)?
         std.sys.Fs.write_atomic(file, "[Desktop Entry]\nType=Application\nName=Marrow\nExec=${exec} -- %u\nNoDisplay=true\nMimeType=${LINKS_KIND};\n")?
+        refresh_desktop_db(dir)
         ask_system(["xdg-mime", "default", LINKS_FILE, LINKS_KIND]) is .Some(out) && out.status is .Code { code: 0 }
     } catch { std.sys.IoError { .. } => false }
 }
 
-priv fn linux_drop() -> bool needs { std.sys.Env, std.sys.Fs } {
+priv fn linux_drop() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let file = linux_file() ?? return false
-    try {
+    let removed = try {
         match entry_stat(file)? {
             .None => true
             .Some(st) => if st.kind is .File { std.sys.Fs.remove(file)?; true } else { false }
         }
     } catch { std.sys.IoError { .. } => false }
+    if !removed { return false }
+    drop_mimeapps()
+    let dir = std.path.parent(file) ?? ""
+    if !dir.is_empty() && is_real_dir(dir) { refresh_desktop_db(dir) }
+    true
 }
 
 /// As the launcher starts: on the very first start, for as long after that as it did not work, or

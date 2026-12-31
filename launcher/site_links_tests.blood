@@ -19,6 +19,10 @@ priv layer LinkPc: std.sys.Process needs { std.sys.Fs } {
                 "add" => if a[1].ends_with("command") { std.sys.write_text("holder", a[4])? }
                 _ => std.sys.Fs.remove("holder")?
             }
+        } else if cmd.program == "update-desktop-database" {
+            if std.sys.Fs.exists("no-udd") ?? false { fail std.sys.io(.NotFound, cmd.program) }
+            let prev = std.sys.Fs.read_text("refreshed") ?? ""
+            std.sys.write_text("refreshed", "${prev}${a[0]}\n")?
         } else if a[0] == "query" { said = "${held}\n" } else { std.sys.write_text("holder", a[1])? }
         // As on a real computer, what nobody asked for is not there.
         std.sys.Output { status: std.sys.Exit.Code { code: if ok { 0 } else { 1 } }, stdout: if cmd.stdout is .Capture { said } else { "" }, stderr: "" }
@@ -34,6 +38,7 @@ priv fn named_pc() needs { std.sys.Env.TestControl } {
     std.sys.Env.Test.set("SystemRoot", "C:\\Windows")
     std.sys.Env.Test.set("HOME", "/home/user")
     std.sys.Env.Test.unset("XDG_DATA_HOME")
+    std.sys.Env.Test.unset("XDG_CONFIG_HOME")
 }
 
 test "the first start takes the links when nobody opens them, and turning them off lets go" {
@@ -252,4 +257,40 @@ test "the last press on the switch for links holds, however fast the ones before
     assert ![e is .Link(_) for e in s.errands].contains(true)
     s.take_links(.Untold, "")
     assert s.errands.any({ e => e is .Link(true) })
+}
+
+test "Linux link changes refresh mimeinfo.cache and strip only Marrow from mimeapps.list" {
+    provide { std.sys.MemFs, std.sys.Env.Test, LinkPc } {
+        named_pc()
+        let apps = "/home/user/.local/share/applications"
+        let cfg = "/home/user/.config/mimeapps.list"
+        assert linux_hold("/new/marrow")
+        assert std.sys.Fs.read_text("refreshed")? == "${apps}\n"
+
+        std.sys.Fs.make_dir_all("/home/user/.config")?
+        let before = "[Default Applications]\ntext/plain=editor.desktop\n${LINKS_KIND}=${LINKS_FILE}\n\n[Added Associations]\n${LINKS_KIND}=${LINKS_FILE};other.desktop;\n\n[Removed Associations]\n${LINKS_KIND}=${LINKS_FILE};\n"
+        std.sys.write_text(cfg, before)?
+        assert linux_drop()
+        assert std.sys.Fs.read_text("refreshed")? == "${apps}\n${apps}\n"
+        let want = "[Default Applications]\ntext/plain=editor.desktop\n\n[Added Associations]\n${LINKS_KIND}=other.desktop;\n\n[Removed Associations]\n${LINKS_KIND}=${LINKS_FILE};\n"
+        assert std.sys.Fs.read_text(cfg)? == want
+
+        // Another launcher's entry is left untouched, and XDG_CONFIG_HOME is respected.
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/user/cfg")
+        std.sys.Fs.make_dir_all("/home/user/cfg")?
+        let other = "[Default Applications]\n${LINKS_KIND}=other.desktop\n"
+        std.sys.write_text("/home/user/cfg/mimeapps.list", other)?
+        assert linux_drop()
+        assert std.sys.Fs.read_text("/home/user/cfg/mimeapps.list")? == other
+
+        // Missing update-desktop-database does not break enabling or disabling links.
+        std.sys.write_text("no-udd", "1")?
+        std.sys.write_text("/home/user/cfg/mimeapps.list", "[Default Applications]\n${LINKS_KIND}=${LINKS_FILE};\n")?
+        assert linux_hold("/new/marrow")
+        assert linux_drop()
+        assert std.sys.Fs.read_text("/home/user/cfg/mimeapps.list")? == "[Default Applications]\n"
+    }
+    // No trailing newline and no-op cases.
+    assert strip_mimeapps("[Default Applications]\n${LINKS_KIND}=${LINKS_FILE}") == ("[Default Applications]", true)
+    assert strip_mimeapps("[Default Applications]\n${LINKS_KIND}=other.desktop\n") == ("[Default Applications]\n${LINKS_KIND}=other.desktop\n", false)
 }
