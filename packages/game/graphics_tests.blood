@@ -22,3 +22,15 @@ test "this machine answers without a fault" {
         let _ = Machine.graphics()
     }
 }
+
+test "wide device lists step by UTF-16 units and stop at the buffer end" {
+    assert split_wide_list([0u16, 0u16]).is_empty()
+    // 0x00e9 is 1 UTF-16 code unit and 2 UTF-8 bytes; stepping by UTF-8 length would skip past the NUL.
+    let raw: [u16; 7] = [0x00e9u16, 0u16, 0x0041u16, 0x0042u16, 0u16, 0u16, 0x005au16]
+    let got = split_wide_list(raw)
+    assert got.len() == 2 && got[0] == "é" && got[1] == "AB"
+    // Unterminated buffer stays in bounds.
+    let open: [u16; 2] = [0x0058u16, 0x0059u16]
+    let got_open = split_wide_list(open)
+    assert got_open.len() == 1 && got_open[0] == "XY"
+}
