@@ -7,29 +7,62 @@ test "what belongs to one game stays behind, and only settings are passed on" {
 }
 
 test "a new pack starts with the settings of the pack played last, and its own are never touched" {
-    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.Clock.Live, game.Machine.Plain } {
         let t = std.r#test.TempDir.with_prefix("marrow-settings")?
         defer std.r#test.TempDir.close_quiet(move t)
         let root = t.path().replace("\\", "/")
         let ordinary = "${root}/ordinary"
         for dir in [ordinary.clone(), "${root}/instances/a", "${root}/instances/b", "${root}/instances/new"] { std.sys.Fs.make_dir_all(dir)? }
         // Nothing anywhere, so Minecraft makes its own.
-        bring_settings(root, "new", ordinary)?
+        bring_settings(root, "new", ordinary, 4_096)?
         assert !std.sys.Fs.exists("${root}/instances/new/options.txt")?
         std.sys.write_text("${ordinary}/options.txt", "version:4189\nfov:0.1\n")?
-        bring_settings(root, "new", ordinary)?
+        bring_settings(root, "new", ordinary, 4_096)?
         assert std.sys.Fs.read_text("${root}/instances/new/options.txt")? == "version:4189\nfov:0.1\n"
         // Played before, so it keeps what it has.
         std.sys.write_text("${root}/instances/a/options.txt", "version:5141\nfov:0.2\n")?
         std.sys.Clock.sleep(std.time.millis(30))
         std.sys.write_text("${root}/instances/b/options.txt", "version:5141\nfov:0.3\n")?
-        bring_settings(root, "new", ordinary)?
+        bring_settings(root, "new", ordinary, 4_096)?
         assert std.sys.Fs.read_text("${root}/instances/new/options.txt")? == "version:4189\nfov:0.1\n"
         // A pack that has no folder yet gets the last played one's.
         std.sys.Clock.sleep(std.time.millis(30))
         std.sys.write_text("${root}/instances/new/options.txt", "broken")?
-        bring_settings(root, "fresh", ordinary)?
+        bring_settings(root, "fresh", ordinary, 4_096)?
         assert std.sys.Fs.read_text("${root}/instances/fresh/options.txt")? == "version:5141\nfov:0.3\n"
         assert std.sys.Fs.read_text("${ordinary}/options.txt")? == "version:4189\nfov:0.1\n"
+    }
+}
+
+/// A computer with a card of its own, twelve threads and nothing else to say.
+priv layer Gaming: game.Machine {
+    fn memory() -> u64 { 0 }
+    fn files(_dir: str) -> Vec<game.Seen> { [] }
+    fn is_away(_path: str) -> bool { false }
+    fn allow_run(_path: str) {}
+    fn graphics() -> game.Graphics { .Strong }
+    fn threads() -> u64 { 12 }
+}
+
+test "video settings fit the computer, and an unknown card keeps Minecraft's own" {
+    assert fitting_settings(.Unknown, 24, 6_144) is .None
+    let light: Vec<(game.Graphics, u64, u64)> = [(.Modest, 24, 6_144), (.Strong, 4, 6_144), (.Strong, 24, 2_048)]
+    for (card, threads, heap) in light { assert fitting_settings(card, threads, heap) == .Some(LIGHT.clone()) }
+    assert fitting_settings(.Strong, 6, 3_072) == .Some(FULL.clone())
+    for text in [LIGHT, FULL] { assert passed_on(text) == .Some(text.clone()) }
+}
+
+test "only a first start with no settings to pass on gets those that fit the computer" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, Gaming } {
+        let t = std.r#test.TempDir.with_prefix("marrow-settings")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path().replace("\\", "/")
+        std.sys.Fs.make_dir_all("${root}/ordinary")?
+        bring_settings(root, "first", "${root}/ordinary", 4_096)?
+        assert std.sys.Fs.read_text("${root}/instances/first/options.txt")? == FULL
+        std.sys.write_text("${root}/instances/first/options.txt", "version:5141\nrenderDistance:20\n")?
+        bring_settings(root, "first", "${root}/ordinary", 4_096)?
+        bring_settings(root, "second", "${root}/ordinary", 4_096)?
+        for id in ["first", "second"] { assert std.sys.Fs.read_text("${root}/instances/${id}/options.txt")? == "version:5141\nrenderDistance:20\n" }
     }
 }

@@ -19,6 +19,9 @@ pub shareable service Machine default Machine.Live {
     /// When the process `pid` began, in the system's own words, or nothing when no such process runs
     /// or the system will not say. No other process has the same number and the same answer.
     fn born(_pid: u32) -> str { "" }
+    fn graphics() -> Graphics { .Unknown }
+    /// How many threads the processor runs at once, or 0 when the system will not say.
+    fn threads() -> u64 { 0 }
 }
 
 /// The system's own functions behind `Machine.Live`. Whoever provides that provides this too.
@@ -35,6 +38,11 @@ pub shareable extern service Kernel {
     priv fn exit_code(process: u64, @ptr mut code: [u32]) -> i32 = "GetExitCodeProcess"
     priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
     priv fn pid_info(pid: i32, kind: i32, arg: u64, @ptr mut out: [u8], len: i32) -> i32 = "proc_pidinfo"
+    priv fn thread_count(group: u16) -> u32 = "GetActiveProcessorCount"
+    priv fn list_devices(@ptr class: [u16], @ptr mut out: [u16], len: u32, which: u32) -> u32 = "CM_Get_Device_ID_ListW"
+    priv fn find_device(@ptr mut out: [u32], @ptr id: [u16], how: u32) -> u32 = "CM_Locate_DevNodeW"
+    priv fn device_text(device: u32, what: u32, kind: Option<std.ffi.Ptr<u8>>, @ptr mut out: [u16], @ptr mut len: [u32], flags: u32) -> u32 = "CM_Get_DevNode_Registry_PropertyW"
+    priv fn key_value(root: u64, @ptr key: [u16], @ptr name: [u16], kinds: u32, kind: Option<std.ffi.Ptr<u8>>, @ptr mut out: [u8], @ptr mut len: [u32]) -> i32 = "RegGetValueW"
 }
 
 // WIN32_FIND_DATAW.
@@ -51,6 +59,7 @@ priv const IS_AWAY: u32 = 0x0044_1000u32
 priv const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
 priv const BASIC_INFO: i32 = 1
 priv const LARGE_FETCH: u32 = 2u32
+priv const ALL_GROUPS: u16 = 0xffffu16
 /// Windows needs the long form of a path from about here.
 priv const LONG_PATH: u64 = 240
 
@@ -71,7 +80,11 @@ priv fn read_found(data: [u8]) -> Option<Seen> {
 priv fn wide_path(name: str) -> Vec<u16> {
     let plain = name.replace("/", "\\")
     let path = if plain.len() >= LONG_PATH && plain.len() > 2 && plain.byte(1) == ':' { "\\\\?\\${plain}" } else { move plain }
-    let wide = std.utf16.utf8_to_utf16(path)
+    wide_text(path)
+}
+
+priv fn wide_text(text: str) -> Vec<u16> {
+    let wide = std.utf16.utf8_to_utf16(text)
     wide.push(0u16)
     move wide
 }
@@ -214,6 +227,22 @@ pub layer Machine.Live: Machine needs { std.sys.Fs, Kernel } {
         if std.os.target() is .Windows { return born_windows(pid) }
         if std.os.target() is .MacOs { return born_mac(pid) }
         born_linux(pid)
+    }
+    fn graphics() -> Graphics {
+        if std.os.target() is .Windows { return graphics_windows() }
+        // Every Mac this runs on has Apple's own chip.
+        if std.os.target() is .MacOs { return .Strong }
+        graphics_linux("/sys/class/drm")
+    }
+    fn threads() -> u64 {
+        if std.os.target() is .Windows { return Kernel.thread_count(ALL_GROUPS).to_u64() }
+        if std.os.target() is .MacOs {
+            let out = [0u8 for _ in 0..4]
+            let len: Vec<u64> = [4]
+            if Kernel.sysctl(c"hw.logicalcpu", mut out, mut len, .None, std.ffi.CSize.from_u64(0)) != 0 { return 0 }
+            return std.bytes.load_u32_le(out.view_of(), 0).to_u64()
+        }
+        threads_linux()
     }
 }
 

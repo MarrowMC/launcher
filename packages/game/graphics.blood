@@ -1,0 +1,87 @@
+/// How much the graphics card can take, for the settings of a first start. Minecraft picks a card of
+/// its own over the one in the processor, so the best one found is the one that counts.
+namespace game
+
+@derive(Copy, Eq, Show) pub enum Graphics {
+    /// No card this knows, a virtual one, or a driver that is only a stand-in.
+    Unknown
+    /// Part of the processor, or a card with little memory.
+    Modest
+    Strong
+}
+
+/// Cards sold with 6 GB say a little less.
+priv const STRONG_BYTES: u64 = 5_368_709_120
+// NVIDIA, AMD and Intel, as Windows names their devices.
+priv const MAKERS: [str; 3] = ["PCI\\VEN_10DE&", "PCI\\VEN_1002&", "PCI\\VEN_8086&"]
+/// Windows' class of graphics cards, and where it keeps what their drivers say.
+priv const DISPLAY: str = "{4d36e968-e325-11ce-bfc1-08002be10318}"
+priv const DRIVERS: str = "SYSTEM\\CurrentControlSet\\Control\\Class"
+priv const MEMORY: str = "HardwareInformation.qwMemorySize"
+// CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT, CM_DRP_DRIVER, HKEY_LOCAL_MACHINE and RRF_RT_ANY.
+priv const PRESENT_OF_CLASS: u32 = 0x300u32
+priv const DRIVER: u32 = 10u32
+priv const MACHINE_KEYS: u64 = 0xffff_ffff_8000_0002
+priv const ANY_KIND: u32 = 0xffffu32
+
+priv fn by_memory(bytes: u64) -> Graphics { if bytes >= STRONG_BYTES { .Strong } else { .Modest } }
+
+priv fn better(a: Graphics, b: Graphics) -> Graphics {
+    if a is .Strong || b is .Unknown { a } else { b }
+}
+
+/// The text up to the first zero.
+priv fn text_of(units: [u16]) -> str { std.utf16.utf16_to_utf8_lossy(units[0..units.find_index({ u => u == 0u16 }) ?? units.len()]) }
+
+/// The memory of the card `id` itself, or 0 when its driver does not say.
+priv fn memory_windows(id: str) -> u64 needs { Kernel } {
+    let node = [0u32]
+    if Kernel.find_device(mut node, wide_text(id), 0u32) != 0u32 { return 0 }
+    let driver = [0u16 for _ in 0..128]
+    let len = [256u32]
+    if Kernel.device_text(node[0], DRIVER, .None, mut driver, mut len, 0u32) != 0u32 { return 0 }
+    let bytes = [0u8 for _ in 0..8]
+    let room = [8u32]
+    if Kernel.key_value(MACHINE_KEYS, wide_text("${DRIVERS}\\${text_of(driver.view_of())}"), wide_text(MEMORY), ANY_KIND, .None, mut bytes, mut room) != 0 { return 0 }
+    std.bytes.load_u64_le(bytes.view_of(), 0)
+}
+
+priv fn graphics_windows() -> Graphics needs { Kernel } {
+    let ids = [0u16 for _ in 0..8_192]
+    if Kernel.list_devices(wide_text(DISPLAY), mut ids, 8_192u32, PRESENT_OF_CLASS) != 0u32 { return .Unknown }
+    let best: Graphics = .Unknown
+    let at: u64 = 0
+    while ids[at] != 0u16 {
+        let id = text_of(ids[at..])
+        for m in MAKERS { if id.starts_with(m) { best = better(best, by_memory(memory_windows(id))) } }
+        at += id.len() + 1
+    }
+    best
+}
+
+/// Reads the cards the kernel lists in `root`. NVIDIA's own driver does not say how much memory there is.
+priv fn graphics_linux(root: str) -> Graphics needs { std.sys.Fs } {
+    let best: Graphics = .Unknown
+    let cards: Vec<std.sys.DirEntry> = std.sys.Fs.list(root) ?? []
+    for c in cards {
+        let device = "${root}/${c.name}/device"
+        let about = std.sys.Fs.read_text("${device}/uevent") ?? continue
+        for line in about.lines() {
+            let card: Graphics = match line {
+                "DRIVER=nvidia" => .Strong
+                "DRIVER=amdgpu" => by_memory(std.num.parse_u64((std.sys.Fs.read_text("${device}/mem_info_vram_total") ?? "").trim()) ?? 0)
+                "DRIVER=i915" | "DRIVER=xe" | "DRIVER=radeon" => .Modest
+                _ => .Unknown
+            }
+            best = better(best, card)
+        }
+    }
+    best
+}
+
+priv fn threads_linux() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/cpuinfo") ?? return 0
+    let n: u64 = 0
+    for line in text.lines() { if line.starts_with("processor") { n += 1 } }
+    n
+}

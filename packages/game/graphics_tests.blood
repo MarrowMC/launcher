@@ -1,0 +1,24 @@
+namespace game
+
+test "the best card counts, and virtual ones and stand-in drivers do not" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let t = std.r#test.TempDir.with_prefix("marrow-graphics")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path().replace("\\", "/")
+        assert graphics_linux("${root}/none") is .Unknown
+        for (n, driver, memory, want) in [("0", "virtio-pci", "", Graphics.Unknown), ("1", "nouveau", "", .Unknown), ("2", "i915", "", .Modest), ("3", "amdgpu", "536870912\n", .Modest), ("4", "amdgpu", "17163091968\n", .Strong), ("5", "i915", "", .Strong)] {
+            let device = "${root}/card${n}/device"
+            std.sys.Fs.make_dir_all(device)?
+            std.sys.write_text("${device}/uevent", "DRIVER=${driver}\nPCI_CLASS=30000\n")?
+            std.sys.write_text("${device}/mem_info_vram_total", memory)?
+            assert graphics_linux(root) == want
+        }
+    }
+}
+
+test "this machine answers without a fault" {
+    provide { std.sys.SystemFs, Machine.Live, Kernel } {
+        assert Machine.threads() > 0
+        let _ = Machine.graphics()
+    }
+}

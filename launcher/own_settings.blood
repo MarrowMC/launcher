@@ -1,7 +1,7 @@
 /// Minecraft keeps its settings in each game folder: keys, video, sound, language. A pack that is
 /// played for the first time starts with those of the pack played last, or else with those of the
-/// player's ordinary Minecraft, so that nobody sets their keys twice. Settings that are there are
-/// never touched.
+/// player's ordinary Minecraft, so that nobody sets their keys twice. Without any of those it starts
+/// with video settings that fit the computer. Settings that are there are never touched.
 namespace launcher
 
 priv const OPTIONS_MAX: u64 = 1_048_576
@@ -25,6 +25,26 @@ priv fn passed_on(text: str) -> Option<str> {
     .Some(out)
 }
 
+/// The least memory for the game, in megabytes, and threads of the processor for `FULL`.
+priv const FULL_MB: u64 = 3_072
+priv const FULL_THREADS: u64 = 6
+/// Settings as Minecraft 26.4.1 writes them. Later ones bring them up to date by the version. It
+/// fills in the rest of its own Fast graphics by itself.
+priv const LIGHT: str = "version:5141\nenableVsync:false\nmaxFps:260\ngraphicsPreset:\"fast\"\n"
+/// Minecraft's own Fancy, which starts with 16 and 12 chunks, but with less far to see and simulate.
+/// The last four are where it otherwise starts with something else than Fancy.
+priv const FULL: str = "version:5141\nenableVsync:false\nmaxFps:260\ngraphicsPreset:\"custom\"\nrenderDistance:12\nsimulationDistance:10\nprioritizeChunkUpdates:1\nmaxAnisotropyBit:1\ntextureFiltering:1\ncloudRange:64\n"
+
+/// The settings for a first start, or nothing for a graphics card this does not know: Minecraft's
+/// own are the safer guess then.
+priv fn fitting_settings(card: game.Graphics, threads: u64, heap_mb: u64) -> Option<str> {
+    match card {
+        .Unknown => .None
+        .Strong if threads >= FULL_THREADS && heap_mb >= FULL_MB => .Some(FULL.clone())
+        _ => .Some(LIGHT.clone())
+    }
+}
+
 priv fn options_of(dir: str) -> str { "${dir}/options.txt" }
 
 /// The settings of a game folder and when they were written, if there are any to pass on.
@@ -36,8 +56,9 @@ priv fn read_options(dir: str) -> Option<(str, i64)> needs { std.sys.Fs } {
     .Some((text, st.modified.ns))
 }
 
-/// Gives a pack without settings those of the pack played last, or of the game in `ordinary`.
-priv fn bring_settings(home: str, id: str, ordinary: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Gives a pack without settings those of the pack played last, or of the game in `ordinary`, or
+/// else ones that fit this computer when the game may use `heap_mb`.
+priv fn bring_settings(home: str, id: str, ordinary: str, heap_mb: u64) needs { std.sys.Fs, game.Machine } fails { std.sys.IoError } {
     let dir = pack_dir(home, id)
     if entry_stat(options_of(dir))? is .Some(_) { return }
     let best: Option<(str, i64)> = .None
@@ -49,7 +70,7 @@ priv fn bring_settings(home: str, id: str, ordinary: str) needs { std.sys.Fs } f
         best = .Some(found)
     }
     if best is .None && !ordinary.is_empty() { best = read_options(ordinary) }
-    let .Some(got) = best else { return }
+    let text = if best is .Some(b) { b.0.clone() } else { fitting_settings(game.Machine.graphics(), game.Machine.threads(), heap_mb) ?? return }
     ensure_real_dir(dir)?
-    std.sys.Fs.write_atomic(options_of(dir), std.bytes.of_str(got.0).view_of())?
+    std.sys.Fs.write_atomic(options_of(dir), std.bytes.of_str(text).view_of())?
 }
