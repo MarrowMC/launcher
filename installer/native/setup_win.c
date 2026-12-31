@@ -32,6 +32,8 @@
 #define MARROW_SCHEME_CMD    L"Software\\Classes\\marrow\\shell\\open\\command"
 #define MARROW_LNK_NAME      L"Marrow Launcher.lnk"
 #define MARROW_TEMP_PREFIX   L"marrow-uninst-"
+// Keep in sync with DIR_LEN_MAX in installer/args.blood.
+#define MARROW_DIR_LEN_MAX   180
 
 static wchar_t *utf8_to_wide(const uint8_t *s, size_t len) {
     if (len == 0) {
@@ -1433,7 +1435,7 @@ static int is_valid_local_dir_w(const wchar_t *raw, wchar_t *norm_out, size_t no
         norm_out[3] = L'\0';
         len = 3;
     }
-    if (len < 3 || len > 240) return 0;
+    if (len < 3 || len > MARROW_DIR_LEN_MAX) return 0;
     if (!is_drive_path_w(norm_out)) return 0;
     for (size_t i = 0; i < len; i++) {
         wchar_t c = norm_out[i];
@@ -1650,7 +1652,7 @@ static void validate_welcome(WelcomeDlg *d) {
                     }
                     free(existing_home);
 
-                    if (wcslen(data_path) > 240 || is_inside_w(data_path, canon) || is_inside_w(canon, data_path)) {
+                    if (wcslen(data_path) > MARROW_DIR_LEN_MAX || is_inside_w(data_path, canon) || is_inside_w(canon, data_path)) {
                         _snwprintf_s(msg, 640, _TRUNCATE, L"That folder path is too long or overlaps Marrow's data folder.");
                     } else {
                         uint64_t data_free = 0;
@@ -1992,7 +1994,7 @@ uint64_t marrow_setup_welcome(const uint8_t *ver, size_t ver_len,
                                 scale_px(396, d.dpi), scale_px(26, d.dpi),
                                 d.hwnd, (HMENU)(INT_PTR)IDW_DIR, d.hinst, NULL);
     SendMessageW(d.ctl_dir, WM_SETFONT, (WPARAM)d.font_body, FALSE);
-    SendMessageW(d.ctl_dir, EM_SETLIMITTEXT, 240, 0);
+    SendMessageW(d.ctl_dir, EM_SETLIMITTEXT, MARROW_DIR_LEN_MAX, 0);
 
     d.ctl_browse = CreateWindowExW(0, L"BUTTON", L"Browse...",
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,

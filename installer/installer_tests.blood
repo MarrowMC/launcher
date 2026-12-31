@@ -180,3 +180,31 @@ test "should_sync_storage_pointer preserves Settings override on updates and def
     assert should_sync_storage_pointer(true, true, "E:\\Custom", def_data)
     assert should_sync_storage_pointer(true, false, def_data, def_data)
 }
+
+test "install directory length limit leaves room for staging and extracted files under MAX_PATH" {
+    let exact = sample_exact()
+    let trees = sample_trees()
+    // "C:\" (3) + 175 'a's + "\x" (2) = 180 chars (worst-case 1-char leaf, parent = 178 chars).
+    let at_max = "C:\\${"a".repeat(175)}\\x"
+    assert at_max.len() == 180
+    assert is_valid_local_win_dir(at_max)
+    assert !is_protected_dir(at_max, exact, trees)
+
+    let .Some(parent) = win_parent(at_max) else { assert false; return }
+    let max_pid = "4294967295"
+    let stage = win_join(parent, ".Marrow.install-${max_pid}")
+    let payload = win_join(parent, ".Marrow.payload-${max_pid}.zip")
+    let longest_asset = win_join(stage, "art\\laserio-beams-loop-poster-icon.png")
+    assert stage.len() <= 247
+    assert payload.len() <= 259
+    assert longest_asset.len() <= 259
+
+    let over_max = "C:\\${"a".repeat(176)}\\x"
+    assert over_max.len() == 181
+    assert !is_valid_local_win_dir(over_max)
+    assert is_protected_dir(over_max, exact, trees)
+
+    let old_accepted = "C:\\${"a".repeat(225)}\\Marrow"
+    assert old_accepted.len() == 235
+    assert !is_valid_local_win_dir(old_accepted)
+}
