@@ -578,13 +578,63 @@ static int remove_tree_w(const wchar_t *path) {
     return ok;
 }
 
+static int is_deferred_uninstall_entry_w(const wchar_t *name) {
+    return weq_ci(name, L"Uninstall.exe") || weq_ci(name, L".marrow-installed");
+}
+
+// Removes path, deferring top-level Uninstall.exe and .marrow-installed until every other entry
+// is gone so a locked file leaves a retryable installation instead of an orphaned folder.
+static int remove_install_tree_w(const wchar_t *path) {
+    DWORD attr = GetFileAttributesW(path);
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        DWORD err = GetLastError();
+        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? 1 : 0;
+    }
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY) || (attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return remove_tree_w(path);
+    }
+    if (attr & FILE_ATTRIBUTE_READONLY) {
+        SetFileAttributesW(path, attr & ~FILE_ATTRIBUTE_READONLY);
+    }
+    wchar_t *pat = wjoin(path, L"*");
+    if (!pat) return 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW(pat, &fd);
+    free(pat);
+    int ok = 1;
+    if (hf != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+            if (is_deferred_uninstall_entry_w(fd.cFileName)) continue;
+            wchar_t *child = wjoin(path, fd.cFileName);
+            if (!child) {
+                ok = 0;
+                continue;
+            }
+            if (!remove_tree_w(child)) ok = 0;
+            free(child);
+        } while (FindNextFileW(hf, &fd));
+        FindClose(hf);
+    }
+    if (!ok) return 0;
+    static const wchar_t *const tail[2] = { L"Uninstall.exe", L".marrow-installed" };
+    for (size_t i = 0; i < 2; i++) {
+        wchar_t *child = wjoin(path, tail[i]);
+        if (!child) return 0;
+        int done = remove_tree_w(child);
+        free(child);
+        if (!done) return 0;
+    }
+    return RemoveDirectoryW(path) ? 1 : 0;
+}
+
 uint32_t marrow_setup_remove_tree(const uint8_t *dir, size_t dir_len) {
     wchar_t *wdir = utf8_to_wide(dir, dir_len);
     if (!wdir || !wdir[0]) {
         free(wdir);
         return 0;
     }
-    int ok = remove_tree_w(wdir);
+    int ok = remove_install_tree_w(wdir);
     free(wdir);
     return ok ? 1u : 0u;
 }
@@ -823,6 +873,31 @@ void marrow_setup_unregister(const uint8_t *dir, size_t dir_len) {
         return;
     }
 
+    // Drop the registry entries before COM initialization so the uninstall key clears
+    // immediately after the install directory is removed.
+    wchar_t *loc = reg_get_sz(HKEY_CURRENT_USER, MARROW_UNINSTALL_KEY, L"InstallLocation");
+    if (loc) {
+        if (same_path_w(loc, wdir)) {
+            RegDeleteTreeW(HKEY_CURRENT_USER, MARROW_UNINSTALL_KEY);
+        }
+        free(loc);
+    }
+
+    wchar_t *scmd = reg_get_sz(HKEY_CURRENT_USER, MARROW_SCHEME_CMD, NULL);
+    if (scmd) {
+        size_t pcap = wcslen(exe) + 8;
+        wchar_t *prefix = (wchar_t *)malloc(pcap * sizeof(wchar_t));
+        if (prefix) {
+            _snwprintf_s(prefix, pcap, _TRUNCATE, L"\"%ls\"", exe);
+            size_t plen = wcslen(prefix);
+            if (wprefix_ci(scmd, prefix, plen) && (scmd[plen] == L'\0' || scmd[plen] == L' ')) {
+                RegDeleteTreeW(HKEY_CURRENT_USER, MARROW_SCHEME_KEY);
+            }
+            free(prefix);
+        }
+        free(scmd);
+    }
+
     HRESULT com_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     int need_uninit = (com_hr == S_OK || com_hr == S_FALSE);
 
@@ -847,29 +922,6 @@ void marrow_setup_unregister(const uint8_t *dir, size_t dir_len) {
     }
 
     if (need_uninit) CoUninitialize();
-
-    wchar_t *loc = reg_get_sz(HKEY_CURRENT_USER, MARROW_UNINSTALL_KEY, L"InstallLocation");
-    if (loc) {
-        if (same_path_w(loc, wdir)) {
-            RegDeleteTreeW(HKEY_CURRENT_USER, MARROW_UNINSTALL_KEY);
-        }
-        free(loc);
-    }
-
-    wchar_t *scmd = reg_get_sz(HKEY_CURRENT_USER, MARROW_SCHEME_CMD, NULL);
-    if (scmd) {
-        size_t pcap = wcslen(exe) + 8;
-        wchar_t *prefix = (wchar_t *)malloc(pcap * sizeof(wchar_t));
-        if (prefix) {
-            _snwprintf_s(prefix, pcap, _TRUNCATE, L"\"%ls\"", exe);
-            size_t plen = wcslen(prefix);
-            if (wprefix_ci(scmd, prefix, plen) && (scmd[plen] == L'\0' || scmd[plen] == L' ')) {
-                RegDeleteTreeW(HKEY_CURRENT_USER, MARROW_SCHEME_KEY);
-            }
-            free(prefix);
-        }
-        free(scmd);
-    }
 
     free(exe);
     free(wdir);
