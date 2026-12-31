@@ -44,6 +44,11 @@ in the cloud is opened. For a mod anywhere else, press Add folder in Browse. On 
 You need [Blood](https://github.com/anomalyco/blood) and clang (LLVM 16 or newer) on your own computer. The launcher
 gets Marrow's own tools, and never installs the other two. Playing mods from the registry needs none of this.
 
+By default the launcher shares its data folder with the standalone `marrow` CLI (`%LOCALAPPDATA%\marrow` on Windows,
+`$XDG_DATA_HOME/marrow` or `~/.local/share/marrow` on Linux and macOS). Moving that folder in Settings also moves
+shared folders such as `sdk/`, `runtimes/` and `cache/` and records the new path in `storage.json`. The standalone
+`marrow` CLI does not read `storage.json`, so set `MARROW_HOME` to the new folder if you use it too.
+
 ## Layout
 
 | Folder | What it is |
@@ -66,7 +71,7 @@ The app may use any package. No package uses the app.
 ## What is not Blood
 
 - `packages/net/native`: C, for WinHTTP and libcurl.
-- `launcher/native`: C, for the launcher's own title bar on Windows and Linux.
+- `launcher/native`: C, for the launcher's own title bar on Windows and Linux, and `statvfs` free-space checks on Linux and macOS.
 - `installer/native`: C and an application manifest, for the Windows installer's native task dialogs, shortcuts, registry entries and embedded resources.
 - `packages/account/native`: C and Objective-C, for each system's keychain.
 - `scripts/*.ps1`: PowerShell, for building, packing and capturing on Windows.
