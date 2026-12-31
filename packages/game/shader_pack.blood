@@ -192,7 +192,9 @@ priv const PACK: str = "zip_pack"
 priv const PACK_ID: str = "zip_pack_id"
 priv const LISTED: str = "look"
 priv const PRESET: str = "pack"
-priv const CHOICE: [str; 6] = [KIND, PACK, PACK_ID, LISTED, PRESET, "enabled"]
+priv const ACTIVE_PACK: str = "active_pack"
+priv const CHOICE: [str; 7] = [KIND, PACK, PACK_ID, LISTED, PRESET, ACTIVE_PACK, "enabled"]
+priv const RUNTIME_CHOICE: [str; 6] = [ACTIVE_PACK, KIND, "bloodstream.source_kind", PACK, PACK_ID, "bloodstream.zip_pack"]
 
 /// The first Bloodstream that brings its Signature Shaders, and the Marrow that draws them is
 /// `SHADER_PACKS_FROM`.
@@ -237,6 +239,11 @@ priv fn is_choice(key: str) -> bool {
     false
 }
 
+priv fn is_runtime_choice(key: str) -> bool {
+    for c in RUNTIME_CHOICE { if c == key { return true } }
+    false
+}
+
 priv fn is_zip_kind(kind: str) -> bool {
     kind.eq_ignore_ascii_case("zip") || kind.eq_ignore_ascii_case("external_zip_pack") || kind.eq_ignore_ascii_case("external")
 }
@@ -259,10 +266,10 @@ pub fn chosen_look(settings: str) -> Look {
     for line in settings.lines() {
         if line.trim().starts_with("[") { break }
         let .Some((key, val)) = split_kv(line) else { continue }
-        if key == KIND { kind = val }
+        if key == KIND || key == "bloodstream.source_kind" { kind = val }
         else if key == LISTED { listed = val }
-        else if key == PACK || key == PACK_ID { packed = val }
-        else if key == PRESET { preset = val }
+        else if key == PACK || key == PACK_ID || key == "bloodstream.zip_pack" { packed = val }
+        else if key == PRESET || key == ACTIVE_PACK { preset = val }
     }
     if !packed.is_empty() && (kind.is_empty() || is_zip_kind(kind)) { return .Packed(packed) }
     if !listed.is_empty() && (kind.is_empty() || kind.eq_ignore_ascii_case("look")) { return .Listed(listed) }
@@ -303,6 +310,27 @@ pub fn choose_look(settings: str, look: Look) -> Option<str> {
     }
     if !wrote { out.push(add) }
     .Some(move out)
+}
+
+/// Marrow's runtime `config/marrow.bcfg` with any persisted active shader turned off, matching the
+/// runtime's canonical off state (`active_pack=0`, `source_kind=off`). All other settings,
+/// comments, and `[section]` blocks stay untouched.
+pub fn clear_runtime_look(settings: str) -> str {
+    let add = "${ACTIVE_PACK}=0\n${KIND}=off\n"
+    let out = ""
+    let in_section = false
+    let wrote = false
+    for line in settings.lines() {
+        if !in_section && line.trim().starts_with("[") {
+            if !wrote { out.push(add); wrote = true }
+            in_section = true
+        }
+        if !in_section && split_kv(line) is .Some((key, _)) && is_runtime_choice(key) { continue }
+        out.push(line)
+        out.push("\n")
+    }
+    if !wrote { out.push(add) }
+    move out
 }
 
 /// Whether two looks are the same one.
