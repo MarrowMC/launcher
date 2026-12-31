@@ -631,8 +631,13 @@ priv fn draw_card(path: str, code: str, art: str) -> bool needs { std.sys.Fs, st
     std.sys.Fs.exists(path)? && read_file(path) is .Some(_)
 }
 
-priv fn copy_card(home: str, code: str, art: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Clip } {
-    let path = "${home}/copied.png"
+/// Unique scratch path for one `copy_card` errand so concurrent workers never share `copied.png`.
+priv fn copy_card_path(home: str, turn: u64, stamp_ns: u64) -> str {
+    "${home}/copied-${turn}-${stamp_ns}.png"
+}
+
+priv fn copy_card(home: str, code: str, art: str, turn: u64) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Clip } {
+    let path = copy_card_path(home, turn, std.sys.Clock.now())
     defer std.sys.Fs.remove(path) ?? ()
     let drawn = try { draw_card(path, code, art)? } catch { std.sys.IoError { .. } => false }
     if !drawn { return false }
@@ -676,16 +681,58 @@ priv fn handed_file(path: str) -> News needs { std.sys.Fs } {
 /// Why no window to choose a file in came up.
 priv fn no_window() -> str { if std.os.target() is .Linux { "This desktop has no window to choose a file in. Install zenity or kdialog, and try again." } else { "Could not open a window to choose a file." } }
 
-priv fn save_card(dir: str, code: str, name: str, art: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(dir)?
-    let base = file_name(name)
-    let path = "${dir}/${base}.marrow.png"
-    let n: u64 = 2
-    while std.sys.Fs.exists(path)? {
-        path = "${dir}/${base} ${n}.marrow.png"
+priv const CARD_TRIES_MAX: u64 = 10_000
+
+/// Atomically reserves a fresh `<base>.marrow.png` (or `<base> N.marrow.png`) path in `dir` with
+/// `.CreateNew` so concurrent workers cannot pick the same destination.
+priv fn reserve_card_path(dir: str, base: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 1
+    while n <= CARD_TRIES_MAX {
+        let path = if n == 1 { "${dir}/${base}.marrow.png" } else { "${dir}/${base} ${n}.marrow.png" }
+        let opened = try std.sys.Fs.open(path, .CreateNew)
+        match opened {
+            .Ok(fd) => {
+                let _ = try std.sys.Fs.close(fd)
+                return path
+            }
+            .Err(e) => if !(e.kind is .Exists) { fail e }
+        }
         n += 1
     }
-    if draw_card(path, code, art)? { move path } else { "" }
+    fail std.sys.IoError { kind: .Exists, path: "${dir}/${base}.marrow.png" }
+}
+
+priv fn save_card(dir: str, code: str, name: str, art: str, turn: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let base = file_name(name)
+    let path = reserve_card_path(dir, base)?
+    // Render to a unique sibling file so the screenshot writer never sees the reserved placeholder.
+    let part = "${path}.${turn}.part"
+    defer std.sys.Fs.remove(part) ?? ()
+    let drawn = try { draw_card(part, code, art)? } catch { std.sys.IoError { .. } => false }
+    if !drawn {
+        std.sys.Fs.remove(path) ?? ()
+        return ""
+    }
+    let moved = try { std.sys.Fs.rename(part, path)?; true } catch { std.sys.IoError { .. } => false }
+    if !moved {
+        std.sys.Fs.remove(path) ?? ()
+        return ""
+    }
+    move path
+}
+
+/// Writes `s` under `settled` unless a newer `.Settle` turn has already been handled, so an older
+/// settings snapshot from a concurrent worker cannot overwrite a newer one.
+priv fn settle_settings(settled: std.sync.Shared<std.sync.Mutex<u64>>, home: str, turn: u64, s: Settings) -> bool needs { std.sys.Fs } {
+    std.sync.Shared.with_mutex(settled) { mut last =>
+        if turn != 0 && turn < last {
+            true
+        } else {
+            if turn > last { last = turn }
+            write_settings(home, s)
+        }
+    }
 }
 
 priv fn read_file(path: str) -> Option<Shared> needs { std.sys.Fs } {
@@ -749,7 +796,7 @@ priv fn find_shots(home: str, id: str) -> Vec<str> needs { std.sys.Fs } {
 }
 
 /// An errand, and the window to wake once it is done.
-pub struct Sent { pub host: u64, pub errand: Errand }
+pub struct Sent { pub host: u64, pub errand: Errand, pub turn: u64 = 0 }
 
 priv fn refresh(home: str, host: u64, done: std.sync.Sink<News>) -> News needs { net.Net, std.sys.Fs, std.tasks.Tasks, Bell } {
     match ask_registry(home, "runtime.json") {
@@ -827,12 +874,12 @@ priv fn in_running(home: str, id: str) -> bool needs { std.sys.Fs, game.Machine 
 
 /// Carries out errands one at a time. Several of these share one queue, so a slow server holds up
 /// nothing else. `spares` names what one that clears must leave alone after all.
-pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: std.sync.Channel<(u64, str)>, done: std.sync.Sink<News>) needs { net.Net, std.sys.Clock, std.sys.Env, game.Machine, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Chooser, Clip, Front } {
+pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: std.sync.Channel<(u64, str)>, done: std.sync.Sink<News>, settled: std.sync.Shared<std.sync.Mutex<u64>>) needs { net.Net, std.sys.Clock, std.sys.Env, game.Machine, std.sys.Fs, std.sys.Process, std.tasks.Tasks, Bell, Chooser, Clip, Front } {
     loop {
-        let Sent { host, errand } = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let Sent { host, errand, turn } = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
         let news: News = match errand {
             .Card { code, name, art } => {
-                let path = try { save_card(dir, code, name, art)? } catch { std.sys.IoError { .. } => "" }
+                let path = try { save_card(dir, code, name, art, turn)? } catch { std.sys.IoError { .. } => "" }
                 if path.is_empty() { .Wrong("Could not save the picture. Check free disk space, or send the link.") } else {
                     reveal(path)
                     .Say("Saved to Downloads. Send it to anyone with Marrow.")
@@ -857,7 +904,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
                 .Wore { id: id.clone(), look: game.chosen_look(read_choice_text(of) ?? ""), among: placed.on ?? [] }
             } else { .Wore { id: id.clone(), look: .Other, among: [] } }
             .Shots(id) => .Took { id: id.clone(), shots: find_shots(home, id) }
-            .Copy { code, art } => if copy_card(home, code, art) { .Say("Picture copied. Paste it into a chat.") } else { .Wrong("Could not copy the picture. Save it instead.") }
+            .Copy { code, art } => if copy_card(home, code, art, turn) { .Say("Picture copied. Paste it into a chat.") } else { .Wrong("Could not copy the picture. Save it instead.") }
             .Held { asked } => copied(home, asked)
             .Picture(path) => handed_file(path)
             .Find => .Found(find_cards(dir))
@@ -871,7 +918,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
             }
             .CopyLog { path, who } => match read_log(home, path) { .Some(text) => .Log(sendable(text, user_dir(), who)), .None => .Wrong("Could not read the log. Open it instead.") }
             .Report(r) => open_report(home, user_dir(), r)
-            .Settle(s) => if write_settings(home, s) { .Say("") } else { .Wrong("Could not save your settings. Check free disk space.") }
+            .Settle(s) => if settle_settings(settled, home, turn, s) { .Say("") } else { .Wrong("Could not save your settings. Check free disk space.") }
             .Link(on) => turn_links(on)
             .MeetLinks { had } => meet_links(had)
             .Weigh => try { .Weighed(store.unused(home)?) } catch { e => .Say("") }

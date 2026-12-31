@@ -361,3 +361,48 @@ test "a shared pack never moves one of the player's to another Minecraft" {
     add(mut old, starter, mut ui.Cmds.new<Msg>(), true)
     assert old.packs.len() == 2 && old.packs.any({ p => p.name == name && p.game == "26.4.0" && p.items.is_empty() }) && old.packs.any({ p => p.name == "${name} 2" && p.game == GAME_LATEST })
 }
+
+test "errand file helpers prevent stale Settle writes and card path collisions" {
+    provide { std.sys.MemFs } {
+        // Settle: newer turn wins even when an older turn arrives after it.
+        let settled = std.sync.Shared.new_mutex<u64>(0u64)
+        let s1 = Settings {}
+        s1.links = "/old/marrow"
+        let s2 = Settings {}
+        s2.links = "/new/marrow"
+        let s3 = Settings {}
+        s3.links = "/newest/marrow"
+        assert settle_settings(settled, "/h", 2, s2)
+        assert settle_settings(settled, "/h", 1, s1)
+        assert read_settings("/h").links == "/new/marrow"
+        assert settle_settings(settled, "/h", 3, s3)
+        assert read_settings("/h").links == "/newest/marrow"
+        std.sync.Shared.release_mutex(move settled)
+
+        // CopyCard: distinct errand turns produce distinct scratch paths even in the same nanosecond.
+        assert copy_card_path("/h", 1, 100) != copy_card_path("/h", 2, 100)
+        assert copy_card_path("/h", 1, 100) != copy_card_path("/h", 1, 101)
+
+        // SaveCard: reserve_card_path claims unique paths atomically via CreateNew.
+        std.sys.Fs.make_dir_all("/dl")?
+        let p1 = reserve_card_path("/dl", "My Pack")?
+        let p2 = reserve_card_path("/dl", "My Pack")?
+        let p3 = reserve_card_path("/dl", "My Pack")?
+        assert p1 == "/dl/My Pack.marrow.png"
+        assert p2 == "/dl/My Pack 2.marrow.png"
+        assert p3 == "/dl/My Pack 3.marrow.png"
+    }
+    // Also verify on the real filesystem that renaming a .part file replaces the reserved placeholder.
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.Clock.Live, std.sys.Random.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("marrow-card-reserve")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path().replace("\\", "/")
+        let p1 = reserve_card_path(dir, "Pack")?
+        let p2 = reserve_card_path(dir, "Pack")?
+        assert p1 != p2
+        let part = "${p1}.1.part"
+        std.sys.Fs.write_atomic(part, std.bytes.of_str("png-bytes").view_of())?
+        std.sys.Fs.rename(part, p1)?
+        assert std.sys.Fs.read_regular_bounded(p1, 64)? == std.bytes.of_str("png-bytes")
+    }
+}
