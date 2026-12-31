@@ -1,0 +1,36 @@
+namespace game
+
+test "the best card counts, and virtual ones and stand-in drivers do not" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let t = std.r#test.TempDir.with_prefix("marrow-graphics")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path().replace("\\", "/")
+        assert graphics_linux("${root}/none") is .Unknown
+        for (n, driver, memory, want) in [("0", "virtio-pci", "", Graphics.Unknown), ("1", "nouveau", "", .Unknown), ("2", "i915", "", .Modest), ("3", "amdgpu", "536870912\n", .Modest), ("4", "amdgpu", "17163091968\n", .Strong), ("5", "i915", "", .Strong)] {
+            let device = "${root}/card${n}/device"
+            std.sys.Fs.make_dir_all(device)?
+            std.sys.write_text("${device}/uevent", "DRIVER=${driver}\nPCI_CLASS=30000\n")?
+            std.sys.write_text("${device}/mem_info_vram_total", memory)?
+            assert graphics_linux(root) == want
+        }
+    }
+}
+
+test "this machine answers without a fault" {
+    provide { std.sys.SystemFs, Machine.Live, Kernel } {
+        assert Machine.threads() > 0
+        let _ = Machine.graphics()
+    }
+}
+
+test "wide device lists step by UTF-16 units and stop at the buffer end" {
+    assert split_wide_list([0u16, 0u16]).is_empty()
+    // 0x00e9 is 1 UTF-16 code unit and 2 UTF-8 bytes; stepping by UTF-8 length would skip past the NUL.
+    let raw: [u16; 7] = [0x00e9u16, 0u16, 0x0041u16, 0x0042u16, 0u16, 0u16, 0x005au16]
+    let got = split_wide_list(raw)
+    assert got.len() == 2 && got[0] == "é" && got[1] == "AB"
+    // Unterminated buffer stays in bounds.
+    let open: [u16; 2] = [0x0058u16, 0x0059u16]
+    let got_open = split_wide_list(open)
+    assert got_open.len() == 1 && got_open[0] == "XY"
+}

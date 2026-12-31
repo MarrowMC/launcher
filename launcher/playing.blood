@@ -392,7 +392,8 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
     let built = match build_own(home, whole, had, own, orders, tell) { .Ready(b) => b.clone(), .Not(w) => return w.clone() }
     if is_closing(orders) { return .Closed }
     // Without them the game starts all the same, as Minecraft comes.
-    try { bring_settings(home, s.id, ordinary_game())? } catch { std.sys.IoError { .. } => () }
+    let heap_mb = if s.memory_mb > 0 { s.memory_mb } else { game.usual_memory(game.Machine.memory()) }
+    try { bring_settings(home, s.id, ordinary_game(), heap_mb)? } catch { std.sys.IoError { .. } => () }
     let _ = tell.send(.With { id: s.id.clone(), marrow: had })
     let _ = tell.send(.Starting)
     ring(s.host)
