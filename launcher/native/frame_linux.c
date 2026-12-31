@@ -207,6 +207,14 @@ static void top_configure(void *d, struct wl_proxy *t, int32_t w, int32_t h, str
     ((void (*)(void *, struct wl_proxy *, int32_t, int32_t, struct wl_array *))top_under[0])(d, t, w, h, states);
 }
 
+static void top_configure_bounds(void *d, struct wl_proxy *t, int32_t w, int32_t h) {
+    (void)d; (void)t; (void)w; (void)h;
+}
+
+static void top_wm_capabilities(void *d, struct wl_proxy *t, struct wl_array *caps) {
+    (void)d; (void)t; (void)caps;
+}
+
 // Blood asks for the system's title. The answer to that is the moment to ask for none, before the
 // window is seen. A desktop that keeps its own says that, or nothing, and the page draws no keys.
 static void deco_configure(void *d, struct wl_proxy *deco, uint32_t mode) {
@@ -248,12 +256,16 @@ int wl_proxy_add_listener(struct wl_proxy *p, void (**with)(void), void *data) {
             ptr_ours.button = ptr_button;
             with = (void *)&ptr_ours;
         } else if (strcmp(of, "xdg_toplevel") == 0) {
+            uint32_t ver = wl_proxy_get_version(p);
             top = p;
             top_data = data;
             top_under = (const Fn *)with;
-            // Blood hears of two things, and of the later ones it binds no version that sends them.
+            // Forward configure_bounds (v4) and wm_capabilities (v5) when bound, or install no-ops
+            // so libwayland-client never dispatches a NULL slot.
             top_ours[0] = (Fn)top_configure;
             top_ours[1] = top_under[1];
+            top_ours[2] = ver >= 4u && top_under[2] ? top_under[2] : (Fn)top_configure_bounds;
+            top_ours[3] = ver >= 5u && top_under[3] ? top_under[3] : (Fn)top_wm_capabilities;
             deco_asked = deco_theirs = deco_told = false;
             deco_waits = 0;
             with = top_ours;
@@ -274,17 +286,23 @@ static xcb_atom_t a_state, a_maxv, a_maxh, a_full, a_move, a_change, a_menu, a_p
 static bool x_ours, x_menu;
 static xcb_cursor_t x_cursors[16];
 
-static xcb_atom_t atom(const char *name) {
-    xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(x, xcb_intern_atom(x, 0, (uint16_t)strlen(name), name), NULL);
+static xcb_atom_t atom_on(xcb_connection_t *c, const char *name) {
+    xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, (uint16_t)strlen(name), name), NULL);
     xcb_atom_t a = r ? r->atom : XCB_ATOM_NONE;
     free(r);
     return a;
 }
 
-static xcb_get_property_reply_t *atoms_of(xcb_window_t w, xcb_atom_t what, uint32_t *n) {
-    xcb_get_property_reply_t *r = xcb_get_property_reply(x, xcb_get_property(x, 0, w, what, XCB_ATOM_ATOM, 0, 1024), NULL);
+static xcb_atom_t atom(const char *name) { return atom_on(x, name); }
+
+static xcb_get_property_reply_t *atoms_of_on(xcb_connection_t *c, xcb_window_t w, xcb_atom_t what, uint32_t *n) {
+    xcb_get_property_reply_t *r = xcb_get_property_reply(c, xcb_get_property(c, 0, w, what, XCB_ATOM_ATOM, 0, 1024), NULL);
     *n = r && r->format == 32 ? (uint32_t)xcb_get_property_value_length(r) / 4u : 0u;
     return r;
+}
+
+static xcb_get_property_reply_t *atoms_of(xcb_window_t w, xcb_atom_t what, uint32_t *n) {
+    return atoms_of_on(x, w, what, n);
 }
 
 static void x_states(void) {
@@ -430,15 +448,41 @@ xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *c) {
     }
 }
 
-// Only where the desktop moves a window when it is asked to. Without that, its own title stays.
+// Only latch onto a managed top-level application window, and only where the desktop moves a window
+// when it is asked to. Without that, its own title stays.
 static void x_dress(xcb_connection_t *c, xcb_window_t w) {
+    xcb_get_window_attributes_cookie_t ac = xcb_get_window_attributes(c, w);
+    xcb_query_tree_cookie_t tc = xcb_query_tree(c, w);
+    xcb_get_window_attributes_reply_t *attr = xcb_get_window_attributes_reply(c, ac, NULL);
+    xcb_query_tree_reply_t *tree = xcb_query_tree_reply(c, tc, NULL);
+    bool top_level = attr && !attr->override_redirect && attr->_class == XCB_WINDOW_CLASS_INPUT_OUTPUT
+        && tree && tree->root != XCB_WINDOW_NONE && tree->parent == tree->root;
+    uint32_t ev_mask = attr ? attr->your_event_mask : 0u;
+    xcb_window_t rwin = tree ? tree->root : XCB_WINDOW_NONE;
+    free(attr);
+    free(tree);
+    if (!top_level) return;
+
+    // Skip bare helper windows (such as GPU/WSI or input-method probes) that do not advertise
+    // WM_DELETE_WINDOW, which the launcher's main window sets before mapping and our close key uses.
+    xcb_atom_t protocols = atom_on(c, "WM_PROTOCOLS");
+    xcb_atom_t del = atom_on(c, "WM_DELETE_WINDOW");
+    if (protocols == XCB_ATOM_NONE || del == XCB_ATOM_NONE) return;
     uint32_t n;
+    bool can_close = false;
+    xcb_get_property_reply_t *pr = atoms_of_on(c, w, protocols, &n);
+    const xcb_atom_t *pa = pr ? xcb_get_property_value(pr) : NULL;
+    for (uint32_t i = 0; i < n; i++) {
+        if (pa[i] == del) { can_close = true; break; }
+    }
+    free(pr);
+    if (!can_close) return;
+
     x = c;
     win = w;
-    xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(x, xcb_get_geometry(x, w), NULL);
-    root = g ? g->root : XCB_WINDOW_NONE;
-    free(g);
-    if (!root) return;
+    root = rwin;
+    a_protocols = protocols;
+    a_delete = del;
     a_state = atom("_NET_WM_STATE");
     a_maxv = atom("_NET_WM_STATE_MAXIMIZED_VERT");
     a_maxh = atom("_NET_WM_STATE_MAXIMIZED_HORZ");
@@ -446,8 +490,6 @@ static void x_dress(xcb_connection_t *c, xcb_window_t w) {
     a_move = atom("_NET_WM_MOVERESIZE");
     a_change = atom("WM_CHANGE_STATE");
     a_menu = atom("_GTK_SHOW_WINDOW_MENU");
-    a_protocols = atom("WM_PROTOCOLS");
-    a_delete = atom("WM_DELETE_WINDOW");
     xcb_get_property_reply_t *r = atoms_of(root, atom("_NET_SUPPORTED"), &n);
     const xcb_atom_t *a = r ? xcb_get_property_value(r) : NULL;
     for (uint32_t i = 0; i < n; i++) {
@@ -456,10 +498,16 @@ static void x_dress(xcb_connection_t *c, xcb_window_t w) {
     }
     free(r);
     if (!x_ours) return;
+    // Ensure _NET_WM_STATE updates arrive even if the caller did not select PropertyChangeMask.
+    if (!(ev_mask & XCB_EVENT_MASK_PROPERTY_CHANGE)) {
+        uint32_t want = ev_mask | XCB_EVENT_MASK_PROPERTY_CHANGE;
+        xcb_change_window_attributes(x, w, XCB_CW_EVENT_MASK, &want);
+    }
     // Motif's hints, which every desktop reads: of the five, the second bit says that the third counts.
     const uint32_t none[5] = { 2, 0, 0, 0, 0 };
     xcb_atom_t hints = atom("_MOTIF_WM_HINTS");
     xcb_change_property(x, XCB_PROP_MODE_REPLACE, w, hints, hints, 32, 5, none);
+    if (a_state != XCB_ATOM_NONE) x_states();
 }
 
 xcb_void_cookie_t xcb_map_window(xcb_connection_t *c, xcb_window_t w) {
