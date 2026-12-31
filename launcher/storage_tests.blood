@@ -445,7 +445,7 @@ priv fn cut_move(from: str, to: str, def: str, steps: u64, held: str) -> bool ne
 
 /// What the launcher does in its folder when it starts: it is taken into use, and there are packs.
 priv fn start_in(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    take_into_use(home)
+    take_into_use_on(home, !home.starts_with("/"))
     std.sys.Fs.make_dir_all("${home}/instances")?
 }
 
@@ -699,5 +699,76 @@ test "POSIX free_bytes_for queries statvfs on nearest existing ancestor and rena
         assert got == .Ok(StorageChange { dir: dst.clone(), switched: false, leftover: false, cli_moved: false })
         let after = std.sys.Fs.lstat("${dst}/launcher.json")?
         assert before.inode == after.inode && before.inode_hi == after.inode_hi
+    }
+}
+
+test "a power cut during a same-volume rename leaves every file together in the active home" {
+    for seed in 0..12 {
+        let steps: u64 = 0
+        loop {
+            let done = false
+            provide { std.sim.SimDisk, std.tasks.PoolTasks } {
+                done = provide { std.sys.SimFs } {
+                    let def = "/data/marrow"
+                    put_file("${def}/accounts.json", "{\"me\":1}")?
+                    put_file("${def}/instances/p1/saves/w/level.dat", "all of the world")?
+                    put_file("${def}/launcher.json", "{}")?
+                    assert is_on_disk(def)
+                    provide { TwoDisks("/other") } { cut_move(def, "/data/new/marrow", def, steps, "") }
+                }
+                std.sim.Disk.crash(seed)
+                provide { std.sys.SimFs } {
+                    let home = resolve_home_on("", "/data/marrow", "", "", false)
+                    take_into_use_on(home, false)
+                    assert (std.sys.Fs.read_text("${home}/accounts.json") ?? "missing") == "{\"me\":1}"
+                    assert (std.sys.Fs.read_text("${home}/instances/p1/saves/w/level.dat") ?? "missing") == "all of the world"
+                    assert (std.sys.Fs.read_text("${home}/launcher.json") ?? "missing") == "{}"
+                }
+            }
+            if done { break }
+            steps += 1
+        }
+        assert steps > 5
+    }
+}
+
+test "a split same-volume rename is never switched to, recovers on retry, and never steals a committed home" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let (def, to) = ("C:/data/marrow", "C:/new")
+        put_file("${def}/accounts.json", "{\"me\":1}")?
+        put_file("${def}/instances/p1/level.dat", "the world")?
+        put_file("${def}/launcher.json", "{}")?
+        // Simulate a crash mid-rename: instances and launcher.json are already in `to`, accounts.json is in `def`.
+        let j = std.json.encode(RenameJournal { from: def.clone(), to: to.clone(), names: ["accounts.json", "instances", "launcher.json"] })
+        put_file("${to}/${RENAMING}", j)?
+        put_file("${def}/${RENAMING}", j)?
+        std.sys.Fs.rename("${def}/instances", "${to}/instances")?
+        std.sys.Fs.rename("${def}/launcher.json", "${to}/launcher.json")?
+
+        // Direct target check refuses to Switch or clear `to` while the rename journal stands.
+        assert check_storage_target(to, def, "", "", true) is .Err(_)
+        assert entry_stat("${to}/${MOVING}")?.is_none()
+
+        // Retrying relocate_storage rolls the split entries back first and then completes the whole move.
+        let got = relocate_storage(def, to, def, "", "", true, .Some(0))
+        assert got == .Ok(StorageChange { dir: to.clone(), switched: false, leftover: false })
+        assert std.sys.Fs.read_text("${to}/accounts.json")? == "{\"me\":1}"
+        assert std.sys.Fs.read_text("${to}/instances/p1/level.dat")? == "the world"
+        assert std.sys.Fs.read_text("${to}/launcher.json")? == "{}"
+        assert entry_stat("${to}/${RENAMING}")?.is_none() && entry_stat("${def}/${RENAMING}")?.is_none()
+
+        // A stale journal left in `def` after `to` was already committed and taken into use does not pull files back.
+        put_file("${def}/${RENAMING}", j)?
+        take_into_use_on(def, true)
+        assert entry_stat("${def}/${RENAMING}")?.is_none()
+        assert std.sys.Fs.read_text("${to}/instances/p1/level.dat")? == "the world"
+        assert entry_stat("${def}/instances")?.is_none()
+
+        // Opening the committed destination `to` clears both journals without moving files back.
+        put_file("${to}/${RENAMING}", j)?
+        put_file("${def}/${RENAMING}", j)?
+        take_into_use_on(to, true)
+        assert entry_stat("${to}/${RENAMING}")?.is_none() && entry_stat("${def}/${RENAMING}")?.is_none()
+        assert std.sys.Fs.read_text("${to}/instances/p1/level.dat")? == "the world"
     }
 }
