@@ -303,3 +303,60 @@ test "a Signature Shader is on in the real game" {
         assert last is .Ok(.Closed) && state.contains(IN_GAME)
     }
 }
+
+test "disabling shaders clears stale active_pack and zip_pack_id in config/marrow.bcfg" {
+    provide { std.sys.MemFs } {
+        let dir = "/m/instances/p1"
+        let neon = "shader/~neon-rain"
+        let rt = runtime_choice_path(dir)
+        // Enable Neon Rain, then simulate Marrow runtime saving config/marrow.bcfg on quit.
+        settle_look(dir, [neon.clone()])?
+        assert !std.sys.Fs.exists(rt)?
+        std.sys.write_text(rt, "# Bloodstream config (bloodstream.bcfg)\nactive_pack=34\nsource_kind=builtin_ldr_preset\nexposure_mul=1.25\nfx_bloom=true\n")?
+        // Disabling all shaders strips bloodstream.bcfg and resets marrow.bcfg to off, keeping knobs.
+        settle_look(dir, [])?
+        assert game.chosen_look(read_choice_text(dir)?) is .Other
+        assert std.sys.Fs.read_text(rt)? == "# Bloodstream config (bloodstream.bcfg)\nexposure_mul=1.25\nfx_bloom=true\nactive_pack=0\nsource_kind=off\n"
+
+        // Also clears a stale external zip pack selection on disable.
+        settle_look(dir, [PACK_ONE])?
+        std.sys.write_text(rt, "active_pack=0\nsource_kind=external_zip_pack\nzip_pack_id=one\nbloom_mul=0.8\n")?
+        settle_look(dir, [])?
+        assert std.sys.Fs.read_text(rt)? == "bloom_mul=0.8\nactive_pack=0\nsource_kind=off\n"
+
+        // Even if bloodstream.bcfg was already empty, a stale marrow.bcfg matching a disabled shader is cleared.
+        settle_look(dir, [neon.clone()])?
+        std.sys.write_text(choice_path(dir), "")?
+        std.sys.write_text(rt, "active_pack=34\nsource_kind=builtin_ldr_preset\n")?
+        settle_look(dir, [])?
+        assert std.sys.Fs.read_text(rt)? == "active_pack=0\nsource_kind=off\n"
+
+        // A plain built-in chosen in-game (not a launcher-managed shader) stays when bloodstream.bcfg is already Other.
+        settle_look(dir, [neon.clone()])?
+        std.sys.write_text(choice_path(dir), "")?
+        let plain_rt = "active_pack=4\nsource_kind=builtin_ldr_preset\n"
+        std.sys.write_text(rt, plain_rt)?
+        settle_look(dir, [])?
+        assert std.sys.Fs.read_text(rt)? == plain_rt
+
+        // Absent marrow.bcfg is not created when disabling shaders.
+        std.sys.Fs.remove(rt)?
+        settle_look(dir, [neon.clone()])?
+        settle_look(dir, [])?
+        assert !std.sys.Fs.exists(rt)?
+    }
+    if !(std.os.target() is .Windows) {
+        provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+            let t = std.r#test.TempDir.with_prefix("marrow-rt-bcfg")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let dir = "${t.path()}/pack"
+            let target = "${t.path()}/outside.bcfg"
+            std.sys.write_text(target, "active_pack=34\n")?
+            settle_look(dir, ["shader/~neon-rain"])?
+            let before_choice = read_choice_text(dir)?
+            std.sys.Fs.symlink(target, runtime_choice_path(dir))?
+            let res: Result<(), std.sys.IoError> = try settle_look(dir, [])
+            assert res is .Err(_) && std.sys.Fs.read_text(target)? == "active_pack=34\n" && read_choice_text(dir)? == before_choice
+        }
+    }
+}

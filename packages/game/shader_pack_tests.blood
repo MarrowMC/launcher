@@ -62,6 +62,12 @@ test "choosing a look takes the place of any other, and every other setting stay
     assert chosen_look(sectioned) == .Packed("Old")
     assert choose_look(sectioned, .Packed("New")) == .Some("bloom = 1\nsource_kind = zip\nzip_pack = New\n[other]\nzip_pack = keep\n")
     assert !Look.Listed("").same(.Listed(""))
+    // Runtime config/marrow.bcfg uses active_pack and source_kind=off.
+    assert chosen_look("active_pack=34\nsource_kind=builtin_ldr_preset\n") == .Preset("neon-rain")
+    assert chosen_look("active_pack=0\nsource_kind=off\n") is .Other
+    assert chosen_look("active_pack=0\nbloodstream.source_kind=external_zip_pack\nbloodstream.zip_pack=bsl-v10\n") == .Packed("bsl-v10")
+    let rt = "# hdr\nactive_pack=34\nsource_kind=builtin_ldr_preset\nbloodstream.source_kind=builtin\nzip_pack_id=old\nbloodstream.zip_pack=old\nexposure_mul=1.1\n[other]\nactive_pack=9\n"
+    assert clear_runtime_look(rt) == "# hdr\nexposure_mul=1.1\nactive_pack=0\nsource_kind=off\n[other]\nactive_pack=9\n"
 }
 
 test "Bloodstream's name for a shader pack is known to be the file's" {
