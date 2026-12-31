@@ -154,16 +154,33 @@ priv fn add_marrow(mut out: Vec<str>, m: Marrow, r: Ready, s: Setup) {
     if !s.marrow_home.is_empty() { out.push("-Dmarrow.home=${native(s.marrow_home, os)}") }
 }
 
+/// Splits a `host[:port]`, `[ipv6][:port]`, or bare IPv6 address into `(host, port)`.
+priv fn split_server(server: str) -> (str, str) {
+    if server.starts_with("[") {
+        let close = server.find("]") ?? return (server.clone(), "")
+        let host = server[1..close].clone()
+        if host.is_empty() { return (server.clone(), "") }
+        if close + 1 == server.len() { return (host, "") }
+        if server.byte(close + 1) == ':' { return (host, server[close + 2..].clone()) }
+        return (server.clone(), "")
+    }
+    let at = server.find(":") ?? return (server.clone(), "")
+    let rest = server[at + 1..]
+    // A bare IPv6 literal has more than one colon and carries no port without brackets.
+    if rest.contains(":") { return (server.clone(), "") }
+    (server[0..at].clone(), rest.clone())
+}
+
 /// Versions from before quick play take a server as two arguments.
 priv fn add_old_server(mut out: Vec<str>, v: Version, server: str) {
     if server.is_empty() { return }
     for a in v.play_args { for r in a.rules { for (name, _) in r.features { if name == TO_SERVER { return } } } }
-    let at = server.find(":") ?? server.len()
+    let (host, port) = split_server(server)
     out.push("--server")
-    out.push(server[0..at].clone())
-    if at < server.len() {
+    out.push(host)
+    if !port.is_empty() {
         out.push("--port")
-        out.push(server[at + 1..].clone())
+        out.push(port)
     }
 }
 
