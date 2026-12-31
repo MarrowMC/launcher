@@ -61,6 +61,17 @@ test "several mods that are built into one file are one" {
         save("w/mods/two/marrow.blood", "Mod { id: BAD caps: [.Process] }", 9)?
         assert look("w")[0].unclear
         assert look("v")[0].kind == .Pack
+        // A Pack umbrella repo with sub-mods under mods/ and no root package.blood (like vessel) is also built from mods/.
+        save("p/marrow.blood", "Pack { id: \"vessel\" sdk: \"^0.3.1\" mc: [\"26.4.1\"] caps: [] deps: [\"badopt\"] }", 1)?
+        save("p/mods/badopt/marrow.blood", "Mod { id: \"badopt\" sdk: \"^0.3.17\" caps: [.Render, .Fs] }", 2)?
+        save("p/mods/badopt/lib.blood", "", 12)?
+        let pack = look("p")
+        assert pack.len() == 1 && pack[0].kind == .Several && pack[0].id == "vessel" && source_of(pack[0]) == "p/mods"
+        assert pack[0].edited == 12 && !pack[0].unclear && pack[0].caps == ["Render", "Fs"] && pack[0].outside() == ["Fs"]
+        assert pack[0].sdk == ["^0.3.1", "^0.3.17"]
+        // A Pack with its own root package.blood stays a single Pack.
+        save("p/package.blood", "", 3)?
+        assert look("p")[0].kind == .Pack && source_of(look("p")[0]) == "p"
     }
 }
 
