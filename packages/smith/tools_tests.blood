@@ -107,6 +107,12 @@ test "Linux clang lookup prefers versioned PATH binaries over old clang and ~/.l
         std.sys.Env.Test.set("PATH", bin)
         std.sys.Env.Test.set("HOME", home)
         assert find_clang(linux()) == .Some("${bin}/clang-20")
+        // Symlinks in ~/.local/bin (such as clang -> /usr/bin/clang-20) are followed; dangling ones are skipped.
+        std.sys.Fs.remove("${home}/.local/bin/clang-22")?
+        std.sys.Fs.symlink("${bin}/missing", "${home}/.local/bin/clang-23")?
+        std.sys.Fs.symlink("${bin}/clang-20", "${home}/.local/bin/clang")?
+        std.sys.Env.Test.set("PATH", "")
+        assert find_clang(linux()) == .Some("${home}/.local/bin/clang")
     }
 }
 
