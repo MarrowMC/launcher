@@ -237,9 +237,11 @@ priv fn is_safe_folder_on(dir: str, windows: bool) -> bool {
     let d = plain_dir_on(raw, windows)
     if d.starts_with("//") || d.starts_with("/??/") { return false }
     let rest = if windows {
-        if d.contains("\"") { return false }
         if d.len() < 3 || !is_ascii_letter(d.byte(0)) || d.byte(1) != ':' || d.byte(2) != '/' { return false }
-        if d[2..].contains(":") { return false }
+        for i in 2..d.len() {
+            let b = d.byte(i)
+            if b == ':' || b == '"' || b == '*' || b == '<' || b == '>' || b == '?' || b == '|' { return false }
+        }
         d[3..].clone()
     } else {
         if !d.starts_with("/") { return false }
@@ -248,12 +250,15 @@ priv fn is_safe_folder_on(dir: str, windows: bool) -> bool {
     if rest.is_empty() { return true }
     for part in rest.split("/") {
         if part.is_empty() || part == "." || part == ".." { return false }
+        // Win32 strips trailing dots and spaces from unprefixed components, which would bypass wide-folder checks.
+        if windows && (part.ends_with(".") || part.ends_with(" ") || game.is_reserved_name(part)) { return false }
     }
     true
 }
 
 /// Whether `dir` is a plain absolute local folder path: no UNC share, device prefix, relative
-/// segment, `.` or `..`, alternate data stream, or control byte. Does not touch the filesystem.
+/// segment, `.` or `..`, alternate data stream, control byte, or (on Windows) invalid filename
+/// character, reserved device name, or trailing dot/space. Does not touch the filesystem.
 pub fn is_safe_folder(dir: str) -> bool { is_safe_folder_on(dir, std.os.windows()) }
 
 priv fn lies_in_on(dir: str, root: str, windows: bool) -> bool {

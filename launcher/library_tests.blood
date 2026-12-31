@@ -650,16 +650,16 @@ test "a folder somebody adds is looked through from then on, and one without a m
 }
 
 test "unsafe, remote, wide, and symlinked mod folders are refused" {
-    for bad in ["", "   ", "relative/mod", "../mod", "//host/share", "\\\\host\\share", "//?/C:/mods", "\\\\?\\UNC\\host\\share", "\\\\.\\pipe\\x", "\\??\\C:\\mods", "/??/C:/mods", "C:rel", "/away/mod", "C:/a/../b", "C:/a/./b", "C:/a//b", "C:/a:stream", "C:/a\"b", "C:/a\nb", "C:/a\0b"] {
+    for bad in ["", "   ", "relative/mod", "../mod", "//host/share", "\\\\host\\share", "//?/C:/mods", "\\\\?\\UNC\\host\\share", "\\\\.\\pipe\\x", "\\??\\C:\\mods", "/??/C:/mods", "C:rel", "/away/mod", "C:/a/../b", "C:/a/./b", "C:/a//b", "C:/a:stream", "C:/a\"b", "C:/a*b", "C:/a<b", "C:/a>b", "C:/a?b", "C:/a|b", "C:/a\nb", "C:/a\0b", "C:\\Windows.", "C:\\Windows...", "C:\\Users.", "C:\\Program Files.", "C:\\Windows \\sub", "C:\\Windows.\\sub", "C:\\Users \\", "C:/work/CON", "C:/work/con.txt", "C:/work/NUL/sub", "C:/work/PRN", "C:/work/AUX", "C:/work/COM0", "C:/work/COM1", "C:/work/LPT0", "C:/work/LPT1"] {
         assert !is_safe_folder_on(bad, true)
     }
-    assert is_safe_folder_on("C:\\work\\vein\\", true) && is_safe_folder_on("D:/mods", true)
+    assert is_safe_folder_on("C:\\work\\vein\\", true) && is_safe_folder_on("D:/mods", true) && is_safe_folder_on("C:/work/.hidden", true) && is_safe_folder_on("C:/work/my.mod", true) && is_safe_folder_on("C:/work/a b", true)
     for bad in ["", "relative/mod", "//host/share", "\\\\host\\share", "/a/../b", "/a/./b", "/a//b", "/a\nb", "/a\0b"] {
         assert !is_safe_folder_on(bad, false)
     }
     assert is_safe_folder_on("/work/vein", false) && is_safe_folder_on("/a", false)
     // Whole disks, system roots, home, and ancestors of home are refused.
-    for wide in ["C:/", "C:\\", "C:", "C:/Users", "C:/Users/user", "c:/users/USER/", "C:/Users/user/dev/..", "C:/Windows", "C:/Windows/System32", "C:/Program Files", "//host/share"] {
+    for wide in ["C:/", "C:\\", "C:", "C:/Users", "C:/Users.", "C:/Users ", "C:/Users \\", "C:/Users/user", "C:/Users/user.", "c:/users/USER/", "C:/Users/user/dev/..", "C:/Windows", "C:/Windows.", "C:/Windows...", "C:/Windows /sub", "C:/Windows/System32", "C:/Program Files", "C:/Program Files.", "//host/share"] {
         assert is_too_wide_on(wide, "C:/Users/user", true)
     }
     assert !is_too_wide_on("C:/Users/user/mods", "C:/Users/user", true) && !is_too_wide_on("D:/work", "C:/Users/user", true)
