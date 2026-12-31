@@ -478,26 +478,36 @@ static void x_dress(xcb_connection_t *c, xcb_window_t w) {
     free(pr);
     if (!can_close) return;
 
+    // Check _NET_SUPPORTED on the local connection and root before latching any globals, so a
+    // window mapped before the window manager advertises _NET_WM_MOVERESIZE does not block retries.
+    xcb_atom_t supported = atom_on(c, "_NET_SUPPORTED");
+    xcb_atom_t move = atom_on(c, "_NET_WM_MOVERESIZE");
+    if (supported == XCB_ATOM_NONE || move == XCB_ATOM_NONE) return;
+    xcb_atom_t menu = atom_on(c, "_GTK_SHOW_WINDOW_MENU");
+    bool has_move = false, has_menu = false;
+    xcb_get_property_reply_t *r = atoms_of_on(c, rwin, supported, &n);
+    const xcb_atom_t *a = r ? xcb_get_property_value(r) : NULL;
+    for (uint32_t i = 0; i < n; i++) {
+        if (a[i] == move) has_move = true;
+        if (menu != XCB_ATOM_NONE && a[i] == menu) has_menu = true;
+    }
+    free(r);
+    if (!has_move) return;
+
     x = c;
     win = w;
     root = rwin;
     a_protocols = protocols;
     a_delete = del;
+    a_move = move;
+    a_menu = menu;
     a_state = atom("_NET_WM_STATE");
     a_maxv = atom("_NET_WM_STATE_MAXIMIZED_VERT");
     a_maxh = atom("_NET_WM_STATE_MAXIMIZED_HORZ");
     a_full = atom("_NET_WM_STATE_FULLSCREEN");
-    a_move = atom("_NET_WM_MOVERESIZE");
     a_change = atom("WM_CHANGE_STATE");
-    a_menu = atom("_GTK_SHOW_WINDOW_MENU");
-    xcb_get_property_reply_t *r = atoms_of(root, atom("_NET_SUPPORTED"), &n);
-    const xcb_atom_t *a = r ? xcb_get_property_value(r) : NULL;
-    for (uint32_t i = 0; i < n; i++) {
-        if (a[i] == a_move) x_ours = true;
-        if (a[i] == a_menu) x_menu = true;
-    }
-    free(r);
-    if (!x_ours) return;
+    x_menu = has_menu;
+    x_ours = true;
     // Ensure _NET_WM_STATE updates arrive even if the caller did not select PropertyChangeMask.
     if (!(ev_mask & XCB_EVENT_MASK_PROPERTY_CHANGE)) {
         uint32_t want = ev_mask | XCB_EVENT_MASK_PROPERTY_CHANGE;
