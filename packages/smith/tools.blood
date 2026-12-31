@@ -64,9 +64,62 @@ priv fn newest_clang(dir: str) -> Option<str> needs { std.sys.Fs } {
     if best.is_empty() { .None } else { .Some("${dir}/${best}/bin/clang.exe") }
 }
 
-priv fn find_clang(on: game.Platform) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+/// Oldest LLVM major version accepted when probing Clang on Linux, matching `Error.NoClang`.
+priv const MIN_CLANG_MAJOR: u64 = 16
+priv const CLANG_PROBE_NS: u64 = 5_000_000_000
+/// Versioned Clang names tried newest first before unversioned `clang` on Linux.
+priv const LINUX_CLANG_NAMES: [str; 9] = ["clang-23", "clang-22", "clang-21", "clang-20", "clang-19", "clang-18", "clang-17", "clang-16", "clang"]
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) ?? return false
+    st.kind is .File
+}
+
+/// Major version from `clang -dumpversion` output such as `20.1.8` or `19`.
+priv fn clang_major(text: str) -> Option<u64> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return .None }
+    let parts = trimmed.split(".")
+    let head = parts[0].clone()
+    if head.is_empty() { return .None }
+    for i in 0..head.len() {
+        let b = head.byte(i)
+        if b < '0' || b > '9' { return .None }
+    }
+    let n = std.num.parse_u64(head) ?? return .None
+    .Some(n)
+}
+
+/// Whether `path` answers `-dumpversion` with LLVM `MIN_CLANG_MAJOR` or newer.
+priv fn is_clang_new_enough(path: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.argv_command([path.clone(), "-dumpversion"])
+    std.sys.timeout(mut cmd, CLANG_PROBE_NS)
+    cmd.stdout = .Capture
+    let out = std.sys.Process.run_status(cmd) ?? return false
+    if out.timed_out || !(out.status is .Code { code: 0 }) { return false }
+    clang_major(out.stdout) is .Some(major) && major >= MIN_CLANG_MAJOR
+}
+
+/// Finds Clang on Linux: versioned `clang-NN` (newest first) then `clang` on `PATH`, falling back
+/// to `~/.local/bin` for desktop launches whose `PATH` omits user-local binaries.
+priv fn find_linux_clang() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    for name in LINUX_CLANG_NAMES {
+        if on_path(name, false) is .Some(p) && is_clang_new_enough(p) { return .Some(p) }
+    }
+    let home = std.sys.Env.var_non_empty("HOME") ?? return .None
+    if !home.starts_with("/") { return .None }
+    let bin = "${plain_on(home, false)}/.local/bin"
+    for name in LINUX_CLANG_NAMES {
+        let cand = "${bin}/${name}"
+        if is_file(cand) && is_clang_new_enough(cand) { return .Some(cand) }
+    }
+    .None
+}
+
+priv fn find_clang(on: game.Platform) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let win = on.os == .Windows
     if named("BLOOD_CC", win) is .Some(p) { return .Some(p) }
+    if on.os == .Linux { return find_linux_clang() }
     if !win { return on_path("clang", false) }
     if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(local) {
         if newest_clang("${plain_on(local, true)}/Programs/Blood-LLVM") is .Some(p) { return .Some(p) }
@@ -76,7 +129,7 @@ priv fn find_clang(on: game.Platform) -> Option<str> needs { std.sys.Env, std.sy
 }
 
 /// The maker's own compilers, which nothing works without.
-priv fn compilers(on: game.Platform) -> (str, str) needs { std.sys.Env, std.sys.Fs } fails { Error } {
+priv fn compilers(on: game.Platform) -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
     let blood = match find_blood(on) { .Some(p) => p.clone(), .None => fail .NoBlood }
     let clang = match find_clang(on) { .Some(p) => p.clone(), .None => fail .NoClang }
     (blood, clang)
@@ -84,7 +137,7 @@ priv fn compilers(on: game.Platform) -> (str, str) needs { std.sys.Env, std.sys.
 
 /// The tools for a release of Marrow if all of them are here, or nothing when Marrow's part has to
 /// be fetched first. Asks no network.
-pub fn tools_here(home: str, version: str, on: game.Platform) -> Option<Tools> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+pub fn tools_here(home: str, version: str, on: game.Platform) -> Option<Tools> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
     let (blood, clang) = compilers(on)?
     let w = match game.workshop_here(tools_dir(plain_on(home, on.os == .Windows)), version, on) { .Some(w) => w.clone(), .None => return .None }
     .Some(Tools { version: version.clone(), marrow: w.marrow.clone(), sdk: w.sdk.clone(), blood, clang })
@@ -93,7 +146,7 @@ pub fn tools_here(home: str, version: str, on: game.Platform) -> Option<Tools> n
 /// Finds the tools for a release of Marrow, and fetches Marrow's part, about 15 MB, if it is not
 /// here yet. Belongs on a worker, and cancelling its task stops it.
 pub fn get_tools(home: str, version: str, on: game.Platform, tell: std.sync.Sink<game.Progress>) -> Tools
-    needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    needs { net.Net, game.Machine, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Error } {
     // Before the download, so nobody waits for tools that would be of no use.
     if tools_here(home, version, on)? is .Some(t) { return t }
     let got: Result<game.Workshop, game.Error> = try game.get_workshop(tools_dir(plain_on(home, on.os == .Windows)), version, on, tell)
