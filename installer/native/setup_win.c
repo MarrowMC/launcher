@@ -1753,6 +1753,97 @@ static void browse_for_install_dir(WelcomeDlg *d) {
     IFileOpenDialog_Release(dlg);
 }
 
+static void welcome_apply_dpi(WelcomeDlg *d, UINT dpi) {
+    if (!d || !d->hwnd) return;
+    if (dpi < 96) dpi = 96;
+    d->dpi = dpi;
+
+    NONCLIENTMETRICSW ncm;
+    ZeroMemory(&ncm, sizeof(ncm));
+    ncm.cbSize = sizeof(ncm);
+    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi);
+    LOGFONTW lf_body = ncm.lfMessageFont;
+    lf_body.lfHeight = -MulDiv(9, (int)dpi, 72);
+    lf_body.lfWeight = FW_NORMAL;
+    HFONT new_body = CreateFontIndirectW(&lf_body);
+
+    LOGFONTW lf_label = lf_body;
+    lf_label.lfWeight = FW_SEMIBOLD;
+    HFONT new_label = CreateFontIndirectW(&lf_label);
+
+    LOGFONTW lf_title = lf_body;
+    lf_title.lfHeight = -MulDiv(14, (int)dpi, 72);
+    lf_title.lfWeight = FW_SEMIBOLD;
+    HFONT new_title = CreateFontIndirectW(&lf_title);
+
+    HFONT old_body = new_body ? d->font_body : NULL;
+    HFONT old_label = new_label ? d->font_label : NULL;
+    HFONT old_title = new_title ? d->font_title : NULL;
+    if (new_body) d->font_body = new_body;
+    if (new_label) d->font_label = new_label;
+    if (new_title) d->font_title = new_title;
+
+    HICON new_big = (HICON)LoadImageW(d->hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                      GetSystemMetricsForDpi(SM_CXICON, dpi),
+                                      GetSystemMetricsForDpi(SM_CYICON, dpi), LR_DEFAULTCOLOR);
+    HICON new_small = (HICON)LoadImageW(d->hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                        GetSystemMetricsForDpi(SM_CXSMICON, dpi),
+                                        GetSystemMetricsForDpi(SM_CYSMICON, dpi), LR_DEFAULTCOLOR);
+    if (new_big) {
+        SendMessageW(d->hwnd, WM_SETICON, ICON_BIG, (LPARAM)new_big);
+        if (d->icon_big) DestroyIcon(d->icon_big);
+        d->icon_big = new_big;
+    }
+    if (new_small) {
+        SendMessageW(d->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)new_small);
+        if (d->icon_small) DestroyIcon(d->icon_small);
+        d->icon_small = new_small;
+    }
+
+    HICON new_header = (HICON)LoadImageW(d->hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                         scale_px(48, dpi), scale_px(48, dpi), LR_DEFAULTCOLOR);
+    HICON old_header = NULL;
+    if (new_header) {
+        old_header = d->icon_header;
+        d->icon_header = new_header;
+        HWND ctl_icon = GetDlgItem(d->hwnd, IDW_ICON);
+        if (ctl_icon) SendMessageW(ctl_icon, STM_SETICON, (WPARAM)new_header, 0);
+    }
+
+    static const struct { int id, x, y, w, h, font; } layout[] = {
+        { IDW_ICON,      24,  22,  48,  48, 0 },
+        { IDW_TITLE,     84,  22, 432,  28, 3 },
+        { IDW_SUBTITLE,  84,  52, 432,  34, 1 },
+        { IDW_DRIVE_LBL, 24, 100, 492,  18, 2 },
+        { IDW_DRIVE,     24, 122, 492, 200, 1 },
+        { IDW_DIR_LBL,   24, 160, 492,  18, 2 },
+        { IDW_DIR,       24, 182, 396,  26, 1 },
+        { IDW_BROWSE,   428, 181,  88,  28, 1 },
+        { IDW_STATUS,    24, 216, 492,  36, 1 },
+        { IDW_DESKTOP,   24, 260, 320,  22, 1 },
+        { IDW_INSTALL,  324, 308,  92,  28, 1 },
+        { IDW_CANCEL,   424, 308,  92,  28, 1 },
+    };
+    for (size_t i = 0; i < sizeof(layout) / sizeof(layout[0]); i++) {
+        HWND ctl = GetDlgItem(d->hwnd, layout[i].id);
+        if (!ctl) continue;
+        HFONT f = layout[i].font == 3 ? d->font_title
+                : layout[i].font == 2 ? d->font_label
+                : layout[i].font == 1 ? d->font_body : NULL;
+        if (f) SendMessageW(ctl, WM_SETFONT, (WPARAM)f, FALSE);
+        SetWindowPos(ctl, NULL,
+                     scale_px(layout[i].x, dpi), scale_px(layout[i].y, dpi),
+                     scale_px(layout[i].w, dpi), scale_px(layout[i].h, dpi),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    // Release old GDI handles only after every control points at the replacements.
+    if (old_header) DestroyIcon(old_header);
+    if (old_body) DeleteObject(old_body);
+    if (old_label) DeleteObject(old_label);
+    if (old_title) DeleteObject(old_title);
+}
+
 static LRESULT CALLBACK welcome_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     WelcomeDlg *d = (WelcomeDlg *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
@@ -1768,9 +1859,11 @@ static LRESULT CALLBACK welcome_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 RECT rc;
                 GetClientRect(hwnd, &rc);
                 int foot_y = scale_px(294, d->dpi);
+                int div_h = scale_px(1, d->dpi);
+                if (div_h < 1) div_h = 1;
                 RECT top_rc = { 0, 0, rc.right, foot_y };
-                RECT div_rc = { 0, foot_y, rc.right, foot_y + 1 };
-                RECT bot_rc = { 0, foot_y + 1, rc.right, rc.bottom };
+                RECT div_rc = { 0, foot_y, rc.right, foot_y + div_h };
+                RECT bot_rc = { 0, foot_y + div_h, rc.right, rc.bottom };
                 FillRect(hdc, &top_rc, d->br_white);
                 HBRUSH br_div = CreateSolidBrush(RGB(223, 223, 223));
                 FillRect(hdc, &div_rc, br_div);
@@ -1853,6 +1946,24 @@ static LRESULT CALLBACK welcome_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             }
             break;
         }
+        case WM_DPICHANGED: {
+            if (!d) break;
+            UINT new_dpi = HIWORD(wp);
+            if (new_dpi < 96) new_dpi = 96;
+            if (new_dpi != d->dpi) {
+                welcome_apply_dpi(d, new_dpi);
+            }
+            const RECT *suggested = (const RECT *)lp;
+            if (suggested) {
+                SetWindowPos(hwnd, NULL,
+                             suggested->left, suggested->top,
+                             suggested->right - suggested->left,
+                             suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+            return 0;
+        }
         case WM_CLOSE:
             if (d) d->accepted = 0;
             DestroyWindow(hwnd);
@@ -1923,29 +2034,7 @@ uint64_t marrow_setup_welcome(const uint8_t *ver, size_t ver_len,
                              style, wx, wy, ww, wh, NULL, NULL, d.hinst, &d);
     if (!d.hwnd) goto cleanup;
 
-    d.dpi = GetDpiForWindow(d.hwnd);
-    if (d.dpi < 96) d.dpi = 96;
-    apply_window_icons(d.hwnd, d.hinst, &d.icon_big, &d.icon_small);
-    d.icon_header = (HICON)LoadImageW(d.hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
-                                      scale_px(48, d.dpi), scale_px(48, d.dpi), LR_DEFAULTCOLOR);
-
-    NONCLIENTMETRICSW ncm;
-    ZeroMemory(&ncm, sizeof(ncm));
-    ncm.cbSize = sizeof(ncm);
-    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, d.dpi);
-    LOGFONTW lf_body = ncm.lfMessageFont;
-    lf_body.lfHeight = -MulDiv(9, (int)d.dpi, 72);
-    lf_body.lfWeight = FW_NORMAL;
-    d.font_body = CreateFontIndirectW(&lf_body);
-
-    LOGFONTW lf_label = lf_body;
-    lf_label.lfWeight = FW_SEMIBOLD;
-    d.font_label = CreateFontIndirectW(&lf_label);
-
-    LOGFONTW lf_title = lf_body;
-    lf_title.lfHeight = -MulDiv(14, (int)d.dpi, 72);
-    lf_title.lfWeight = FW_SEMIBOLD;
-    d.font_title = CreateFontIndirectW(&lf_title);
+    welcome_apply_dpi(&d, GetDpiForWindow(d.hwnd));
 
     HWND ctl_icon = CreateWindowExW(0, L"STATIC", NULL, WS_CHILD | WS_VISIBLE | SS_ICON | SS_CENTERIMAGE,
                                     scale_px(24, d.dpi), scale_px(22, d.dpi),
