@@ -22,7 +22,34 @@ static int (*store)(const Schema *, const char *, const char *, const char *, vo
 static int (*clear_item)(const Schema *, void *, Error **, ...);
 static void (*free_password)(char *);
 static void (*free_error)(Error *);
+// Stable enum codes from libsecret (SecretError) and GLib/GIO (GIOErrorEnum, GDBusError).
+enum {
+    SECRET_ERR_IS_LOCKED = 2,
+
+    IO_ERR_NOT_FOUND = 1,
+    IO_ERR_PERMISSION_DENIED = 14,
+    IO_ERR_CANCELLED = 19,
+
+    DBUS_ERR_SERVICE_UNKNOWN = 2,
+    DBUS_ERR_NAME_HAS_NO_OWNER = 3,
+    DBUS_ERR_ACCESS_DENIED = 9,
+    DBUS_ERR_AUTH_FAILED = 10,
+    DBUS_ERR_NO_SERVER = 11,
+    DBUS_ERR_SPAWN_EXEC_FAILED = 23,
+    DBUS_ERR_SPAWN_CHILD_EXITED = 25,
+    DBUS_ERR_SPAWN_CHILD_SIGNALED = 26,
+    DBUS_ERR_SPAWN_FAILED = 27,
+    DBUS_ERR_SPAWN_SETUP_FAILED = 28,
+    DBUS_ERR_SPAWN_CONFIG_INVALID = 29,
+    DBUS_ERR_SPAWN_SERVICE_INVALID = 30,
+    DBUS_ERR_SPAWN_SERVICE_NOT_FOUND = 31,
+    DBUS_ERR_SPAWN_PERMISSIONS_INVALID = 32,
+    DBUS_ERR_SPAWN_FILE_INVALID = 33,
+};
+
 static uint32_t (*secret_domain)(void);
+static uint32_t (*io_domain)(void);
+static uint32_t (*dbus_domain)(void);
 static int ready;
 
 static void load(void) {
@@ -35,6 +62,11 @@ static void load(void) {
     *(void **)&free_password = dlsym(lib, "secret_password_free");
     *(void **)&secret_domain = dlsym(lib, "secret_error_get_quark");
     *(void **)&free_error = dlsym(glib, "g_error_free");
+    void *gio = dlopen("libgio-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (gio) {
+        *(void **)&io_domain = dlsym(gio, "g_io_error_quark");
+        *(void **)&dbus_domain = dlsym(gio, "g_dbus_error_quark");
+    }
     ready = lookup && store && clear_item && free_password && secret_domain && free_error;
 }
 
@@ -44,9 +76,46 @@ static int is_ready(void) {
     return ready;
 }
 
-// SECRET_ERROR_IS_LOCKED is 2. Anything from D-Bus itself means nobody answers for secrets.
+static int64_t classify_error(uint32_t domain, int code, uint32_t secret_q, uint32_t io_q, uint32_t dbus_q) {
+    if (secret_q && domain == secret_q) {
+        return code == SECRET_ERR_IS_LOCKED ? REFUSED : FAILED;
+    }
+    if (io_q && domain == io_q) {
+        switch (code) {
+        case IO_ERR_CANCELLED:
+        case IO_ERR_PERMISSION_DENIED: return REFUSED;
+        case IO_ERR_NOT_FOUND: return MISSING;
+        default: return FAILED;
+        }
+    }
+    if (dbus_q && domain == dbus_q) {
+        switch (code) {
+        case DBUS_ERR_SERVICE_UNKNOWN:
+        case DBUS_ERR_NAME_HAS_NO_OWNER:
+        case DBUS_ERR_NO_SERVER:
+        case DBUS_ERR_SPAWN_EXEC_FAILED:
+        case DBUS_ERR_SPAWN_CHILD_EXITED:
+        case DBUS_ERR_SPAWN_CHILD_SIGNALED:
+        case DBUS_ERR_SPAWN_FAILED:
+        case DBUS_ERR_SPAWN_SETUP_FAILED:
+        case DBUS_ERR_SPAWN_CONFIG_INVALID:
+        case DBUS_ERR_SPAWN_SERVICE_INVALID:
+        case DBUS_ERR_SPAWN_SERVICE_NOT_FOUND:
+        case DBUS_ERR_SPAWN_PERMISSIONS_INVALID:
+        case DBUS_ERR_SPAWN_FILE_INVALID: return MISSING;
+        case DBUS_ERR_ACCESS_DENIED:
+        case DBUS_ERR_AUTH_FAILED: return REFUSED;
+        default: return FAILED;
+        }
+    }
+    return FAILED;
+}
+
 static int64_t status_of(Error *e) {
-    int64_t s = e->domain != secret_domain() ? MISSING : e->code == 2 ? REFUSED : FAILED;
+    uint32_t sq = secret_domain ? secret_domain() : 0u;
+    uint32_t iq = io_domain ? io_domain() : 0u;
+    uint32_t dq = dbus_domain ? dbus_domain() : 0u;
+    int64_t s = classify_error(e->domain, e->code, sq, iq, dq);
     free_error(e);
     return s;
 }
