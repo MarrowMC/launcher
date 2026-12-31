@@ -591,20 +591,19 @@ priv fn run_uninstall(opts: Options, self_path: str, exact: Vec<str>, trees: Vec
     }
     let canon_self = get_full_path(self_path)
     if is_inside_os(self_path, dir) || (!canon_self.is_empty() && is_inside_os(canon_self, dir)) {
-        // Spawn the staged helper first (it waits on our PID) so a copy/spawn failure never
-        // leaves the install half-unregistered, then unregister before exiting.
+        // Spawn the staged helper (it waits on our PID) and let it unregister only after
+        // removing the install directory, so a locked file never leaves an orphaned install.
         if Native.spawn_uninstall_finish(dir) == 0 {
             report_error(opts.silent, "Couldn't uninstall Marrow Launcher", "Could not start the cleanup helper in your temp folder.")
             return 1
         }
-        Native.unregister(dir)
         return 0
     }
-    Native.unregister(dir)
     if !remove_tree_retry(dir, 50) {
         report_error(opts.silent, "Couldn't uninstall Marrow Launcher", "Some files in ${dir} could not be removed.")
         return 1
     }
+    Native.unregister(dir)
     Native.sweep_temp_helpers()
     0
 }
@@ -620,8 +619,8 @@ priv fn run_uninstall_finish(opts: Options, self_path: str, exact: Vec<str>, tre
     if is_inside_os(self_path, dir) || (!canon_self.is_empty() && is_inside_os(canon_self, dir)) { return 1 }
     if verify_uninstall_dir(dir, exact, trees) is .Err(_) { return 1 }
     if Native.close_running(dir, FINISH_CLOSE_MS) == 0 { return 1 }
-    Native.unregister(dir)
     let ok = remove_tree_retry(dir, 100)
+    if ok { Native.unregister(dir) }
     Native.sweep_temp_helpers()
     if ok { 0 } else { 1 }
 }
