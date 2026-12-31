@@ -153,6 +153,67 @@ test "a redirect is an answer here" {
     }
 }
 
+/// Answers one request with a 401 Negotiate/NTLM challenge on a keep-alive socket and returns
+/// `(first_request, second_request_if_any)` so tests can confirm no automatic auth retry is sent.
+priv fn answer_challenge(on: std.os.Fd) -> (str, str) needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let peer = std.sys.Net.accept(on)?
+        defer std.sys.Net.close(move peer) ?? ()
+        let until = std.sys.Clock.now() + HEAR_NS
+        while std.sys.Net.readable(peer)? == 0 {
+            if std.sys.Clock.now() >= until { return ("nobody asked", "") }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        let first = hear(peer)?
+        let reply = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Negotiate\r\nWWW-Authenticate: NTLM\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nno"
+        std.sys.Net.send(peer, reply)?
+        let wait_until = std.sys.Clock.now() + 100_000_000
+        while std.sys.Net.readable(peer)? == 0 {
+            if std.sys.Clock.now() >= wait_until { return (move first, "") }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        let second = hear(peer)?
+        if !second.is_empty() {
+            std.sys.Net.send(peer, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno")?
+        }
+        (move first, move second)
+    } catch { std.sys.IoError { .. } => ("the server failed", "") }
+}
+
+test "a 401 Negotiate or NTLM challenge on 127.0.0.1 is returned without automatic sign-in" {
+    provide { Bench } {
+        let on = listener()?
+        defer std.sys.Net.close(move on) ?? ()
+        let req = Request { url: here(on)? }
+        let (got, seen) = scope {
+            let server = fork { answer_challenge(on) }
+            let res: Result<Response, Fault> = try send(req)
+            knock(on)
+            (move res, std.tasks.Task.join_ok(move server))
+        }
+        let .Ok(r) = got else { fail Fault.Broken }
+        assert r.status == 401
+        assert r.body == std.bytes.of_str("no")
+        assert !seen.0.contains("\r\nAuthorization:")
+        assert seen.1.is_empty()
+
+        // Explicit caller-supplied Bearer tokens are still sent and never replaced by autologon.
+        let on2 = listener()?
+        defer std.sys.Net.close(move on2) ?? ()
+        let bearer = Request { url: here(on2)?, headers: [Header { name: "Authorization", value: "Bearer tok" }] }
+        let (got2, seen2) = scope {
+            let server = fork { answer_challenge(on2) }
+            let res: Result<Response, Fault> = try send(bearer)
+            knock(on2)
+            (move res, std.tasks.Task.join_ok(move server))
+        }
+        let .Ok(r2) = got2 else { fail Fault.Broken }
+        assert r2.status == 401
+        assert seen2.0.contains("\r\nAuthorization: Bearer tok\r\n")
+        assert seen2.1.is_empty()
+    }
+}
+
 test "more requests can wait at once than there are threads" {
     provide { Bench } {
         let on = listener()?

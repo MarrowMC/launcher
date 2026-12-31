@@ -218,7 +218,10 @@ static uint32_t open_request(Exchange *x, const WCHAR *url, size_t url_len, cons
 
 static bool set_up(Exchange *x, const WCHAR *method, const WCHAR *headers, size_t headers_len, uint32_t options) {
     HINTERNET request = x->sys.request;
-    DWORD off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES;
+    // Disable built-in HTTP authentication as well as redirects and cookies so WinHTTP never
+    // attempts automatic Negotiate/NTLM sign-in on IP-literal or loopback hosts. Explicit caller
+    // headers such as Authorization: Bearer are still sent via WinHttpAddRequestHeaders below.
+    DWORD off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
     if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof off)) return false;
     // Never send the player's Windows sign-in automatically to a server or a proxy.
     DWORD logon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
