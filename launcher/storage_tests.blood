@@ -284,7 +284,8 @@ test "a move keeps links, and files that run keep running" {
         std.sys.Fs.symlink("../base/LICENSE", "${def}/${java}/legal/xml/LICENSE")?
 
         let to = "${t.path()}/other/new"
-        assert relocate_storage(def, to, def, "", "", false, .None) == .Ok(StorageChange { dir: to.clone(), switched: false, leftover: false })
+        std.sys.Fs.make_dir_all("${t.path()}/other")?
+        assert provide { TwoDisks("${t.path()}/other") } { relocate_storage(def, to, def, "", "", false, .None) } == .Ok(StorageChange { dir: to.clone(), switched: false, leftover: false })
         assert std.sys.Fs.read_link("${to}/${java}/legal/xml/LICENSE")? == "../base/LICENSE"
         assert std.sys.Fs.read_text("${to}/${java}/legal/xml/LICENSE")? == "terms"
         assert std.sys.Fs.lstat("${to}/${java}/bin/java")?.mode & 0o777u16 == 0o755u16
@@ -478,7 +479,8 @@ priv fn move_in_a_storm(def: str, steps: u64) -> bool needs { std.sys.Fs, std.ta
     put_file("${def}/instances/p1/saves/w/level.dat", "all of the world")?
     put_file("${def}/launcher.json", "{}")?
     assert is_on_disk(def)
-    provide { LazyCopy } { cut_move(def, "/big/new/marrow", def, steps, "") }
+    std.sys.Fs.make_dir_all("/big")?
+    provide { TwoDisks("/big"), LazyCopy } { cut_move(def, "/big/new/marrow", def, steps, "") }
 }
 
 /// The world in the folder that the launcher would open now.
@@ -553,7 +555,7 @@ priv fn move_back_in_a_storm(def: str, app: str, steps: u64) -> bool needs { std
     if app.is_empty() { put_file("${def}/${STORAGE_FILE}", "{\"dir\":\"${away}\"}")? } else { put_file("${app}/${HOME_POINTER}", away)? }
     assert is_on_disk(away) && is_on_disk(def) && (app.is_empty() || is_on_disk(app))
     let left = std.sync.Shared.new_mutex(steps)
-    let _ = provide { PowerCut(left.share(), ""), LazyCopy } { relocate_storage(away, def, def, app, "", false, .None) }
+    let _ = provide { TwoDisks("/big"), PowerCut(left.share(), ""), LazyCopy } { relocate_storage(away, def, def, app, "", false, .None) }
     let spare = std.sync.Shared.with_mutex(left) { mut n => n }
     std.sync.Shared.release_mutex(move left)
     spare > 0
@@ -580,5 +582,62 @@ test "a power cut during a move back to the default folder leaves the launcher a
             }
             assert steps > 10
         }
+    }
+}
+
+/// Assigns `dev = 2` to paths at or under `other_prefix` and `dev = 1` elsewhere, so POSIX
+/// same-filesystem and cross-filesystem relocation can both be tested in one filesystem.
+priv layer TwoDisks(other_prefix: str): std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat(path)?
+        st.dev = if path == other_prefix || path.starts_with("${other_prefix}/") { 2u64 } else { 1u64 }
+        st
+    }
+    ..
+}
+
+test "POSIX relocation compares st_dev, checks space across filesystems, and flags moved CLI sdk" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let def = "/home/user/.local/share/marrow"
+        put_file("${def}/launcher.json", "{}")?
+        put_file("${def}/sdk/packages/sdk/package.blood", "Package {}")?
+        std.sys.Fs.make_dir_all("/mnt/other")?
+        // Unknown device ID (0) is treated conservatively as cross-filesystem.
+        assert !same_drive_path(def, "/home/user/marrow-new/sub", false)
+        provide { TwoDisks("/mnt/other") } {
+            assert same_drive_path(def, "/home/user/marrow-new/sub", false)
+            assert !same_drive_path(def, "/mnt/other/marrow-new/sub", false)
+            // Cross-filesystem move checks available space before creating the target.
+            assert relocate_storage(def, "/mnt/other/marrow-new", def, "", "/home/user", false, .Some(1024)) is .Err(_)
+            assert entry_stat("/mnt/other/marrow-new")?.is_none()
+            // Same-filesystem move renames without needing copy headroom and flags moved sdk/.
+            let got = relocate_storage(def, "/home/user/marrow-new", def, "", "/home/user", false, .Some(0))
+            assert got == .Ok(StorageChange { dir: "/home/user/marrow-new", switched: false, leftover: false, cli_moved: true })
+            assert std.sys.Fs.read_text("/home/user/marrow-new/sdk/packages/sdk/package.blood")? == "Package {}"
+            // Moving back into the default home does not flag cli_moved.
+            let back = relocate_storage("/home/user/marrow-new", def, def, "", "/home/user", false, .Some(0))
+            assert back == .Ok(StorageChange { dir: def, switched: false, leftover: false, cli_moved: false })
+        }
+    }
+}
+
+test "POSIX free_bytes_for queries statvfs on nearest existing ancestor and rename keeps inode" {
+    if !(std.os.target() is .Linux | .MacOs) { return }
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.tasks.PoolTasks, Front } {
+        let t = std.r#test.TempDir.with_prefix("marrow-posix-disk")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        let def = "${root}/def"
+        let dst = "${root}/nested/new/marrow"
+        put_file("${def}/launcher.json", "{}")?
+        let avail = free_bytes_for(dst)
+        assert avail is .Some(n) && n > 0u64
+        assert free_bytes_for("relative/path") is .None
+        assert same_drive_path(def, dst, false)
+        let before = std.sys.Fs.lstat("${def}/launcher.json")?
+        let got = relocate_storage(def, dst, def, "", "", false, .Some(0))
+        assert got == .Ok(StorageChange { dir: dst.clone(), switched: false, leftover: false, cli_moved: false })
+        let after = std.sys.Fs.lstat("${dst}/launcher.json")?
+        assert before.inode == after.inode && before.inode_hi == after.inode_hi
     }
 }
