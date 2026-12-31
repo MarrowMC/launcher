@@ -185,6 +185,66 @@ test "check_storage_target rejects generic folders and only switches on Marrow m
     }
 }
 
+test "POSIX storage relocation allows symlinked ancestors while keeping leaf and escape guards strict" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.tasks.PoolTasks, Front } {
+        let t = std.r#test.TempDir.with_prefix("marrow-symlink-anc")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.sys.Fs.resolve(t.path())?
+        // Simulate /home -> /var/home (Silverblue/Bazzite) and a symlinked secondary-drive folder.
+        let real_home = "${root}/var/home"
+        let link_home = "${root}/home"
+        let real_disk = "${root}/mnt/disk"
+        let real_app = "${root}/opt/marrow"
+        std.sys.Fs.make_dir_all("${real_home}/user/.local/share/marrow")?
+        std.sys.Fs.make_dir_all(real_disk)?
+        std.sys.Fs.make_dir_all(real_app)?
+        std.sys.Fs.symlink(real_home, link_home)?
+        std.sys.Fs.symlink(real_disk, "${real_home}/user/games")?
+
+        let user = "${link_home}/user"
+        let cur = "${user}/.local/share/marrow"
+        put_file("${cur}/launcher.json", "{}")?
+
+        // Allowed: new folder under symlinked /home -> /var/home, and under ~/games -> /mnt/disk.
+        let dst = "${user}/marrow-data/sub"
+        assert check_storage_target(dst, cur, real_app, user, false) == .Ok((dst.clone(), .Move))
+        assert nearest_existing_dir(dst) is .Some((p, _)) && p == "${real_home}/user"
+        assert free_bytes_for(dst) is .Some(n) && n > 0u64
+        assert same_drive_path(cur, dst, false)
+        let games_dst = "${user}/games/marrow"
+        assert check_storage_target(games_dst, cur, real_app, user, false) == .Ok((games_dst.clone(), .Move))
+        assert nearest_existing_dir(games_dst) is .Some((gp, _)) && gp == real_disk
+        provide { TwoDisks(real_disk) } {
+            assert !same_drive_path(cur, games_dst, false)
+        }
+
+        // Refused: target leaf is itself a symlink, or an ancestor is a dangling symlink.
+        std.sys.Fs.make_dir_all("${real_disk}/target")?
+        std.sys.Fs.symlink("${real_disk}/target", "${real_home}/user/leaf-link")?
+        assert check_storage_target("${user}/leaf-link", cur, real_app, user, false) is .Err(_)
+        std.sys.Fs.symlink("${root}/does-not-exist", "${real_home}/user/dangling")?
+        assert check_storage_target("${user}/dangling/marrow", cur, real_app, user, false) is .Err(_)
+
+        // Refused: symlinked ancestor redirects into current home, app dir, resolved user home, or /proc.
+        std.sys.Fs.symlink("${real_home}/user/.local/share/marrow", "${real_home}/user/to-cur")?
+        assert check_storage_target("${user}/to-cur/nested", cur, real_app, user, false) is .Err(_)
+        assert check_storage_target("${real_home}/user/.local/share/marrow", cur, real_app, user, false) is .Err(_)
+        std.sys.Fs.symlink(real_app, "${real_home}/user/to-app")?
+        assert check_storage_target("${user}/to-app/data", cur, real_app, user, false) is .Err(_)
+        std.sys.Fs.symlink(real_home, "${real_home}/user/to-home")?
+        assert check_storage_target("${user}/to-home/user", cur, real_app, user, false) is .Err(_)
+        assert check_storage_target(real_home, cur, real_app, user, false) is .Err(_)
+        std.sys.Fs.symlink("/dev", "${real_home}/user/to-dev")?
+        assert check_storage_target("${user}/to-dev/marrow", cur, real_app, user, false) is .Err(_)
+
+        // End-to-end relocation through the symlinked /home ancestor succeeds via same-fs rename.
+        let got = relocate_storage(cur, dst, cur, real_app, user, false, .Some(0))
+        assert got == .Ok(StorageChange { dir: dst.clone(), switched: false, leftover: false })
+        assert std.sys.Fs.read_text("${real_home}/user/marrow-data/sub/launcher.json")? == "{}"
+    }
+}
+
 test "failed pointer commit keeps source intact and never allows stale pointer shadowing" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let def = "C:/Users/user/AppData/Local/marrow"

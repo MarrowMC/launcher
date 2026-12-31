@@ -160,23 +160,55 @@ priv fn is_home_locked(dir: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Nearest existing real directory at or above a POSIX `path`, with its `lstat`. Returns `.None`
-/// when an existing component is not a directory (for example a file or symlink).
-priv fn nearest_existing_dir(path: str) -> Option<(str, std.sys.Stat)> needs { std.sys.Fs } {
+/// Resolves the nearest existing ancestor of a POSIX `path` (following symlinked ancestors such as
+/// `/home -> /var/home` or `/var -> /private/var`), returning its canonical directory path, its
+/// `lstat`, and any missing trailing segments (deepest first). Returns `.None` when an ancestor is
+/// a file, a dangling symlink, or cannot be resolved.
+priv fn resolve_posix_ancestor(path: str) -> Option<(str, std.sys.Stat, Vec<str>)> needs { std.sys.Fs } {
     let cur = plain_dir_on(path, false)
     if !cur.starts_with("/") { return .None }
+    let missing: Vec<str> = []
     loop {
         let st = try { entry_stat(cur)? } catch { std.sys.IoError { .. } => return .None }
         match st {
-            .Some(s) => return if s.kind is .Dir { .Some((cur, s)) } else { .None }
+            .Some(s) => {
+                if !(s.kind is .Dir | .Symlink) { return .None }
+                let real = plain_dir_on(std.sys.Fs.resolve(cur) ?? return .None, false)
+                if !real.starts_with("/") { return .None }
+                let rs = (try { entry_stat(real)? } catch { std.sys.IoError { .. } => return .None }) ?? return .None
+                if !(rs.kind is .Dir) { return .None }
+                return .Some((real, rs, move missing))
+            }
             .None => {}
         }
         if cur == "/" { return .None }
+        let leaf = std.path.file_name(cur) ?? return .None
+        missing.push(leaf.clone())
         let up = std.path.parent(cur) ?? ""
         let next = if up.is_empty() { "/" } else { up }
         if next == cur { return .None }
         cur = next
     }
+}
+
+/// Canonical POSIX path for `path`, resolving its nearest existing ancestor and re-attaching any
+/// missing trailing segments.
+priv fn resolve_posix_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some((base, _, missing)) = resolve_posix_ancestor(path) else { return .None }
+    let out = base.clone()
+    let i = missing.len()
+    while i > 0 {
+        i -= 1
+        out = if out == "/" { "/${missing[i]}" } else { "${out}/${missing[i]}" }
+    }
+    .Some(move out)
+}
+
+/// Nearest existing directory at or above a POSIX `path`, resolved through symlinked ancestors,
+/// with the resolved directory's `lstat`.
+priv fn nearest_existing_dir(path: str) -> Option<(str, std.sys.Stat)> needs { std.sys.Fs } {
+    let .Some((real, st, _)) = resolve_posix_ancestor(path) else { return .None }
+    .Some((real, st))
 }
 
 priv fn same_drive_path(a: str, b: str, windows: bool) -> bool needs { std.sys.Fs } {
@@ -190,27 +222,13 @@ priv fn same_drive_path(a: str, b: str, windows: bool) -> bool needs { std.sys.F
     sa.dev != 0 && sa.dev == sb.dev
 }
 
-/// Walks every existing ancestor component with `lstat` so a symlink or junction cannot redirect
-/// writes to another drive, system folder, or network share.
-priv fn check_no_reparse_ancestors(dir: str, windows: bool) -> bool needs { std.sys.Fs } {
-    let d = plain_dir_on(dir, windows)
-    if windows {
-        if d.len() <= 3 { return false }
-        let cur = d[0..2].clone()
-        let tail = d[3..].clone()
-        for part in tail.split("/") {
-            cur = "${cur}/${part}"
-            let st = try { entry_stat(cur)? } catch { std.sys.IoError { .. } => return false }
-            match st {
-                .None => return true
-                .Some(s) => if !(s.kind is .Dir) { return false }
-            }
-        }
-        return true
-    }
-    if !d.starts_with("/") || d.len() <= 1 { return false }
-    let cur = ""
-    let tail = d[1..].clone()
+/// Walks every existing Windows ancestor component with `lstat` so a symlink or junction cannot
+/// redirect writes to another drive, system folder, or network share.
+priv fn check_no_reparse_ancestors_win(dir: str) -> bool needs { std.sys.Fs } {
+    let d = plain_dir_on(dir, true)
+    if d.len() <= 3 { return false }
+    let cur = d[0..2].clone()
+    let tail = d[3..].clone()
     for part in tail.split("/") {
         cur = "${cur}/${part}"
         let st = try { entry_stat(cur)? } catch { std.sys.IoError { .. } => return false }
@@ -250,8 +268,43 @@ pub fn check_storage_target(raw: str, cur_home: str, app_dir: str, user: str, wi
     if !app.is_empty() && (lies_in_on(dir, app, windows) || lies_in_on(app, dir, windows)) {
         return .Err("Choose a folder outside the Marrow Launcher program folder.")
     }
-    if !check_no_reparse_ancestors(dir, windows) {
-        return .Err("Choose a real folder on this computer, not a link or junction.")
+    if windows {
+        if !check_no_reparse_ancestors_win(dir) {
+            return .Err("Choose a real folder on this computer, not a link or junction.")
+        }
+    } else {
+        // Keep the target leaf itself a real directory (never a symlink), while allowing symlinked
+        // POSIX ancestors such as `/home -> /var/home` or `/var -> /private/var` after re-checking
+        // the resolved path against wide, virtual, and overlap guards.
+        let leaf_st = try { entry_stat(dir)? } catch { std.sys.IoError { .. } => return .Err("Could not read that folder.") }
+        if leaf_st is .Some(s) && !(s.kind is .Dir) {
+            return .Err("Choose a folder, not a file or link.")
+        }
+        let .Some(real_dir) = resolve_posix_path(dir) else {
+            return .Err("Choose a real folder on this computer, not a link or junction.")
+        }
+        if !is_safe_folder_on(real_dir, false) {
+            return .Err("Choose a folder on this computer, not a network share or link.")
+        }
+        let real_user = if user.is_empty() { "" } else { resolve_posix_path(user) ?? user.clone() }
+        if is_too_wide_on(real_dir, user, false) || is_too_wide_on(real_dir, real_user, false) {
+            return .Err("Choose a dedicated folder, not a whole drive or system folder.")
+        }
+        if !cur.is_empty() {
+            let real_cur = resolve_posix_path(cur) ?? cur.clone()
+            if same_storage_path(real_dir, real_cur, false) {
+                return .Err("Marrow already keeps your files there.")
+            }
+            if lies_in_on(real_dir, real_cur, false) || lies_in_on(real_cur, real_dir, false) {
+                return .Err("Choose a folder outside your current Marrow folder.")
+            }
+        }
+        if !app.is_empty() {
+            let real_app = resolve_posix_path(app) ?? app.clone()
+            if lies_in_on(real_dir, real_app, false) || lies_in_on(real_app, real_dir, false) {
+                return .Err("Choose a folder outside the Marrow Launcher program folder.")
+            }
+        }
     }
     let st = try { entry_stat(dir)? } catch { std.sys.IoError { .. } => return .Err("Could not read that folder.") }
     match st {
