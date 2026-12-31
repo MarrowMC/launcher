@@ -19,6 +19,10 @@ pub const HOME_POINTER: str = ".marrow-home"
 
 /// Stands in the new folder for as long as files are being copied there, and says where from.
 priv const MOVING: str = ".marrow-moving"
+/// Stands in both folders during a same-volume rename so a crash before commit rolls entries back.
+/// Separate from `MOVING`, because renamed entries are the only copy and must never be cleared.
+priv const RENAMING: str = ".marrow-renaming"
+priv const JOURNAL_MAX: u64 = 1_048_576
 
 /// How many copied files are flushed to the disk side by side.
 priv const FLUSHERS: u64 = 8
@@ -32,6 +36,7 @@ priv const FREE_MARGIN: u64 = 33_554_432
 priv const STORAGE_DIR_MODE: u32 = 493u32
 
 @derive(std.Json, Eq) priv struct StoragePointer { priv dir: str = "" }
+@derive(std.Json, Eq) priv struct RenameJournal { priv from: str = "", priv to: str = "", priv names: Vec<str> = [] }
 
 /// How a chosen destination folder will be used. `Again` starts a move over that was cut short.
 @derive(Copy, Eq, Show) pub enum StoragePlan { Move, Again, Switch }
@@ -124,7 +129,7 @@ pub fn storage_home() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
 
 /// Whether `name` is a runtime or pointer file that stays behind when migrating data.
 priv fn is_transient_home_entry(name: str) -> bool {
-    name == "launcher.lock" || name == "launcher.port" || name == STORAGE_FILE || name == "copied.png" || name == MOVING
+    name == "launcher.lock" || name == "launcher.port" || name == STORAGE_FILE || name == "copied.png" || name == MOVING || name == RENAMING
 }
 
 /// Whether a non-empty folder already holds a Marrow-specific data marker.
@@ -317,6 +322,9 @@ pub fn check_storage_target(raw: str, cur_home: str, app_dir: str, user: str, wi
                 std.sys.IoError { .. } => return .Err("Could not read that folder.")
             }
             if entries.all({ e => is_transient_home_entry(e.name) }) { return .Ok((dir, .Move)) }
+            if entries.any({ e => e.name == RENAMING }) {
+                return .Err("An earlier move into this folder was cut short. Close what uses it and restart Marrow, or choose another folder.")
+            }
             if entries.any({ e => e.name == MOVING }) {
                 if began_from(dir) is .Some(old) && same_storage_path(old, cur, windows) { return .Ok((dir, .Again)) }
                 return .Err("An earlier move into this folder was cut short. Choose another folder.")
@@ -435,9 +443,119 @@ priv fn clear_cut_short(to: str, names: Vec<str>) -> Option<u64> needs { std.sys
     .Some(bytes)
 }
 
+priv fn is_plain_entry_name(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." || is_transient_home_entry(name) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 || b == '/' || b == '\\' { return false }
+    }
+    true
+}
+
+priv fn read_rename_journal(dir: str, windows: bool) -> Option<RenameJournal> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("${dir}/${RENAMING}", JOURNAL_MAX) ?? return .None
+    let j = std.json.decode_bytes<RenameJournal>(bytes.view_of()) ?? return .None
+    if !is_safe_folder_on(j.from, windows) || !is_safe_folder_on(j.to, windows) { return .None }
+    if same_storage_path(j.from, j.to, windows) { return .None }
+    for name in j.names { if !is_plain_entry_name(name) { return .None } }
+    .Some(move j)
+}
+
+/// Flushes `dir` (required) and its ancestors (best-effort, since some may belong to others).
+priv fn sync_dir_chain(dir: str) -> bool needs { std.sys.Fs } {
+    let ok = try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?; true } catch { std.sys.IoError { .. } => false }
+    if !ok { return false }
+    let above = std.path.parent(dir) ?? ""
+    while above.len() > 1 {
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(above)) ?? ()
+        let next = std.path.parent(above) ?? ""
+        if next.len() >= above.len() { break }
+        above = next.clone()
+    }
+    true
+}
+
+/// Writes the durable rename journal in `to` first and then `src`, before the first rename starts.
+priv fn write_rename_journal(src: str, to: str, names: Vec<str>) -> bool needs { std.sys.Fs } {
+    let body = std.bytes.of_str(std.json.encode(RenameJournal { from: src.clone(), to: to.clone(), names: names.clone() }))
+    if body.len() > JOURNAL_MAX { return false }
+    let ok = try {
+        std.sys.Fs.write_durable("${to}/${RENAMING}", body.clone(), .Stable)?
+        if !sync_dir_chain(to) { fail std.sys.IoError { kind: .Invalid, path: to.clone() } }
+        std.sys.Fs.write_durable("${src}/${RENAMING}", body, .Stable)?
+        if !sync_dir_chain(src) { fail std.sys.IoError { kind: .Invalid, path: src.clone() } }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        let _ = remove_pointer("${src}/${RENAMING}")
+        let _ = remove_pointer("${to}/${RENAMING}")
+    }
+    ok
+}
+
+priv fn clear_rename_journal(src: str, to: str) needs { std.sys.Fs } {
+    let _ = remove_pointer("${to}/${RENAMING}")
+    let _ = remove_pointer("${src}/${RENAMING}")
+}
+
+/// Recovers an interrupted same-volume rename for the active folder `home`.
+/// When `home` is the journal's destination (pointer already committed), removes the finished
+/// markers without moving anything back. When `home` is the source and `to` still carries the
+/// matching journal, renames moved entries back into `home` without overwriting anything and
+/// clears both markers only once every entry is back.
+priv fn recover_rename_on(home: str, windows: bool) needs { std.sys.Fs } {
+    let here = plain_dir_on(home, windows)
+    if here.is_empty() { return }
+    let .Some(j) = read_rename_journal(here, windows) else { return }
+    let src = plain_dir_on(j.from, windows)
+    let to = plain_dir_on(j.to, windows)
+    if same_storage_path(here, to, windows) {
+        let _ = remove_pointer("${here}/${RENAMING}")
+        if is_real_dir(src) && read_rename_journal(src, windows) == .Some(j) {
+            let _ = remove_pointer("${src}/${RENAMING}")
+        }
+        return
+    }
+    if !same_storage_path(here, src, windows) { return }
+    let to_st = try { entry_stat(to)? } catch { std.sys.IoError { .. } => return }
+    match to_st {
+        .None => { let _ = remove_pointer("${here}/${RENAMING}"); return }
+        .Some(s) => if !(s.kind is .Dir) { return }
+    }
+    // If `to` has no matching journal, it was either never renamed into or already committed and
+    // taken into use; never pull files back out of it.
+    let dst_marker = try { entry_stat("${to}/${RENAMING}")? } catch { std.sys.IoError { .. } => return }
+    if dst_marker is .None {
+        let _ = remove_pointer("${here}/${RENAMING}")
+        return
+    }
+    if read_rename_journal(to, windows) != .Some(j.clone()) { return }
+    if is_home_locked(to) { return }
+    let all_back = true
+    for name in j.names {
+        let dst_path = "${to}/${name}"
+        let src_path = "${here}/${name}"
+        let dst_st = try { entry_stat(dst_path)? } catch { std.sys.IoError { .. } => { all_back = false; continue } }
+        if dst_st is .None { continue }
+        let src_st = try { entry_stat(src_path)? } catch { std.sys.IoError { .. } => { all_back = false; continue } }
+        if src_st is .Some(_) { all_back = false; continue }
+        let moved = try { std.sys.Fs.rename(dst_path, src_path)?; true } catch { std.sys.IoError { .. } => false }
+        if !moved { all_back = false }
+    }
+    if all_back && sync_dir_chain(here) && sync_dir_chain(to) {
+        clear_rename_journal(here, to)
+    }
+}
+
+priv fn take_into_use_on(home: str, windows: bool) needs { std.sys.Fs } {
+    let _ = remove_pointer("${home}/${MOVING}")
+    recover_rename_on(home, windows)
+}
+
 /// A folder that the launcher runs in is no half copy, however it came to that. What is made in it
-/// from now on is nowhere else, so no later move may clear it.
-pub fn take_into_use(home: str) needs { std.sys.Fs } { let _ = remove_pointer("${home}/${MOVING}") }
+/// from now on is nowhere else, so no later move may clear it. Also recovers an interrupted
+/// same-volume rename whose journal is still in `home`.
+pub fn take_into_use(home: str) needs { std.sys.Fs } { take_into_use_on(home, std.os.windows()) }
 
 priv fn probe_writable(dir: str) -> bool needs { std.sys.Fs } {
     let probe = "${dir}/.marrow-write-check"
@@ -649,8 +767,9 @@ priv fn undo_copy(to: str, copied: Vec<str>) needs { std.sys.Fs } {
 /// the old files. On failure before commit, removes any partial copy in the destination and keeps
 /// `from` completely intact.
 pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, user: str, windows: bool, avail_bytes: Option<u64>) -> Result<StorageChange, str> needs { std.sys.Fs, std.tasks.Tasks } {
-    let (to, plan) = check_storage_target(raw_to, from, app_dir, user, windows)?
     let src_clean = plain_dir_on(from, windows)
+    recover_rename_on(src_clean, windows)
+    let (to, plan) = check_storage_target(raw_to, from, app_dir, user, windows)?
     let existed = (try { entry_stat(to)? } catch { std.sys.IoError { .. } => return .Err("Could not read that folder.") }) is .Some(_)
     if existed && is_home_locked(to) {
         return .Err("Close the other open Marrow Launcher using that folder first.")
@@ -707,14 +826,17 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
         return .Err("Marrow cannot write to ${to}. Choose a writable folder.")
     }
 
-    // What is renamed into the new folder is nowhere else, so it must never stand in a marked one.
+    // What is renamed into the new folder is nowhere else, so it must never stand in a copy-marked one.
     let moving = "${to}/${MOVING}"
-    if !remove_pointer(moving) { return .Err("Marrow cannot write to ${to}. Choose a writable folder.") }
+    if !remove_pointer(moving) || !remove_pointer("${to}/${RENAMING}") {
+        return .Err("Marrow cannot write to ${to}. Choose a writable folder.")
+    }
 
-    // Fast path on the same drive: rename top-level entries, rolling back on error.
+    // Fast path on the same drive: record a durable journal in both folders, then rename top-level
+    // entries, rolling back on error (or on next startup if power is lost before commit_pointer).
     let renamed: Vec<str> = []
     let used_rename = false
-    if same_vol && !names.is_empty() {
+    if same_vol && !names.is_empty() && write_rename_journal(src_clean, to, names) {
         let all_renamed = true
         for name in names {
             let moved = try { std.sys.Fs.rename("${src_clean}/${name}", "${to}/${name}")?; true } catch { std.sys.IoError { .. } => false }
@@ -725,14 +847,15 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
                 break
             }
         }
-        if all_renamed {
-            // Flush the renamed directory entries before saving the new pointer.
-            std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(to)) ?? ()
-            std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(src_clean)) ?? ()
+        if all_renamed && sync_dir_chain(to) && sync_dir_chain(src_clean) {
             used_rename = true
         } else {
             // What cannot go back is only in the new folder now, which must not be marked as a copy.
+            // Keep the rename journal when rollback is incomplete so startup or retry can finish it.
             take_back(src_clean, to, renamed)?
+            let _ = sync_dir_chain(src_clean)
+            let _ = sync_dir_chain(to)
+            clear_rename_journal(src_clean, to)
             renamed.clear()
         }
     }
@@ -757,6 +880,9 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
     if !commit_pointer(to, def_home, app_dir, windows) {
         if used_rename {
             take_back(src_clean, to, renamed)?
+            let _ = sync_dir_chain(src_clean)
+            let _ = sync_dir_chain(to)
+            clear_rename_journal(src_clean, to)
         } else {
             undo_copy(to, copied)
         }
@@ -764,7 +890,8 @@ pub fn relocate_storage(from: str, raw_to: str, def_home: str, app_dir: str, use
         return .Err("Could not save the new folder location. Free space on your system drive or check permissions, then try again.")
     }
 
-    take_into_use(to)
+    take_into_use_on(to, windows)
+    if used_rename { let _ = remove_pointer("${src_clean}/${RENAMING}") }
     let leftover = false
     if !used_rename {
         for name in copied {
