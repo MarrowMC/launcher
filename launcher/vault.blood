@@ -1,0 +1,178 @@
+/// What the keychain holds for playing with friends: for each pack that friends are invited to, the
+/// key it is met by, the key it is signed with, its invite and everybody who was let in, and for each
+/// friend's pack the way back in. None of it is ever in a file, a log or a picture. Which packs those
+/// are is no secret and stands in `<home>/friends.json`.
+namespace launcher
+
+/// Somebody who was let in once, or shut out.
+pub struct Known {
+    priv who: [u8; 32]
+    priv secret: [u8; 32]
+    priv last: u64 = 0
+    priv blocked: bool = false
+    /// When they were last in the world, in seconds.
+    priv seen: u64 = 0
+    priv name: str = ""
+}
+
+pub struct Kept {
+    priv key: [u8; 32]
+    priv sign: [u8; 32]
+    priv id: [u8; 16]
+    priv secret: [u8; 32]
+    priv known: Vec<Known> = []
+}
+
+priv const KEPT: u8 = 1u8
+/// So many fit into one item of the keychain, each with the longest name.
+pub const KNOWN_MAX: u64 = 128
+
+pub fn Kept.invite(k: Kept) -> reach.Invite { reach.Invite { host: std.crypto.x25519_public(k.key), secret: k.secret, terms: reach.Terms { one_use: false, ask_first: true } } }
+
+pub fn Kept.encode(k: Kept) -> Vec<u8> {
+    let count = std.num.min(k.known.len(), KNOWN_MAX)
+    let out = std.bytes.Bytes.with_capacity(256 + count * 113)
+    out.push_byte(KEPT)
+    out.push_bytes(k.key)
+    out.push_bytes(k.sign)
+    out.push_bytes(k.id)
+    out.push_bytes(k.secret)
+    out.push_byte(count.to_u8())
+    for i in 0..count {
+        let d = k.known[i]
+        out.push_bytes(d.who)
+        out.push_bytes(d.secret)
+        out.push_u64_le(d.last)
+        out.push_u64_le(d.seen)
+        out.push_byte(if d.blocked { 1u8 } else { 0u8 })
+        let name = friend_name(d.name)
+        out.push_byte(name.len().to_u8())
+        out.push_str(name)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn Kept.decode(bytes: [u8]) -> Option<Kept> {
+    let r = std.bytes.Reader.new(bytes)
+    if r.u8() != .Some(KEPT) { return .None }
+    let k = Kept { key: [0; 32], sign: [0; 32], id: [0; 16], secret: [0; 32] }
+    k.key = take_32(mut r)?
+    k.sign = take_32(mut r)?
+    let id = r.take(16)?
+    for i in 0..16 { k.id[i] = id[i] }
+    k.secret = take_32(mut r)?
+    let count = r.u8()?
+    if count.to_u64() > KNOWN_MAX { return .None }
+    for _ in 0..count.to_u64() {
+        let d = Known { who: take_32(mut r)?, secret: take_32(mut r)? }
+        d.last = r.u64_le()?
+        d.seen = r.u64_le()?
+        d.blocked = r.u8()? == 1u8
+        let len = r.u8()?
+        d.name = friend_name(std.text.from_utf8_lossy(r.take(len.to_u64())?))
+        k.known.push(move d)
+    }
+    if r.is_empty() { .Some(k) } else { .None }
+}
+
+priv fn take_32(mut r: std.bytes.Reader) -> Option<[u8; 32]> {
+    let from = r.take(32)?
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = from[i] }
+    .Some(out)
+}
+
+/// Thirty-two bytes nobody can guess.
+priv fn fresh_key() -> [u8; 32] needs { std.sys.Random } fails { account.Secrets.Fault } {
+    let raw = std.sys.Random.bytes(32) ?? fail .Failed
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = raw[i] }
+    out
+}
+
+pub fn Kept.make() -> Kept needs { std.sys.Random } fails { account.Secrets.Fault } {
+    let (key, sign, secret, more) = (fresh_key()?, fresh_key()?, fresh_key()?, fresh_key()?)
+    let id: [u8; 16] = [0; 16]
+    for i in 0..16 { id[i] = more[i] }
+    Kept { key, sign, id, secret }
+}
+
+/// An item of the keychain, which belongs to this home and to no other, within Windows' 64-byte limit.
+priv fn vault_name(home: str, what: str) -> str {
+    let sum = std.hash.blake3(std.bytes.of_str(home).view_of())
+    let head = "friends-${std.enc.hex_str(sum)[0..16]}-"
+    if head.len() + what.len() <= 64 { return "${head}${what}" }
+    let tag = std.hash.blake3(std.bytes.of_str(what).view_of())
+    "${head}h-${std.enc.hex_str(tag)[0..32]}"
+}
+
+priv fn read_kept(home: str, pack: str) -> Option<Kept> needs { account.Secrets } fails { account.Secrets.Fault } {
+    let .Some(bytes) = account.Secrets.read(vault_name(home, "in-${pack}"))? else { return .None }
+    let k = Kept.decode(bytes.view_of())
+    std.mem.volatile_zero(mut bytes)
+    move k
+}
+
+priv fn write_kept(home: str, pack: str, k: Kept) needs { account.Secrets } fails { account.Secrets.Fault } {
+    let bytes = k.encode()
+    defer std.mem.volatile_zero(mut bytes)
+    account.Secrets.write(vault_name(home, "in-${pack}"), bytes.view_of())?
+}
+
+/// The way back into the friend's world that `pack` belongs to, as a link.
+priv fn read_way(home: str, pack: str) -> Option<str> needs { account.Secrets } fails { account.Secrets.Fault } {
+    let .Some(bytes) = account.Secrets.read(vault_name(home, "to-${pack}"))? else { return .None }
+    let link = bytes.to_str() ?? return .None
+    if reach.Invite.parse(link) is .None { .None } else { .Some(link) }
+}
+
+priv fn write_way(home: str, pack: str, link: str) needs { account.Secrets } fails { account.Secrets.Fault } { account.Secrets.write(vault_name(home, "to-${pack}"), std.bytes.of_str(link).view_of())? }
+
+/// The key that every friend knows this player by, made the first time it is asked for.
+priv fn my_key(home: str) -> [u8; 32] needs { account.Secrets, std.sys.Random } fails { account.Secrets.Fault } {
+    let name = vault_name(home, "me")
+    if account.Secrets.read(name)? is .Some(had) && had.len() == 32 {
+        let r = std.bytes.Reader.new(had.view_of())
+        return take_32(mut r) ?? fail .Failed
+    }
+    let key = fresh_key()?
+    account.Secrets.write(name, key)?
+    key
+}
+
+/// Why nothing could be kept, and what to do.
+priv fn vault_words(f: account.Secrets.Fault) -> str {
+    match f {
+        .Refused => "Marrow could not use this computer's keychain. Unlock it, then try again."
+        .Missing => "This computer has no keychain to keep an invite safe. On Linux, install GNOME Keyring or KWallet, then try again."
+        .TooLarge | .Failed => "This computer's keychain could not keep the invite. Try again."
+    }
+}
+
+// Which packs have friends.
+
+@derive(std.Json) pub struct OpenPack { priv pack: str, priv hidden: bool = false }
+@derive(std.Json) pub struct TheirPack { priv pack: str, priv key: str, priv name: str }
+@derive(std.Json) pub struct Friends { priv v: u64 = 1, priv open: Vec<OpenPack> = [], priv theirs: Vec<TheirPack> = [] }
+
+priv const FRIENDS_FILE_MAX: u64 = 1_048_576
+priv const COMPANY_MAX: u64 = 256
+
+priv fn friends_path(home: str) -> str { "${home}/friends.json" }
+
+/// What is written there, as far as it is sound. Nothing when there is no such file.
+priv fn read_friends(home: str) -> Friends needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(friends_path(home), FRIENDS_FILE_MAX) ?? return Friends {}
+    let f = std.json.decode_bytes<Friends>(bytes.view_of()) ?? return Friends {}
+    if f.v != 1 { return Friends {} }
+    f.open.retain { o => is_id(o.pack) }
+    f.theirs.retain { t => is_id(t.pack) && t.key.len() == 64 }
+    f.open.truncate(COMPANY_MAX)
+    f.theirs.truncate(COMPANY_MAX)
+    for t in mut f.theirs { t.name = friend_name(t.name) }
+    move f
+}
+
+priv fn write_friends(home: str, f: Friends) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all(home)?; std.sys.Fs.write_atomic(friends_path(home), std.json.encode(f))?; true } catch { std.sys.IoError { .. } => false }
+}

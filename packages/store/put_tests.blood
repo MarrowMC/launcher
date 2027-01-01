@@ -1,0 +1,11 @@
+namespace store
+
+test "what the registry said of a version is known without asking, and an unknown one is not" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/m/registry/v1/mods")?
+        let layer = "{\"kind\":\"code\",\"blake3\":\"${std.text.repeat("ab", 32)}\",\"size\":9,\"urls\":[\"https://github.com/a/b/releases/download/x/y.marrow\"]}"
+        std.sys.Fs.write("/m/registry/v1/mods/ember.json", std.bytes.of_str("{\"schema\":1,\"id\":\"ember\",\"side\":\"client\",\"versions\":[{\"version\":\"1.0.0\",\"layers\":[${layer}]}]}"))?
+        assert put_out("/m", "ember", "1.0.0") is .Some(p) && p.side == "client" && p.layers.len() == 1 && p.layers[0].kind == "code"
+        assert put_out("/m", "ember", "2.0.0") is .None && put_out("/m", "rift", "1.0.0") is .None && put_out("/m", "../ember", "1.0.0") is .None
+    }
+}

@@ -60,8 +60,8 @@ priv fn shared_name(name: str) -> str {
 }
 
 /// The pack as bytes, or nothing when there is nothing in it or it is too large to hand over this way.
-pub fn Shared.bytes(s: Shared) -> Option<Vec<u8>> {
-    if (s.mods.is_empty() && s.shaders.is_empty()) || s.mods.len() + s.shaders.len() > MODS_MAX { return .None }
+pub fn Shared.bytes(s: Shared, allow_empty: bool = false) -> Option<Vec<u8>> {
+    if (!allow_empty && s.mods.is_empty() && s.shaders.is_empty()) || s.mods.len() + s.shaders.len() > MODS_MAX { return .None }
     let text = std.json.encode(s)
     let body = std.compress.deflate.deflate_level(std.bytes.of_str(text).view_of(), 9u8)
     if body.len() > BODY_MAX { return .None }
@@ -103,7 +103,7 @@ priv fn once_each(all: Vec<SharedMod>) -> Vec<SharedMod> {
 }
 
 /// Reads a pack from bytes a stranger may have made. Anything past its end is ignored.
-pub fn Shared.read(bytes: Vec<u8>) -> Shared fails { NotAPack } {
+pub fn Shared.read(bytes: Vec<u8>, allow_empty: bool = false) -> Shared fails { NotAPack } {
     if bytes.len() < HEAD || bytes[0] != 'M' || bytes[1] != 'W' || bytes[2] != FORMAT { fail NotAPack {} }
     let len = bytes[3].to_u64() * 256 + bytes[4].to_u64()
     if len > BODY_MAX || bytes.len() < HEAD + len { fail NotAPack {} }
@@ -116,7 +116,7 @@ pub fn Shared.read(bytes: Vec<u8>) -> Shared fails { NotAPack } {
     let s = std.json.decode<Shared>(words) ?? fail NotAPack {}
     if !tidy(s.name, NAME_MAX) || !tidy(s.game, 16) || s.mods.len() + s.shaders.len() > MODS_MAX { fail NotAPack {} }
     // Like a link without mods. There is nothing to add, and nothing to say about it.
-    if s.mods.is_empty() && s.shaders.is_empty() { fail NotAPack {} }
+    if !allow_empty && s.mods.is_empty() && s.shaders.is_empty() { fail NotAPack {} }
     // A mod may have no version yet.
     for m in s.mods { if !is_id(m.i) || (!m.v.is_empty() && !tidy(m.v, 32)) { fail NotAPack {} } }
     for l in s.shaders { if !is_id(l.i) || (!l.v.is_empty() && !tidy(l.v, 32)) { fail NotAPack {} } }

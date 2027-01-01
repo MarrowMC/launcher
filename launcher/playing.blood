@@ -30,6 +30,10 @@ pub struct Start {
     /// Every shader the pack has, on or off.
     pub shaders: Vec<Item> = []
     pub into: Into = .Menu
+    /// Friends come to its worlds, so the launcher has to be able to open them.
+    pub friends: bool = false
+    /// It is a friend's pack.
+    pub visits: bool = false
     /// For headless tests: starts Marrow with `-Dmarrow.headless=true` and `ALSOFT_DRIVERS=null`.
     pub headless: bool = false
 }
@@ -394,6 +398,9 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
     // Without them the game starts all the same, as Minecraft comes.
     let heap_mb = if s.memory_mb > 0 { s.memory_mb } else { game.usual_memory(game.Machine.memory()) }
     try { bring_settings(home, s.id, ordinary_game(), heap_mb)? } catch { std.sys.IoError { .. } => () }
+    if s.visits { let _ = skip_welcome(home, s.id) }
+    // What an earlier game left there leads nowhere.
+    if s.friends { std.sys.Fs.remove(control_path(pack_dir(home, s.id))) ?? {} }
     let _ = tell.send(.With { id: s.id.clone(), marrow: had })
     let _ = tell.send(.Starting)
     ring(s.host)
@@ -402,7 +409,7 @@ priv fn play_as(home: str, whole: Start, own: Vec<smith.Made>, pick: Pick, mods:
     for f in mods.mods { for l in f.mod.layers { loaded.push(game.Loaded { id: f.mod.id.clone(), path: l.path(home) }) } }
     for one in built.tried { loaded.push(game.Loaded { id: one.made.id.clone(), path: one.clot.path.clone() }) }
     let clots = [l.path.clone() for l in loaded]
-    let setup = game.Setup { dir: pack_dir(home, s.id), memory_mb: s.memory_mb, world, server, clots, live: !own.is_empty() && built.tools.is_some(), headless: s.headless, marrow_home: marrow_home_for(home, s) }
+    let setup = game.Setup { dir: pack_dir(home, s.id), memory_mb: s.memory_mb, world, server, clots, live: s.friends || (!own.is_empty() && built.tools.is_some()), headless: s.headless, marrow_home: marrow_home_for(home, s) }
     if is_closing(orders) { return .Closed }
     // Expose the token only right before building the launch command, not across downloads or builds.
     let token = std.text.from_utf8_slice(key.expose_bytes()) ?? ""

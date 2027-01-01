@@ -100,6 +100,24 @@ priv const FAINT_W: f32 = 40.0
 
 priv fn is_long(win: ui.WindowInfo, name: str) -> bool { name.len().to_f32() * NAME_LETTER > dark_w(win) + FAINT_W }
 
+/// About how wide one letter of a long name is, which is written smaller.
+priv const HEAD_LETTER: f32 = 15.0
+
+/// Whether it takes two lines even so.
+priv fn is_two(win: ui.WindowInfo, name: str) -> bool { is_long(win, name) && name.len().to_f32() * HEAD_LETTER > dark_w(win) + FAINT_W }
+
+/// Where the page's name begins. It grows upward, so what is below it never moves.
+priv fn name_top(win: ui.WindowInfo, name: str) -> f32 { ready_top(win) - (if is_two(win, name) { NAME_LONG_H - NAME_H } else { 0.0 }) }
+
+/// The name on Play and on Join. One line stands right above what is said of it.
+priv fn large_name(mut v: ui.View<Msg>, win: ui.WindowInfo, name: str, k: Kit) {
+    let long = is_long(win, name)
+    let two = is_two(win, name)
+    v.col("name", ui.Box { h: .Fixed(if two { NAME_LONG_H } else { NAME_H }), justify: .End }) { mut v =>
+        v.text_box("title", name, .Fixed(dark_w(win) + FAINT_W), .Fixed(if two { NAME_LONG_H } else if long { NAME_LONG_H / 2.0 } else { NAME_H }), if long { k.head } else { k.title })
+    }
+}
+
 /// What a pack is, in one line that fits beside the print.
 priv fn about(s: State, p: Pack) -> str {
     if s.coming_to(p.id) is .Some(i) {
@@ -178,6 +196,13 @@ priv fn made_with(mut v: ui.View<Msg>, s: State, ix: u64, calm: bool, k: Kit) {
             if !next.is_empty() { v.text("next", "${next} is out", k.small_lit) }
         }
         heed(mut v, k.focus, v.scope_id().child("made"))
+        if s.play_together() && s.party(p.id) is .Some(_) {
+            v.row("friends", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: focal(mut v, v.scope_id().child("friends"), ui.Style { radius: R_KEY }) }) { mut v =>
+                v.on_click(.Friends)
+                v.text("words", if s.runs(ix) { "Who can join" } else { "Friends can join" }, k.small_lit)
+            }
+            heed(mut v, k.focus, v.scope_id().child("friends"))
+        }
         if !fresh.is_empty() {
             v.row("fresh", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: focal(mut v, v.scope_id().child("fresh"), ui.Style { radius: R_KEY }) }) { mut v =>
                 v.on_click(.EditAt(ix))
@@ -283,7 +308,13 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
     let again = !cure.is_empty() && !asks && !(trouble is .Some(t) && t.fix is .Back { .. })
     // Two or three answers need the room. The way to edit the pack stands under them then.
     let answers = now is .None && (asks || again || (trouble is .Some(t) && t.fix is .Back { .. }))
-    let line = match now { .Some(q) => doing(s, q), .None => match trouble { .Some(t) => t.said.clone(), .None => about(s, p) } }
+    let party: Option<u64> = if s.play_together() { s.party(p.id) } else { .None }
+    let bond: Option<u64> = if s.play_together() { s.bond(p.id) } else { .None }
+    let line = match now {
+        .Some(q) => if party is .Some(i) && q.at is .Running && !q.stopping { s.parties[i].line() } else { doing(s, q) }
+        .None => match trouble { .Some(t) => t.said.clone(), .None => if bond is .Some(i) { s.bonds[i].line() } else { about(s, p) } }
+    }
+    let owed = if party is .Some(i) && now is .Some(q) && q.at is .Running && !q.stopping { s.parties[i].owed.clone() } else { "" }
     let long = is_long(s.win, p.name)
     let said_h = ready_top(s.win) + SAID_H
     let top_air = if s.framed { SILL_H } else { 24.0 }
@@ -315,6 +346,7 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 v.col("room", ui.Box { h: .Fixed(18.0), justify: .Center }) { mut v =>
                     if now is .Some(q) && (q.at is .Getting || q.at is .Bringing || q.at is .Tools) && q.got.step is .Downloading { channel(mut v, q.got.share(), k) }
                     else if now is .None && trouble is .None && s.coming_to(p.id) is .Some(i) { channel(mut v, s.coming[i].share(), k) }
+                    else if !owed.is_empty() { v.text_box("owed", owed, .Fixed(ASIDE_W), .Fixed(18.0), k.small_lit) }
                     else if now is .Some(q) && q.at is .Running && !s.latest.is_empty() { v.text_box("latest", s.latest, .Fixed(ASIDE_W), .Fixed(18.0), if s.latest_code { k.code_danger } else if s.latest_bad { k.small_danger } else { k.small_lit }) }
                     else if more && trouble is .Some(t) {
                         let n = askers(p, t.fix).len()
@@ -331,22 +363,25 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 if now is .Some(q) {
                     hero(mut v, "stop", if q.at is .Running { "Close game" } else { "Stop" }, true, k.quiet, .Stop)
                 } else if !cure.is_empty() { hero(mut v, "mend", cure, true, if none { faint } else if asks { Face { ink: k.look.warn, ..k.quiet } } else { k.play }, .Mend)
+                } else if trouble is .None && bond is .Some(_) { hero(mut v, "join", "Join", true, k.play, .JoinPack(ix), .Some(.Play))
                 } else { hero(mut v, "play", if trouble is .Some(_) { "Try again" } else { "Play" }, true, k.play, .Play, .Some(.Play)) }
                 if now is .None && trouble is .Some(t) && t.fix is .Back { .. } { hero(mut v, "anyway", "Play anyway", false, k.quiet, .PlayAnyway) }
                 if asks && trouble is .Some(t) {
                     hero(mut v, "once", "Allow once", false, if none { faint } else { k.quiet }, .AllowOnce)
                     let n = s.asked_of(p, t.fix).len()
                     if n > 0 { hero(mut v, "without", if n == 1 { "Play without it" } else { "Play without them" }, false, k.quiet, .PlayWithout) }
-                } else if !answers { hero(mut v, "edit", "Edit pack", false, k.quiet, .EditPack) }
+                } else if !answers { hero(mut v, "edit", if bond is .Some(_) { "See mods" } else { "Edit pack" }, false, k.quiet, .EditPack) }
+                if s.play_together() && bond is .None && (now is .Some(_) || trouble is .None) { hero(mut v, "invite", "Invite", false, k.quiet, .Invite, .Some(.Share)) }
                 // What would put it right may not be what they want, so the same again stays possible.
                 if now is .None && again { hero(mut v, "retry", "Try again", false, k.quiet, .Play) }
-                if now is .Some(q) && s.old_code && q.at is .Running && !q.stopping { hero(mut v, "again", "Restart game", false, k.quiet, .PlayAgain) }
+                if !owed.is_empty() { hero(mut v, "together", "Restart for all", false, k.quiet, .PlayTogether) }
+                else if now is .Some(q) && s.old_code && q.at is .Running && !q.stopping { hero(mut v, "again", "Restart game", false, k.quiet, .PlayAgain) }
             }
             let logged = now is .None && trouble is .Some(t) && !t.log.is_empty()
             let reportable = now is .None && trouble is .Some(t) && !t.waits()
             if answers || logged || reportable {
                 v.row("also", ui.Box { h: .Fixed(18.0), align: .Center, gap: 20.0 }) { mut v =>
-                    if answers { link(mut v, k, "edit", "Edit pack", k.link_small, .EditPack) }
+                    if answers { link(mut v, k, "edit", if bond is .Some(_) { "See mods" } else { "Edit pack" }, k.link_small, .EditPack) }
                     if logged {
                         link(mut v, k, "log", "Open log", k.link_small, .ReadLog)
                         link(mut v, k, "copy", "Copy log", k.link_small, .CopyLog)
@@ -355,8 +390,11 @@ priv fn ready(mut v: ui.View<Msg>, s: State, ix: u64, k: Kit) {
                 }
             }
         }
-        if now is .None && trouble is .None && !s.worlds.is_empty() {
-            if s.win.h >= WORLDS_FROM { worlds(mut v, s, p, k) }
+        let high = s.win.h >= WORLDS_FROM
+        if bond is .Some(i) && now is .None && trouble is .None { if high { present(mut v, s, s.bonds[i].here(), s.bonds[i].host.key, k) } }
+        else if party is .Some(i) && now is .Some(_) { if high { present(mut v, s, s.parties[i].here(), "", k) } }
+        else if now is .None && trouble is .None && !s.worlds.is_empty() {
+            if high { worlds(mut v, s, p, k) }
             // A low window has room only for the way to them.
             else { v.row("far", ui.Box { h: .Fixed(18.0), align: .Center, pad: ui.Insets.xy(REACH, 0.0) }) { mut v => link(mut v, k, "worlds", "Worlds", k.link_small, .PackWorlds) } }
         }
@@ -459,7 +497,9 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
             v.col("words", ui.Box { gap: 3.0, style: k.clip }) { mut v =>
                 v.text("name", p.name, k.strong)
                 v.text_box("about", s.pack_words(i), .Fill, .Fixed(20.0), k.soft)
-                if s.runs(i) { v.text("now", "Running", k.small_lit) }
+                if s.play_together() && s.bond(p.id) is .Some(b) { together_line(mut v, s, s.bonds[b].here(), s.bonds[b].line(), k) }
+                else if s.play_together() && s.runs(i) && s.party(p.id) is .Some(at) { together_line(mut v, s, s.parties[at].here(), s.parties[at].line(), k) }
+                else if s.runs(i) { v.text("now", "Running", k.small_lit) }
                 else {
                     v.row("past", ui.Box { gap: 10.0 }) { mut v =>
                         v.text("played", if p.played == 0 { "Never played" } else { "Played ${ago(s.now, p.played)}" }, k.small)
@@ -473,15 +513,17 @@ priv fn pack_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
         // keep free for it, nor has a row with a download to offer, and a press anywhere on the row
         // does the same.
         let short = s.is_short(i)
+        let theirs = s.play_together() && s.bond(p.id) is .Some(_)
         if wide(s.win) && !short {
-            away(mut v, "Edit", BROUGHT_W, k, .EditAt(i)) { mut v =>
+            away(mut v, if theirs { "Mods" } else { "Edit" }, BROUGHT_W, k, .EditAt(i)) { mut v =>
                 let on = [j for j in 0..p.items.len() if p.items[j].on]
                 brought(mut v, s, on.len(), k) { j => p.items[on[j]].clone() }
             }
             v.spacer("air", .Fixed(4.0), .Fixed(1.0))
         }
         if short { pack_get(mut v, s, i, 120.0, KEY_H, k) }
-        if s.runs(i) { press(mut v, "show", "Open", .Fixed(96.0), KEY_H, k.quiet, .OpenPack(i)) }
+        if theirs && !s.runs(i) { press(mut v, "join", "Join", .Fixed(96.0), KEY_H, k.quiet_play, .JoinPack(i), .Some(.Play)) }
+        else if s.runs(i) { press(mut v, "show", "Open", .Fixed(96.0), KEY_H, k.quiet, .OpenPack(i)) }
         else { press(mut v, "play", "Play", .Fixed(96.0), KEY_H, k.quiet_play, .PlayAt(i), .Some(.Play)) }
     }
     heed(mut v, k.focus, v.id_at("pack", i))

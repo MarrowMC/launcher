@@ -49,6 +49,29 @@ By default the launcher shares its data folder with the standalone `marrow` CLI 
 shared folders such as `sdk/`, `runtimes/` and `cache/` and records the new path in `storage.json`. The standalone
 `marrow` CLI does not read `storage.json`, so set `MARROW_HOME` to the new folder if you use it too.
 
+## Playing with friends
+
+Experimental (off by default): turn on **Play with friends (experimental)** in Settings to enable it. The transport encryption in [ligament](https://github.com/MarrowMC/ligament) has not been audited yet and has not been tested across two separate homes or on macOS/arm64.
+
+Two launchers find each other through a relay, a small program from [ligament](https://github.com/MarrowMC/ligament).
+`relay.marrowmc.com:443/udp` is not answering yet. Until it is, run a relay and name it to both launchers:
+
+```bash
+blood build relay.main --release --opt s -o out/relay    # in a checkout of ligament
+./out/relay --port 4433                                  # UDP, on every IPv4 address of this computer
+```
+
+```powershell
+Marrow.exe --relay 192.0.2.1:4433                        # the same address on both computers
+```
+
+- Use an address that both computers can reach, also on the one the relay runs on. With `127.0.0.1` the launcher talks to
+  nobody but this computer.
+- The firewall of the relay's computer has to let that UDP port in.
+- On macOS 15 or newer, start the launcher from Terminal. Anything else has to be allowed onto the local network first.
+- Close a launcher that is already open. The flag counts from the start, so a second one only brings the first to the front.
+- The launcher says at the bottom of its window which relay it was given.
+
 ## Layout
 
 | Folder | What it is |
@@ -109,7 +132,8 @@ On macOS you need the Xcode command line tools. The steps are the same without `
 `bash scripts/pack-mac.sh` makes `out/marrow-macos/Marrow.app`.
 
 Two tests in `launcher/bench_live_tests.blood` play the real game: one plays a mod being made and saves into it, the
-other downloads a published pack. They do nothing, and still pass, unless `MARROW_BENCH_LIVE` names a folder set up as the
+other downloads a published pack. One in `launcher/meeting_live_tests.blood` has the real game open its world to a
+friend. They do nothing, and still pass, unless `MARROW_BENCH_LIVE` names a folder set up as the
 file describes. Other live tests say in their comments what they need.
 
 ## Release

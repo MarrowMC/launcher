@@ -56,6 +56,18 @@ priv fn read_options(dir: str) -> Option<(str, i64)> needs { std.sys.Fs } {
     .Some((text, st.modified.ns))
 }
 
+/// Has a game that never ran go straight to a friend, where it would wait for an answer about
+/// accessibility first. A folder that has settings or worlds is left as it is.
+priv fn skip_welcome(home: str, id: str) -> bool needs { std.sys.Fs } {
+    let dir = pack_dir(home, id)
+    if (std.sys.Fs.exists(options_of(dir)) ?? true) || (std.sys.Fs.exists("${dir}/saves") ?? true) { return false }
+    try {
+        ensure_real_dir(dir)?
+        std.sys.Fs.write_atomic(options_of(dir), std.bytes.of_str("onboardAccessibility:false\n").view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
 /// Gives a pack without settings those of the pack played last, or of the game in `ordinary`, or
 /// else ones that fit this computer when the game may use `heap_mb`.
 priv fn bring_settings(home: str, id: str, ordinary: str, heap_mb: u64) needs { std.sys.Fs, game.Machine } fails { std.sys.IoError } {

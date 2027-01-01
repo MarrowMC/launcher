@@ -1,0 +1,169 @@
+/// Playing with friends: who is here, who asks to come in, and the page of somebody else's world.
+namespace launcher
+
+/// Somebody's face, or the first letter of their name until it has come.
+priv fn visage(mut v: ui.View<Msg>, key: str, s: State, f: Friend, side: f32, k: Kit) {
+    let id = s.image(f.key, "@face")
+    if id == ui.ImageId.none() { letter(mut v, key, f.name, side, k); return }
+    pictured(mut v, key, ui.Size { w: side, h: side }, id)
+    v.decorative()
+}
+
+/// Rows that fit under the keys of Play.
+priv const HERE_MAX: u64 = 3
+
+/// Who is in the world, where the pack's worlds stand while nobody plays.
+priv fn present(mut v: ui.View<Msg>, s: State, all: Vec<Friend>, host: str, k: Kit) {
+    v.col("present", ui.Box { max_w: ASIDE_W + 2.0 * REACH, gap: 2.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        // One line more is spent on a name before it is spent on saying that there are more.
+        let shown = if all.len() <= HERE_MAX { all.len() } else { HERE_MAX - 1 }
+        for i in 0..shown {
+            let f = all[i]
+            v.row_at("friend", i, ui.Box { h: .Fixed(LINE_H - 8.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+                visage(mut v, "face", s, f, 32.0, k)
+                v.text_box("name", f.name, .Fill, .Fixed(20.0), k.strong)
+                v.text("when", if f.key == host { "Their world" } else { f.when(s.now) }, k.small)
+            }
+        }
+        if shown < all.len() {
+            v.row("rest", ui.Box { h: .Fixed(LINE_H - 8.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+                for i in shown..std.num.min(all.len(), shown + 6) { v.row_at("friend", i, ui.Box { w: .Hug }) { mut v => visage(mut v, "face", s, all[i], 32.0, k) } }
+                v.spacer("air", .Fixed(6.0), .Fixed(1.0))
+                v.text("more", "${all.len() - shown} more", k.small)
+            }
+        }
+    }
+}
+
+/// The same in one line of a row, with a face for each of the first few.
+priv fn together_line(mut v: ui.View<Msg>, s: State, all: Vec<Friend>, line: str, k: Kit) {
+    v.row("now", ui.Box { h: .Fixed(18.0), align: .Center, gap: 5.0 }) { mut v =>
+        for i in 0..std.num.min(all.len(), 4) { v.row_at("friend", i, ui.Box { w: .Hug }) { mut v => visage(mut v, "face", s, all[i], 16.0, k) } }
+        // In a row it is a remark and no sentence.
+        v.text("words", if line.ends_with(".") { line[0..line.len() - 1].clone() } else { line.clone() }, if all.is_empty() { k.small } else { k.small_lit })
+    }
+}
+
+/// Whether something about friends floats over every page.
+pub fn State.calls_for(s: State) -> bool { s.play_together() && (s.asker() is .Some(_) || (s.visit is .Some(t) && t.step is .There | .Closed && !t.change.is_empty())) }
+
+/// Somebody wants to come in. It floats over every page, above whatever else is being said, and
+/// waits for as long as they do.
+priv fn asker(mut v: ui.View<Msg>, s: State, at: u64, f: Friend, k: Kit) {
+    v.row("asker", ui.Box { w: .Hug, max_w: std.num.min(page_w(s.win) - 2.0 * NOTICE_AIR, 640.0), align: .Center, gap: 14.0, pad: ui.Insets { left: 14.0, top: 12.0, right: 12.0, bottom: 12.0 }, style: v.style(floating(k, 4.0)) }) { mut v =>
+        visage(mut v, "face", s, f, ICON, k)
+        v.col("words", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+            let pack = match s.packs.find_index({ p => p.id == s.parties[at].pack }) { .Some(ix) => s.packs[ix].name.clone(), .None => "your world" }
+            v.text("who", "${f.name} wants to join ${pack}", k.strong)
+            v.text("how", "You are asked once for each friend.", k.small)
+        }
+        v.spacer("air", .Fixed(4.0), .Fixed(1.0))
+        press(mut v, "yes", "Let in", .Hug, KEY_H, k.bone, .LetIn(true))
+        press(mut v, "no", "Not now", .Hug, KEY_H, k.quiet, .LetIn(false))
+    }
+}
+
+/// The host changed the pack while the player is in their world.
+priv fn changed(mut v: ui.View<Msg>, s: State, t: Visit, k: Kit) {
+    v.row("changed", ui.Box { w: .Hug, max_w: std.num.min(page_w(s.win) - 2.0 * NOTICE_AIR, 640.0), align: .Center, gap: 14.0, pad: ui.Insets { left: 14.0, top: 12.0, right: 12.0, bottom: 12.0 }, style: v.style(floating(k, 4.0)) }) { mut v =>
+        visage(mut v, "face", s, t.host, ICON, k)
+        v.col("words", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+            v.text("who", "${t.host.name} ${t.change}", k.strong)
+            let asks = s.asks_for(t)
+            let how = if !t.stuck.is_empty() { t.stuck.clone() } else if !t.known { "One moment." } else if !asks.is_empty() { asks.clone() } else if t.change_size == 0 { "You have it already." } else { "${size_small(t.change_size)} to download. The game starts again for it." }
+            v.text("how", how, if !t.stuck.is_empty() { k.small_danger } else if t.known && !asks.is_empty() { k.small_warn } else { k.small })
+        }
+        v.spacer("air", .Fixed(4.0), .Fixed(1.0))
+        press(mut v, "again", t.key("Restart and join"), .Hug, KEY_H, k.bone, .Rejoin)
+    }
+}
+/// Somebody else's world. It is made like Play, since that is what it is for.
+priv fn join_page(mut v: ui.View<Msg>, s: State, k: Kit) {
+    let .Some(t) = s.visit else { return }
+    v.stack("join", ui.Box { h: .Fill, style: k.clip }) { mut v =>
+        stand(mut v, t.pack.art, s.printed(t.pack.art), print_size(s.win))
+        // The keys stand where those of Play do, whichever of the two pages this one came from.
+        let top = name_top(s.win, t.title())
+        v.col("words", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: EDGE - REACH, top, right: EDGE - REACH, bottom: 0.0 } }) { mut v =>
+            v.col("top", ui.Box { gap: 12.0, pad: ui.Insets.xy(REACH, 0.0) }) { mut v =>
+                large_name(mut v, s.win, t.title(), k)
+                v.col("say", ui.Box { max_w: ASIDE_W }) { mut v => v.text_box("line", t.line(), .Fill, .Fixed(20.0), k.soft) }
+                v.row("room", ui.Box { h: .Fixed(18.0), align: .Center, gap: 12.0 }) { mut v =>
+                    if t.fetches() { channel(mut v, t.share(), k) }
+                    v.text("more", t.more(), if t.step is .Offered | .There { k.small } else { k.small_lit })
+                }
+                v.row("keys", ui.Box { gap: 12.0 }) { mut v =>
+                    match t.step {
+                        .Offered => {
+                            // A friend whose world cannot be joined from here leaves nothing to press.
+                            if t.stuck.is_empty() { hero(mut v, "join", t.key("Join"), true, if t.asks() { Face { ink: k.look.warn, ..k.quiet } } else { k.play }, .Join, if t.asks() { .None } else { .Some(.Play) }) }
+                            hero(mut v, "no", "Not now", false, k.quiet, .Leave)
+                        }
+                        .There => hero(mut v, "leave", "Leave", true, k.quiet, .Leave)
+                        .Lost | .Refused | .Full | .Out => {
+                            hero(mut v, "again", if t.step is .Refused { "Ask again" } else if t.step is .Out { "Go back in" } else { "Try again" }, true, k.play, .Join)
+                            hero(mut v, "no", "Not now", false, k.quiet, .Leave)
+                        }
+                        .Ended => hero(mut v, "home", "Back to my packs", true, k.quiet, .Leave)
+                        .Asking | .Waiting | .Starting | .Closed => hero(mut v, "stop", if t.step is .Waiting | .Closed { "Stop waiting" } else { "Stop" }, true, k.quiet, .Leave)
+                    }
+                }
+            }
+            if t.step is .There && s.win.h >= WORLDS_FROM {
+                let all: Vec<Friend> = [t.host.clone()]
+                for f in t.others { all.push(f.clone()) }
+                present(mut v, s, all, t.host.key, k)
+            } else if t.step is .Offered {
+                v.col("what", ui.Box { max_w: ASIDE_W + 2.0 * REACH, gap: 14.0, pad: ui.Insets { left: REACH, top: 20.0, right: REACH, bottom: 0.0 } }) { mut v =>
+                    if !t.stuck.is_empty() { v.text("stuck", t.stuck, k.danger) }
+                    let asks = if t.stuck.is_empty() { s.asks_for(t) } else { "" }
+                    if !asks.is_empty() { v.text("asks", "${asks} Allow that only for mods you trust.", k.warn) }
+                    brought(mut v, s, t.pack.mods.len(), k) { j => t.pack.mods[j].item(s.catalogue) }
+                    v.text("near", "Join people you know. You connect to each other directly, so each can see the other's internet address. Experimental: transport encryption has not been audited yet.", k.small)
+                }
+            }
+        }
+    }
+}
+
+priv fn friend_row(mut v: ui.View<Msg>, s: State, f: Friend, i: u64, k: Kit) {
+    let near = v.style(ui.Style { hover_bg: .Some(k.look.row_hover), radius: R_KEY, clip_children: true })
+    v.row_at("friend", i, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 16.0, pad: ui.Insets.xy(REACH, 0.0), style: near }) { mut v =>
+        visage(mut v, "face", s, f, ICON, k)
+        v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
+            v.text("name", f.name, k.strong)
+            v.text("when", f.when(s.now), if f.since > 0 { k.small_lit } else { k.small })
+        }
+        press(mut v, "out", "Remove", .Hug, KEY_H, k.quiet, .ForgetFriend(i))
+    }
+}
+
+/// Who may come into this pack's worlds, and what they can see.
+priv fn friends(mut v: ui.View<Msg>, s: State, p: Pack, k: Kit) {
+    v.scroll(turn_key("friends", s.turn), ui.Box { h: .Fill }) { mut v =>
+        v.col("all", ui.Box { max_w: column_w(s.win), gap: 8.0, pad: ui.Insets { left: edge_of(s.win) - REACH, top: 10.0, right: EDGE - REACH, bottom: FOOT } }) { mut v =>
+            let .Some(i) = s.party(p.id) else {
+                v.col("none", ui.Box { gap: 6.0, max_w: PROSE_W, pad: ui.Insets { left: REACH, top: 8.0, right: REACH, bottom: 16.0 } }) { mut v =>
+                    v.text("head", "Play this pack with friends", k.strong)
+                    v.text("body", "Send a friend the link. Marrow gets them the same mods and brings them straight into your world. There is nothing to set up.", k.soft)
+                    v.text("note", "Experimental: transport encryption has not been audited yet.", k.small)
+                }
+                v.row("keys", ui.Box { pad: ui.Insets.xy(REACH, 0.0) }) { mut v => press(mut v, "invite", "Copy invite link", .Hug, PLAY_H, k.bone, .Invite, .Some(.Share)) }
+                return
+            }
+            let all = s.parties[i].friends
+            if all.is_empty() { v.row("nobody", ui.Box { pad: ui.Insets.xy(REACH, 8.0) }) { mut v => v.text("words", "Nobody has come yet. Whoever opens your link asks you first.", k.soft) } }
+            for f in 0..all.len() { friend_row(mut v, s, all[f], f, k) }
+            v.col("lines", ui.Box { pad: ui.Insets { left: REACH, top: 16.0, right: REACH, bottom: 0.0 } }) { mut v =>
+                setting(mut v, "link", "Invite link", "It works until you make a new one. Friends you let in stay either way.", k) { mut v =>
+                    press(mut v, "new", "Make a new one", .Hug, KEY_H, k.quiet, .Relink)
+                    press(mut v, "copy", "Copy link", .Hug, KEY_H, k.bone, .Invite)
+                }
+                let hidden = s.parties[i].hidden
+                setting(mut v, "hide", "Hide my address", "Friends connect to you directly, so they can see your internet address. When this is on, everything goes through Marrow, which is a little slower. It counts from the next time nobody is in your world.", k) { mut v => switch(mut v, "on", "Hide my address", hidden, k, .HideAddress(!hidden)) }
+                v.row("home", ui.Box { pad: ui.Insets.xy(0.0, 8.0), max_w: PROSE_W }) { mut v => v.text("words", if p.trusted.is_empty() { "While your world is open, others on your home network can see it and join it without asking. Experimental: transport encryption has not been audited yet." } else { "While your world is open, others on your home network can see it and join it without asking. Mods that you let reach outside Minecraft can give commands in it. Experimental: transport encryption has not been audited yet." }, k.small) }
+                setting(mut v, "stop", "Stop inviting", "Whoever is in your world leaves it, nobody can join any more, and the link stops working. Your worlds stay as they are.", k) { mut v => press(mut v, "key", "Stop", .Hug, KEY_H, k.quiet, .Uninvite) }
+            }
+        }
+    }
+}
