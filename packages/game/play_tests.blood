@@ -122,6 +122,27 @@ test "leaving lets the game run on" {
     }
 }
 
+test "leaving scrubs a crash file already written during the run" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, Machine.Live, Kernel } {
+        let c = patient("leave-scrub")?
+        defer std.sys.Fs.remove_tree(c.dir)?
+        let tok = c.secret.clone()
+        assert !tok.is_empty()
+        let err = "${c.dir}/hs_err_pid7.log"
+        let rep = "${c.dir}/replay_pid7.log"
+        let soon = std.time.Timestamp { ns: (wall_seconds() + 5).to_i64() * 1_000_000_000 }
+        for path in [err.clone(), rep.clone()] {
+            std.sys.Fs.write(path, std.bytes.of_str("Main --accessToken ${tok} --userType msa\n"))?
+            std.sys.Fs.set_times(path, .Omit, .At { value: soon })?
+        }
+        let (end, _, pid) = watch(c, .Some(.Leave))?
+        let stopped = end_it(pid)
+        assert end == .Left && stopped
+        assert !(std.sys.Fs.read_text(err)?).contains(tok)
+        assert !(std.sys.Fs.read_text(rep)?).contains(tok)
+    }
+}
+
 test "no game starts once the launcher is closing, and one that runs is left" {
     provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, Machine.Live, Kernel } {
         let c = patient("closing")?

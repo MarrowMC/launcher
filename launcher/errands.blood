@@ -211,6 +211,24 @@ priv fn code_folders() -> Vec<str> needs { std.sys.Env } {
 }
 
 /// Opens a folder, or shows a file where it lies, in the system's own file window.
+/// Crosses leftover tokens out of crash files before opening the launcher folder, a pack, or a log
+/// inside one, in case a game left running on its own crashed while this window stayed open.
+priv fn scrub_before_reveal(home: str, path: str) needs { std.sys.Fs } {
+    let p = plain_dir(path)
+    let h = plain_dir(home)
+    if p.is_empty() || h.is_empty() { return }
+    let (pk, hk) = if std.os.windows() { (std.text.ascii_lower_str(p), std.text.ascii_lower_str(h)) } else { (p.clone(), h.clone()) }
+    if pk == hk { scrub_packs(home); return }
+    let instances = plain_dir("${home}/instances")
+    if !lies_in(p, instances) || !is_real_dir(instances) { return }
+    if p.len() <= instances.len() + 1 { scrub_packs(home); return }
+    let rest = p[instances.len() + 1..]
+    let id = rest[0..rest.find("/") ?? rest.len()].clone()
+    if !is_pack_id(id) { return }
+    let dir = "${home}/instances/${id}"
+    if is_real_dir(dir) { game.scrub_crashes(dir) }
+}
+
 priv fn reveal(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let folder = try { std.sys.Fs.stat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => return }
     let cmd = if std.os.windows() {
@@ -913,6 +931,7 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
                 .Say("")
             }
             .Reveal(path) => {
+                scrub_before_reveal(home, path)
                 reveal(path)
                 .Say("")
             }

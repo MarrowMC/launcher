@@ -126,13 +126,21 @@ test "crash reports have the player's access token scrubbed without following sy
         let tok = "secret-access-token-12345"
         std.sys.Fs.make_dir_all("p/crash-reports")?
         std.sys.Fs.write("p/hs_err_pid5.log", std.bytes.of_str("Command Line: --accessToken ${tok} --userType msa\n"))?
+        std.sys.Fs.write("p/replay_pid7.log", std.bytes.of_str("ci_cmd --accessToken ${tok}\n"))?
         std.sys.Fs.write("p/crash-reports/crash-1.txt", std.bytes.of_str("token=${tok}\n"))?
         std.sys.Fs.write("outside.txt", std.bytes.of_str("keep ${tok}\n"))?
         std.sys.Fs.symlink("outside.txt", "p/hs_err_pid9.log")?
+        std.sys.Fs.make_dir_all("away")?
+        std.sys.Fs.write("away/crash-2.txt", std.bytes.of_str("keep ${tok}\n"))?
+        std.sys.Fs.make_dir_all("q")?
+        std.sys.Fs.symlink("away", "q/crash-reports")?
         scrub_reports("p", 0, tok)
+        scrub_reports("q", 0, tok)
         assert !(std.sys.Fs.read_text("p/hs_err_pid5.log")?).contains(tok)
+        assert !(std.sys.Fs.read_text("p/replay_pid7.log")?).contains(tok)
         assert !(std.sys.Fs.read_text("p/crash-reports/crash-1.txt")?).contains(tok)
         assert (std.sys.Fs.read_text("outside.txt")?).contains(tok)
+        assert (std.sys.Fs.read_text("away/crash-2.txt")?).contains(tok)
     }
 }
 

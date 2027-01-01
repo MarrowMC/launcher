@@ -172,8 +172,9 @@ priv fn scrub_file(path: str, secret: str) needs { std.sys.Fs } {
 /// Scrubs the player's access token from JVM and Minecraft crash reports written since `since_ns`,
 /// because HotSpot writes the full command line into `hs_err_pid*.log`.
 priv fn scrub_reports(dir: str, since_ns: i64, secret: str) needs { std.sys.Fs } {
-    if secret.is_empty() { return }
-    for (folder, start, end) in [(dir.clone(), "hs_err_pid", ".log"), ("${dir}/crash-reports", "", ".txt")] {
+    if secret.is_empty() || !is_plain_dir(dir) { return }
+    for (folder, start, end) in [(dir.clone(), "hs_err_pid", ".log"), (dir.clone(), "replay_pid", ".log"), ("${dir}/crash-reports", "", ".txt")] {
+        if !is_plain_dir(folder) { continue }
         let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(folder) ?? []
         for e in all {
             if !(e.kind is .File) || !e.name.starts_with(start) || !e.name.ends_with(end) { continue }
@@ -523,11 +524,11 @@ priv fn ask_to_close(pid: u32) needs { std.sys.Env, std.sys.Process } {
 pub fn play(c: Command, orders: std.sync.Channel<Order>, tell: std.sync.Sink<News>) -> End
     needs { Machine, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Error } {
     if orders.is_closed() || std.tasks.scope_cancelled() { fail .Stopped }
+    let started = wall_seconds()
     let child = start(c)?
     let pid = child.pid()
     leave_note(c.dir, pid)
     let _ = tell.try_send(.Started { pid })
-    let started = wall_seconds()
     let played = begin_play(c.dir, started)
     let log = output_path(c.dir)
     let r = Reader {}
@@ -558,6 +559,7 @@ pub fn play(c: Command, orders: std.sync.Channel<Order>, tell: std.sync.Sink<New
                 }
             }
             drain_log(log, c.secret, mut at, false)
+            scrub_reports(c.dir, started.to_i64() * 1_000_000_000, c.secret)
             return .Left
         }
         if order is .Ok(.Stop) && asked is .None {
