@@ -706,6 +706,35 @@ test "crash files of every pack lose the token, also those of a deleted one" {
     }
 }
 
+test "opening a pack folder or log scrubs leftover crash files first" {
+    provide { std.sys.MemFs } {
+        let raw = "Main --accessToken abc --userType msa\n"
+        let clean = "Main --accessToken *** --userType msa\n"
+        for dir in ["h/instances/p1", "h/instances/p2/crash-reports", "h/instances/p3", "h/other/p4"] {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        std.sys.write_text("h/instances/p1/hs_err_pid5.log", raw)?
+        std.sys.write_text("h/instances/p2/crash-reports/crash-1.txt", raw)?
+        std.sys.write_text("h/instances/p3/hs_err_pid6.log", raw)?
+        std.sys.write_text("h/other/p4/hs_err_pid7.log", raw)?
+        std.sys.Fs.symlink("h/other/p4", "h/instances/p5")?
+        // Unrelated and linked folders are left alone.
+        scrub_before_reveal("h", "h/other/p4")
+        scrub_before_reveal("h", "h/instances/p5")
+        assert std.sys.Fs.read_text("h/other/p4/hs_err_pid7.log")? == raw
+        // A pack folder scrubs only that pack; a log path inside a pack scrubs its pack.
+        scrub_before_reveal("h", "h/instances/p1")
+        assert std.sys.Fs.read_text("h/instances/p1/hs_err_pid5.log")? == clean
+        assert std.sys.Fs.read_text("h/instances/p3/hs_err_pid6.log")? == raw
+        scrub_before_reveal("h", "h/instances/p2/crash-reports/crash-1.txt")
+        assert std.sys.Fs.read_text("h/instances/p2/crash-reports/crash-1.txt")? == clean
+        // The launcher folder scrubs the rest.
+        scrub_before_reveal("h", "h")
+        assert std.sys.Fs.read_text("h/instances/p3/hs_err_pid6.log")? == clean
+        assert std.sys.Fs.read_text("h/other/p4/hs_err_pid7.log")? == raw
+    }
+}
+
 test "one press on the first page makes the pack, with its shader, and goes on to playing" {
     let c = lit_shop()
     let at = c.find("starter", true) ?? 99
