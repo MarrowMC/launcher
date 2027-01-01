@@ -116,7 +116,13 @@ priv fn found_row(mut v: ui.View<Msg>, s: State, i: u64, k: Kit) {
 /// up to it instead of standing beside it.
 priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
     let mine = s.twin(shared)
-    let what = match mine { .Some(ix) => would_change(s.packs[ix].items, s.packs[ix].after(shared, s.catalogue)), .None => "" }
+    let what = match mine {
+        .Some(ix) => {
+            let changed = would_change(s.packs[ix].items, s.packs[ix].after(shared, s.catalogue))
+            if changed.is_empty() && s.packs[ix].datapacks != shared.datapacks { "changes its data packs" } else { changed }
+        }
+        .None => ""
+    }
     // It is the same pack once more when the player's came from somebody too, or holds the same.
     let again = what.is_empty() || (mine is .Some(ix) && s.packs[ix].is_shared())
     let items = shared.items(s.catalogue)
@@ -157,10 +163,10 @@ priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
     if page_w(s.win) - 2.0 * EDGE >= CARD_W + BRINGS_GAP + SIDE_W {
         v.row("whole", ui.Box { gap: BRINGS_GAP }) { mut v =>
             framed_card(mut v, s, shared, k)
-            brings_list(mut v, s, items, SIDE_W, k)
+            brings_list(mut v, s, items, shared.datapacks, SIDE_W, k)
         }
     } else {
-        brings_list(mut v, s, items, CARD_W, k)
+        brings_list(mut v, s, items, shared.datapacks, CARD_W, k)
         framed_card(mut v, s, shared, k)
     }
 }
@@ -168,7 +174,7 @@ priv fn offer(mut v: ui.View<Msg>, s: State, shared: Shared, k: Kit) {
 priv const BRINGS_GAP: f32 = 40.0
 
 /// The mods and shaders of a pack somebody shared, and what those ask for that matters most.
-priv fn brings_list(mut v: ui.View<Msg>, s: State, items: Vec<Item>, w: f32, k: Kit) {
+priv fn brings_list(mut v: ui.View<Msg>, s: State, items: Vec<Item>, datapacks: Vec<store.DataPackRef>, w: f32, k: Kit) {
     v.col("brings", ui.Box { w: .Fixed(w), gap: 10.0 }) { mut v =>
         v.text("label", "What it brings", k.small)
         for i in 0..items.len() {
@@ -185,6 +191,16 @@ priv fn brings_list(mut v: ui.View<Msg>, s: State, items: Vec<Item>, w: f32, k: 
                     v.text("name", name, k.strong)
                     if !about.is_empty() { v.text("about", about, if warns { k.small_warn } else { k.small }) }
                     if !later.is_empty() { v.text("later", later, k.small) }
+                }
+            }
+        }
+        for i in 0..datapacks.len() {
+            let d = datapacks[i]
+            v.row_at("dp", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                letter(mut v, "block", d.name, CARD_ICON, k)
+                v.col("words", ui.Box { gap: 2.0, style: k.clip }) { mut v =>
+                    v.text("name", d.name, k.strong)
+                    v.text("about", "Data pack ${d.version}, from Modrinth", k.small)
                 }
             }
         }

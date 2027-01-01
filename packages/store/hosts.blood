@@ -48,3 +48,47 @@ priv fn may_ask(kind: str, url: str, sent: bool) -> bool {
     for h in HOMES { if host == h { return true } }
     false
 }
+
+/// The only host external, hash-pinned data pack archives may be downloaded from.
+/// Kept separate from `HOMES` and `DEPOTS` so mods, builds, runtimes, and updates never use it.
+priv const DATAPACK_HOST: str = "cdn.modrinth.com"
+/// The only host accepted for an external data pack's official download page link.
+priv const DATAPACK_PAGE_HOST: str = "modrinth.com"
+
+priv fn has_plain_url_bytes(url: str) -> bool {
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        if b <= 0x20u8 || b == 0x7fu8 || b == '\\' { return false }
+    }
+    true
+}
+
+/// Whether a hash-pinned external data pack `.zip` may be requested from `url` (including redirects).
+/// Strictly allows plain `https://cdn.modrinth.com/data/.../*.zip` with no query, fragment, port,
+/// userinfo, or traversal segments.
+pub fn may_ask_datapack(url: str) -> bool {
+    if !has_plain_url_bytes(url) || url.contains("?") || url.contains("#") { return false }
+    let prefix = "https://${DATAPACK_HOST}/data/"
+    let raw_lower = std.text.ascii_lower_str(url)
+    // Check the raw URL before parsing so default ports (`:443`) and dot segments (`/../`) cannot
+    // be silently normalized away.
+    if !raw_lower.starts_with(prefix) || !raw_lower.ends_with(".zip") { return false }
+    let raw_rest = raw_lower[prefix.len()..].clone()
+    if raw_rest.contains("%2e") || raw_rest.contains("%2f") || raw_rest.contains("%5c") { return false }
+    let parts = raw_rest.split("/")
+    if parts.len() < 2 { return false }
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    let u = std.url.parse(url) ?? return false
+    u.scheme == "https" && u.userinfo.is_empty() && u.port is .None && u.host == DATAPACK_HOST
+}
+
+/// Whether `url` is a plain `https://modrinth.com/...` page link for manual data pack download.
+pub fn is_datapack_page(url: str) -> bool {
+    if !has_plain_url_bytes(url) { return false }
+    let prefix = "https://${DATAPACK_PAGE_HOST}/"
+    if !std.text.ascii_lower_str(url).starts_with(prefix) { return false }
+    let u = std.url.parse(url) ?? return false
+    u.scheme == "https" && u.userinfo.is_empty() && u.port is .None && u.host == DATAPACK_PAGE_HOST && u.path.len() > 1
+}

@@ -15,6 +15,8 @@ pub struct Shared {
     pub mods: Vec<SharedMod> = []
     /// Shaders, by the ids the registry has for them. A launcher from before them passes this over.
     pub shaders: Vec<SharedMod> = []
+    /// Hash-pinned external data pack references. Archives themselves are never embedded.
+    pub datapacks: Vec<store.DataPackRef> = []
 }
 
 /// The mod as a pack holds it. One we do not know goes by its id.
@@ -46,7 +48,7 @@ priv const MODS_MAX: u64 = 2_000
 priv const NAME_MAX: u64 = 64
 
 pub fn Pack.shared(p: Pack) -> Shared {
-    Shared { name: shared_name(p.name), game: p.game.clone(), art: if p.art.starts_with(OWN) || p.art.starts_with(FAR) { WORLDS[0].clone() } else { p.art.clone() }, mods: [SharedMod { i: m.id.clone(), v: m.version.clone(), on: true } for m in p.items if m.on && m.dir.is_empty() && !is_shader(m.id)], shaders: [SharedMod { i: bare_id(m.id), v: m.version.clone() } for m in p.items if m.on && m.dir.is_empty() && is_shader(m.id) && !is_packed(m.id)] }
+    Shared { name: shared_name(p.name), game: p.game.clone(), art: if p.art.starts_with(OWN) || p.art.starts_with(FAR) { WORLDS[0].clone() } else { p.art.clone() }, mods: [SharedMod { i: m.id.clone(), v: m.version.clone(), on: true } for m in p.items if m.on && m.dir.is_empty() && !is_shader(m.id)], shaders: [SharedMod { i: bare_id(m.id), v: m.version.clone() } for m in p.items if m.on && m.dir.is_empty() && is_shader(m.id) && !is_packed(m.id)], datapacks: [d.clone() for d in p.datapacks if d.is_sound()] }
 }
 
 /// What a pack is called where it is shared. Its own name may be longer than whoever opens it takes,
@@ -61,7 +63,7 @@ priv fn shared_name(name: str) -> str {
 
 /// The pack as bytes, or nothing when there is nothing in it or it is too large to hand over this way.
 pub fn Shared.bytes(s: Shared, allow_empty: bool = false) -> Option<Vec<u8>> {
-    if (!allow_empty && s.mods.is_empty() && s.shaders.is_empty()) || s.mods.len() + s.shaders.len() > MODS_MAX { return .None }
+    if (!allow_empty && s.mods.is_empty() && s.shaders.is_empty() && s.datapacks.is_empty()) || s.mods.len() + s.shaders.len() > MODS_MAX || s.datapacks.len() > store.DATAPACKS_MAX { return .None }
     let text = std.json.encode(s)
     let body = std.compress.deflate.deflate_level(std.bytes.of_str(text).view_of(), 9u8)
     if body.len() > BODY_MAX { return .None }
@@ -114,14 +116,24 @@ pub fn Shared.read(bytes: Vec<u8>, allow_empty: bool = false) -> Shared fails { 
     let text = std.compress.deflate.inflate_raw(body.view_of(), TEXT_MAX) ?? fail NotAPack {}
     let words = text.to_str() ?? fail NotAPack {}
     let s = std.json.decode<Shared>(words) ?? fail NotAPack {}
-    if !tidy(s.name, NAME_MAX) || !tidy(s.game, 16) || s.mods.len() + s.shaders.len() > MODS_MAX { fail NotAPack {} }
+    if !tidy(s.name, NAME_MAX) || !tidy(s.game, 16) || s.mods.len() + s.shaders.len() > MODS_MAX || s.datapacks.len() > store.DATAPACKS_MAX { fail NotAPack {} }
     // Like a link without mods. There is nothing to add, and nothing to say about it.
-    if !allow_empty && s.mods.is_empty() && s.shaders.is_empty() { fail NotAPack {} }
+    if !allow_empty && s.mods.is_empty() && s.shaders.is_empty() && s.datapacks.is_empty() { fail NotAPack {} }
     // A mod may have no version yet.
     for m in s.mods { if !is_id(m.i) || (!m.v.is_empty() && !tidy(m.v, 32)) { fail NotAPack {} } }
     for l in s.shaders { if !is_id(l.i) || (!l.v.is_empty() && !tidy(l.v, 32)) { fail NotAPack {} } }
+    let seen_dp: Set<str> = Set.new()
+    let seen_dp_files: Set<str> = Set.new()
+    let dps: Vec<store.DataPackRef> = []
+    for d in s.datapacks {
+        if !d.is_sound() { fail NotAPack {} }
+        if !seen_dp.insert(d.id.clone()) { continue }
+        if !seen_dp_files.insert(std.text.ascii_lower_str(d.file)) { fail NotAPack {} }
+        dps.push(d.clone())
+    }
     s.mods = once_each(s.mods)
     s.shaders = once_each(s.shaders)
+    s.datapacks = move dps
     // A published pack's picture has a name of its own on Marrow's site, the only place one comes from.
     if !is_id(s.art) { s.art = WORLDS[0].clone() }
     move s

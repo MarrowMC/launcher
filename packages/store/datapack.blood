@@ -1,0 +1,168 @@
+/// Hash-pinned external data pack references, fetched directly from `cdn.modrinth.com` without
+/// bundling or rehosting the archive in a shared pack.
+namespace store
+
+/// Largest external data pack `.zip` accepted (128 MiB).
+pub const DATAPACK_MAX: u64 = 134_217_728
+/// Most external data pack references one pack may carry.
+pub const DATAPACKS_MAX: u64 = 64
+/// Longest file name a placed data pack `.zip` may have.
+pub const DATAPACK_FILE_MAX: u64 = 128
+priv const DATAPACK_TEXT_MAX: u64 = 64
+priv const DATAPACK_URL_MAX: u64 = 1_024
+
+/// A pinned reference to a data pack `.zip` hosted on an official provider.
+/// At least one of `sha512` or `blake3` must be set; when both are set, both must match.
+@derive(std.Json, Eq, Show)
+pub struct DataPackRef {
+    /// Project slug or id, such as `terralith`.
+    pub id: str
+    /// Display name shown to the player.
+    pub name: str
+    /// Pinned version label, such as `v2.5.8`.
+    pub version: str
+    /// Plain `.zip` file name placed in the instance's `datapacks` folder.
+    pub file: str
+    /// Direct `https://cdn.modrinth.com/data/.../*.zip` download URL.
+    pub url: str
+    /// Optional official `https://modrinth.com/...` page shown if automatic download fails.
+    pub page: str = ""
+    /// Exact archive size in bytes.
+    pub size: u64
+    /// Optional lowercase hex SHA-512 digest (128 chars).
+    pub sha512: str = ""
+    /// Optional lowercase hex BLAKE3 digest (64 chars).
+    pub blake3: str = ""
+}
+
+/// Why fetching a pinned data pack did not succeed.
+@derive(Copy, Eq, Show)
+pub enum DataPackMiss {
+    /// The reference itself failed validation.
+    Invalid
+    /// The URL or a redirect pointed outside `cdn.modrinth.com`.
+    Elsewhere
+    /// The server answered with a non-retryable missing/refused status or too many redirects.
+    Gone
+    /// The downloaded size or digest did not match the pinned reference.
+    Wrong
+    /// The caller asked to stop.
+    Stopped
+    /// A network or transient server fault occurred.
+    Net(net.Fault)
+}
+
+priv fn is_hidden_scalar(c: u32) -> bool {
+    c < 0x20u32 || (c >= 0x7fu32 && c < 0xa0u32) || c == 0x61cu32 || c == 0x200eu32 || c == 0x200fu32
+        || (c >= 0x2028u32 && c <= 0x202eu32) || (c >= 0x2066u32 && c <= 0x2069u32)
+}
+
+priv fn is_clean_label(text: str, most: u64) -> bool {
+    if text.is_empty() || text.len() > most { return false }
+    for c in text.chars() { if is_hidden_scalar(c) { return false } }
+    !text.trim().is_empty()
+}
+
+priv fn is_sha512(sum: str) -> bool { sum.len() == 128 && std.enc.is_lower_hex(sum) }
+
+priv fn is_file_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        || b == '.' || b == '_' || b == '-' || b == '+' || b == ' '
+        || b == '(' || b == ')' || b == '[' || b == ']'
+}
+
+/// Whether `name` is a safe standalone `.zip` file name (no paths, traversal, or reserved devices).
+pub fn is_datapack_file(name: str) -> bool {
+    if name.len() <= 4 || name.len() > DATAPACK_FILE_MAX { return false }
+    let lower = std.text.ascii_lower_str(name)
+    if !lower.ends_with(".zip") { return false }
+    let stem = name[0..name.len() - 4]
+    let (first, last) = (stem.byte(0), stem.byte(stem.len() - 1))
+    if first == '.' || first == ' ' || last == '.' || last == ' ' { return false }
+    let alnum = false
+    let prev_dot = false
+    for i in 0..stem.len() {
+        let b = stem.byte(i)
+        if !is_file_byte(b) { return false }
+        if b == '.' {
+            if prev_dot { return false }
+            prev_dot = true
+        } else {
+            prev_dot = false
+        }
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { alnum = true }
+    }
+    if !alnum { return false }
+    let head = std.text.ascii_lower_str(stem[0..stem.find(".") ?? stem.len()].trim())
+    !is_device(head) && head != "com0" && head != "lpt0"
+}
+
+/// Whether every field of `d` is valid, allowlisted, and pinned to an exact size and digest.
+pub fn DataPackRef.is_sound(d: DataPackRef) -> bool {
+    if !is_id(d.id) || !is_clean_label(d.name, DATAPACK_TEXT_MAX) || !is_clean_label(d.version, DATAPACK_TEXT_MAX) { return false }
+    if !is_datapack_file(d.file) { return false }
+    if d.url.len() > DATAPACK_URL_MAX || !may_ask_datapack(d.url) { return false }
+    if !d.page.is_empty() && (d.page.len() > DATAPACK_URL_MAX || !is_datapack_page(d.page)) { return false }
+    if d.size == 0 || d.size > DATAPACK_MAX { return false }
+    if d.sha512.is_empty() && d.blake3.is_empty() { return false }
+    if !d.sha512.is_empty() && !is_sha512(d.sha512) { return false }
+    if !d.blake3.is_empty() && !is_sum(d.blake3) { return false }
+    true
+}
+
+/// Whether `bytes` match `d`'s exact byte size and every pinned digest.
+pub fn DataPackRef.matches(d: DataPackRef, bytes: [u8]) -> bool {
+    if !d.is_sound() || bytes.len() != d.size { return false }
+    if !d.sha512.is_empty() && std.enc.hex_str(std.crypto.sha512(bytes)) != d.sha512 { return false }
+    if !d.blake3.is_empty() && std.enc.hex_32(std.hash.blake3(bytes)) != d.blake3 { return false }
+    true
+}
+
+/// Content-addressed cache file stem for a sound `DataPackRef`.
+pub fn DataPackRef.cache_key(d: DataPackRef) -> str {
+    if !d.sha512.is_empty() { "sha512-${d.sha512}" } else { "blake3-${d.blake3}" }
+}
+
+priv fn reach_datapack(url: str) -> net.Reply needs { Direct } fails { DataPackMiss } {
+    let now = url.clone()
+    for _ in 0..=HOPS_MAX {
+        if now.len() > DATAPACK_URL_MAX || !may_ask_datapack(now) { fail .Elsewhere }
+        let headers: Vec<net.Header> = [net.Header { name: "Accept-Encoding", value: "identity" }]
+        let head = Direct.ask(net.Request { url: now.clone(), headers, timeout_ms: STALL_MS }) catch {
+            f => if f is .Cancelled { fail .Stopped } else { fail .Net(f) }
+        }
+        let .Some(to) = sent_to(head, now) else { return head }
+        Direct.hang_up(head.id)
+        now = to.clone()
+    }
+    fail .Gone
+}
+
+/// Downloads `d` directly from `cdn.modrinth.com`, checking every redirect hop against the
+/// datapack allowlist and verifying exact byte size and every pinned digest before returning.
+pub fn fetch_datapack(d: DataPackRef, keep_going: || -> bool from { keep_going }) -> Vec<u8> needs { Direct } fails { DataPackMiss } {
+    if !d.is_sound() { fail .Invalid }
+    if !keep_going() { fail .Stopped }
+    let head = reach_datapack(d.url)?
+    defer Direct.hang_up(head.id)
+    if head.status != 200 {
+        if head.status == 408 || head.status == 429 || (head.status >= 500 && head.status < 600) { fail .Net(.Broken) }
+        fail .Gone
+    }
+    if net.header(head.headers, "content-length") is .Some(raw) {
+        let told = std.num.parse_u64(raw.trim()) ?? fail .Wrong
+        if told != d.size { fail .Wrong }
+    }
+    let out: Vec<u8> = Vec.with_capacity(std.num.min(d.size, 1_048_576))
+    loop {
+        if !keep_going() { fail .Stopped }
+        let part = Direct.take(head.id, PIECE) catch {
+            f => if f is .Cancelled { fail .Stopped } else { fail .Net(f) }
+        }
+        if part.is_empty() { break }
+        if part.len() > d.size - out.len() { fail .Wrong }
+        for b in part { out.push(b) }
+    }
+    if !d.matches(out.view_of()) { fail .Wrong }
+    move out
+}

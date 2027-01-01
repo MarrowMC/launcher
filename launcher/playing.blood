@@ -29,6 +29,8 @@ pub struct Start {
     pub waived: Vec<str> = []
     /// Every shader the pack has, on or off.
     pub shaders: Vec<Item> = []
+    /// Hash-pinned external data packs to verify and place in `<instance>/datapacks/`.
+    pub datapacks: Vec<store.DataPackRef> = []
     pub into: Into = .Menu
     /// Friends come to its worlds, so the launcher has to be able to open them.
     pub friends: bool = false
@@ -320,6 +322,8 @@ priv fn play_one(home: str, whole: Start, orders: std.sync.Channel<game.Order>, 
     if put_shaders(home, s, tell) is .Some(w) { return w.clone() }
     if is_closing(orders) { return .Closed }
     if put_packed(home, s, target) is .Some(w) { return w.clone() }
+    if is_closing(orders) { return .Closed }
+    if put_datapacks(home, s, orders) is .Some(w) { return w.clone() }
     if is_closing(orders) { return .Closed }
     let pass = try { provide { Patient(LOCKED_NS, s.host, tell) } { let_in(home, s.uuid)? } } catch { e => return .NoPass(e) }
     play_as(home, whole, own, pick, mods, move pass, orders, tell)?

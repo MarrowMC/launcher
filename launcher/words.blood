@@ -187,6 +187,8 @@ pub enum Fix {
     NewMarrow(str)
     /// Go back to what was in it when it last worked.
     AsBefore
+    /// Supply a local `.zip` for a pinned external data pack that could not be downloaded.
+    DataPack(store.DataPackRef)
 }
 
 /// What the key that fixes it says, or nothing when no key can.
@@ -211,6 +213,7 @@ pub fn State.cure(s: State, p: Pack, f: Fix) -> str {
         .OldMarrow => if p.marrow_was.is_empty() { "" } else { "Play with Marrow ${p.marrow_was}" }
         .NewMarrow(v) => if v.is_empty() || !game.is_newer(v, p.marrow) { "" } else { "Play with Marrow ${v}" }
         .AsBefore => if p.worked.is_empty() { "" } else { "Play as it last worked" }
+        .DataPack(_) => "Choose .zip"
     }
 }
 
@@ -236,7 +239,7 @@ priv fn State.trust(mut s: State, ix: u64, keys: Vec<str>) {
 /// Does what stands in the way of the pack at `ix`, and says what that was, or nothing for a yes.
 pub fn State.mend(mut s: State, ix: u64, f: Fix) -> str {
     match f {
-        .Nothing | .Elsewhere => {}
+        .Nothing | .Elsewhere | .DataPack(_) => {}
         .Allow(ids) => s.trust(ix, ids)
         .AllowCaps { trust, caps } => {
             s.trust(ix, trust)
@@ -1118,7 +1121,7 @@ pub fn State.start_at(mut s: State, ix: u64, move into: Into = .Menu) {
     let with_friends = s.play_together() && !with_visits
     s.listens = with_friends
     if s.play_together() { s.owe(ix) }
-    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], trusted, trusted_at, agreed, approved, lent: s.packs[ix].lent.clone(), waived: s.packs[ix].waived.clone(), friends: with_friends, visits: with_visits, into })
+    s.starts.push(Start { host: 0, id, game: s.packs[ix].game.clone(), marrow: s.packs[ix].marrow.clone(), uuid: s.book.accounts[who].uuid.clone(), memory_mb: if s.packs[ix].memory_mb > 0 { s.packs[ix].memory_mb } else { s.settings.memory_mb }, mods: [i.clone() for i in s.packs[ix].items if i.on && !is_shader(i.id)], shaders: [i.clone() for i in s.packs[ix].items if is_shader(i.id)], datapacks: s.packs[ix].datapacks.clone(), trusted, trusted_at, agreed, approved, lent: s.packs[ix].lent.clone(), waived: s.packs[ix].waived.clone(), friends: with_friends, visits: with_visits, into })
 }
 
 /// Takes in who has signed in, and asks for their faces.

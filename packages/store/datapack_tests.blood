@@ -1,0 +1,126 @@
+namespace store
+
+priv const CDN_URL: str = "https://cdn.modrinth.com/data/8oi3bsk5/versions/abc123/Sample_v1.0.zip"
+priv const PAGE_URL: str = "https://modrinth.com/datapack/sample/version/1.0"
+
+priv fn dp_ref(bytes: [u8]) -> DataPackRef {
+    DataPackRef {
+        id: "sample-dp",
+        name: "Sample",
+        version: "v1.0",
+        file: "Sample_v1.0.zip",
+        url: CDN_URL.clone(),
+        page: PAGE_URL.clone(),
+        size: bytes.len(),
+        sha512: std.enc.hex_str(std.crypto.sha512(bytes)),
+        blake3: std.enc.hex_32(std.hash.blake3(bytes)),
+    }
+}
+
+test "cdn.modrinth.com is allowed only for data packs, never for mods or builds" {
+    assert may_ask_datapack(CDN_URL)
+    assert may_ask_datapack("https://CDN.MODRINTH.COM/data/p/versions/v/Pack.ZIP")
+    for kind in ["code", "assets", "clot-windows-x86_64", "clot-linux-x86_64", "clot-macos-arm64"] {
+        assert !may_ask(kind, CDN_URL, false) && !may_ask(kind, CDN_URL, true)
+    }
+    for bad in [
+        "", "http://cdn.modrinth.com/data/p/versions/v/a.zip",
+        "https://cdn.modrinth.com:443/data/p/versions/v/a.zip",
+        "https://u@cdn.modrinth.com/data/p/versions/v/a.zip",
+        "https://cdn.modrinth.com.evil.example/data/p/versions/v/a.zip",
+        "https://evil.example/cdn.modrinth.com/data/p/versions/v/a.zip",
+        "https://modrinth.com/data/p/versions/v/a.zip",
+        "https://github.com/a/b/releases/download/v1/a.zip",
+        "https://release-assets.githubusercontent.com/data/p/a.zip",
+        "https://cdn.modrinth.com/other/a.zip",
+        "https://cdn.modrinth.com/data/p/versions/v/a.jar",
+        "https://cdn.modrinth.com/data/p/../v/a.zip",
+        "https://cdn.modrinth.com/data/p/%2e%2e/v/a.zip",
+        "https://cdn.modrinth.com/data/p/v/a.zip?x=1",
+        "https://cdn.modrinth.com/data/p/v/a.zip#frag",
+        "https://cdn.modrinth.com/data/p//a.zip",
+        "https://cdn.modrinth.com/data/p\\a.zip",
+    ] { assert !may_ask_datapack(bad) }
+
+    assert is_datapack_page(PAGE_URL)
+    for bad in [
+        "", "http://modrinth.com/datapack/x", "https://modrinth.com", "https://modrinth.com/",
+        "https://modrinth.com:443/datapack/x", "https://u@modrinth.com/datapack/x",
+        "https://cdn.modrinth.com/datapack/x", "https://evil.example/datapack/x",
+        "https://modrinth.com.evil.example/datapack/x",
+    ] { assert !is_datapack_page(bad) }
+}
+
+test "data pack references require safe file names, exact size, and at least one digest" {
+    let body = std.bytes.of_str("synthetic-zip-bytes")
+    let good = dp_ref(body.view_of())
+    assert good.is_sound() && good.matches(body.view_of())
+    assert (DataPackRef { blake3: "", ..good.clone() }).is_sound()
+    assert (DataPackRef { sha512: "", ..good.clone() }).is_sound()
+    assert (DataPackRef { page: "", ..good.clone() }).is_sound()
+    assert !(DataPackRef { sha512: "", blake3: "", ..good.clone() }).is_sound()
+    assert !(DataPackRef { size: 0, ..good.clone() }).is_sound()
+    assert !(DataPackRef { size: DATAPACK_MAX + 1, ..good.clone() }).is_sound()
+    assert !(DataPackRef { sha512: "ABCD", ..good.clone() }).is_sound()
+    assert !(DataPackRef { sha512: std.text.repeat("A", 128), ..good.clone() }).is_sound()
+    assert !(DataPackRef { blake3: std.text.repeat("A", 64), ..good.clone() }).is_sound()
+    assert !(DataPackRef { page: "https://evil.example/x", ..good.clone() }).is_sound()
+    assert !(DataPackRef { url: "https://github.com/a/b/a.zip", ..good.clone() }).is_sound()
+    assert !(DataPackRef { id: "../bad", ..good.clone() }).is_sound()
+    assert !(DataPackRef { name: "Bad\nName", ..good.clone() }).is_sound()
+    // When both digests are pinned, both must match.
+    assert !(DataPackRef { blake3: std.text.repeat("0", 64), ..good.clone() }).matches(body.view_of())
+    assert !(DataPackRef { sha512: std.text.repeat("0", 128), ..good.clone() }).matches(body.view_of())
+
+    for ok in ["Terralith_v2.5.8.zip", "Pack (1.0)+mc.ZIP", "a.zip"] { assert is_datapack_file(ok) }
+    for bad in ["", ".zip", "a.jar", "../a.zip", "dir/a.zip", "dir\\a.zip", "a..b.zip", ".hidden.zip", "a .zip", "CON.zip", "nul.v1.zip", "com0.zip", "lpt1.zip", "a:b.zip", "a\nb.zip"] {
+        assert !is_datapack_file(bad)
+    }
+}
+
+test "fetch_datapack checks every redirect hop, size, and digest" {
+    provide { Stage, std.sys.MemFs } {
+        let body = std.bytes.of_str("0123456789abcdef-datapack-payload")
+        let d = dp_ref(body.view_of())
+        let hop = "https://cdn.modrinth.com/data/8oi3bsk5/versions/abc123/Sample_v1.0_alt.zip"
+        Script.put(CDN_URL, moved(hop))
+        Script.put(hop, Page { body: body.clone() })
+        let got: Result<Vec<u8>, DataPackMiss> = try fetch_datapack(d, { => true })
+        assert got == .Ok(body.clone())
+        assert Script.left_open() == 0
+
+        // Redirects outside cdn.modrinth.com are refused before sending a request there.
+        for away in ["https://evil.example/a.zip", "https://github.com/a/b/a.zip", "https://release-assets.githubusercontent.com/a.zip", "http://cdn.modrinth.com/data/p/v/a.zip"] {
+            Script.put(CDN_URL, moved(away))
+            let r: Result<Vec<u8>, DataPackMiss> = try fetch_datapack(d, { => true })
+            assert r == .Err(.Elsewhere)
+            assert !Script.asked().any({ r => r.url == away })
+        }
+
+        // Redirect loop fails cleanly.
+        Script.put(CDN_URL, moved(CDN_URL))
+        let looped: Result<Vec<u8>, DataPackMiss> = try fetch_datapack(d, { => true })
+        assert looped == .Err(.Gone)
+
+        // Wrong body, short body, long body, and wrong Content-Length are all rejected.
+        let bad = body.clone()
+        bad[0] ^= 1u8
+        let long = body.clone()
+        long.push(0u8)
+        for payload in [bad, body.slice(0, body.len() - 1), long, []] {
+            Script.put(CDN_URL, Page { body: payload.clone() })
+            let r: Result<Vec<u8>, DataPackMiss> = try fetch_datapack(d, { => true })
+            assert r == .Err(.Wrong)
+        }
+        Script.put(CDN_URL, Page { headers: [net.Header { name: "Content-Length", value: "${body.len() + 1}" }], body: body.clone() })
+        assert (try fetch_datapack(d, { => true })) == .Err(.Wrong)
+
+        // Missing, transient, and cancelled.
+        Script.put(CDN_URL, Page { status: 404 })
+        assert (try fetch_datapack(d, { => true })) == .Err(.Gone)
+        Script.put(CDN_URL, Page { status: 503 })
+        assert (try fetch_datapack(d, { => true })) == .Err(.Net(.Broken))
+        assert (try fetch_datapack(d, { => false })) == .Err(.Stopped)
+        assert Script.left_open() == 0
+    }
+}

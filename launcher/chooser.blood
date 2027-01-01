@@ -48,14 +48,14 @@ priv const CANCELLED: i32 = -2_147_023_673i32
 priv const FOLDER_LEN_MAX: u64 = 4_096
 
 /// What to choose: a mod folder, Marrow's storage folder, a shader pack, or a shared pack picture.
-@derive(Copy, Eq, Show) pub enum Sought { Folder, Storage, ShaderPack, Picture }
+@derive(Copy, Eq, Show) pub enum Sought { Folder, Storage, ShaderPack, DataPack, Picture }
 
-priv fn Sought.title(w: Sought) -> str { match w { .Folder => "Choose the folder your mod is in", .Storage => "Choose where Marrow keeps your files", .ShaderPack => "Import a shader pack", .Picture => "Choose the picture of a pack" } }
-priv fn Sought.key(w: Sought) -> str { match w { .Folder => "Add folder", .Storage => "Select folder", .ShaderPack => "Import", .Picture => "Open picture" } }
+priv fn Sought.title(w: Sought) -> str { match w { .Folder => "Choose the folder your mod is in", .Storage => "Choose where Marrow keeps your files", .ShaderPack => "Import a shader pack", .DataPack => "Choose the data pack .zip", .Picture => "Choose the picture of a pack" } }
+priv fn Sought.key(w: Sought) -> str { match w { .Folder => "Add folder", .Storage => "Select folder", .ShaderPack => "Import", .DataPack => "Choose", .Picture => "Open picture" } }
 /// The only files the window shows, in words.
-pub fn Sought.kind(w: Sought) -> str { match w { .Folder | .Storage => "", .ShaderPack => "Shader packs (*.zip)", .Picture => "Pictures (*.png)" } }
+pub fn Sought.kind(w: Sought) -> str { match w { .Folder | .Storage => "", .ShaderPack => "Shader packs (*.zip)", .DataPack => "Data packs (*.zip)", .Picture => "Pictures (*.png)" } }
 /// The same as a pattern.
-pub fn Sought.files(w: Sought) -> str { match w { .Folder | .Storage => "", .ShaderPack => "*.zip", .Picture => "*.png" } }
+pub fn Sought.files(w: Sought) -> str { match w { .Folder | .Storage => "", .ShaderPack | .DataPack => "*.zip", .Picture => "*.png" } }
 
 /// The most folders of a player's own that are kept in `launcher.json`.
 pub const FOLDERS_KEPT: u64 = 64
@@ -196,7 +196,7 @@ pub fn choose(what: Sought) -> Chosen needs { Chooser, std.sys.Process } {
     let title = what.title()
     let ways: Vec<Vec<str>> = match (what, mac) {
         (.Folder | .Storage, true) => [["/usr/bin/osascript", "-e", "on run argv", "-e", "POSIX path of (choose folder with prompt (item 1 of argv))", "-e", "end run", "--", title]]
-        (.ShaderPack, true) => [mac_file("{\"public.zip-archive\", \"zip\"}", title)]
+        (.ShaderPack | .DataPack, true) => [mac_file("{\"public.zip-archive\", \"zip\"}", title)]
         (.Picture, true) => [mac_file("{\"public.png\", \"png\"}", title)]
         (.Folder | .Storage, false) => [["zenity", "--file-selection", "--directory", "--title=${title}"], ["kdialog", "--title", title, "--getexistingdirectory"]]
         (_, false) => [["zenity", "--file-selection", "--file-filter=${what.kind()} | ${what.files()}", "--title=${title}"], ["kdialog", "--title", title, "--getopenfilename", ".", what.files()]]

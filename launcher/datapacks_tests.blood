@@ -1,0 +1,146 @@
+namespace launcher
+
+priv fn sample_dp_zip(extra: Vec<(str, str)> = []) -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    a.put("pack.mcmeta", "{\"pack\":{\"pack_format\":61}}", .Deflated)?
+    a.put("data/sample/worldgen/biome/hills.json", "{}", .Deflated)?
+    for (path, text) in extra { a.put(path, text, .Deflated)? }
+    a.to_bytes()
+}
+
+priv fn sample_dp_ref(bytes: [u8], file: str = "Sample_v1.0.zip", version: str = "v1.0") -> store.DataPackRef {
+    store.DataPackRef {
+        id: "sample-dp",
+        name: "Sample",
+        version: version.clone(),
+        file: file.clone(),
+        url: "https://cdn.modrinth.com/data/8oi3bsk5/versions/abc/${file}",
+        page: "https://modrinth.com/datapack/sample/version/${version}",
+        size: bytes.len(),
+        sha512: std.enc.hex_str(std.crypto.sha512(bytes)),
+    }
+}
+
+priv layer ServeOnce(url: str, body: Vec<u8>, move sent: std.sync.Atomic<bool>): store.Direct {
+    fn ask(req: net.Request) -> net.Reply fails { net.Fault } {
+        sent.store(false, .Relaxed)
+        if req.url == url { net.Reply { id: 1, status: 200, headers: [net.Header { name: "Content-Length", value: "${body.len()}" }] } }
+        else { net.Reply { id: 2, status: 404, headers: [] } }
+    }
+    fn take(id: u64, _max: u64) -> Vec<u8> fails { net.Fault } {
+        if id != 1 || sent.swap(true, .Relaxed) { return [] }
+        body.clone()
+    }
+    fn hang_up(_id: u64) {}
+}
+
+test "shared packs carry pinned data pack references without embedding the zip" {
+    let bytes = sample_dp_zip()?
+    let d = sample_dp_ref(bytes.view_of())
+    let p = Pack { id: "p1", name: "Hills", game: GAME_LATEST, datapacks: [d.clone()] }
+    assert !p.has_link()
+    let raw = p.shared().bytes() ?? assert false
+    let code = code_of(raw)
+    let back = read_code(code)?
+    assert back.datapacks == [d.clone()] && back.mods.is_empty()
+
+    // Unpinned, bad-host, and duplicate-filename references are rejected on import.
+    let unpinned = Shared { name: "Bad", game: GAME_LATEST, datapacks: [store.DataPackRef { sha512: "", ..d.clone() }] }
+    assert (try Shared.read(unpinned.bytes() ?? [])) is .Err(_)
+    let bad_host = Shared { name: "Bad", game: GAME_LATEST, datapacks: [store.DataPackRef { url: "https://evil.example/a.zip", ..d.clone() }] }
+    assert (try Shared.read(bad_host.bytes() ?? [])) is .Err(_)
+    let dup = Shared { name: "Bad", game: GAME_LATEST, datapacks: [d.clone(), store.DataPackRef { id: "other-dp", file: "sample_v1.0.zip", ..d.clone() }] }
+    assert (try Shared.read(dup.bytes() ?? [])) is .Err(_)
+
+    // Importing and updating a shared pack preserves its data pack references.
+    let s = State.open(sample(), [], 1_000_000)
+    s.show_offer(back)
+    tell_it(mut s, .TakeCode)
+    assert s.packs.len() == 1 && s.packs[0].datapacks == [d.clone()]
+    let d2 = sample_dp_ref(bytes.view_of(), "Sample_v2.0.zip", "v2.0")
+    s.packs[0].take(Shared { name: "Hills", game: GAME_LATEST, datapacks: [d2.clone()] }, s.catalogue, 2_000_000)
+    assert s.packs[0].datapacks == [d2]
+}
+
+test "put_datapacks downloads, verifies, caches, updates, and keeps player-owned files" {
+    let bytes = sample_dp_zip()?
+    let d1 = sample_dp_ref(bytes.view_of(), "Sample_v1.0.zip", "v1.0")
+    let d2 = sample_dp_ref(bytes.view_of(), "Sample_v2.0.zip", "v2.0")
+    let sent = std.sync.Atomic.new(false)
+    provide { std.sys.MemFs, ServeOnce(d1.url.clone(), bytes.clone(), move sent) } {
+        let orders = std.sync.Channel.new<game.Order>(1)
+        defer orders.release()
+        let start = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "u", memory_mb: 2048, datapacks: [d1.clone()] }
+        assert put_datapacks("h", start, orders) is .None
+        assert std.sys.Fs.read("h/instances/p1/datapacks/Sample_v1.0.zip")? == bytes
+        assert std.sys.Fs.read(datapack_cache_path("h", d1))? == bytes
+
+        // A player's own file stays untouched; updating to d2 removes d1 and reuses the cached bytes.
+        std.sys.write_text("h/instances/p1/datapacks/Mine.zip", "mine")?
+        let next = Start { datapacks: [d2.clone()], ..start.clone() }
+        assert put_datapacks("h", next, orders) is .None
+        assert !(std.sys.Fs.exists("h/instances/p1/datapacks/Sample_v1.0.zip")?)
+        assert std.sys.Fs.read("h/instances/p1/datapacks/Sample_v2.0.zip")? == bytes
+        assert std.sys.Fs.read_text("h/instances/p1/datapacks/Mine.zip")? == "mine"
+
+        // Removing all refs removes the launcher-placed file and keeps the player's own file.
+        assert put_datapacks("h", Start { datapacks: [], ..start.clone() }, orders) is .None
+        assert !(std.sys.Fs.exists("h/instances/p1/datapacks/Sample_v2.0.zip")?)
+        assert std.sys.Fs.read_text("h/instances/p1/datapacks/Mine.zip")? == "mine"
+
+        // A different player-owned file with the same name is never overwritten.
+        std.sys.write_text("h/instances/p1/datapacks/Sample_v1.0.zip", "different")?
+        assert put_datapacks("h", start, orders) is .Some(.Stuck { .. })
+        assert std.sys.Fs.read_text("h/instances/p1/datapacks/Sample_v1.0.zip")? == "different"
+
+        // A symlinked datapacks folder is refused.
+        std.sys.Fs.make_dir_all("h/away")?
+        std.sys.Fs.make_dir_all("h/instances/p2")?
+        std.sys.Fs.symlink("h/away", "h/instances/p2/datapacks")?
+        assert put_datapacks("h", Start { id: "p2", ..start }, orders) is .Some(.Stuck { .. })
+        assert !(std.sys.Fs.exists("h/away/Sample_v1.0.zip")?)
+    }
+}
+
+test "manual local zip fallback verifies size, digest, and archive safety when download fails" {
+    let bytes = sample_dp_zip()?
+    let d = sample_dp_ref(bytes.view_of())
+    let bad_zip = sample_dp_zip([("data/sample/run.exe", "MZ")])?
+    let bad_ref = sample_dp_ref(bad_zip.view_of(), "Bad_v1.0.zip", "v1.0")
+    provide { std.sys.MemFs, Unplugged } {
+        let orders = std.sync.Channel.new<game.Order>(1)
+        defer orders.release()
+        let start = Start { host: 0, id: "p1", game: GAME_LATEST, uuid: "u", memory_mb: 2048, datapacks: [d.clone()] }
+        let stuck = put_datapacks("h", start, orders)
+        assert stuck is .Some(.Stuck { fix: .DataPack(_), .. })
+
+        std.sys.Fs.make_dir_all("dl")?
+        std.sys.Fs.write("dl/short.zip", b"tiny")?
+        let flipped = bytes.clone()
+        flipped[0] ^= 1u8
+        std.sys.Fs.write("dl/wrong.zip", flipped)?
+        std.sys.Fs.write("dl/good.zip", bytes.clone())?
+        std.sys.Fs.symlink("dl/good.zip", "dl/link.zip")?
+        std.sys.Fs.write("dl/exec.zip", bad_zip)?
+
+        assert keep_datapack_file("h", d, "dl/short.zip") is .Err(_)
+        assert keep_datapack_file("h", d, "dl/wrong.zip") is .Err(_)
+        assert keep_datapack_file("h", d, "dl/link.zip") is .Err(_)
+        assert keep_datapack_file("h", bad_ref, "dl/exec.zip") is .Err(_)
+        assert keep_datapack_file("h", d, "dl/good.zip") is .Ok(())
+
+        // Once supplied locally, playing succeeds offline and places the verified zip.
+        assert put_datapacks("h", start, orders) is .None
+        assert std.sys.Fs.read("h/instances/p1/datapacks/Sample_v1.0.zip")? == bytes
+    }
+
+    // Pressing Choose .zip (.Mend) opens the chooser errand, and supplying clears the trouble.
+    let s = State.open(sample(), [Pack { id: "p1", name: "Hills", game: GAME_LATEST, datapacks: [d.clone()] }], 1_000_000)
+    s.show_pack(0)
+    s.trouble = .Some(Trouble { id: "p1", said: "Could not download Sample v1.0.", todo: "Download it from its official page, then choose the .zip here.", log: "", fix: .DataPack(d.clone()) })
+    assert s.cure(s.packs[0], .DataPack(d.clone())) == "Choose .zip"
+    tell_it(mut s, .Mend)
+    assert s.choosing && s.errands.any({ e => e is .ChooseDataPack { .. } }) && s.starts.is_empty()
+    s.supplied_datapack("p1", d)
+    assert !s.choosing && s.trouble is .None
+}
