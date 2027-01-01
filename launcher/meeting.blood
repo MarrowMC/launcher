@@ -170,6 +170,8 @@ pub struct Meeting {
     priv watch_out: Vec<Question> = []
     priv watch_next: u64 = 0
     priv watch_seen: bool = false
+    /// In-flight `/unpublish` requests kept open until the game answers or they time out.
+    priv shut_out: Vec<Question> = []
     /// When the relay last answered anybody here.
     priv met_at: u64 = 0
     /// What there is to say.
@@ -211,6 +213,15 @@ priv fn registry_mod(home: str, id: str, version: str) -> Option<together.Mod> n
 
 priv fn close_question(mut out: Vec<Question>) needs { std.sys.Net } {
     while out.try_pop() is .Some(q) { q.close() }
+}
+
+priv fn pump_questions(mut out: Vec<Question>, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    let stay: Vec<Question> = []
+    while out.try_pop() is .Some(q) {
+        if q.turn(now) is .Later { stay.push(move q) } else { q.close() }
+    }
+    let old = std.mem.replace(mut out, move stay)
+    std.Vec.drain_with(move old, { move q => q.close() })
 }
 
 // A pack of the player's own.
@@ -262,11 +273,12 @@ pub fn Room.meet(mut r: Room, relay: std.sys.SocketAddr) -> bool needs { std.sys
     true
 }
 
-/// Says goodbye to whoever is there, and closes.
-pub fn Room.part(mut r: Room, home: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
-    r.shut(home)
+/// Says goodbye to whoever is there, and closes. Returns any `/unpublish` request still awaiting a reply.
+pub fn Room.part(mut r: Room, home: str) -> Option<Question> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let shutting = r.shut(home)
     close_question(mut r.out)
     r.hang_up()
+    shutting
 }
 
 /// Consumes a room and closes any remaining sockets.
@@ -288,20 +300,27 @@ pub fn Room.hang_up(mut r: Room) needs { std.sys.Net, std.sys.Poll, std.sys.Cloc
     }
 }
 
-/// Has the game close its world to others, if it is open. It is said once, and nobody waits for it.
-priv fn close_world(home: str, pack: str, now: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
-    let .Some(c) = read_control(pack_dir(home, pack)) else { return }
-    let .Some(q) = ask_control(c, "POST", "/act", "{\"type\":\"cmd\",\"text\":\"/unpublish\"}", now + ANSWER_IN) else { return }
-    for _ in 0..50 {
-        if !(q.turn(std.sys.Clock.now()) is .Later) { break }
-        std.sys.Clock.sleep(std.time.millis(5))
+/// How long `close_world` and `Meeting.close` wait briefly for an `/unpublish` request on loopback.
+priv const SHUT_WAIT_NS: u64 = 250 * MS_NS
+
+/// Starts closing the game's world to others and waits briefly until the request bytes are sent.
+/// Returns the open question when the game has not answered yet, so the caller keeps it alive.
+priv fn close_world(home: str, pack: str, now: u64) -> Option<Question> needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+    let .Some(c) = read_control(pack_dir(home, pack)) else { return .None }
+    let .Some(q) = ask_control(c, "POST", "/act", "{\"type\":\"cmd\",\"text\":\"/unpublish\"}", now + ANSWER_IN) else { return .None }
+    let until = now + SHUT_WAIT_NS
+    loop {
+        let at = std.sys.Clock.now()
+        if !(q.turn(at) is .Later) { q.close(); return .None }
+        if q.is_sent() || at >= until { return .Some(move q) }
+        std.sys.Clock.sleep(std.time.millis(1))
     }
-    q.close()
 }
 
-pub fn Room.shut(mut r: Room, home: str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
-    if r.told && r.up { close_world(home, r.pack, std.sys.Clock.now()) }
+pub fn Room.shut(mut r: Room, home: str) -> Option<Question> needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+    let shutting = if r.told && r.up { close_world(home, r.pack, std.sys.Clock.now()) } else { .None }
     r.closed()
+    shutting
 }
 
 /// The world is gone, or not open to anybody.
@@ -336,7 +355,7 @@ pub fn Room.runs(mut r: Room, home: str, up: bool, listens: bool, own: bool, now
 
 /// Goes on with opening the world. An `ok` of the game's only says that it heard, so what counts is
 /// that a world answers on the port.
-pub fn Room.look(mut r: Room, home: str, me: str, now: u64) needs { std.sys.Net, std.sys.Fs } {
+pub fn Room.look(mut r: Room, home: str, me: str, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Fs } {
     if !r.up || !r.listens { return }
     if !r.out.is_empty() {
         let got = r.out[0].turn(now)
@@ -720,7 +739,7 @@ pub fn Road.think(mut d: Road, now: u64) {
 }
 
 /// Sees whether the friend's world answers, once all that it takes is here.
-pub fn Road.look(mut d: Road, n: u64, now: u64, mut words: Vec<Word>) needs { std.sys.Net } {
+pub fn Road.look(mut d: Road, n: u64, now: u64, mut words: Vec<Word>) needs { std.sys.Net, std.sys.Poll } {
     if !d.out.is_empty() {
         let got = d.out[0].turn(now)
         if got is .Later { return }
@@ -849,7 +868,7 @@ pub fn Meeting.invite(mut m: Meeting, id: str, shared: Option<Shared>, now: u64,
 }
 
 /// Watches the running game before any invite exists, so the in-game Friends button invites without restarting.
-priv fn Meeting.watch_game(mut m: Meeting, now: u64) needs { account.Secrets, std.sys.Fs, std.sys.Net, std.sys.Random } {
+priv fn Meeting.watch_game(mut m: Meeting, now: u64) needs { account.Secrets, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } {
     if !m.watches_game() {
         close_question(mut m.watch_out)
         m.watch_seen = false
@@ -882,7 +901,7 @@ priv fn Meeting.watch_game(mut m: Meeting, now: u64) needs { account.Secrets, st
 pub fn Meeting.uninvite(mut m: Meeting, id: str) needs { account.Secrets, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
     if m.rooms.find_index({ r => r.pack == id }) is .Some(i) {
         let .Some(r) = m.rooms.try_remove(i) else { return }
-        r.part(m.home)
+        if r.part(m.home) is .Some(q) { m.shut_out.push(move q) }
         r.close()
     }
     m.friends.open.retain { o => o.pack != id }
@@ -997,7 +1016,7 @@ pub fn Meeting.hear(mut m: Meeting, c: Called) needs { account.Secrets, std.sys.
             close_question(mut m.watch_out)
             m.watch_seen = false
             m.leave()
-            for i in 0..m.rooms.len() { m.rooms[i].part(m.home); m.save(i) }
+            for i in 0..m.rooms.len() { if m.rooms[i].part(m.home) is .Some(q) { m.shut_out.push(move q) }; m.save(i) }
             while m.rooms.try_pop() is .Some(r) { r.close() }
             m.friends = Friends {}
             m.me = ""
@@ -1022,7 +1041,7 @@ pub fn Meeting.hear(mut m: Meeting, c: Called) needs { account.Secrets, std.sys.
             // Whoever is connected knows the other name. The way to a friend is begun again with the new one.
             let back = [Called { n: c.n, call: .Join, link: d.link.clone(), bond: d.bond.clone(), extras: d.extras.clone() } for d in m.roads if !d.is_over()]
             m.leave()
-            for i in 0..m.rooms.len() { m.rooms[i].part(m.home); m.save(i) }
+            for i in 0..m.rooms.len() { if m.rooms[i].part(m.home) is .Some(q) { m.shut_out.push(move q) }; m.save(i) }
             m.me = friend_name(name)
             m.find_at = 0
             if m.me.is_empty() { return }
@@ -1086,11 +1105,16 @@ pub fn Meeting.hear(mut m: Meeting, c: Called) needs { account.Secrets, std.sys.
 pub fn Meeting.turn(mut m: Meeting, most: u64) needs { account.Secrets, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Fs } {
     let now = std.sys.Clock.now()
     let wall = seconds()
+    if !m.shut_out.is_empty() { pump_questions(mut m.shut_out, now) }
     if m.is_idle() {
         for r in mut m.rooms { r.tell(m.n, !m.me.is_empty(), now, mut m.words) }
+        if !m.shut_out.is_empty() {
+            let pause = std.num.min(most, BUSY_NS)
+            if pause > 0 { std.sys.Clock.sleep(std.time.nanos(pause)) }
+        }
         return
     }
-    let busy = false
+    let busy = !m.shut_out.is_empty()
     if m.watches_game() {
         m.watch_game(now)
         busy = busy || !m.watch_out.is_empty()
@@ -1163,15 +1187,24 @@ pub fn Meeting.close(mut m: Meeting) needs { account.Secrets, std.sys.Net, std.s
     close_question(mut m.watch_out)
     m.watch_seen = false
     m.leave()
-    for i in 0..m.rooms.len() { m.rooms[i].part(m.home); m.save(i) }
+    for i in 0..m.rooms.len() { if m.rooms[i].part(m.home) is .Some(q) { m.shut_out.push(move q) }; m.save(i) }
     while m.rooms.try_pop() is .Some(r) { r.close() }
+    let until = std.sys.Clock.now() + SHUT_WAIT_NS
+    while !m.shut_out.is_empty() {
+        let at = std.sys.Clock.now()
+        pump_questions(mut m.shut_out, at)
+        if m.shut_out.is_empty() || at >= until { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    while m.shut_out.try_pop() is .Some(q) { q.finish_send(); q.close() }
 }
 
 /// Says goodbye to everybody, saves state, and consumes the meeting.
 pub fn Meeting.finish(move m: Meeting) needs { account.Secrets, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
     m.close()
-    let Meeting { rooms, roads, watch_out, .. } = move m
+    let Meeting { rooms, roads, watch_out, shut_out, .. } = move m
     std.Vec.drain_with(move watch_out, { move q => q.close() })
+    std.Vec.drain_with(move shut_out, { move q => q.close() })
     std.Vec.drain_with(move roads, { move d => d.close() })
     std.Vec.drain_with(move rooms, { move r => r.close() })
 }
@@ -1182,7 +1215,7 @@ pub fn run_friends(home: str, relay: str, calls: std.sync.Channel<Called>, tell:
     let m = Meeting.open(home, relay)
     let host: u64 = 0
     loop {
-        if m.is_idle() && m.words.is_empty() {
+        if m.is_idle() && m.shut_out.is_empty() && m.words.is_empty() {
             let c = try { calls.recv()? } catch { std.sync.ChannelClosed {} => break }
             host = c.host
             m.hear(c)
