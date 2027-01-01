@@ -86,9 +86,35 @@ pub fn Question.close(move q: Question) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move fd)
 }
 
+/// Whether the socket finished connecting and every byte of the request was written.
+pub fn Question.is_sent(q: Question) -> bool { !q.connecting && q.at >= q.out.len() }
+
+/// Half-closes the write side once the whole request is queued, so the peer reads it before EOF.
+pub fn Question.finish_send(q: Question) needs { std.sys.Net } {
+    if q.is_sent() { std.sys.Net.shutdown_write(q.fd) ?? () }
+}
+
+/// Non-blocking check for whether an in-progress TCP dial is ready for `connect_finish`.
+priv fn connect_ready(fd: std.os.Fd) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut p) ?? () }
+    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Writable))?
+    let events: Vec<std.sys.PollEvent> = Vec.new()
+    let n = std.sys.Poll.wait(mut p, mut events, .Some(0u64))?
+    std.sys.Poll.deregister_fd(mut p, fd.borrow()) ?? ()
+    n > 0u64
+}
+
 /// Goes on with it as far as it goes now. Once it is anything but `Later` the question is to be closed.
-pub fn Question.turn(mut q: Question, now: u64) -> Heard needs { std.sys.Net } {
+pub fn Question.turn(mut q: Question, now: u64) -> Heard needs { std.sys.Net, std.sys.Poll } {
     if q.connecting {
+        // `connect_finish` only reads `SO_ERROR`, which is 0 while a dial is still in progress.
+        // Wait for writability first so `send_from` does not hit `ENOTCONN` on macOS.
+        match try connect_ready(q.fd) {
+            .Ok(true) => {}
+            .Ok(false) => return if now < q.until { .Later } else { .No }
+            .Err(e) => return if now < q.until && (e.kind is .WouldBlock || e.is_interrupted()) { .Later } else { .No }
+        }
         if (try std.sys.Net.connect_finish(q.fd)) is .Err(e) { return if now < q.until && (e.kind is .WouldBlock || e.is_interrupted()) { .Later } else { .No } }
         q.connecting = false
         std.sys.Net.set_nonblocking(q.fd, true) ?? return .No
@@ -97,7 +123,7 @@ pub fn Question.turn(mut q: Question, now: u64) -> Heard needs { std.sys.Net } {
     while q.at < q.out.len() {
         match try std.sys.Net.send_from(q.fd, q.out, q.at) {
             .Ok(n) => q.at += n
-            .Err(e) => return if now < q.until && e.kind is .WouldBlock { .Later } else { .No }
+            .Err(e) => return if now < q.until && (e.kind is .WouldBlock || e.is_interrupted()) { .Later } else { .No }
         }
     }
     let ended = false

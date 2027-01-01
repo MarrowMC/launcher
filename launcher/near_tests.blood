@@ -33,3 +33,32 @@ test "only what answers as a world does is one" {
     assert all_of(says_world([200u8, 1u8, 0u8, 190u8, 1u8, '{'])) == "yes"
     assert all_of(says_world([5u8, 0u8])) == "later" && all_of(says_world([5u8, 0u8, 3u8, 'x'])) == "no"
 }
+
+test "a question turned right after dialing waits to connect and sends before accept" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { reuse_addr: false })?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let port = std.sys.Net.local_port(listener)?
+        let c = Control { port: port.to_u64(), token: "tok" }
+        let until = std.sys.Clock.now() + 2 * SEC_NS
+        let .Some(q) = ask_control(c, "POST", "/act", "{\"type\":\"cmd\",\"text\":\"/unpublish\"}", until) else { assert false; return }
+        defer q.close()
+        while !q.is_sent() && std.sys.Clock.now() < until {
+            assert q.turn(std.sys.Clock.now()) is .Later
+            if !q.is_sent() { std.sys.Clock.sleep(std.time.millis(1)) }
+        }
+        assert q.is_sent()
+        let peer = std.sys.Net.accept_nonblocking(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        let got = std.bytes.Bytes.new()
+        while std.sys.Clock.now() < until {
+            match try std.sys.Net.recv_upto(peer, mut got, 4_096) {
+                .Ok(0) => break
+                .Ok(_) => if (got.to_str() ?? "").contains("/unpublish") { break }
+                .Err(e) => { assert e.kind is .WouldBlock; std.sys.Clock.sleep(std.time.millis(1)) }
+            }
+        }
+        assert (got.to_str() ?? "").contains("/unpublish")
+    }
+}
