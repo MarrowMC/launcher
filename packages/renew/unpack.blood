@@ -43,8 +43,11 @@ pub fn is_safe(name: str) -> bool {
 pub fn unpack(archive: str, to: str, wants: Vec<str>, program: str) needs { std.sys.Fs } fails { Flaw } {
     // It was whole a moment ago, so this says nothing about what is in it.
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(archive, ARCHIVE_MAX) ?? fail Flaw.Disk
-    let limits = zip.Options { max_entries: FILES_MAX, max_archive_bytes: ARCHIVE_MAX, max_entry_bytes: ONE_MAX, max_inflated_bytes: ALL_MAX, max_inflate_bytes: ONE_MAX }
-    let all = zip.Archive.from_bytes_with(bytes.view_of(), limits) ?? fail Flaw.Unreadable
+    let limits = zip.Options { max_entries: FILES_MAX, max_archive_bytes: ARCHIVE_MAX, max_entry_bytes: ONE_MAX, max_inflated_bytes: ALL_MAX, max_inflate_bytes: ONE_MAX, validate_paths: true }
+    let all = zip.Archive.from_bytes_with(bytes.view_of(), limits) catch {
+        zip.Error.InvalidName { .. } | zip.Error.Unsupported { feature: .Symlink } => fail Flaw.Unsafe
+        _ => fail Flaw.Unreadable
+    }
     // Every name and entry kind is looked at before the first is written.
     let seen: Set<str> = Set.new()
     let files: Set<str> = Set.new()
