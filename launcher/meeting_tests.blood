@@ -3,12 +3,12 @@
 /// answers local control as Marrow does, opens a port when it is told to and says what a world says.
 namespace launcher
 
-pub struct Plug { priv fd: i32, priv world: bool, priv got: std.bytes.Bytes }
+pub linear struct Plug { priv fd: std.os.Fd, priv world: bool, priv got: std.bytes.Bytes }
 
 pub struct Sham {
-    priv control: i32
+    priv control: std.os.Fd
     priv port: u16
-    priv world: Option<i32> = .None
+    priv world: Option<std.os.Fd> = .None
     priv plugs: Vec<Plug> = []
     /// Whether somebody is in a world, how long, how many, and whether they look at the menu.
     priv plays: bool = false
@@ -23,55 +23,56 @@ pub struct Sham {
     priv deaf: bool = false
 }
 
-priv fn listen_here(port: u16) -> (i32, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn listen_here(port: u16) -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
     let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { reuse_addr: false })?
     std.sys.Net.set_nonblocking(fd, true) ?? {}
     let got = std.sys.Net.local_port(fd) ?? 0u16
-    (std.os.into_raw(move fd), got)
+    (move fd, got)
 }
 
 pub fn Sham.open(dir: str) -> Sham needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
     let (control, port) = listen_here(0u16)?
-    std.sys.Fs.make_dir_all("${dir}/.marrow")?
-    std.sys.Fs.write(control_path(dir), std.bytes.of_str("{\"port\":${port},\"token\":\"secret-token\",\"pid\":1}"))?
-    Sham { control, port }
+    try {
+        std.sys.Fs.make_dir_all("${dir}/.marrow")?
+        std.sys.Fs.write(control_path(dir), std.bytes.of_str("{\"port\":${port},\"token\":\"secret-token\",\"pid\":1}"))?
+    } catch { e => { std.sys.Net.close_quiet(move control); fail e } }
+    Sham { control: move control, port }
 }
 
-priv fn shut_fd(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+priv fn shut_plug(move p: Plug) needs { std.sys.Net } {
+    let Plug { fd, .. } = move p
+    std.sys.Net.close_quiet(move fd)
+}
 
 pub fn Sham.shut_world(mut s: Sham) needs { std.sys.Net } {
-    if s.world.take() is .Some(fd) { shut_fd(fd) }
-    for p in s.plugs { if p.world { shut_fd(p.fd) } }
-    s.plugs.retain { p => !p.world }
+    if std.mem.replace(mut s.world, .None) is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    let stay: Vec<Plug> = []
+    while s.plugs.try_pop() is .Some(p) {
+        if p.world { shut_plug(move p) } else { stay.push(move p) }
+    }
+    let old = std.mem.replace(mut s.plugs, move stay)
+    std.Vec.drain_with(move old, { move p => shut_plug(move p) })
 }
 
-pub fn Sham.close(mut s: Sham) needs { std.sys.Net } {
-    s.shut_world()
-    for p in s.plugs { shut_fd(p.fd) }
-    s.plugs.clear()
-    shut_fd(s.control)
+pub fn Sham.close(move s: Sham) needs { std.sys.Net } {
+    let Sham { control, world, plugs, .. } = move s
+    if move world is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    std.Vec.drain_with(move plugs, { move p => shut_plug(move p) })
+    std.sys.Net.close_quiet(move control)
 }
 
-priv fn take_plug(listener: i32, world: bool) -> Option<Plug> needs { std.sys.Net } {
-    let f = std.os.from_raw(listener)
-    let got = try std.sys.Net.accept_nonblocking(f)
-    let _ = std.os.into_raw(move f)
-    match move got { .Ok(fd) => .Some(Plug { fd: std.os.into_raw(move fd), world, got: std.bytes.Bytes.new() }), .Err(_) => .None }
+priv fn take_plug(listener: std.os.Fd, world: bool) -> Option<Plug> needs { std.sys.Net } {
+    match try std.sys.Net.accept_nonblocking(listener) { .Ok(fd) => .Some(Plug { fd: move fd, world, got: std.bytes.Bytes.new() }), .Err(_) => .None }
 }
 
-priv fn send_all(fd: i32, what: std.bytes.Bytes) needs { std.sys.Net } {
-    let f = std.os.from_raw(fd)
+priv fn send_all(fd: std.os.Fd, what: std.bytes.Bytes) needs { std.sys.Net } {
     let at: u64 = 0
-    while at < what.len() { at += std.sys.Net.send_from(f, what, at) ?? break }
-    let _ = std.os.into_raw(move f)
+    while at < what.len() { at += std.sys.Net.send_from(fd, what, at) ?? break }
 }
 
 /// Adds what arrived. False once it is over.
-priv fn take_some(fd: i32, mut into: std.bytes.Bytes) -> bool needs { std.sys.Net } {
-    let f = std.os.from_raw(fd)
-    let n = try std.sys.Net.recv_upto(f, mut into, 65_536)
-    let _ = std.os.into_raw(move f)
-    match n { .Ok(some) => some > 0, .Err(e) => e.kind is .WouldBlock }
+priv fn take_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    match try std.sys.Net.recv_upto(fd, mut into, 65_536) { .Ok(some) => some > 0, .Err(e) => e.kind is .WouldBlock }
 }
 
 pub fn Sham.turn(mut s: Sham) needs { std.sys.Net } {
@@ -82,9 +83,10 @@ pub fn Sham.turn(mut s: Sham) needs { std.sys.Net } {
     while s.plugs.try_pop() is .Some(p) {
         let goes = take_some(p.fd, mut p.got)
         if goes { goes = if p.world { s.answer_world(mut p) } else { s.answer_control(mut p) } }
-        if goes { stay.push(move p) } else { shut_fd(p.fd) }
+        if goes { stay.push(move p) } else { shut_plug(move p) }
     }
-    s.plugs = move stay
+    let old = std.mem.replace(mut s.plugs, move stay)
+    std.Vec.drain_with(move old, { move p => shut_plug(move p) })
 }
 
 pub fn Sham.answer_control(mut s: Sham, mut p: Plug) -> bool needs { std.sys.Net } {
@@ -123,7 +125,7 @@ pub fn Sham.obey(mut s: Sham, body: str) needs { std.sys.Net } {
     let port = std.num.parse_u64(rest[0..rest.find("\"") ?? rest.len()]) ?? return
     if !s.plays || s.world is .Some(_) { return }
     let (fd, _) = listen_here(port.to_u16()) ?? return
-    s.world = .Some(fd)
+    if std.mem.replace(mut s.world, .Some(move fd)) is .Some(old) { std.sys.Net.close_quiet(move old) }
 }
 
 /// A look from a list of worlds is answered as one, and anything a player's game says is said back.
@@ -172,25 +174,26 @@ pub fn Seat.turn(mut a: Seat) needs { account.Secrets, store.Direct, net.Net, st
     if a.s.notice is .Some(n) && (a.notes.is_empty() || a.notes[a.notes.len() - 1] != n.text) { a.notes.push(n.text.clone()) }
 }
 
-pub struct Between { priv fd: i32, priv relay: relay.Relay, priv heard: std.bytes.Bytes, priv said: std.bytes.Bytes }
+pub linear struct Between { priv fd: std.os.Fd, priv relay: relay.Relay, priv heard: std.bytes.Bytes, priv said: std.bytes.Bytes, priv shift: u64 = 0 }
 
 pub fn Between.open(port: u16 = 0u16) -> Between needs { std.sys.Net } fails { std.sys.IoError } {
     let fd = std.sys.bind_udp(std.sys.SocketAddr.localhost(port))?
     std.sys.Net.set_nonblocking(fd, true) ?? {}
-    Between { fd: std.os.into_raw(move fd), relay: relay.Relay.new(relay.Config {}, [5; 32]), heard: std.bytes.Bytes.with_capacity(reach.LARGEST), said: std.bytes.Bytes.with_capacity(reach.LARGEST) }
+    Between { fd: move fd, relay: relay.Relay.new(relay.Config {}, [5; 32]), heard: std.bytes.Bytes.with_capacity(reach.LARGEST), said: std.bytes.Bytes.with_capacity(reach.LARGEST) }
+}
+
+pub fn Between.close(move b: Between) needs { std.sys.Net } {
+    let Between { fd, .. } = move b
+    std.sys.Net.close_quiet(move fd)
 }
 
 pub fn Between.at(b: Between) -> str needs { std.sys.Net } {
-    let f = std.os.from_raw(b.fd)
-    let port = std.sys.Net.local_port(f) ?? 0u16
-    let _ = std.os.into_raw(move f)
+    let port = std.sys.Net.local_port(b.fd) ?? 0u16
     "127.0.0.1:${port}"
 }
 
 pub fn Between.turn(mut b: Between) needs { std.sys.Net, std.sys.Clock } {
-    let f = std.os.from_raw(b.fd)
-    let _ = b.relay.serve(f, std.sys.Clock.now(), mut b.heard, mut b.said)
-    let _ = std.os.into_raw(move f)
+    let _ = b.relay.serve(b.fd, std.sys.Clock.now() + b.shift, mut b.heard, mut b.said)
 }
 
 pub struct Table { priv between: Between, priv host: Seat, priv friend: Seat, priv game: Sham }
@@ -216,11 +219,17 @@ pub fn Table.until(mut t: Table, what: str, done: (Table) -> bool) needs { accou
     }
 }
 
-pub fn Table.close(mut t: Table) needs { account.Secrets, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
-    t.host.m.close()
-    t.friend.m.close()
-    t.game.close()
-    shut_fd(t.between.fd)
+pub fn Seat.close(move a: Seat) needs { account.Secrets, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let Seat { m, .. } = move a
+    m.finish()
+}
+
+pub fn Table.close(move t: Table) needs { account.Secrets, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let Table { between, host, friend, game } = move t
+    host.close()
+    friend.close()
+    game.close()
+    between.close()
 }
 
 /// What the registry says, the same for both, and what the pack `p1` in `/host` is made of.
@@ -246,12 +255,13 @@ priv fn play_with(mods: Vec<str>) needs { std.sys.Fs, std.tasks.Tasks } fails { 
 
 /// They meet through the relay at `through`, or through one of their own.
 priv fn table(through: str = "") -> Table needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
-    let between = Between.open()?
+    let game = Sham.open(pack_dir("/host", "p1"))?
+    let between = try { Between.open()? } catch { e => { game.close(); fail e } }
     let at = if through.is_empty() { between.at() } else { through.clone() }
     let pack = Pack { id: "p1", name: "Quiet Survival", game: GAME_LATEST, items: [Item { id: "ember", name: "Ember", version: "1.0.0" }] }
     let host = seat("/host", "Alex", [pack], at)
     let friend = seat("/friend", "Mara", [], at)
-    Table { between: move between, host: move host, friend: move friend, game: Sham.open(pack_dir("/host", "p1"))? }
+    Table { between: move between, host: move host, friend: move friend, game: move game }
 }
 
 priv fn step_of(a: Seat) -> Option<Step> { match a.s.visit { .Some(v) => .Some(v.step), .None => .None } }
@@ -276,12 +286,17 @@ pub fn Seat.plays(mut a: Seat) {
 }
 
 /// The friend's game: it goes where it was told, says something and hears it back.
-pub struct Gamer { priv fd: i32, priv got: std.bytes.Bytes }
+pub linear struct Gamer { priv fd: std.os.Fd, priv got: std.bytes.Bytes }
+
+pub fn Gamer.close(move g: Gamer) needs { std.sys.Net } {
+    let Gamer { fd, .. } = move g
+    std.sys.Net.close_quiet(move fd)
+}
 
 priv fn go_where(at: str) -> Gamer needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.parse(at)?, .None)?
     std.sys.Net.set_nonblocking(fd, true) ?? {}
-    let g = Gamer { fd: std.os.into_raw(move fd), got: std.bytes.Bytes.new() }
+    let g = Gamer { fd: move fd, got: std.bytes.Bytes.new() }
     let hello = std.bytes.Bytes.new()
     hello.push_str("G hello from Mara")
     send_all(g.fd, hello)
@@ -297,6 +312,7 @@ test "two launchers: invite, ask, let in, get the pack, and the game goes into t
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         t.begin()
         // The link shows the page and does nothing else.
         assert t.friend.s.page is .Join && step_of(t.friend) == .Some(.Offered) && t.friend.s.packs.is_empty() && t.friend.s.visit is .Some(v) && v.host.name == "Alex" && v.pack.mods.len() == 1
@@ -330,12 +346,12 @@ test "two launchers: invite, ask, let in, get the pack, and the game goes into t
             t.friend.turn()
             let _ = take_some(g.fd, mut g.got)
         }
-        assert g.got.to_str()? == "G hello from Mara"
+        assert (g.got.to_str() ?? "") == "G hello from Mara"
         // The host goes to the title, and then into another world, which is counted from the start again.
         t.game.plays = false
         t.game.shut_world()
         t.until("the closed world") { t => step_of(t.friend) == .Some(.Closed) && !t.host.s.parties[0].open }
-        shut_fd(g.fd)
+        g.close()
         t.friend.s.starts.clear()
         t.game.plays = true
         t.game.tick = 1
@@ -350,7 +366,6 @@ test "two launchers: invite, ask, let in, get the pack, and the game goes into t
         t.friend.s.hear(.Closed)
         t.until("the goodbye") { t => t.host.s.parties[0].here().is_empty() }
         for path in ["/host/friends.json", "/friend/friends.json"] { assert !std.sys.Fs.read_text(path)?.contains("join#") }
-        t.close()
     }
 }
 
@@ -358,6 +373,7 @@ test "a no lets nobody in, and somebody who was let in is known after both launc
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         t.begin()
         t.until("the look") { t => t.friend.s.visit is .Some(v) && v.known }
         tell_it(mut t.friend.s, .Join)
@@ -373,9 +389,11 @@ test "a no lets nobody in, and somebody who was let in is known after both launc
         let at = t.between.at()
         t.host.m.close()
         t.friend.m.close()
+        // Advance the relay clock past its 50 s idle-link window before the third 127.0.0.1 dial.
+        t.between.shift += 60 * SEC_NS
         // Both launchers are started again.
-        t.host = seat("/host", "Alex", hosts, at)
-        t.friend = seat("/friend", "Mara", friends, at)
+        std.mem.replace(mut t.host, seat("/host", "Alex", hosts, at)).close()
+        std.mem.replace(mut t.friend, seat("/friend", "Mara", friends, at)).close()
         assert t.host.s.parties.len() == 1 && t.friend.s.bonds.len() == 1 && t.friend.s.bonds[0].host.name == "Alex"
         t.until("who they are") { t => t.host.s.parties[0].friends.len() == 1 }
         assert t.host.s.parties[0].friends[0].name == "Mara"
@@ -388,7 +406,6 @@ test "a no lets nobody in, and somebody who was let in is known after both launc
         tell_it(mut t.host.s, .ForgetFriend(0))
         t.until("the way out") { t => step_of(t.friend) == .Some(.Refused) }
         assert t.host.s.parties[0].friends.is_empty() && read_kept("/host", "p1")? is .Some(k) && k.known.is_empty()
-        t.close()
     }
 }
 
@@ -396,6 +413,7 @@ test "a new link shuts the old one, and Stop inviting shuts everything and close
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         t.begin()
         t.game.plays = true
         t.until("the open world") { t => t.host.s.parties[0].open }
@@ -414,7 +432,6 @@ test "a new link shuts the old one, and Stop inviting shuts everything and close
         assert t.host.m.rooms.is_empty() && read_friends("/host").open.is_empty() && read_kept("/host", "p1")? is .None
         for _ in 0..50 { t.game.turn(); std.sys.Clock.sleep(std.time.millis(1)) }
         assert t.game.world is .None
-        t.close()
     }
 }
 
@@ -422,6 +439,7 @@ test "a game that did not do as it was told is told again, and the pause menu is
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         t.begin()
         t.game.plays = true
         t.game.paused = true
@@ -430,7 +448,6 @@ test "a game that did not do as it was told is told again, and the pause menu is
         t.game.paused = false
         t.until("the world after all") { t => t.host.s.parties[0].open }
         assert t.game.told.len() == 2 && t.game.told[0] == t.game.told[1]
-        t.close()
     }
 }
 
@@ -438,6 +455,7 @@ test "a mod the host adds is offered, installs nothing by itself, and is named w
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         t.begin()
         t.game.plays = true
         t.until("the look") { t => t.friend.s.visit is .Some(v) && v.known }
@@ -446,6 +464,7 @@ test "a mod the host adds is offered, installs nothing by itself, and is named w
         tell_it(mut t.host.s, .LetIn(true))
         t.until("the way in") { t => !where_to(t.friend).is_empty() }
         let g = go_where(where_to(t.friend))?
+        defer g.close()
         t.friend.s.hear(.Started)
         t.friend.s.hear(.Speaking)
         t.game.players = 2
@@ -478,8 +497,6 @@ test "a mod the host adds is offered, installs nothing by itself, and is named w
         assert t.friend.s.packs[0].given == ["ember", "rift"]
         t.friend.s.hear(.Closed)
         assert !where_to(t.friend).is_empty()
-        shut_fd(g.fd)
-        t.close()
     }
 }
 
@@ -487,6 +504,7 @@ test "what a friend's mods may do is named before the press, and the key says so
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"], "\"Fs\"")?
         let t = table()?
+        defer t.close()
         t.begin()
         t.until("the look") { t => t.friend.s.visit is .Some(v) && v.known }
         let .Some(v) = on_show(t.friend.s) else { assert false; return }
@@ -501,7 +519,6 @@ test "what a friend's mods may do is named before the press, and the key says so
         t.until("the pack") { t => t.friend.s.packs.len() == 1 }
         // Play does not ask the same again.
         assert t.friend.s.packs[0].trusted == ["ember"]
-        t.close()
     }
 }
 
@@ -518,6 +535,7 @@ test "a mod that is not the one the registry has is never played" {
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"], "", "ee")?
         let t = table()?
+        defer t.close()
         t.begin()
         t.game.plays = true
         t.until("the look") { t => t.friend.s.visit is .Some(v) && v.known }
@@ -526,7 +544,6 @@ test "a mod that is not the one the registry has is never played" {
         tell_it(mut t.host.s, .LetIn(true))
         t.until("the refusal") { t => t.friend.s.visit is .Some(v) && !v.stuck.is_empty() }
         assert t.friend.s.starts.is_empty() && step_of(t.friend) == .Some(.Offered)
-        t.close()
     }
 }
 
@@ -534,13 +551,13 @@ test "without a way to be found, a link is still made and says so, and joining s
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         for name in ["nowhere.invalid:443"] { t.host.m.relay_name = name.clone(); t.friend.m.relay_name = name.clone() }
         t.begin()
         assert t.host.notes == ["Invite link copied. Send it to a friend. Nobody can reach you right now."]
         t.until("the look") { t => t.friend.s.visit is .Some(v) && v.known }
         tell_it(mut t.friend.s, .Join)
         t.until("the failure") { t => step_of(t.friend) == .Some(.Lost) }
-        t.close()
     }
 }
 
@@ -592,11 +609,11 @@ test "a pack without any mods is played together like any other" {
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out([])?
         let t = table()?
+        defer t.close()
         t.host.s.packs[0].items.clear()
         let g = t.together()?
         assert t.friend.s.packs.len() == 1 && t.friend.s.packs[0].items.is_empty() && t.host.s.parties[0].line() == "Playing with Mara."
-        shut_fd(g.fd)
-        t.close()
+        g.close()
     }
 }
 
@@ -604,6 +621,7 @@ test "who waits at the door is said once in the game, and a name from outside is
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         t.begin()
         t.game.plays = true
         t.until("the open world") { t => t.host.s.parties[0].open }
@@ -614,7 +632,6 @@ test "who waits at the door is said once in the game, and a name from outside is
         let from = std.sys.Clock.now()
         t.until("a while") { _t => std.sys.Clock.now() > from + 2 * SEC_NS }
         assert t.game.told.len() == 2
-        t.close()
     }
     let odd = std.json.decode<Said>(say_in_game("Alex", "\"}] \u{a7}cX\\"))?
     assert odd.text == "/tellraw Alex {\"text\":\"\\\"}] cX\\\\\"}"
@@ -631,6 +648,7 @@ test "hiding the address cuts nobody off who plays, and from then on all goes ov
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         let g = t.together()?
         t.until("the direct way") { t => t.host.m.rooms[0].wires[0].host.node.peers.any({ p => p.is_direct() }) }
         tell_it(mut t.host.s, .HideAddress(true))
@@ -638,14 +656,13 @@ test "hiding the address cuts nobody off who plays, and from then on all goes ov
         t.until("a while") { _t => std.sys.Clock.now() > from + SEC_NS }
         assert t.host.s.parties[0].hidden && step_of(t.friend) == .Some(.There) && !t.host.m.rooms[0].wires[0].hidden
         // The friend goes out of the world, but their launcher stays.
-        shut_fd(g.fd)
+        g.close()
         t.game.players = 1
         t.until("the hidden way") { t => t.host.m.rooms[0].wires.len() == 1 && t.host.m.rooms[0].wires[0].hidden && t.host.m.rooms[0].wires[0].host.node.peers.len() == 1 }
         let again = std.sys.Clock.now()
         t.until("a while more") { _t => std.sys.Clock.now() > again + 3 * SEC_NS }
         assert !t.host.m.rooms[0].wires[0].host.node.peers.any({ p => p.is_direct() }) && t.host.s.asker() is .None
         assert read_friends("/host").open[0].hidden
-        t.close()
     }
 }
 
@@ -653,8 +670,9 @@ test "whoever drops out of a world that goes on is told so, and one press leads 
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         let g = t.together()?
-        shut_fd(g.fd)
+        g.close()
         t.until("the drop") { t => step_of(t.friend) == .Some(.Out) }
         t.friend.s.starts.clear()
         tell_it(mut t.friend.s, .Join)
@@ -668,7 +686,6 @@ test "whoever drops out of a world that goes on is told so, and one press leads 
         tell_it(mut t.friend.s, .Steady(t.friend.s.hurried))
         tell_it(mut t.friend.s, .Join)
         t.until("another try") { t => step_of(t.friend) is .Some(.Starting) }
-        t.close()
     }
 }
 
@@ -676,16 +693,16 @@ test "signing out closes the world to friends, and signing in opens it again for
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         let g = t.together()?
         let book = t.host.s.book.clone()
         t.host.s.know(account.Book {})
         t.until("the closed world") { t => step_of(t.friend) == .Some(.Closed) && t.game.world is .None }
-        shut_fd(g.fd)
+        g.close()
         assert t.host.m.is_idle() && t.host.m.rooms[0].wires.is_empty() && t.host.s.parties[0].needs == "Sign in, and friends can join."
         t.host.s.know(book)
         t.until("the world again") { t => t.game.world is .Some(_) && t.friend.s.stop_game }
         assert t.host.s.asker() is .None && t.host.s.parties[0].friends.len() == 1
-        t.close()
     }
 }
 
@@ -693,6 +710,7 @@ test "whoever takes another name while they ask, asks again with that one, and w
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         tell_it(mut t.host.s, .Invite)
         while t.host.copied.is_empty() { t.between.turn(); t.host.turn() }
         // The first thing that the friend's worker hears is the press, together with who presses.
@@ -707,7 +725,6 @@ test "whoever takes another name while they ask, asks again with that one, and w
         assert step_of(t.friend) == .Some(.Offered)
         tell_it(mut t.friend.s, .Join)
         assert t.friend.s.page is .Account && step_of(t.friend) == .Some(.Offered)
-        t.close()
     }
 }
 
@@ -738,6 +755,7 @@ test "two workers on threads of their own meet, and only their channels are betw
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, Bell } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         let at = t.between.at()
         let (calls1, calls2) = (std.sync.Channel.new<Called>(0), std.sync.Channel.new<Called>(0))
         let (words1, words2) = (std.sync.Channel.new<Word>(0), std.sync.Channel.new<Word>(0))
@@ -787,7 +805,6 @@ test "two workers on threads of their own meet, and only their channels are betw
         assert done
         // Quitting shut the world, and what lets the friend in again is kept.
         assert t.game.told.len() >= 1 && read_kept("/host", "p1")? is .Some(k) && k.known.len() == 1
-        t.close()
     }
 }
 
@@ -797,7 +814,7 @@ test "a keychain that is locked makes no invite and claims none" {
         tell_it(mut a.s, .Invite)
         a.turn()
         assert a.s.parties.is_empty() && a.copied.is_empty() && a.notes.len() == 1 && a.notes[0].contains("keychain")
-        a.m.close()
+        a.close()
     }
 }
 
@@ -805,7 +822,7 @@ test "the meeting worker stays idle while play with friends is off, and activate
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let between = Between.open()?
-        defer shut_fd(between.fd)
+        defer between.close()
         // Even with saved invite metadata on disk, flag OFF keeps the worker completely idle.
         let k = Kept.make()?
         write_kept("/host", "p1", k)?
@@ -828,7 +845,7 @@ test "the meeting worker stays idle while play with friends is off, and activate
         tell_it(mut a.s, .Together(false))
         a.turn()
         assert a.m.is_idle() && a.m.rooms.is_empty() && a.s.parties.is_empty()
-        a.m.close()
+        a.close()
     }
 }
 
@@ -836,6 +853,7 @@ test "inviting from the launcher while already in a world opens it without resta
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         // Host starts Minecraft and enters a world BEFORE ever clicking Invite.
         t.host.plays()
         t.game.plays = true
@@ -856,7 +874,6 @@ test "inviting from the launcher while already in a world opens it without resta
         tell_it(mut t.host.s, .LetIn(true))
         t.until("friend ready to enter") { t => !where_to(t.friend).is_empty() }
         assert t.friend.s.packs.len() == 1 && t.friend.s.packs[0].name.contains("Quiet Survival")
-        t.close()
     }
 }
 
@@ -864,6 +881,7 @@ test "clicking Open to LAN inside a running world invites without restarting and
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         // Host starts Minecraft and enters a world BEFORE ever inviting.
         t.host.plays()
         t.game.plays = true
@@ -884,7 +902,6 @@ test "clicking Open to LAN inside a running world invites without restarting and
         t.until("host asked") { t => t.host.s.asker() is .Some(_) }
         tell_it(mut t.host.s, .LetIn(true))
         t.until("friend enters world") { t => !where_to(t.friend).is_empty() }
-        t.close()
     }
 }
 
@@ -892,6 +909,7 @@ test "escape dismissal retries are capped when an invite screen ignores Escape" 
     provide { std.sys.MemFs, Pocket, Unplugged, FakeSite.Live, std.tasks.PoolTasks, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Live, std.sys.SystemStdio } {
         set_out(["ember"])?
         let t = table()?
+        defer t.close()
         t.host.plays()
         t.game.plays = true
         t.game.ignores_escape = true
@@ -908,7 +926,6 @@ test "escape dismissal retries are capped when an invite screen ignores Escape" 
         }
         assert t.game.told.filter({ cmd => cmd.contains("\"key\":\"escape\"") }).len() == DISMISS_MAX
         assert t.host.m.rooms[0].lan_seen && !t.host.m.rooms[0].dismiss
-        t.close()
     }
 }
 
@@ -965,23 +982,25 @@ test "a failed in-game invite is latched until the invite screen closes" {
             }
         }
         assert notices == 2 && a.m.watch_seen
-        a.m.close()
+        a.close()
         game.close()
     }
 }
 
 test "in-game invite screen is ignored when own mod is active or pack is unsigned" {
-    provide { std.sys.MemFs, Pocket, std.sys.Random.Live, std.sys.Net.Live } {
+    provide { std.sys.MemFs, Pocket, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live } {
         let g = std.json.decode<GameNow>("{\"server\":{\"tick\":10,\"player_count\":1},\"client\":{\"ready\":true,\"screen_class\":\"net.minecraft.client.gui.screens.friends.FriendsListConfirmScreen\"}}")?
         assert g.is_invite_screen() && g.plays()
         let k = Kept.make()?
         // Unsigned pack (signed is .None): must not dismiss or schedule an in-game link.
         let unsigned = Room { pack: "p1", kept: k.clone(), up: true, listens: true, signed: .None }
+        defer unsigned.close()
         unsigned.heard(g.clone(), 100 * SEC_NS)
         assert !unsigned.dismiss && !unsigned.need_escape && unsigned.link_due == 0 && !unsigned.link_in_game && !unsigned.lan_seen
         // Own mod active (own is true) even with a signed pack: must not dismiss or schedule an in-game link.
         let p = together.Pack.new(k.sign, k.id, "A", GAME_LATEST, [])?
         let own_room = Room { pack: "p1", kept: move k, up: true, listens: true, own: true, signed: .Some(move p) }
+        defer own_room.close()
         own_room.heard(g, 100 * SEC_NS)
         assert !own_room.dismiss && !own_room.need_escape && own_room.link_due == 0 && !own_room.link_in_game && !own_room.lan_seen
     }

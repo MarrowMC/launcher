@@ -21,11 +21,12 @@ test "the real game opens its world to a friend, says who waits, and closes it a
         let id = "meeting-live-${std.os.current_pid()}"
         stage_live_pack(home, id)?
         defer { std.sys.Fs.remove_tree(pack_dir(home, id)) ?? () }
-        let between = Between.open()?
+        let game = Sham.open("${scratch.path().replace("\\", "/")}/none")?
+        let between = try { Between.open()? } catch { e => { game.close(); fail e } }
         let at = std.sys.Env.var_non_empty("MARROW_RELAY") ?? between.at()
         let host = seat(home, "Alex", [Pack { id: id.clone(), name: "Quiet Survival", game: GAME_LATEST, items: [] }], at)
         let friend = seat(away, "Mara", [], at)
-        let t = Table { between: move between, host: move host, friend: move friend, game: Sham.open("${scratch.path().replace("\\", "/")}/none")? }
+        let t = Table { between: move between, host: move host, friend: move friend, game: move game }
         let words = std.sync.Channel.new<Word>(1_000)
         defer words.release()
         let tell = words.sink()
@@ -143,11 +144,12 @@ test "a real game started before any invite opens from the in-game Friends butto
         stage_live_pack(home, id)?
         std.sys.write_text("${pack_dir(home, id)}/options.txt", "tutorialStep:none\nnarrator:0\nsoundCategory_master:0.0\npauseOnLostFocus:false\nonboardAccessibility:false\n")?
         defer { std.sys.Fs.remove_tree(pack_dir(home, id)) ?? () }
-        let between = Between.open()?
+        let game = Sham.open("${scratch.path().replace("\\", "/")}/none")?
+        let between = try { Between.open()? } catch { e => { game.close(); fail e } }
         let at = std.sys.Env.var_non_empty("MARROW_RELAY") ?? between.at()
         let host = seat(home, "Alex", [Pack { id: id.clone(), name: "Quiet Survival", game: GAME_LATEST, items: [] }], at)
         let friend = seat(away, "Mara", [], at)
-        let t = Table { between: move between, host: move host, friend: move friend, game: Sham.open("${scratch.path().replace("\\", "/")}/none")? }
+        let t = Table { between: move between, host: move host, friend: move friend, game: move game }
         let words = std.sync.Channel.new<Word>(1_000)
         defer words.release()
         let tell = words.sink()
@@ -294,9 +296,9 @@ test "two launchers play through a relay that is a program of its own" {
         assert is_relay(at)
         set_out(["ember"])?
         let t = table(at)?
+        defer t.close()
         let g = t.together()?
+        defer g.close()
         std.sys.Stdio.eprintln("  they play through ${at}")
-        shut_fd(g.fd)
-        t.close()
     }
 }
