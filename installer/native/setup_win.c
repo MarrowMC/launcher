@@ -1697,7 +1697,8 @@ static void validate_welcome(WelcomeDlg *d) {
                         wcsncpy_s(data_path, 512, d->explicit_data, _TRUNCATE);
                     } else if (existing_home) {
                         wcsncpy_s(data_path, 512, existing_home, _TRUNCATE);
-                    } else if (d->def_data && d->def_data[0] && ascii_upper_w(canon[0]) == ascii_upper_w(d->def_data[0])) {
+                    } else if (d->def_data && d->def_data[0] && (marker || ascii_upper_w(canon[0]) == ascii_upper_w(d->def_data[0]))) {
+                        // An install without a pointer keeps its files in the default folder.
                         wcsncpy_s(data_path, 512, d->def_data, _TRUNCATE);
                     } else {
                         _snwprintf_s(data_path, 512, _TRUNCATE, L"%ls Data", canon);
