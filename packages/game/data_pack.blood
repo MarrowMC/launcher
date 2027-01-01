@@ -1,0 +1,64 @@
+/// Static ZIP checks for external Minecraft data packs. Nothing is unpacked or inflated.
+namespace game
+
+/// Largest external data pack `.zip` accepted (128 MiB).
+pub const DATA_PACK_MAX: u64 = 134_217_728
+/// Most entries allowed in one data pack `.zip`.
+priv const DATA_PACK_ENTRIES_MAX: u64 = 65_536
+/// Largest total declared uncompressed size allowed in one data pack `.zip` (512 MiB).
+priv const DATA_PACK_INFLATED_MAX: u64 = 536_870_912
+priv const UNIX_REG: u32 = 0x8000u32
+priv const UNIX_DIR: u32 = 0x4000u32
+priv const UNIX_SPECIAL_BITS: u32 = 0x0c00u32
+
+/// Extensions never allowed inside a data pack archive.
+priv const BLOCKED_EXTS: [str; 22] = [
+    ".exe", ".dll", ".so", ".dylib", ".bat", ".cmd", ".ps1", ".sh", ".com", ".msi", ".scr",
+    ".vbs", ".js", ".jar", ".class", ".clot", ".bmod", ".py", ".app", ".command", ".elf", ".wasm"
+]
+
+priv fn has_blocked_ext(path: str) -> bool {
+    let lower = std.text.ascii_lower_str(path)
+    for ext in BLOCKED_EXTS {
+        if lower.ends_with(ext) { return true }
+    }
+    false
+}
+
+priv fn has_reserved_part(path: str) -> bool {
+    let whole = if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
+    for part in whole.split("/") {
+        if is_reserved_name(part) { return true }
+    }
+    false
+}
+
+/// Whether `bytes` are a bounded data pack `.zip` containing `pack.mcmeta` and at least one file
+/// under `data/` (or an overlay's `data/`), with no traversal, symlinks, special files, setuid/setgid
+/// bits, reserved device names, or executable/code entries. Nothing is unpacked or inflated.
+pub fn holds_datapack(bytes: [u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > DATA_PACK_MAX { return false }
+    let most = zip.Options {
+        max_entries: DATA_PACK_ENTRIES_MAX,
+        max_archive_bytes: DATA_PACK_MAX,
+        max_entry_bytes: DATA_PACK_MAX,
+        max_inflated_bytes: DATA_PACK_INFLATED_MAX,
+        max_inflate_bytes: 0,
+        validate_paths: true
+    }
+    let a = zip.Archive.from_bytes_with(bytes, most) ?? return false
+    let all = a.entries()
+    let (marked, has_data) = (false, false)
+    for e in all {
+        let mode = e.external_attrs >> 16u32
+        let kind = mode & UNIX_KIND
+        if kind == UNIX_LINK || (kind != 0u32 && kind != UNIX_REG && kind != UNIX_DIR) { return false }
+        if (mode & UNIX_SPECIAL_BITS) != 0u32 { return false }
+        if !is_safe_zip_entry(e.path) || has_reserved_part(e.path) { return false }
+        if e.path.ends_with("/") { continue }
+        if has_blocked_ext(e.path) { return false }
+        if e.path == "pack.mcmeta" { marked = true }
+        if e.path.starts_with("data/") || e.path.contains("/data/") { has_data = true }
+    }
+    marked && has_data
+}

@@ -410,6 +410,7 @@ priv fn take(mut s: State, shared: Shared, mut cmds: ui.Cmds<Msg>) {
         if s.catalogue.find(i.id) is .None { missing += 1 }
         p.items.push(i.clone())
     }
+    p.datapacks = shared.datapacks.clone()
     p.given = [i.id.clone() for i in p.items]
     p.mark_got(s.now)
     let name = p.name.clone()
@@ -924,6 +925,13 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(ix) = s.at else { return }
             let .Some(t) = s.trouble.clone() else { return }
             if s.packs[ix].id != t.id { return }
+            if t.fix is .DataPack(d) {
+                if !s.choosing {
+                    s.choosing = true
+                    s.errands.push(.ChooseDataPack { pack: t.id.clone(), want: d.clone() })
+                }
+                return
+            }
             // Keys stay put when a question appears, so the second half of a double click on Play must not grant access.
             if s.too_soon() && t.waits() { return }
             if s.refuses_all(s.packs[ix], t.fix) { return }

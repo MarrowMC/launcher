@@ -366,7 +366,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
         let errands = std.mem.take(mut s.errands)
         for errand in move errands {
             let is_refresh = errand is .Refresh
-            let is_choose = errand is .Choose | .ChoosePack | .ChoosePicture | .ChooseStorage
+            let is_choose = errand is .Choose | .ChoosePack | .ChooseDataPack { .. } | .ChoosePicture | .ChooseStorage
             let is_move = errand is .ChooseStorage
             let is_link = errand is .Link(_) | .MeetLinks { .. }
             let is_bring = errand is .BringWorld { .. }
@@ -443,6 +443,7 @@ priv fn window_loop(a: Args, mut s: State, jobs: std.sync.Sink<Keep>, failed: st
                 .Linked { to, why } => s.take_links(to, why)
                 .Chose { dir, names, ids } => s.chose(dir, names, ids)
                 .Brought { id, stock, chosen } => s.brought(id, stock, mut ui.Cmds.new<Msg>(), chosen)
+                .SuppliedDataPack { pack, want } => s.supplied_datapack(pack, want)
                 .ChoseNone(text) => { s.choosing = false; s.wrong(text.clone()) }
                 .MovedHome(changed) => {
                     if changed.cli_moved {

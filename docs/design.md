@@ -61,6 +61,10 @@ drawn in the game. Colours and measures are in `launcher/tokens.blood`, and wher
 - Links from Marrow's site open here from the first start, unless another launcher has them. Settings turns that off, and
   nothing is added before the player says so.
 - What a player turned off is not sent. When a shared pack comes back, those mods stay, turned off.
+- External data packs travel in a shared pack picture or code as hash-pinned references to
+  `cdn.modrinth.com` (exact size plus SHA-512 and/or BLAKE3), never as bundled `.zip` files. When
+  a download fails, the launcher links to the official Modrinth page and accepts a matching local
+  `.zip`.
 
 ## Releases
 

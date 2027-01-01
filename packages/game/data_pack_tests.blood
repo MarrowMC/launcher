@@ -1,0 +1,47 @@
+namespace game
+
+/// Sets the Unix mode (upper 16 bits of `external_attrs`) on the first central-directory header of
+/// a synthetic ZIP archive, so symlink and setuid rejection can be tested without unpacking.
+priv fn with_first_unix_mode(raw: Vec<u8>, mode: u16) -> Vec<u8> {
+    let out = raw.clone()
+    let i: u64 = 0
+    while i + 42 <= out.len() {
+        if out[i] == 0x50u8 && out[i + 1] == 0x4bu8 && out[i + 2] == 0x01u8 && out[i + 3] == 0x02u8 {
+            // Version made by: Unix (3) in high byte; external file attrs at offset 38..42.
+            out[i + 5] = 3u8
+            out[i + 40] = (mode & 0xffu16).to_u8()
+            out[i + 41] = (mode >> 8u16).to_u8()
+            return move out
+        }
+        i += 1
+    }
+    move out
+}
+
+test "holds_datapack accepts plain data packs and rejects unsafe or executable archives" {
+    let ok = zipped([("pack.mcmeta", "{\"pack\":{\"pack_format\":61}}"), ("data/sample/worldgen/biome/hills.json", "{}")])?
+    assert holds_datapack(ok.view_of())
+    let overlay = zipped([("pack.mcmeta", "{}"), ("overlay_26/data/sample/tags/block/x.json", "{}")])?
+    assert holds_datapack(overlay.view_of())
+
+    // Missing required parts or not a zip.
+    assert !holds_datapack(b"")
+    assert !holds_datapack(b"not a zip")
+    assert !holds_datapack(zipped([("data/sample/a.json", "{}")])?.view_of())
+    assert !holds_datapack(zipped([("pack.mcmeta", "{}"), ("assets/minecraft/lang/en_us.json", "{}")])?.view_of())
+    assert !holds_datapack(zipped([("pack.mcmeta", "{}"), ("data/sample/", "")])?.view_of())
+
+    // Traversal, absolute paths, backslashes, colons, and reserved device names.
+    for bad in ["../evil.json", "data/../evil.json", "/data/a.json", "data\\a.json", "data/C:a.json", "data/CON/a.json", "data/nul.json"] {
+        assert !holds_datapack(zipped([("pack.mcmeta", "{}"), (bad.clone(), "{}")])?.view_of())
+    }
+
+    // Executable or code entries.
+    for bad in ["data/x/run.exe", "data/x/RUN.EXE", "data/x/lib.dll", "data/x/lib.so", "data/x/lib.dylib", "data/x/go.sh", "data/x/go.ps1", "data/x/go.bat", "data/x/mod.jar", "data/x/A.class", "data/x/pack.clot", "data/x/a.py", "data/x/a.wasm"] {
+        assert !holds_datapack(zipped([("pack.mcmeta", "{}"), ("data/x/ok.json", "{}"), (bad.clone(), "x")])?.view_of())
+    }
+
+    // Symlink (0o120777 = 0xa1ff) and setuid regular file (0o104644 = 0x89a4).
+    assert !holds_datapack(with_first_unix_mode(ok.clone(), 0xa1ffu16).view_of())
+    assert !holds_datapack(with_first_unix_mode(ok, 0x89a4u16).view_of())
+}

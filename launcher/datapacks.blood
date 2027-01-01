@@ -1,0 +1,165 @@
+/// External, hash-pinned data packs: cached by digest under `library/datapacks`, verified on every
+/// download or manual `.zip` choice, and placed into `<instance>/datapacks/` without overwriting
+/// files the player put there themselves.
+namespace launcher
+
+@derive(std.Json)
+priv struct PlacedData {
+    pub files: Vec<str> = []
+    pub theirs: Vec<str> = []
+}
+
+priv fn datapack_cache_dir(home: str) -> str { "${home}/library/datapacks" }
+priv fn datapack_cache_path(home: str, d: store.DataPackRef) -> str { "${datapack_cache_dir(home)}/${d.cache_key()}.zip" }
+priv fn placed_data_path(dir: str) -> str { "${dir}/.marrow-datapacks.json" }
+
+priv fn read_placed_data(dir: str) -> PlacedData needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = placed_data_path(dir)
+    let .Some(st) = entry_stat(path)? else { return PlacedData {} }
+    if !(st.kind is .File) { fail std.sys.IoError { kind: .Invalid, path } }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1_048_576)?
+    std.json.decode_bytes<PlacedData>(bytes.view_of()) ?? PlacedData {}
+}
+
+priv fn write_placed_data(dir: str, p: PlacedData) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(placed_data_path(dir), std.bytes.of_str(std.json.encode(p)))?
+}
+
+/// Reads `path` without following links, returning its bytes only when it matches `d` and passes
+/// static data pack `.zip` checks.
+priv fn read_verified_datapack(path: str, d: store.DataPackRef) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if !d.is_sound() { return .None }
+    let st = std.sys.Fs.lstat(path) ?? return .None
+    if !(st.kind is .File) || st.len != d.size { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, d.size) ?? return .None
+    if !d.matches(bytes.view_of()) || !game.holds_datapack(bytes.view_of()) { return .None }
+    .Some(bytes.view_of().to_vec())
+}
+
+/// Verifies a player-chosen local `.zip` against `want` (exact size, every pinned digest, and static
+/// ZIP checks) and keeps it in the shared data pack cache.
+pub fn keep_datapack_file(home: str, want: store.DataPackRef, path: str) -> Result<(), str> needs { std.sys.Fs } {
+    if !want.is_sound() { return .Err("That data pack reference is not valid.") }
+    if !game.has_zip_ext(path) { return .Err("Choose a .zip file for ${want.name} ${want.version}.") }
+    let st = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => return .Err("Could not read that file.") }
+    if !(st.kind is .File) { return .Err("Choose a plain .zip file, not a folder or a link.") }
+    if st.len != want.size { return .Err("That file does not match ${want.name} ${want.version} (wrong size).") }
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, want.size)? } catch { std.sys.IoError { .. } => return .Err("Could not read that file.") }
+    if !want.matches(bytes.view_of()) { return .Err("That file does not match ${want.name} ${want.version} (wrong checksum).") }
+    if !game.holds_datapack(bytes.view_of()) { return .Err("That file is not a valid data pack .zip.") }
+    let cache = datapack_cache_dir(home)
+    try {
+        ensure_real_dir(cache)?
+        std.sys.Fs.write_atomic(datapack_cache_path(home, want), bytes.view_of())?
+    } catch { std.sys.IoError { .. } => return .Err("Could not save ${want.name}. Check free disk space.") }
+    .Ok(())
+}
+
+priv fn datapack_stuck(d: store.DataPackRef, said: str, allow_pick: bool) -> Word {
+    let todo = if !allow_pick {
+        "Remove or replace this data pack reference before playing."
+    } else if d.page.is_empty() {
+        "Choose the matching .zip from your computer, or try again."
+    } else {
+        "Download it from its official page, then choose the .zip here."
+    }
+    .Stuck { said: said.clone(), todo, log: "", fix: if allow_pick { .DataPack(d.clone()) } else { .Elsewhere } }
+}
+
+/// Ensures every pinned data pack in `s.datapacks` is verified and placed in
+/// `<instance>/datapacks/`, and removes older launcher-placed files that are no longer listed.
+priv fn put_datapacks(home: str, s: Start, orders: std.sync.Channel<game.Order>) -> Option<Word> needs { store.Direct, std.sys.Fs } {
+    if !is_pack_id(s.id) { return .Some(.Stuck { said: "Could not open this pack's folder.", todo: "Check the pack folder and try again.", log: "", fix: .Elsewhere }) }
+    let dir = pack_dir(home, s.id)
+    let last = try { read_placed_data(dir)? } catch { std.sys.IoError { .. } => return .Some(.Stuck { said: "Could not read this pack's data pack list.", todo: "Check the pack folder and try again.", log: "", fix: .Elsewhere }) }
+    if s.datapacks.is_empty() && last.files.is_empty() { return .None }
+    if s.datapacks.len() > store.DATAPACKS_MAX {
+        return .Some(.Stuck { said: "This pack lists too many data packs.", todo: "Keep at most ${store.DATAPACKS_MAX} data packs in one pack.", log: "", fix: .Elsewhere })
+    }
+    let seen_files: Set<str> = Set.new()
+    for d in s.datapacks {
+        if !d.is_sound() { return .Some(datapack_stuck(d, "The data pack reference for ${d.name} is not valid.", false)) }
+        if !seen_files.insert(std.text.ascii_lower_str(d.file)) {
+            return .Some(datapack_stuck(d, "Two data packs in this pack share the file name ${d.file}.", false))
+        }
+    }
+    let dp_dir = "${dir}/datapacks"
+    let cache = datapack_cache_dir(home)
+    try {
+        if !s.datapacks.is_empty() {
+            ensure_real_dir(dir)?
+            ensure_real_dir(dp_dir)?
+            ensure_real_dir(cache)?
+        } else {
+            let _ = check_real_dir(dp_dir)?
+        }
+    } catch { std.sys.IoError { .. } => return .Some(.Stuck { said: "Could not prepare this pack's datapacks folder.", todo: "Make sure it is a plain folder, not a link, and try again.", log: "", fix: .Elsewhere }) }
+
+    let kept: Vec<str> = []
+    let theirs: Vec<str> = []
+    for d in s.datapacks {
+        if is_closing(orders) { return .Some(.Closed) }
+        let to = "${dp_dir}/${d.file}"
+        let existing = try { entry_stat(to)? } catch { std.sys.IoError { .. } => return .Some(datapack_stuck(d, "Could not inspect ${d.file} in this pack.", false)) }
+        if existing is .Some(st) {
+            if !(st.kind is .File) {
+                return .Some(datapack_stuck(d, "${d.file} in this pack's datapacks folder is not a plain file.", false))
+            }
+            if read_verified_datapack(to, d) is .Some(_) {
+                if !last.files.contains(d.file) || last.theirs.contains(d.file) { theirs.push(d.file.clone()) }
+                kept.push(d.file.clone())
+                continue
+            }
+            if !last.files.contains(d.file) || last.theirs.contains(d.file) {
+                return .Some(datapack_stuck(d, "A different ${d.file} is already in this pack's datapacks folder.", false))
+            }
+        }
+        let cached = datapack_cache_path(home, d)
+        if read_verified_datapack(cached, d) is .Some(b) {
+            try { std.sys.Fs.write_atomic(to, b.view_of())? } catch {
+                std.sys.IoError { .. } => return .Some(datapack_stuck(d, "Could not place ${d.name} ${d.version} in this pack.", false))
+            }
+        } else {
+            let got: Result<Vec<u8>, store.DataPackMiss> = try store.fetch_datapack(d, { => !is_closing(orders) })
+            match got {
+                .Ok(b) => {
+                    if !game.holds_datapack(b.view_of()) {
+                        return .Some(datapack_stuck(d, "${d.name} ${d.version} is not a valid data pack .zip.", false))
+                    }
+                    try {
+                        std.sys.Fs.write_atomic(cached, b.view_of())?
+                        std.sys.Fs.write_atomic(to, b.view_of())?
+                    } catch {
+                        std.sys.IoError { .. } => return .Some(datapack_stuck(d, "Could not save ${d.name} ${d.version}.", false))
+                    }
+                }
+                .Err(.Stopped) => return .Some(.Closed)
+                .Err(.Invalid) => return .Some(datapack_stuck(d, "The data pack reference for ${d.name} is not valid.", false))
+                .Err(.Elsewhere) => return .Some(datapack_stuck(d, "Could not download ${d.name} ${d.version} from an allowed host.", true))
+                .Err(.Wrong) => return .Some(datapack_stuck(d, "The download of ${d.name} ${d.version} did not match its pinned checksum.", true))
+                .Err(.Gone) | .Err(.Net(_)) => return .Some(datapack_stuck(d, "Could not download ${d.name} ${d.version}.", true))
+            }
+        }
+        kept.push(d.file.clone())
+    }
+    for old in last.files {
+        if !store.is_datapack_file(old) || kept.contains(old) || last.theirs.contains(old) { continue }
+        let to = "${dp_dir}/${old}"
+        if (try entry_stat(to)).ok() is .Some(.Some(st)) && st.kind is .File {
+            std.sys.Fs.remove(to) ?? ()
+        }
+    }
+    try { write_placed_data(dir, PlacedData { files: kept, theirs })? } catch {
+        std.sys.IoError { .. } => return .Some(.Stuck { said: "Could not save this pack's data pack list.", todo: "Check free disk space and try again.", log: "", fix: .Elsewhere })
+    }
+    .None
+}
+
+/// Clears a matching missing-data-pack prompt once the player supplies a verified local `.zip`.
+pub fn State.supplied_datapack(mut s: State, pack: str, want: store.DataPackRef) {
+    s.choosing = false
+    if s.trouble is .Some(t) && t.id == pack && t.fix is .DataPack(d) && d.id == want.id && d.cache_key() == want.cache_key() {
+        s.trouble = .None
+    }
+    s.note("Added ${want.name} ${want.version}. Press Play to continue.")
+}

@@ -53,6 +53,8 @@ pub enum Errand {
     Choose
     /// Let the player choose a shader pack, and keep it in the library.
     ChoosePack
+    /// Let the player supply a local `.zip` matching a pinned external data pack.
+    ChooseDataPack { pack: str, want: store.DataPackRef }
     /// Let the player choose the picture of a pack, to open it.
     ChoosePicture
     /// Let the player choose a new storage folder for game files, packs, and downloads.
@@ -102,6 +104,8 @@ pub enum News {
     Chose { dir: str, names: Vec<str>, ids: Vec<str> }
     /// A shader pack of the player's own is in the library now.
     Brought { id: str, stock: Vec<store.Stock>, chosen: bool }
+    /// A player-supplied data pack `.zip` matched its pinned reference and is cached now.
+    SuppliedDataPack { pack: str, want: store.DataPackRef }
     /// Choosing a folder or a file ended without one to add, with a reason to say or nothing.
     ChoseNone(str)
     /// Storage folder was moved or switched cleanly.
@@ -957,6 +961,14 @@ pub fn run_errands(home: str, dir: str, asks: std.sync.Channel<Sent>, spares: st
             }
             .ChoosePack => match choose(.ShaderPack) {
                 .Dir(path) => keep(home, path, true)
+                .Nothing => .ChoseNone("")
+                .NoWindow => .ChoseNone(no_window())
+            }
+            .ChooseDataPack { pack, want } => match choose(.DataPack) {
+                .Dir(path) => match keep_datapack_file(home, want, path) {
+                    .Ok(()) => .SuppliedDataPack { pack: pack.clone(), want: want.clone() }
+                    .Err(why) => .ChoseNone(why)
+                }
                 .Nothing => .ChoseNone("")
                 .NoWindow => .ChoseNone(no_window())
             }
